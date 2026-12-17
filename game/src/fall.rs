@@ -107,6 +107,8 @@ pub struct Knobs {
     pub area: i64,
     pub reach_mm: i64,
     pub rise_mm: i64,
+    pub lethal_mm: i64,
+    pub burst_mm: i64,
 }
 
 impl Knobs {
@@ -118,6 +120,8 @@ impl Knobs {
             area: get("fall.area")?,
             reach_mm: get("fall.reach_mm")?,
             rise_mm: get("place.rise_mm")?,
+            lethal_mm: get("fall.lethal_mm")?,
+            burst_mm: get("fall.burst_mm")?,
         })
     }
 }
@@ -134,6 +138,11 @@ pub struct Landing {
     /// (Bodies, slice 1) a piece's transform (its root bone's frame,
     /// position mm, quaternion × 10000): `pose` is then its folded pose.
     pub at: Option<[i32; 7]>,
+    /// The server saw the fall itself (`falls.rs`, from the poses): its top
+    /// is already held to what gravity takes a body down in the time it
+    /// was seen in the air, so it is not held to the place's heights near
+    /// the landing as well (a body off a tower lands far from it).
+    pub seen: bool,
 }
 
 /// The highest top under a body's hull standing at `p` (mm), at or below
@@ -464,6 +473,8 @@ pub struct Judged {
     /// landed (mm: its voxels' middle, at the top it met)
     pub at: Option<[i32; 7]>,
     pub spot: [i32; 3],
+    /// The place's face's contact area (`fall.area`).
+    pub ground_area: i64,
 }
 
 /// Judge `l` as `r` holds the arena (see the module's header), the water
@@ -521,7 +532,7 @@ pub fn judge_in(r: &ArenaRead<'_>, l: &Landing, now_ms: u64, b: &crate::place::B
     let foot = piece.as_ref().map_or(pose.pos_mm, |(_, spot)| *spot);
     let land = landing_y(b, foot);
     let bound = highest_from(b, foot[0], foot[2], k.reach_mm, k.rise_mm);
-    let drop = drop_mm(l.top_mm, bound, land);
+    let drop = if l.seen { (i64::from(l.top_mm) - i64::from(land)).max(0) } else { drop_mm(l.top_mm, bound, land) };
     // (hazards, slice 2: deep water catches it)
     let (_, drop) = caught(r, foot[0], foot[2], land, drop, now_ms)?;
     let (_, held) = caps::read(r, l.body)?;
@@ -557,7 +568,7 @@ pub fn judge_in(r: &ArenaRead<'_>, l: &Landing, now_ms: u64, b: &crate::place::B
     let speed = speed_mm_s(drop, give).max(1);
     let span_ms = i32::try_from(i64::from(DEPTH_MM) * 1000 / speed).unwrap_or(1).clamp(1, crate::strike::MAX_SPAN_MS);
     let spot = [foot[0], land, foot[2]];
-    Ok(Ok(Judged { drop_mm: drop, feet, units, pose, path, span_ms, ground: ground(length, k.area), points, units_each, at: l.at, spot }))
+    Ok(Ok(Judged { drop_mm: drop, feet, units, pose, path, span_ms, ground: ground(length, k.area), points, units_each, at: l.at, spot, ground_area: k.area }))
 }
 
 /// `l` lands: judged ([`judge`]) and, when anything lands, struck
@@ -582,8 +593,9 @@ pub fn land_in(db: &Db<Arena>, l: &Landing, now_ms: u64, b: &crate::place::Built
         None => crate::strike::Placement::Posed(j.pose),
     };
     if j.points.is_empty() {
-        let g = Ground { weapon: j.ground, units: j.units };
-        return crate::strike::apply_landing_at(db, l.body, at, j.path, j.span_ms, &g, now_ms).map(Some);
+        let g = Ground { weapon: j.ground.clone(), units: j.units };
+        let struck = crate::strike::apply_landing_at(db, l.body, at, j.path.clone(), j.span_ms, &g, now_ms)?;
+        return Ok(Some(after(db, l.body, &j, now_ms)?.unwrap_or(struck)));
     }
     let mut last = None;
     if j.units_each > 0 {
@@ -591,6 +603,30 @@ pub fn land_in(db: &Db<Arena>, l: &Landing, now_ms: u64, b: &crate::place::Built
             let g = Ground { weapon, units: j.units_each };
             last = Some(crate::strike::apply_landing_at(db, l.body, at.clone(), path, j.span_ms, &g, now_ms)?);
         }
+    }
+    Ok(last)
+}
+
+/// (The tower greybox) a body (not a piece) that came down `fall.lethal_mm`
+/// or more is struck again by the same blow: head first; from
+/// `fall.burst_mm`, on its front and its back as well. The last strike, if
+/// any.
+fn after(db: &Db<Arena>, body: BodyId, j: &Judged, now_ms: u64) -> Result<Option<Struck>, String> {
+    let k = db.read(Knobs::read).map_err(|e| e.to_string())?;
+    if j.at.is_some() || j.units <= 0 || k.lethal_mm <= 0 || j.drop_mm < k.lethal_mm {
+        return Ok(None);
+    }
+    let mut turns = vec![3142];
+    if k.burst_mm > 0 && j.drop_mm >= k.burst_mm {
+        turns.extend([1571, -1571]);
+    }
+    let mut last = None;
+    for pitch in turns {
+        let pose = Pose { pitch_mrad: pitch, roll_mrad: 0, ..j.pose };
+        let placed = db.read(|r| pose::place(r, body, &pose)).map_err(|e| e.to_string())?;
+        let Some((path, length)) = slab_path(&placed, pose.yaw_mrad) else { continue };
+        let g = Ground { weapon: ground(length, j.ground_area), units: j.units };
+        last = Some(crate::strike::apply_landing_at(db, body, crate::strike::Placement::Posed(pose), path, j.span_ms, &g, now_ms)?);
     }
     Ok(last)
 }
@@ -611,7 +647,7 @@ mod tests {
     /// The clone standing on the keep's floor (y 0, clear of everything),
     /// landing from `top` mm, on its feet or not.
     fn landing(top: i32, feet: bool) -> Landing {
-        Landing { body: CLONE, top_mm: top, feet, pose: Pose::rest([0, 0, 0], 0), at: None }
+        Landing { body: CLONE, top_mm: top, feet, pose: Pose::rest([0, 0, 0], 0), at: None, seen: false }
     }
 
     /// What a landing did: (units, crushed or dented, bruised, removed,
@@ -691,6 +727,27 @@ mod tests {
     }
 
     #[test]
+    fn five_storeys_kill_and_a_tower_bursts_the_body() {
+        let dead = |top: i32| {
+            let db = arena();
+            let o = outcome(&db, &Landing { seen: true, ..landing(top, true) });
+            (o.4 & (1 << caps::ALIVE) == 0, o.1)
+        };
+        assert!(!dead(12_000).0, "12 m: legs broken, alive");
+        assert!(dead(15_000).0, "15 m: dead");
+        let (d, crushed) = dead(3_800_000);
+        assert!(d && crushed > 3000, "the tower's top: burst ({crushed})");
+    }
+
+    #[test]
+    fn a_fall_the_server_saw_is_not_held_to_the_heights_near_its_landing() {
+        let db = arena();
+        let far = db.read(|r| judge(r, &landing(3_800_000, true))).unwrap().unwrap();
+        let seen = db.read(|r| judge(r, &Landing { seen: true, ..landing(3_800_000, true) })).unwrap().unwrap();
+        assert!(far.drop_mm < 10_000 && seen.drop_mm == 3_800_000, "{} {}", far.drop_mm, seen.drop_mm);
+    }
+
+    #[test]
     fn off_the_feet_nothing_gives() {
         let feet = outcome(&arena(), &landing(2000, true));
         let back = outcome(&arena(), &landing(2000, false));
@@ -748,7 +805,7 @@ mod tests {
     /// bridge (their tops at 0.4 m, 300 mm apart), from `top`, on its feet
     /// or not: its right foot over a point.
     fn on_spikes(top: i32, feet: bool) -> Landing {
-        Landing { body: CLONE, top_mm: top, feet, pose: Pose::rest([-4700, 400, 2200], 0), at: None }
+        Landing { body: CLONE, top_mm: top, feet, pose: Pose::rest([-4700, 400, 2200], 0), at: None, seen: false }
     }
 
     #[test]
@@ -792,7 +849,7 @@ mod tests {
     }
 
     fn in_the_moat(drop: i32, feet: bool) -> Landing {
-        Landing { body: CLONE, top_mm: -2200 + drop, feet, pose: Pose::rest([0, -2200, -27000], 0), at: None }
+        Landing { body: CLONE, top_mm: -2200 + drop, feet, pose: Pose::rest([0, -2200, -27000], 0), at: None, seen: false }
     }
 
     /// Whether the clone is dead, and how much of its brain and its
@@ -872,11 +929,11 @@ mod tests {
     #[ignore]
     fn calibrate() {
         for feet in [true, false] {
-            for top in [1000, 2000, 3000, 4000, 6000, 8000, 12000] {
+            for top in [1000, 2000, 3000, 4000, 6000, 8000, 12000, 15000, 20000, 40000, 100000, 1000000, 3800000] {
                 let db = arena();
-                tuning::set(&db, "place.rise_mm", 20_000_000).unwrap();
-                let o = outcome(&db, &landing(top, feet));
-                println!("feet {feet} drop {top}: units {} crushed {} bruised {} breaks {:?} caps {:08b}", o.0, o.1, o.2, o.3, o.4);
+                let l = Landing { seen: true, ..landing(top, feet) };
+                let o = outcome(&db, &l);
+                println!("feet {feet} drop {top}: units {} crushed {} bruised {} breaks {} dead {} parts {:?}", o.0, o.1, o.2, o.3.len(), o.4 & (1 << caps::ALIVE) == 0, o.5);
             }
         }
     }
