@@ -13423,7 +13423,7 @@ mod apply_tests {
     fn a_piece_lands_and_is_struck_by_the_place() {
         let db = arena();
         forearm_piece(&db, clone_pose().ints(), STILL);
-        let l = crate::fall::Landing { body: PIECE, top_mm: 6000, feet: true, pose: clone_pose(), at: Some(STILL) };
+        let l = crate::fall::Landing { body: PIECE, top_mm: 6000, feet: true, pose: clone_pose(), at: Some(STILL), seen: false };
         let j = db.read(|r| crate::fall::judge(r, &l)).unwrap().unwrap();
         assert!(!j.feet && j.units > 0, "{j:?}");
         let s = crate::fall::land(&db, &l, T0).unwrap().expect("it lands");

@@ -1973,7 +1973,7 @@ fn parse_fall(line: &str) -> Result<ClientMsg, String> {
     } else {
         None
     };
-    Ok(ClientMsg::Fall(Box::new(crate::fall::Landing { body, top_mm, feet, pose, at })))
+    Ok(ClientMsg::Fall(Box::new(crate::fall::Landing { body, top_mm, feet, pose, at, seen: false })))
 }
 
 /// `crush <body> <block> <pose>`: a falling piece (the one block `block`

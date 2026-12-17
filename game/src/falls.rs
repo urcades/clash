@@ -303,6 +303,7 @@ impl Falls {
                 feet: (b.posture == crate::bodies::STANDING || ragdoll) && !pushed,
                 pose: Pose { pos_mm: [pose.pos_mm[0], on, pose.pos_mm[2]], ..*pose },
                 at: None,
+                seen: true,
             })
         });
         Seen { air: b.air.air, top_mm, landing }
@@ -649,7 +650,7 @@ mod tests {
             if let Some((top, pushed)) = step(&mut s, p[1], *on, false)
                 && top - p[1] > K.step_mm
             {
-                page.push(Landing { body: CLONE, top_mm: top, feet: !pushed, pose: Pose::rest(*p, 0), at: None });
+                page.push(Landing { body: CLONE, top_mm: top, feet: !pushed, pose: Pose::rest(*p, 0), at: None, seen: false });
             }
         }
         let f = Falls::default();
