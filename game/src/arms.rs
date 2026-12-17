@@ -179,7 +179,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 84] = [
+const ATTACKS: [(&str, &str, Attack); 106] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -293,6 +293,32 @@ const ATTACKS: [(&str, &str, Attack); 84] = [
     (crate::gun::SHOTGUN, "heavy", attack(700, 520, 240, 760)),
     (crate::gun::CARBINE, "light", attack(180, 240, 170, 400)),
     (crate::gun::CARBINE, "heavy", attack(600, 480, 230, 700)),
+    // (modern guns) the long guns butt-stroke as the rifle, the heavy ones
+    // slower; the handguns club as the revolver
+    (crate::gun::SNIPER, "light", attack(220, 280, 190, 460)),
+    (crate::gun::SNIPER, "heavy", attack(760, 560, 250, 800)),
+    (crate::gun::GATLING, "light", attack(300, 380, 220, 600)),
+    (crate::gun::GATLING, "heavy", attack(900, 700, 280, 1000)),
+    (crate::gun::HAND_CANNON, "light", attack(90, 180, 150, 260)),
+    (crate::gun::HAND_CANNON, "heavy", attack(260, 400, 180, 440)),
+    // (the hand cannon fires only in both hands: its two-handed grip)
+    (crate::gun::HAND_CANNON, "light-2h", attack(110, 190, 150, 270)),
+    (crate::gun::HAND_CANNON, "heavy-2h", attack(320, 420, 180, 460)),
+    (crate::gun::BURST_RIFLE, "light", attack(190, 250, 175, 410)),
+    (crate::gun::BURST_RIFLE, "heavy", attack(650, 500, 235, 730)),
+    (crate::gun::LMG, "light", attack(240, 320, 200, 500)),
+    (crate::gun::LMG, "heavy", attack(800, 600, 260, 860)),
+    (crate::gun::BEAM, "light", attack(200, 300, 190, 460)),
+    (crate::gun::BEAM, "heavy", attack(700, 560, 250, 800)),
+    (crate::gun::SLUG_GUN, "light", attack(200, 260, 180, 420)),
+    (crate::gun::SLUG_GUN, "heavy", attack(700, 520, 240, 760)),
+    (crate::gun::SMG, "light", attack(80, 170, 140, 250)),
+    (crate::gun::SMG, "heavy", attack(220, 370, 175, 410)),
+    (crate::gun::SMG, "light-2h", attack(100, 180, 145, 260)),
+    (crate::gun::SMG, "heavy-2h", attack(270, 390, 175, 430)),
+    // (modern guns, slice 2a) the charge pistol clubs as the pistol
+    (crate::gun::CHARGE_PISTOL, "light", attack(70, 160, 140, 240)),
+    (crate::gun::CHARGE_PISTOL, "heavy", attack(200, 360, 170, 400)),
     // (hazards, slice 3) the torch, a weak club in one hand; the oil pot,
     // a bonk (it is for throwing)
     (crate::fire::TORCH, "light", attack(60, 200, 160, 280)),
@@ -338,7 +364,7 @@ pub const BOWS: [(&str, crate::schema::BowRow); 3] = [
 /// over end (the blades and the hafted heads; slice 3: the bow) or flat
 /// (the shields). The gloves, the fist and the arrow have none: they are
 /// not thrown.
-pub const THROWS: [(&str, u8); 35] = {
+pub const THROWS: [(&str, u8); 44] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -380,6 +406,15 @@ pub const THROWS: [(&str, u8); 35] = {
         (crate::gun::RIFLE, TUMBLE),
         (crate::gun::SHOTGUN, TUMBLE),
         (crate::gun::CARBINE, TUMBLE),
+        (crate::gun::SNIPER, TUMBLE),
+        (crate::gun::GATLING, TUMBLE),
+        (crate::gun::HAND_CANNON, TUMBLE),
+        (crate::gun::BURST_RIFLE, TUMBLE),
+        (crate::gun::LMG, TUMBLE),
+        (crate::gun::SLUG_GUN, TUMBLE),
+        (crate::gun::SMG, TUMBLE),
+        (crate::gun::CHARGE_PISTOL, TUMBLE),
+        (crate::gun::BEAM, TUMBLE),
     ]
 };
 
@@ -416,6 +451,21 @@ fn guns_frame() -> Vec<(String, Json)> {
                     ("spread_mrad", Json::Int(g.spread_mrad.into())),
                     ("bloom_mrad", Json::Int(g.bloom_mrad.into())),
                     ("bloom_most_mrad", Json::Int(g.bloom_most_mrad.into())),
+                    // (modern guns) its own reload, both hands, burst, spin,
+                    // zoom and aimed cone
+                    ("reload_ms", Json::Int(g.reload_ms.into())),
+                    ("two_hand", Json::Bool(g.two_hand)),
+                    ("burst", Json::Int(g.burst.into())),
+                    ("rest_ms", Json::Int(g.rest_ms.into())),
+                    ("spin_ms", Json::Int(g.spin_ms.into())),
+                    ("zoom_pm", Json::Int(g.zoom_pm.into())),
+                    ("aimed_pm", Json::Int(g.aimed_pm.into())),
+                    // (slice 2a) a battery's: the charge, its cost, the vent
+                    ("battery", Json::Bool(g.battery)),
+                    ("charge_ms", Json::Int(g.charge_ms.into())),
+                    ("charge_cells", Json::Int(g.charge_cells.into())),
+                    ("vent_shots", Json::Int(g.vent_shots.into())),
+                    ("vent_ms", Json::Int(g.vent_ms.into())),
                 ]),
             )
         })
@@ -511,7 +561,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 44] {
+fn weapons() -> [(&'static str, Weapon); 59] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -1024,6 +1074,143 @@ fn weapons() -> [(&'static str, Weapon); 44] {
             parts(
                 weapon(0, 23, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 23, Piercing, 4, 64) }]),
                 vec![part("slug", 0, 23, 6, 6, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) a heavy bolt-action rifle, scoped, in two
+            // hands: a long wooden stock, the heavy barrel 760 mm on. About
+            // 6 kg
+            crate::gun::SNIPER,
+            parts(
+                weapon(220, 760, 2, 300, vec![zone(0, 760, Blunt, 12, 900)]),
+                vec![part("stock", -380, 0, 42, 56, "wood"), part("barrel", 0, 760, 26, 32, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) the sniper's round: a 12.7 mm bullet 32 mm
+            // long, about 42 g; it does not open up
+            crate::gun::SNIPER_ROUND,
+            parts(
+                weapon(0, 32, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 32, Piercing, 4, 64) }]),
+                vec![part("slug", 0, 32, 13, 13, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) a rotary gun held at the hip in two hands: a
+            // steel housing behind the hand, six barrels bundled 620 mm on.
+            // About 12 kg
+            crate::gun::GATLING,
+            parts(
+                weapon(200, 620, 2, 300, vec![zone(0, 620, Blunt, 22, 1600)]),
+                vec![part("housing", -200, 0, 40, 50, "steel"), part("barrels", 0, 620, 40, 44, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) a heavy handgun: a wooden grip, a long, deep
+            // steel frame and barrel. About 2 kg
+            crate::gun::HAND_CANNON,
+            parts(
+                weapon(60, 230, 1, 300, vec![zone(0, 230, Blunt, 12, 800)]),
+                vec![part("grip", -120, 0, 34, 30, "wood"), part("frame", 0, 230, 40, 28, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) the hand cannon's round: a 12.7 mm hollow
+            // point, 18 mm, about 20 g
+            crate::gun::CANNON_ROUND,
+            parts(
+                weapon(0, 18, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 18, Piercing, 4, 64) }]),
+                vec![part("slug", 0, 18, 12, 12, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) a burst rifle in two hands: carbine-sized.
+            // About 3 kg
+            crate::gun::BURST_RIFLE,
+            parts(
+                weapon(180, 500, 2, 300, vec![zone(0, 500, Blunt, 12, 800)]),
+                vec![part("stock", -280, 0, 36, 46, "wood"), part("barrel", 0, 500, 22, 28, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) a drum-fed light machine gun in two hands: a
+            // stock, a heavy barrel 640 mm on. About 7 kg
+            crate::gun::LMG,
+            parts(
+                weapon(200, 640, 2, 300, vec![zone(0, 640, Blunt, 14, 1000)]),
+                vec![part("stock", -320, 0, 40, 50, "wood"), part("barrel", 0, 640, 30, 36, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) a slug gun: a pump shotgun's shape. About 3.4 kg
+            crate::gun::SLUG_GUN,
+            parts(
+                weapon(200, 520, 2, 300, vec![zone(0, 520, Blunt, 12, 900)]),
+                vec![part("stock", -320, 0, 40, 50, "wood"), part("barrel", 0, 520, 24, 32, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) a solid 18 mm slug, 11 mm long, about 28 g
+            crate::gun::SLUG,
+            parts(
+                weapon(0, 11, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 11, Piercing, 4, 64) }]),
+                vec![part("slug", 0, 11, 18, 18, "steel")],
+            ),
+        ),
+        (
+            // (modern guns) a machine pistol: a grip and a boxy steel body
+            // with its magazine through the grip. About 2.1 kg
+            crate::gun::SMG,
+            parts(
+                weapon(60, 300, 1, 300, vec![zone(0, 300, Blunt, 10, 700)]),
+                vec![part("grip", -110, 0, 30, 28, "wood"), part("body", 0, 300, 34, 26, "steel")],
+            ),
+        ),
+        (
+            // (modern guns, slice 2a) the charge pistol: a grip, a stubby
+            // housing round its emitter. About 1 kg
+            crate::gun::CHARGE_PISTOL,
+            parts(
+                weapon(50, 190, 1, 300, vec![zone(0, 190, Blunt, 10, 700)]),
+                vec![part("grip", -110, 0, 30, 28, "wood"), part("housing", 0, 190, 34, 22, "steel")],
+            ),
+        ),
+        (
+            // (slice 2a) a tap's bolt: a glob of plasma, its energy stood
+            // for by a 190 g mass at its speed (~470 J at 70 m/s, a pistol
+            // round's); it sears ([`crate::gun::sears`])
+            crate::gun::CELL,
+            parts(
+                weapon(0, 27, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 27, Piercing, 4, 64) }]),
+                vec![part("glob", 0, 27, 30, 30, "steel")],
+            ),
+        ),
+        (
+            // (slice 2a) the overcharged bolt: 1.4 kg at 70 m/s (~3.4 kJ,
+            // most of a rifle round), wide: it breaks armour
+            crate::gun::OVERCHARGE,
+            parts(
+                weapon(0, 60, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 60, Piercing, 10, 300) }]),
+                vec![part("glob", 0, 60, 60, 50, "steel")],
+            ),
+        ),
+        (
+            // (modern guns, slice 2b) the beam gun in two hands: a stock, a
+            // long housing round its emitter and its coils. About 5 kg
+            crate::gun::BEAM,
+            parts(
+                weapon(200, 560, 2, 300, vec![zone(0, 560, Blunt, 14, 950)]),
+                vec![part("stock", -300, 0, 40, 46, "wood"), part("housing", 0, 560, 34, 30, "steel")],
+            ),
+        ),
+        (
+            // (slice 2b) a beam's pulse: a 30 mm bore of heat, its energy
+            // stood for by ~220 g at 1.5 km/s (~250 kJ): it goes through
+            // anything and is never spent in a body; it sears
+            crate::gun::BEAM_PULSE,
+            parts(
+                weapon(0, 40, 1, 0, vec![Zone { pointed: true, pierce_pm: ROUND_PIERCE_PM, ..zone(0, 40, Piercing, 15, 300) }]),
+                vec![part("pulse", 0, 40, 30, 30, "steel")],
             ),
         ),
         (
@@ -1579,11 +1766,17 @@ mod tests {
                 [
                     "arrow",
                     "axe",
+                    "beam",
+                    "beam-pulse",
                     "bow",
                     "broadsword",
                     "buckler",
+                    "burst-rifle",
+                    "cannon-round",
                     "carbine",
                     "carbine-round",
+                    "cell",
+                    "charge-pistol",
                     "colossal-sword",
                     "crossbow",
                     "dagger",
@@ -1591,19 +1784,23 @@ mod tests {
                     "executioners-sword",
                     "falchion",
                     "fist",
+                    "gatling",
                     "glaive",
                     "gloves",
+                    "hand-cannon",
                     "heavy-round",
                     "ice-pick",
                     "javelin",
                     "katana",
                     "kite-shield",
+                    "lmg",
                     "longbow",
                     "mace",
                     "machete",
                     "morning-star",
                     "obsidian",
                     "oil-pot",
+                    "overcharge",
                     "pellet",
                     "pickaxe",
                     "pistol",
@@ -1616,6 +1813,11 @@ mod tests {
                     "scimitar",
                     "shotgun",
                     "sledgehammer",
+                    "slug",
+                    "slug-gun",
+                    "smg",
+                    "sniper",
+                    "sniper-round",
                     "spear",
                     "spear-1h",
                     "throwing-knife",
@@ -1648,6 +1850,12 @@ mod tests {
                         | "rifle"
                         | "shotgun"
                         | "carbine"
+                        | "sniper"
+                        | "gatling"
+                        | "burst-rifle"
+                        | "lmg"
+                        | "slug-gun"
+                        | "beam"
                 ) {
                     2
                 } else {
@@ -2604,7 +2812,7 @@ mod tests {
         // hazards, slice 3: the torch's two and the oil pot's two;
         // weapons, batch 2: five weapons' two; firearms, slice 1: the pistol's two;
         // slice 3: the revolver's and the rifle's two; the longbow's two)
-        assert_eq!(a.len(), 84); // (Shellshock: the shotgun's and the carbine's two)
+        assert_eq!(a.len(), 106); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -2904,7 +3112,7 @@ mod tests {
             // the oil pot; weapons, batch 2: five more; firearms, slice 1:
             // the pistol and the round; slice 3: the revolver, the rifle and
             // their rounds; ranged part 3, slice 5: the longbow)
-            assert_eq!(rows.len(), 44); // (Shellshock: the shotgun, the carbine and their rounds)
+            assert_eq!(rows.len(), 59); // (Shellshock: the shotgun, the carbine and their rounds) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -3007,7 +3215,7 @@ mod tests {
             // hazards, slice 3: the torch's two, the oil pot's two;
             // weapons, batch 2: five weapons' two; firearms, slice 1: the
             // pistol's two; slice 3: the revolver's and the rifle's two; the longbow's two)
-            assert_eq!(r.attacks.len().unwrap(), 84); // (Shellshock: the shotgun's and the carbine's two)
+            assert_eq!(r.attacks.len().unwrap(), 106); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
         });
     }
 }

@@ -718,7 +718,7 @@ impl World {
             "hands" => super::gun::hands(&self.holds, id, &gun) as f64,
             "loaded" => Val::Arr(r.loaded.iter().map(|q| q.round).filter(|q| !self.flying.contains_key(q)).map(|q| Val::Num(q as f64)).collect()),
             "spare" => r.spare.len() as f64,
-            "reloadMs" => super::gun::knobs(&self.tuning).reload_ms,
+            "reloadMs" => if gun.row.get("reload_ms").num() > 0.0 { gun.row.get("reload_ms").num() } else { super::gun::knobs(&self.tuning).reload_ms }, // (modern guns: its own)
             "recoil" => rec! { "up" => n.recoil.up, "aside" => n.recoil.aside },
             "vel" => num_list(&n.vel),
             "dragC" => super::gun::drag_per_m(&self.bow_knobs(), kg),

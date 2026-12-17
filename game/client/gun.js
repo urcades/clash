@@ -268,8 +268,11 @@ window.Gun = (() => {
   // a held gun's anchors in its model's cells (x down the grip, y along
   // the bore): the grip's middle (in the palm), a long gun's butt (in the
   // shoulder) and fore-end (in the other palm); by weapon row
-  const GRIPS = { pistol: [0.5, -1, 0], revolver: [1, -3, 0], rifle: [0.5, -3, 0], shotgun: [0.5, -3, 0], carbine: [0.5, -3, 0] };
-  const BUTTS = { rifle: [0.5, -16, 0], shotgun: [0.5, -16, 0], carbine: [0.5, -14, 0] };
+  const GRIPS = { pistol: [0.5, -1, 0], revolver: [1, -3, 0], rifle: [0.5, -3, 0], shotgun: [0.5, -3, 0], carbine: [0.5, -3, 0],
+    // (modern guns, slice 1)
+    sniper: [0.5, -3, 0], gatling: [0.5, -3, 0], "hand-cannon": [1, -3, 0], "burst-rifle": [0.5, -3, 0], lmg: [0.5, -3, 0], "slug-gun": [0.5, -3, 0], smg: [0.5, -1, 0], "charge-pistol": [0.5, -1, 0], beam: [0.5, -3, 0] };
+  const BUTTS = { rifle: [0.5, -16, 0], shotgun: [0.5, -16, 0], carbine: [0.5, -14, 0],
+    sniper: [0.5, -18, 0], gatling: [0.5, -10, 0], "burst-rifle": [0.5, -14, 0], lmg: [0.5, -16, 0], "slug-gun": [0.5, -16, 0], beam: [0.5, -14, 0] };
   const GRIP_OF = (weapon) => GRIPS[weapon] || GRIPS.pistol;
   // the hands' weights on the way they lie (armOnto's opts)
   const HOLD = { alongW: 0.12, pointW: 0.08, steps: 24, starts: [[90, -20, 0, 30, 0, 0], [70, 0, 40, 60, 0, 0], [100, -30, -30, 20, 0, 0]] };
@@ -386,12 +389,83 @@ window.Gun = (() => {
   // the knob's whole load.
   function reloadMs(row, loaded, spare, knobMs, fromMag = false) {
     const per = Number(row && row.round_ms) || 0;
+<<<<<<< HEAD
+    if (!(per > 0)) return Number(row && row.reload_ms) > 0 ? Number(row.reload_ms) : knobMs; // (modern guns: a gun's own)
+=======
     if (!(per > 0)) return knobMs;
     // (the gun range: from a speedloader the whole cylinder goes in at once)
     if (fromMag) return SPEEDLOADER_ROUNDS * per;
+>>>>>>> origin/main
     const pel = Math.max(1, Number(row.pellets) || 1); // (shellshock: a shell's pellets go in together)
     return per * Math.max(1, Math.ceil(Math.min(spare, Math.max(0, (Number(row.mag) || 0) - loaded)) / pel));
   }
+
+  // ---- (modern guns, slice 1) bursts, spin-up, zoom, both hands ----
+  // Rounds a pull fires (the burst rifle's three), the rest after a
+  // burst (ms), the turn before the first round (ms), F's zoom (×, or
+  // null: the page's own), and whether it fires only in both hands.
+  const burstOf = (row) => Math.max(1, num(row && row.burst, 1));
+  const restMs = (row) => Math.max(0, num(row && row.rest_ms, 0));
+  const spinMs = (row) => Math.max(0, num(row && row.spin_ms, 0));
+  const zoomOf = (row) => (num(row && row.zoom_pm, 0) > 0 ? num(row.zoom_pm, 0) / 1000 : null);
+  const twoHand = (row) => !!(row && row.two_hand);
+  // The trigger's state for a pull (main.js keeps one): the rounds left in
+  // this burst, and since when the button has been held (the spin).
+  const triggerNew = () => ({ burstLeft: 0, spunSince: null, chargeSince: null, taps: 0, tapsAt: 0, ventUntil: -Infinity });
+
+  // ---- (modern guns, slice 2a) the battery: charge, vent, bolts ----
+  // A battery gun (`battery`): held `charge_ms`, a pull fires an
+  // overcharged bolt of `charge_cells` cells; taps in quick succession
+  // (`vent_shots` of them, cooling TAP_COOL_S a second) make it vent for
+  // `vent_ms`, as an overcharge always does. Its rounds sear (no blood).
+  const TAP_COOL_S = 3;
+  const battery = (row) => !!(row && row.battery);
+  const chargeMs = (row) => Math.max(0, num(row && row.charge_ms, 0));
+  const chargeCells = (row) => Math.max(1, num(row && row.charge_cells, 1));
+  const sears = (weapon) => weapon === "cell" || weapon === "overcharge" || weapon === BEAM_PULSE;
+  // ---- (slice 2b) the beam: a held stream of pulses ----
+  // Each pulse flies on through every block it crosses (the server cuts
+  // it out), stopping at a body or the ground; drawn as one hot line BEAM_M
+  // long that fades over BEAM_MS, so pulses BEAM_MS apart read as a
+  // steady beam. A pulse flies BEAM_RANGE_MS at most.
+  const BEAM_PULSE = "beam-pulse", BEAM_M = 200, BEAM_MS = 90, BEAM_RANGE_MS = 160, BEAM_RGB = [255, 236, 200], BEAM_WIDTH = 5;
+  // Where a ray from `p` along unit `d` leaves box lo..hi (m), a hair past.
+  function boxExit(p, d, lo, hi) {
+    let t = Infinity;
+    for (let a = 0; a < 3; a++) {
+      if (Math.abs(d[a]) < 1e-9) continue;
+      const u = ((d[a] > 0 ? hi[a] : lo[a]) - p[a]) / d[a];
+      if (u >= 0 && u < t) t = u;
+    }
+    if (!Number.isFinite(t)) t = 0;
+    return p.map((c, a) => c + d[a] * (t + 0.005));
+  }
+  // How charged a pull held since `since` is now (0..1).
+  const chargeOf = (row, since, now) => (since === null || !(chargeMs(row) > 0) ? 0 : Math.max(0, Math.min(1, (now - since) / chargeMs(row))));
+  // Whether it is venting now.
+  const venting = (st, now) => now < st.ventUntil;
+  // A tap fired at `now`: its heat; vents at `vent_shots`.
+  function tap(st, row, now) {
+    st.taps = Math.max(0, st.taps - TAP_COOL_S * Math.max(0, now - st.tapsAt) / 1000) + 1;
+    st.tapsAt = now;
+    if (num(row && row.vent_shots, 0) > 0 && st.taps >= num(row.vent_shots, 0)) { st.ventUntil = now + num(row.vent_ms, 1500); st.taps = 0; }
+  }
+  // An overcharge fired at `now`: it overheats.
+  function overheat(st, row, now) { st.ventUntil = now + num(row && row.vent_ms, 1500); st.taps = 0; }
+  // (an overcharged bolt bends toward the body it was fired at: rad/s)
+  const HOME_RAD_S = 1.6, HOME_CONE = 0.14;
+  // `v` (m/s) turned toward `to` from `p` by at most HOME_RAD_S × dt.
+  function steer(v, p, to, dt) {
+    const sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((c) => c / sp);
+    const w = [to[0] - p[0], to[1] - p[1], to[2] - p[2]], wl = Math.hypot(w[0], w[1], w[2]) || 1, t = w.map((c) => c / wl);
+    const cos = Math.max(-1, Math.min(1, d[0] * t[0] + d[1] * t[1] + d[2] * t[2])), ang = Math.acos(cos);
+    if (ang < 1e-4) return v;
+    const k = Math.min(1, (HOME_RAD_S * dt) / ang);
+    const n = [0, 1, 2].map((i) => d[i] + (t[i] - d[i]) * k), nl = Math.hypot(n[0], n[1], n[2]) || 1;
+    return n.map((c) => (c / nl) * sp);
+  }
+  // A bolt's glow: a tap's, an overcharge's.
+  const BOLT_RGB = [140, 255, 190], OVER_RGB = [210, 255, 120];
 
   // ---- (Shellshock, from Blocks) the cone a round leaves in ----
   // A gun throws its rounds about its aim by a cone (rad, its half-angle):
@@ -412,7 +486,8 @@ window.Gun = (() => {
     const v = vel || [0, 0, 0], speed = Math.hypot(v[0], v[2]);
     const base = num(row && row.spread_mrad, 0) / 1000;
     const c = (base + heatNow(st, now) + MOVE_RAD * speed) * (hands >= 2 || !(row && row.auto) ? 1 : ONE_HAND);
-    return c * (1 - (1 - AIMED) * Math.max(0, Math.min(1, aimed || 0)));
+    const at = num(row && row.aimed_pm, 0) > 0 ? num(row.aimed_pm, 0) / 1000 : AIMED; // (modern guns: the sniper's scope)
+    return c * (1 - (1 - at) * Math.max(0, Math.min(1, aimed || 0)));
   }
   // A shot heats the gun (after its cone was read).
   function heat(st, row, now) {
@@ -433,10 +508,13 @@ window.Gun = (() => {
   }
 
   return {
+    BEAM_PULSE, BEAM_M, BEAM_MS, BEAM_RANGE_MS, BEAM_RGB, BEAM_WIDTH, boxExit,
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, magOf, canReload, roundKg, dragPerM, leaving,
     recoilNew, settleMs, shot, settle, kickAt, pose, kindOf, GRIP_OF, GUN_CURL,
     auto, reloadMs, SUPPORT_M,
+    burstOf, restMs, spinMs, zoomOf, twoHand, triggerNew,
+    battery, chargeMs, chargeCells, sears, chargeOf, venting, tap, overheat, steer, HOME_CONE, BOLT_RGB, OVER_RGB,
     meetBlock, debrisNew, throwDebris, debrisStep, withDebris, DEBRIS_MAX, SHADE,
   };
 })();

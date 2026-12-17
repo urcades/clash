@@ -633,6 +633,10 @@ impl Fire {
                 {
                     lock(&self.listeners).iter().for_each(|l| error(&l.out, &e));
                 }
+                // (modern guns, slice 2a: the batteries recharge)
+                if let Err(e) = crate::gun::recharge(&db, now_ms()) {
+                    lock(&self.listeners).iter().for_each(|l| error(&l.out, &format!("could not recharge: {e}")));
+                }
                 // (armour, finished: the stands refill on their own)
                 if let Err(e) = crate::armour::restock(&db, now_ms()) {
                     lock(&self.listeners).iter().for_each(|l| error(&l.out, &format!("could not refill the stands: {e}")));

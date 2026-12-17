@@ -318,7 +318,7 @@ fn the_pistol_fires_its_magazine_and_reloads_from_its_spares() {
         db.read(|r| rounds(r, gun)).unwrap().into_iter().filter(|(s, _)| *s < 15).map(|(_, id)| id).collect()
     };
     let fire_at = |round: ItemId, now: u64| {
-        fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0] }, now)
+        fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0], charged: false }, now)
     };
     let first = loaded(&db)[0];
     assert_eq!(fire_at(first, T0), Ok(360_000));
@@ -363,7 +363,7 @@ fn the_pistol_fires_its_magazine_and_reloads_from_its_spares() {
 fn no_gun_no_shot() {
     let db = arena();
     let round = FIRST + 2;
-    let e = fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0] }, T0).unwrap_err();
+    let e = fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0], charged: false }, T0).unwrap_err();
     assert!(e.contains("not holding a gun"), "{e}");
     assert!(reload_start(&db, PLAYER, T0).unwrap_err().contains("not holding a gun"));
 }
@@ -386,7 +386,7 @@ fn the_revolver_loads_a_round_at_a_time_and_the_rifle_is_fast() {
     let loaded = |db: &Db<Arena>, gun: ItemId, mag: u8| -> Vec<ItemId> {
         db.read(|r| rounds(r, gun)).unwrap().into_iter().filter(|(s, _)| *s < mag).map(|(_, id)| id).collect()
     };
-    let fire_at = |round: ItemId, now: u64| fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0] }, now);
+    let fire_at = |round: ItemId, now: u64| fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0], charged: false }, now);
     let mut now = T0;
     for round in loaded(&db, revolver, 6) {
         assert_eq!(fire_at(round, now), Ok(440_000));
@@ -504,6 +504,83 @@ fn power_probe() {
             }
         }
     }
+}
+
+/// (Modern guns, slice 2a) The charge pistol's overcharge spends five
+/// cells (the bolt goes as an overcharge), and the battery takes its spent
+/// cells back one at a time once it has rested.
+#[test]
+fn an_overcharge_spends_five_cells_and_the_battery_recharges() {
+    let db = arena();
+    let gun = db.write(|tx| { let g = arm(tx, PLAYER, CHARGE_PISTOL, RIGHT)?; bodies::move_item(tx, g, Place::Held { body: PLAYER, hand: RIGHT })?; Ok(g) }).unwrap();
+    let loaded = |db: &Db<Arena>| -> Vec<ItemId> { db.read(|r| rounds(r, gun)).unwrap().into_iter().filter(|(s, _)| *s < 40).map(|(_, id)| id).collect() };
+    let first = loaded(&db)[0];
+    let shot = Fire { body: PLAYER, round: first, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0], charged: true };
+    assert_eq!(fire(&db, &shot, T0).map(|_| ()), Ok(()));
+    assert_eq!(loaded(&db).len(), 35);
+    assert_eq!(db.read(|r| r.items.get(&first)).unwrap().unwrap().weapon, OVERCHARGE);
+    // (not before it has rested; then a cell a RECHARGE_MS)
+    recharge(&db, T0 + 1000).unwrap();
+    assert_eq!(loaded(&db).len(), 35);
+    let rest = T0 + 200 + RECHARGE_DELAY_MS;
+    recharge(&db, rest).unwrap();
+    assert_eq!(loaded(&db).len(), 36);
+    recharge(&db, rest + 100).unwrap();
+    assert_eq!(loaded(&db).len(), 36);
+    recharge(&db, rest + RECHARGE_MS).unwrap();
+    assert_eq!(loaded(&db).len(), 37);
+}
+
+/// (Modern guns, slice 2a) A bolt sears: it opens the chest, but leaves no
+/// bleeding wound, and what it crushes round its track is charred.
+#[test]
+fn a_bolt_sears_without_a_bleeding_wound() {
+    let db = arena();
+    db.write(|tx| {
+        let row = tx.items.get(&(FIRST + 2))?.unwrap();
+        tx.items.upsert(FIRST + 2, ItemRow { weapon: CELL.into(), ..row })
+    })
+    .unwrap();
+    let axis = [0.0, 0.0, -1.0];
+    let from = [0, 1, 2].map(|k| CHEST[k] - axis[k] * 10_000.0);
+    let round = fired(&db, from, axis, 70_000, 40);
+    let before = voxels(&db);
+    let req = Request { weapon: CELL.into(), ..shot_req(CHEST, axis, 70_000, 100.0, 700.0) };
+    crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0).unwrap();
+    let after = voxels(&db);
+    let removed = before.keys().filter(|k| !after.contains_key(*k)).count();
+    let charred = after.values().filter(|v| v.state == crate::schema::VoxelState::Charred).count();
+    let wounds = db.read(|r| -> fold3::Result<usize> { Ok(r.wounds.iter().filter(|w| matches!(w, Ok((k, _)) if k.0 == CLONE)).count()) }).unwrap();
+    assert!(removed > 0, "it bores in");
+    assert!(charred > 0, "it chars round its track");
+    assert_eq!(wounds, 0, "no bleeding wound");
+}
+
+/// (Modern guns, slice 2b) A beam's pulse bores a wider hole than a bolt,
+/// straight through the chest, and seals it as it goes: no bleeding wound.
+#[test]
+fn a_beam_pulse_bores_through_without_a_bleeding_wound() {
+    let bore = |weapon: &str, speed: i64| {
+        let db = arena();
+        db.write(|tx| {
+            let row = tx.items.get(&(FIRST + 2))?.unwrap();
+            tx.items.upsert(FIRST + 2, ItemRow { weapon: weapon.into(), ..row })
+        })
+        .unwrap();
+        let axis = [0.0, 0.0, -1.0];
+        let from = [0, 1, 2].map(|k| CHEST[k] - axis[k] * 10_000.0);
+        let round = fired(&db, from, axis, speed, 40);
+        let before = voxels(&db);
+        let req = Request { weapon: weapon.into(), ..shot_req(CHEST, axis, speed, 100.0, 700.0) };
+        crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0).unwrap();
+        let after = voxels(&db);
+        let wounds = db.read(|r| -> fold3::Result<usize> { Ok(r.wounds.iter().filter(|w| matches!(w, Ok((k, _)) if k.0 == CLONE)).count()) }).unwrap();
+        (before.keys().filter(|k| !after.contains_key(*k)).count(), wounds)
+    };
+    let (bolt, _) = bore(CELL, 70_000);
+    let (beam, wounds) = bore(BEAM_PULSE, 1_500_000);
+    assert!(beam > bolt, "the beam bores more ({beam}) than a bolt ({bolt})");
+    assert_eq!(wounds, 0, "no bleeding wound");
 }
 
 /// Times judging four rifle rounds into power armour at the chest (run

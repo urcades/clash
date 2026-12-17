@@ -170,7 +170,9 @@ pub fn auto(row: &Val) -> bool {
 pub fn reload_ms(row: &Val, loaded: usize, spare: usize, knob_ms: f64) -> f64 {
     let per = row.get("round_ms").num();
     if !(per > 0.0) {
-        return knob_ms;
+        // (modern guns: a gun's own reload, else the knob's)
+        let own = row.get("reload_ms").num();
+        return if own > 0.0 { own } else { knob_ms };
     }
     let p = row.get("pellets").num();
     let pel = js::max(1.0, if p.is_nan() || p == 0.0 { 1.0 } else { p });
@@ -196,7 +198,9 @@ pub fn cone(st: &Recoil, row: &Val, vel: [f64; 3], hands: u8, aimed: f64, now: f
     let speed = js::hypot(vel[0], vel[2]);
     let base = rown(row, "spread_mrad", 0.0) / 1000.0;
     let c = (base + heat_now(st, now) + MOVE_RAD * speed) * if hands >= 2 || !row.get("auto").truthy() { 1.0 } else { ONE_HAND };
-    c * (1.0 - (1.0 - AIMED) * js::max(0.0, js::min(1.0, if aimed.is_nan() { 0.0 } else { aimed })))
+    // (modern guns: a row's own aimed cone, the sniper's scope)
+    let at = if rown(row, "aimed_pm", 0.0) > 0.0 { rown(row, "aimed_pm", 0.0) / 1000.0 } else { AIMED };
+    c * (1.0 - (1.0 - at) * js::max(0.0, js::min(1.0, if aimed.is_nan() { 0.0 } else { aimed })))
 }
 pub fn heat(st: &mut Recoil, row: &Val, now: f64) {
     let most = rown(row, "bloom_most_mrad", 0.0) / 1000.0;

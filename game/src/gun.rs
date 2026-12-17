@@ -49,6 +49,28 @@ pub const SHOTGUN: &str = "shotgun";
 pub const PELLET: &str = "pellet";
 pub const CARBINE: &str = "carbine";
 pub const CARBINE_ROUND: &str = "carbine-round";
+/// (Modern guns, slice 1: `docs/superpowers/specs/2026-12-16-modern-guns-
+/// design.md`) seven bullet guns, kits only, and their new rounds.
+pub const SNIPER: &str = "sniper";
+pub const SNIPER_ROUND: &str = "sniper-round";
+pub const GATLING: &str = "gatling";
+pub const HAND_CANNON: &str = "hand-cannon";
+pub const CANNON_ROUND: &str = "cannon-round";
+pub const BURST_RIFLE: &str = "burst-rifle";
+pub const LMG: &str = "lmg";
+pub const SLUG_GUN: &str = "slug-gun";
+pub const SLUG: &str = "slug";
+pub const SMG: &str = "smg";
+/// (Modern guns, slice 2a) the charge pistol, its battery's cell (a tap's
+/// bolt) and the overcharged bolt a cell becomes when it is fired charged.
+pub const CHARGE_PISTOL: &str = "charge-pistol";
+pub const CELL: &str = "cell";
+pub const OVERCHARGE: &str = "overcharge";
+/// (Modern guns, slice 2b) the beam gun and its pulse: a held stream of
+/// cells, each flown as a fast, heavy pulse that bores through whatever it
+/// meets, bodies and the place alike, and sears the edges.
+pub const BEAM: &str = "beam";
+pub const BEAM_PULSE: &str = "beam-pulse";
 /// The first id a gun or a round takes: the guns, then their rounds.
 pub const FIRST: ItemId = 1 << 23;
 /// The rack places of the guns, by [`GUNS`] row, the player's then the
@@ -96,13 +118,71 @@ pub struct GunRow {
     pub spread_mrad: i32,
     pub bloom_mrad: i32,
     pub bloom_most_mrad: i32,
+    /// (Modern guns) ms to reload a whole load; 0: the `gun.reload_ms`
+    /// knob's.
+    pub reload_ms: i32,
+    /// (Modern guns) It fires only held in both hands (the hand cannon).
+    pub two_hand: bool,
+    /// (Modern guns, the page's, sent with the row) rounds a pull fires
+    /// `cycle_ms` apart (the burst rifle), then `rest_ms` before the next
+    /// pull; 0 or 1: one.
+    pub burst: u8,
+    pub rest_ms: i32,
+    /// (Modern guns, the page's) ms the gun turns, held, before its first
+    /// round (the gatling).
+    pub spin_ms: i32,
+    /// (Modern guns, the page's) how far F zooms with it, per mille; 0:
+    /// the page's own.
+    pub zoom_pm: i32,
+    /// (Modern guns, the page's) the cone aimed down the sight, per mille
+    /// of the hip's; 0: the page's own (the sniper's is far tighter).
+    pub aimed_pm: i32,
+    /// (Modern guns, slice 2a) Its rounds are a battery's cells: spent, they
+    /// come back to it one at a time ([`recharge`]).
+    pub battery: bool,
+    /// (Slice 2a, the page's but for the cost) held this long, a pull
+    /// fires overcharged, spending `charge_cells` cells in one bolt.
+    pub charge_ms: i32,
+    pub charge_cells: u8,
+    /// (Slice 2a, the page's) taps in quick succession before it vents,
+    /// and how long a vent (or an overcharge's overheat) lasts, ms.
+    pub vent_shots: u8,
+    pub vent_ms: i32,
 }
+
+/// (Modern guns) The new fields as the older rows have them.
+const PLAIN: GunRow = GunRow {
+    round: ROUND,
+    speed_mm_s: 0,
+    mag: 0,
+    spare: 0,
+    cycle_ms: 0,
+    kick_mrad: 0,
+    auto: false,
+    round_ms: 0,
+    pellets: 1,
+    spread_mrad: 0,
+    bloom_mrad: 0,
+    bloom_most_mrad: 0,
+    reload_ms: 0,
+    two_hand: false,
+    burst: 1,
+    rest_ms: 0,
+    spin_ms: 0,
+    zoom_pm: 0,
+    aimed_pm: 0,
+    battery: false,
+    charge_ms: 0,
+    charge_cells: 0,
+    vent_shots: 0,
+    vent_ms: 0,
+};
 
 /// Every gun row: the pistol (a semi-automatic, one hand, fifteen 8 g
 /// rounds at 360 m/s, a shot a press); (slice 3) the revolver (one hand,
 /// six 10 g rounds at 440 m/s, loaded a round at a time); the rifle (two
 /// hands, thirty 11 g rounds at 850 m/s, held for 12 a second).
-pub const GUNS: [(&str, GunRow); 5] = [
+pub const GUNS: [(&str, GunRow); 14] = [
     (
         PISTOL,
         GunRow {
@@ -118,6 +198,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 10,
             bloom_mrad: 6,
             bloom_most_mrad: 40,
+            ..PLAIN
         },
     ),
     (
@@ -135,6 +216,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 8,
             bloom_mrad: 14,
             bloom_most_mrad: 45,
+            ..PLAIN
         },
     ),
     (
@@ -152,6 +234,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 6,
             bloom_mrad: 4,
             bloom_most_mrad: 40,
+            ..PLAIN
         },
     ),
     (
@@ -171,6 +254,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 45,
             bloom_mrad: 10,
             bloom_most_mrad: 30,
+            ..PLAIN
         },
     ),
     (
@@ -190,6 +274,192 @@ pub const GUNS: [(&str, GunRow); 5] = [
             spread_mrad: 7,
             bloom_mrad: 4,
             bloom_most_mrad: 40,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a heavy bolt-action rifle: five 42 g rounds at
+        // 880 m/s (~16 kJ, four rifles' worth), a hard kick, lost from the
+        // hip but dead true down its scope (six times)
+        SNIPER,
+        GunRow {
+            round: SNIPER_ROUND,
+            speed_mm_s: 880_000,
+            mag: 5,
+            spare: 25,
+            cycle_ms: 1400,
+            kick_mrad: 320,
+            spread_mrad: 22,
+            bloom_mrad: 20,
+            bloom_most_mrad: 60,
+            reload_ms: 3000,
+            zoom_pm: 6000,
+            aimed_pm: 25,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a rotary gun: it spins up before it fires, then
+        // pours rifle rounds at 33 a second from a 150-round belt (and 100
+        // more), a long reload
+        GATLING,
+        GunRow {
+            round: RIFLE_ROUND,
+            speed_mm_s: 850_000,
+            mag: 150,
+            spare: 100,
+            cycle_ms: 30,
+            kick_mrad: 22,
+            auto: true,
+            spread_mrad: 14,
+            bloom_mrad: 2,
+            bloom_most_mrad: 50,
+            reload_ms: 6000,
+            spin_ms: 600,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a heavy handgun firing a 20 g hollow point at
+        // 460 m/s (~2.1 kJ); it fires only in both hands
+        HAND_CANNON,
+        GunRow {
+            round: CANNON_ROUND,
+            speed_mm_s: 460_000,
+            mag: 5,
+            spare: 20,
+            cycle_ms: 400,
+            kick_mrad: 260,
+            spread_mrad: 8,
+            bloom_mrad: 25,
+            bloom_most_mrad: 60,
+            reload_ms: 2400,
+            two_hand: true,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a burst rifle: three rifle rounds a pull 55 ms
+        // apart, a third of a second between bursts, a tight cone
+        BURST_RIFLE,
+        GunRow {
+            round: RIFLE_ROUND,
+            speed_mm_s: 850_000,
+            mag: 36,
+            spare: 72,
+            cycle_ms: 55,
+            kick_mrad: 30,
+            spread_mrad: 3,
+            bloom_mrad: 5,
+            bloom_most_mrad: 25,
+            burst: 3,
+            rest_ms: 330,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a drum-fed light machine gun: 100 rifle rounds at
+        // 11 a second, steadier than the gatling, a long reload
+        LMG,
+        GunRow {
+            round: RIFLE_ROUND,
+            speed_mm_s: 850_000,
+            mag: 100,
+            spare: 100,
+            cycle_ms: 90,
+            kick_mrad: 40,
+            auto: true,
+            spread_mrad: 9,
+            bloom_mrad: 3,
+            bloom_most_mrad: 35,
+            reload_ms: 5500,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a pump gun firing one solid 28 g slug a shell at
+        // 480 m/s (~3.2 kJ): what pellets cannot break, it does
+        SLUG_GUN,
+        GunRow {
+            round: SLUG,
+            speed_mm_s: 480_000,
+            mag: 6,
+            spare: 24,
+            cycle_ms: 750,
+            kick_mrad: 200,
+            round_ms: 500,
+            spread_mrad: 6,
+            bloom_mrad: 15,
+            bloom_most_mrad: 40,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns) a machine pistol: forty pistol rounds at 25 a
+        // second, wild from the hip
+        SMG,
+        GunRow {
+            round: ROUND,
+            speed_mm_s: 380_000,
+            mag: 40,
+            spare: 80,
+            cycle_ms: 40,
+            kick_mrad: 22,
+            auto: true,
+            spread_mrad: 14,
+            bloom_mrad: 3,
+            bloom_most_mrad: 55,
+            reload_ms: 1600,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns, slice 2a) an energy pistol on a battery of forty
+        // cells: taps fire quick glowing bolts that sear; held 1.2 s, an
+        // overcharged bolt of five cells that breaks armour, then it
+        // overheats. A bolt is a heavy, slow glob (its energy is its mass
+        // at its speed: the matter rules' measure)
+        CHARGE_PISTOL,
+        GunRow {
+            round: CELL,
+            speed_mm_s: 70_000,
+            mag: 40,
+            spare: 40,
+            cycle_ms: 160,
+            kick_mrad: 25,
+            spread_mrad: 6,
+            bloom_mrad: 4,
+            bloom_most_mrad: 30,
+            reload_ms: 1800,
+            battery: true,
+            charge_ms: 1200,
+            charge_cells: 5,
+            vent_shots: 9,
+            vent_ms: 1500,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns, slice 2b) the beam: held, a stream of twenty pulses
+        // a second off a battery of sixty cells (three seconds of beam).
+        // Each pulse is fast and heavy enough to bore straight through a
+        // body and cut out each block it crosses (`matter::beam_cut`)
+        BEAM,
+        GunRow {
+            round: BEAM_PULSE,
+            speed_mm_s: 1_500_000,
+            mag: 60,
+            spare: 60,
+            cycle_ms: 50,
+            kick_mrad: 2,
+            spread_mrad: 1,
+            bloom_mrad: 0,
+            bloom_most_mrad: 0,
+            auto: true,
+            reload_ms: 2200,
+            two_hand: true,
+            battery: true,
+            ..PLAIN
         },
     ),
 ];
@@ -197,7 +467,7 @@ pub const GUNS: [(&str, GunRow); 5] = [
 /// (Slice 3) Whether round `weapon` opens up in flesh (a hollow point:
 /// the pistol's and the revolver's), not a full-jacketed rifle round.
 pub fn hollow(weapon: &str) -> bool {
-    weapon == ROUND || weapon == HEAVY_ROUND
+    weapon == ROUND || weapon == HEAVY_ROUND || weapon == CANNON_ROUND
 }
 
 /// The gun row of weapon `weapon`, if it is a gun.
@@ -212,7 +482,14 @@ pub fn is_gun(weapon: &str) -> bool {
 
 /// Whether `weapon` is a round.
 pub fn is_round(weapon: &str) -> bool {
-    GUNS.iter().any(|(_, g)| g.round == weapon)
+    weapon == OVERCHARGE || GUNS.iter().any(|(_, g)| g.round == weapon)
+}
+
+/// (Modern guns, slice 2a) Whether round `weapon` is energy: it sears what
+/// it meets (Blocks' Beam): its wound is burnt, not cut, so it does not
+/// bleed, and what it crushes round its track is charred.
+pub fn sears(weapon: &str) -> bool {
+    weapon == CELL || weapon == OVERCHARGE || weapon == BEAM_PULSE
 }
 
 /// The `gun.*` knobs the server reads.
@@ -370,7 +647,10 @@ pub fn arm(tx: &mut ArenaWrite<'_>, body: BodyId, weapon: &str, hand: u8) -> fol
     crate::items::restore(tx, gun, weapon)?;
     for slot in 0..(g.mag + g.spare) {
         let id = gun + 1 + ItemId::from(slot);
-        tx.items.upsert(id, ItemRow { weapon: g.round.into(), home: -1, at: Place::Quiver { bow: gun, slot } })?;
+        // (modern guns, slice 2a: a battery's cells know their gun, to come
+        // back to it spent)
+        let home = if g.battery { i32::try_from(gun).unwrap_or(-1) } else { -1 };
+        tx.items.upsert(id, ItemRow { weapon: g.round.into(), home, at: Place::Quiver { bow: gun, slot } })?;
         crate::items::restore(tx, id, g.round)?;
     }
     Ok(gun)
@@ -524,6 +804,9 @@ pub struct Fire {
     pub dir: [i32; 3],
     /// The shooter's own velocity, mm/s.
     pub body_mm_s: [i32; 3],
+    /// (Modern guns, slice 2a) fired charged: a battery gun spends
+    /// `charge_cells` cells, the round going as an [`OVERCHARGE`].
+    pub charged: bool,
 }
 
 /// `f.body` fires `f.round` at `now_ms`, as the module says. Returns the
@@ -544,6 +827,10 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         let r = tx.read();
         if let Some(why) = unable(&r, f.body, hand, now_ms)? {
             return refuse(why);
+        }
+        // (modern guns: the hand cannon fires only in both hands)
+        if g.two_hand && tx.holds.get(&(f.body, if hand == LEFT { RIGHT } else { LEFT }))? != Some(gun) {
+            return refuse("it takes both hands".into());
         }
         let had = r.draws.get(&f.body)?.unwrap_or(Draw { since_ms: 0, ready_ms: 0 });
         if had.since_ms != 0 {
@@ -572,6 +859,24 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         let vel: [i32; 3] = std::array::from_fn(|i| (dl[i] / len * speed + own[i]).round() as i32);
         let fv = vel.map(f64::from);
         let total = (fv[0] * fv[0] + fv[1] * fv[1] + fv[2] * fv[2]).sqrt().round() as i32;
+        // (modern guns, slice 2a: an overcharge spends its cells: the
+        // round goes as the overcharged bolt, the others are drained, out
+        // of the battery until it recharges them)
+        if f.charged && g.battery && g.charge_cells > 1 {
+            if loaded < usize::from(g.charge_cells) {
+                return refuse("the battery is too low to overcharge".into());
+            }
+            let others: Vec<ItemId> = have.iter().filter(|&&(slot, id)| slot < g.mag && id != f.round).map(|&(_, id)| id).take(usize::from(g.charge_cells) - 1).collect();
+            drop(r);
+            for id in others {
+                if let Some(row) = tx.items.get(&id)? {
+                    tx.items.upsert(id, ItemRow { at: Place::Stuck { at: [f.from[0], f.from[1], f.from[2], 10000, 0, 0, 0] }, ..row })?;
+                }
+            }
+            if let Some(row) = tx.items.get(&f.round)? {
+                tx.items.upsert(f.round, ItemRow { weapon: OVERCHARGE.into(), ..row })?;
+            }
+        }
         tx.loosed.upsert(f.round, Loosed { by: f.body, at_ms: now_ms, speed_mm_s: total, from: f.from, vel })?;
         bodies::move_item(tx, f.round, Place::Flying { by: f.body })?;
         if shell_done {
@@ -644,8 +949,10 @@ pub fn reload_done(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), Stri
             }
             usize::try_from(n).unwrap_or(usize::MAX).saturating_mul(usize::from(g.pellets.max(1)))
         } else {
-            if since < k.reload_ms {
-                return refuse(format!("the reload is done in {} ms", k.reload_ms - since));
+            // (modern guns: a gun's own reload time, else the knob's)
+            let whole = if g.reload_ms > 0 { i64::from(g.reload_ms) } else { k.reload_ms };
+            if since < whole {
+                return refuse(format!("the reload is done in {} ms", whole - since));
             }
             usize::MAX
         };
@@ -911,3 +1218,76 @@ fn has_mag(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<bool>
 
 #[cfg(test)]
 mod tests;
+
+// ---- (Modern guns, slice 2a) the battery recharges ----
+
+/// ms after a battery gun's last shot before it starts to recharge, and
+/// ms for each cell after that (forty cells: about a minute and a half).
+pub const RECHARGE_DELAY_MS: u64 = 3000;
+pub const RECHARGE_MS: u64 = 2200;
+
+/// When each battery gun last took a cell back (in this process: a
+/// restart only makes the next cell come a little early).
+static RECHARGED: std::sync::Mutex<Vec<(ItemId, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Each battery gun a fighter holds, with an empty loaded slot, rested
+/// [`RECHARGE_DELAY_MS`] since its last shot and [`RECHARGE_MS`] since its
+/// last cell came back, takes back one spent cell of its own (a `cell` or
+/// `overcharge` item whose home is the gun, lying anywhere but in it or in
+/// flight), as a cell, into its first empty loaded slot.
+pub fn recharge(db: &Db<Arena>, now_ms: u64) -> fold3::Result<()> {
+    let due: Vec<(BodyId, ItemId, GunRow)> = db.read(|r| {
+        let mut out = Vec::new();
+        for body in bodies::FIGHTERS {
+            for hand in [RIGHT, LEFT] {
+                if let Some(item) = r.holds.get(&(body, hand))?
+                    && let Some(it) = r.items.get(&item)?
+                    && let Some(g) = row(&it.weapon)
+                    && g.battery
+                {
+                    let ready = r.draws.get(&body)?.map_or(0, |d| d.ready_ms);
+                    if now_ms < ready.saturating_add(RECHARGE_DELAY_MS) {
+                        continue;
+                    }
+                    let loaded = rounds(r, item)?.iter().filter(|(s, _)| *s < g.mag).count();
+                    if loaded < usize::from(g.mag) && !out.iter().any(|(_, i, _)| *i == item) {
+                        out.push((body, item, g));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    })?;
+    if due.is_empty() {
+        return Ok(());
+    }
+    let mut last = RECHARGED.lock().unwrap_or_else(|e| e.into_inner());
+    last.retain(|(_, at)| now_ms.saturating_sub(*at) < 60_000);
+    for (_, gun, g) in due {
+        if last.iter().any(|(i, at)| *i == gun && now_ms < at.saturating_add(RECHARGE_MS)) {
+            continue;
+        }
+        let home = i32::try_from(gun).unwrap_or(-1);
+        db.write(|tx| {
+            let have = rounds(&tx.read(), gun)?;
+            let Some(slot) = (0..g.mag).find(|s| !have.iter().any(|(h, _)| h == s)) else { return Ok(()) };
+            let spent = tx
+                .read()
+                .items
+                .range(KIT_FIRST..crate::hurl::FIRST)
+                .filter_map(|row| row.ok())
+                .find(|(_, i)| i.home == home && sears(&i.weapon) && !matches!(i.at, Place::Quiver { .. } | Place::Flying { .. }));
+            if let Some((id, row)) = spent {
+                // (slice 2b: back as its own gun's cell, a beam's pulse too)
+                tx.items.upsert(id, ItemRow { weapon: g.round.into(), at: Place::Quiver { bow: gun, slot }, ..row })?;
+                if tx.read().loosed.get(&id)?.is_some() {
+                    tx.loosed.remove(&id)?;
+                }
+            }
+            Ok(())
+        })?;
+        last.retain(|(i, _)| *i != gun);
+        last.push((gun, now_ms));
+    }
+    Ok(())
+}

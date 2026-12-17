@@ -270,6 +270,35 @@ pub fn round_strike(tx: &mut ArenaWrite<'_>, id: u32, energy_mj: i64, surface: u
     raise(tx, b, ch, id, cur, add, most, now_ms)
 }
 
+/// (Modern guns, slice 2b, after Blocks' Beam) A beam's pulse crossed
+/// block `id`: it is cut out whatever it is made of (gone), but a ground
+/// column, which never goes, is only cut into; what it held falls, and
+/// each block round the cut that burns is kindled (its edges sear).
+pub fn beam_cut(tx: &mut ArenaWrite<'_>, id: u32, now_ms: u64) -> fold3::Result<Hit> {
+    let b = crate::place::get();
+    if b.block(id).is_none() {
+        return Ok(Hit::default());
+    }
+    let ch = read(&tx.read())?;
+    let cur = ch.get(&id).copied().unwrap_or_default();
+    if cur.level >= BlockState::GONE {
+        return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
+    }
+    let most = if (id as usize) < b.ground_count { BlockState::GONE - 1 } else { BlockState::GONE };
+    let bx = box_of(b, &ch, id);
+    let hit = raise(tx, b, ch, id, cur, BlockState::GONE, most, now_ms)?;
+    if hit.now < BlockState::GONE {
+        crate::fire::kindle(tx, id, now_ms)?;
+    }
+    if let Some(bx) = bx {
+        let ch = read(&tx.read())?;
+        for (n, _) in touching(b, &ch, &bx, id) {
+            crate::fire::kindle(tx, n, now_ms)?;
+        }
+    }
+    Ok(hit)
+}
+
 /// The block `gone` (its box `bx`, now gone) let go of what it held: each
 /// block that touched it followed to the ground; what reaches none falls
 /// (see the module), lowest first, each piece written in `tx`.
@@ -531,6 +560,11 @@ pub fn thing_meets(db: &Db<Arena>, item: ItemId, block: u32, surface: u8, varian
         let w = crate::items::worn_row(&r, item, &row.weapon, w)?;
         let grams = crate::arms::weight_in(&r, &w)?;
         // (firearms, slice 2) a round brings its energy, at the speed it left at
+        // (modern guns, slice 2b) a beam's pulse cuts out what it crosses
+        if row.weapon == crate::gun::BEAM_PULSE {
+            drop(r);
+            return beam_cut(tx, block, now_ms);
+        }
         if crate::gun::is_round(&row.weapon) {
             let v = i64::from(l.speed_mm_s.max(0));
             let energy_mj = grams * v / 1000 * v / 1000 / 2;
