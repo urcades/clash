@@ -2245,8 +2245,18 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     slow.mark("forget");
     let w = World { b, ch: &ch, levels: &levels };
     let mut melts = false;
-    for _ in 0..steps {
+    let began = std::time::Instant::now();
+    let mut done = 0;
+    for n in 0..steps {
+        // (Shellshock lag) a step that ran long (a flood of spilt liquid
+        // all moving) is not caught up on: the grid falls behind the clock
+        // rather than freezing for many steps at once (one tick ran 18 s)
+        if n > 0 && began.elapsed().as_millis() >= u128::from(STEP_MS) {
+            h.last_ms = Some(now_ms);
+            break;
+        }
         h.grid.step(&w, &k);
+        done += 1;
         if h.grid.step.is_multiple_of(HASH_EVERY) && (!h.grid.chunks.is_empty() || h.grid.fallen > 0 || h.grid.wind > 0) {
             let (s, sum) = (h.grid.step, h.grid.hash());
             h.hashes.push_back((s, sum));
@@ -2268,7 +2278,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
         h.flaming = !f.is_empty();
         publish_flames(db, f);
     }
-    h.since_save += steps;
+    h.since_save += done;
     let drift_sum = h.grid.fallen.wrapping_add(h.grid.drifted.wrapping_mul(7));
     if h.since_save >= SAVE_EVERY && (!h.grid.dirty.is_empty() || h.grid.snow > 0 || drift_sum != h.saved_fallen) {
         h.since_save = 0;
@@ -2276,7 +2286,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
         save(db, &mut h.grid)?;
     }
     slow.mark("melt, flames, save");
-    slow.report(steps, ch.len(), h.grid.active.len());
+    slow.report(done, ch.len(), h.grid.active.len());
     Ok(())
 }
 
