@@ -29,6 +29,8 @@
 //   Dm.mine(line, id) → a line worded for body 1 (the modules' way) said
 //     for body `id`
 //   Dm.boot(location, start): joins, then start({ id, who, pos, yaw, name })
+//   Dm.boardTable(board, sinceMs) → the scoreboard as { key, text, head,
+//     rows } for the flat card (main.js boardCard)
 //   Dm.boardLines(board, sinceMs) → the scoreboard's lines (slice 5: held
 //     I, or the match's end): its title and clock, then a row a browser
 window.Dm = (() => {
@@ -287,6 +289,22 @@ window.Dm = (() => {
     }
     return out;
   }
+  // The same board as a table for the flat bar-type card (2026-12-17):
+  // { key, text, head: [column names], rows: [{ name, left, cells }] },
+  // the title as the key ("match over" / the match's name) and the clock
+  // beside it; the longest life and growth only at the match's end.
+  function boardTable(board, sinceMs = 0) {
+    if (!board) return null;
+    const left = clock(board.leftMs - sinceMs);
+    const head = board.over ? ["kills", "deaths", "longest life", "grew"] : ["kills", "deaths"];
+    const rows = board.rows.map((r) => ({
+      name: r.name, left: !r.seated,
+      cells: [String(r.kills), String(r.deaths)].concat(board.over ? [clock(r.longestMs), `${(r.grownPpm / 10000).toFixed(1)}%`] : []),
+    }));
+    return board.over
+      ? { key: "match over", text: `a new one in ${left}`, head, rows }
+      : { key: title, text: `${left} left${board.goal > 0 ? `, first to ${board.goal} kills` : ""}`, head, rows };
+  }
 
-  return { wanted, guns, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, bodyOf, hostLine, hostKey, POSES, KEY };
+  return { wanted, guns, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, boardTable, bodyOf, hostLine, hostKey, POSES, KEY };
 })();
