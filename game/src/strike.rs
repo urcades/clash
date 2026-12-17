@@ -4506,7 +4506,7 @@ fn apply_as(
         }
         // (blood, slice 4) the gut's organs: a wound to the stomach or the
         // intestines retches the body; a deep cut through the intestines
-        // spills them; both lungs gone or the cord cut in the neck stops
+        // spills them (any blow that takes them away, Ed 2026-12-17); both lungs gone or the cord cut in the neck stops
         // the breath (not for a body this blow killed)
         let ok4 = crate::organs::Knobs::from(&values);
         // (bodies, slice 4) the bodies this blow knocked out, for their harms
@@ -4516,7 +4516,7 @@ fn apply_as(
                 continue;
             }
             let (mut stomach, mut intestine, mut spilled, mut cord) = (false, false, 0u32, false);
-            for ((k, e), c) in outcome.effects.iter().zip(&outcome.contacts) {
+            for (k, e) in &outcome.effects {
                 if k.body != *body || matches!(e, Effect::Bruised(_)) {
                     continue;
                 }
@@ -4524,7 +4524,10 @@ fn apply_as(
                     Tissue::Stomach => stomach = true,
                     Tissue::Intestine => {
                         intestine = true;
-                        if *e == Effect::Removed && *c != Contact::Blunt {
+                        // (expressive gibs, Ed 2026-12-17: a core cut, shot
+                        // or torn open spills; a blunt blow that takes the
+                        // gut away has torn it open)
+                        if *e == Effect::Removed {
                             spilled += 1;
                         }
                     }

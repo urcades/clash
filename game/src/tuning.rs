@@ -569,7 +569,7 @@ pub const KNOBS: &[Knob] = &[
     knob("breath.lung_pm", 300000, 0, 1000000),
     knob("breath.faint_ms", 8000000, 0, 120000000),
     knob("breath.dead_ms", 15000000, 0, 120000000),
-    knob("spill.voxels", 6000, 1000, 1000000),
+    knob("spill.voxels", 3000, 1000, 1000000), // (expressive gibs, Ed 2026-12-17: 6 to 3, so a round through the gut spills it)
     // items as matter, slice 2a: what a meeting of weapons does to their
     // voxels (`wear`): below the floor (thousandths of momentum) nothing;
     // a voxel's threshold is its material's yield × hold_pm, an edge's or
