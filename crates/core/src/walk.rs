@@ -7,7 +7,7 @@
 //! is carried here (`Move.shoveStep`'s rule).
 
 use crate::js::hypot;
-use crate::place::Place;
+use crate::place::{Place, FREE_REACH};
 
 /// The walker as it steps (`walker`: Nav's `s`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -109,6 +109,18 @@ pub fn step_body(pl: &Place, s: &mut Walker, from: [f64; 3], dt: f64, jump: bool
     s.swim = false;
     let up = if s.air { 0.0 } else { o.step };
     let h = o.height;
+    // (stuck in walls) feet already in something (knocked, thrown or built
+    // into the place: a fallen block, a door) are put at the nearest free
+    // spot first, this frame's step carried with them (Place::free)
+    let mut from = from;
+    if pl.hits([from[0], from[1] + up, from[2]], h - up, o.hull) {
+        if let Some(q) = pl.free(from, h, o.hull, FREE_REACH) {
+            for k in 0..3 {
+                s.pos[k] += q[k] - from[k];
+            }
+            from = q;
+        }
+    }
     let mut p = s.pos;
     if !s.air {
         if let Some(drag) = at.snow_drag {

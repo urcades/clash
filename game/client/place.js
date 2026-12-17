@@ -474,6 +474,41 @@ window.Place = (() => {
     const test = (id) => x0 < hi(b, id, 0) && x1 > lo(b, id, 0) && y0 < hi(b, id, 1) && y1 > lo(b, id, 1) && z0 < hi(b, id, 2) && z1 > lo(b, id, 2);
     return nearGround(b, x0, z0, x1, z1, test, y0) || near(b, x0, z0, x1, z1, test, y0);
   }
+  // (Stuck in walls) The nearest feet to `p` where the hull (r each side,
+  // h tall) meets nothing: `p` itself when it is free; else, searching out
+  // in shells (FREE_STEP m apart to FREE_NEAR m, then FREE_FAR_STEP to
+  // `reach` m), at each distance first straight up (out of a floor, from
+  // under a fallen block), then round about level (FREE_DIRS, fixed numbers
+  // so the Rust core's place.rs finds the same spot), each tried as it is
+  // and lifted up to a step (FREE_LIFTS: a body sunk in a floor beside a
+  // wall), then straight down (out of a ceiling). null when nothing within
+  // reach is free. A body knocked, thrown or built into the place is put
+  // here (Move.step's env.free, the walker's step in walk.rs).
+  const FREE_STEP = 0.05, FREE_NEAR = 3, FREE_FAR_STEP = 0.25, FREE_REACH = 12;
+  const FREE_LIFTS = [0, 0.1, 0.2, 0.3];
+  const FREE_DIRS = (() => {
+    const s = 0.7071067811865476, c = 0.9238795325112867, n = 0.3826834323650898;
+    return [[1, 0], [0, 1], [-1, 0], [0, -1], [s, s], [-s, s], [-s, -s], [s, -s], [c, n], [n, c], [-n, c], [-c, n], [-c, -n], [-n, -c], [n, -c], [c, -n]];
+  })();
+  function free(b, p, h, r = 0.4, reach = FREE_REACH) {
+    if (!hits(b, p, h, r)) return p.slice();
+    const near = Math.round(FREE_NEAR / FREE_STEP), far = Math.round((FREE_REACH - FREE_NEAR) / FREE_FAR_STEP);
+    for (let i = 1; i <= near + far; i++) {
+      const d = i <= near ? i * FREE_STEP : FREE_NEAR + (i - near) * FREE_FAR_STEP;
+      if (d > reach + 1e-9) break;
+      const up = [p[0], p[1] + d, p[2]];
+      if (!hits(b, up, h, r)) return up;
+      for (const [dx, dz] of FREE_DIRS) {
+        for (const lift of FREE_LIFTS) {
+          const q = [p[0] + dx * d, p[1] + lift, p[2] + dz * d];
+          if (!hits(b, q, h, r)) return q;
+        }
+      }
+      const down = [p[0], p[1] - d, p[2]];
+      if (!hits(b, down, h, r)) return down;
+    }
+    return null;
+  }
   function groundAt(b, x, z, y = Infinity, reach = 0) {
     let best = null;
     const lim = y + reach;
@@ -961,7 +996,7 @@ window.Place = (() => {
   return {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
-    near, nearGround, hits, groundAt, topAt, faceAt, footing, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
+    near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
     apply, chunkKey, touching, redraw,
   };
 })();

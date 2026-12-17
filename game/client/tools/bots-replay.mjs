@@ -219,7 +219,7 @@ const r6 = (v) => (typeof v === "number" ? (Number.isFinite(v) ? +v.toPrecision(
 function dumpFrame() {
   const npcs = (own ? g : globalThis).duelBotRecords?.();
   const o = { f: frameNo, n: [] };
-  if (npcs) for (const n of npcs.values()) if (!n.puppet && n.state && n.state.pos) o.n.push({ id: n.id, pos: Array.from(n.state.pos, r6), yaw: r6(n.state.yaw), known: !!n.state.known, foe: n.foe ?? null });
+  if (npcs) for (const n of npcs.values()) if (!n.puppet && n.state && n.state.pos) o.n.push({ id: n.id, pos: Array.from(n.state.pos, r6), yaw: r6(n.state.yaw), known: !!n.state.known, foe: n.foe ?? null, v: r6(n.state.v || 0), speed: r6(n.state.speed || 0), posture: n.state.posture || 0, dash: !!n.state.dash, drop: r6((n.crouch && n.crouch.drop) || 0), wind: r6(n.wind ? n.wind.wind : 0) });
   dumped.push(JSON.stringify(o));
 }
 // (--think <file>: the arguments of every Core.think, one JSON line each,
@@ -229,6 +229,12 @@ const jr = (k, v) => (typeof v === "function" ? undefined : typeof v === "number
 if (thinkTo) {
   const C = (own ? g : globalThis).Core, think0 = C.think;
   C.think = function think(a, b, rng) { if (process.env.BOTS_KEYS) process.stderr.write("think\n"); const args = JSON.stringify([frameNo, a, b], jr); const out = think0.call(this, a, b, rng); thought.push(`${args.slice(0, -1)},${JSON.stringify(out, jr)}]`); return out; };
+}
+// (debugging: BOTS_WRAP=Module.fn[,..] logs each call's arguments and answer, with the frame, to stderr)
+if (process.env.BOTS_WRAP) for (const name of process.env.BOTS_WRAP.split(",")) {
+  const [mod, fn] = name.split("."), M = (own ? g : globalThis)[mod], f0 = M && M[fn];
+  if (typeof f0 !== "function") { process.stderr.write(`no ${name}\n`); continue; }
+  M[fn] = function wrapped(...a) { const out = f0.apply(this, a); try { process.stderr.write(`${name} ${frameNo} ${JSON.stringify(a, jr)} -> ${JSON.stringify(out, jr)}\n`); } catch (e) { process.stderr.write(`${name} ${frameNo} (unprintable)\n`); } return out; };
 }
 const flush = () => new Promise((r) => setImmediate(r));
 let frames = 0;

@@ -1303,6 +1303,23 @@ impl Match {
         }) {
             eprintln!("dm: could not keep a death: {e}");
         }
+        // (late deaths) a bot the native bots play has no fall of its own
+        // yet: it stood frozen where it died until its respawn laid its
+        // corpse, `dm.respawn_s` later. Laid now, it falls at its death;
+        // its respawn finds no body to lay and only makes the new one.
+        if inner.slots.get(&id).is_some_and(|s| s.bot.is_some()) && lays_at_death(self.guns) {
+            let at = pose.unwrap_or_else(|| Pose::rest([0, 0, 0], 0));
+            let r = self.db.write(|tx| if tx.read().bodies.contains(&id)? && pose.is_some() { crate::fighters::lay_in(tx, id, &at, now) } else { Ok(()) });
+            match r {
+                Ok(()) => {
+                    self.anew(id, None, now);
+                    // (the pages drop its standing puppet now, not at its
+                    // respawn's snapshot: `dm-laid <body>`)
+                    send_all(inner, &format!("dm-laid\n{id}"));
+                }
+                Err(e) => eprintln!("dm: could not lay body {id} down at its death: {e}"),
+            }
+        }
         println!("dm: {line}");
         send_all(inner, &format!("dm-log\n{line}"));
         // (slice 4: a bot a human wants the seat of leaves at its death)
@@ -1812,6 +1829,15 @@ fn scores_in(r: &crate::schema::ArenaRead<'_>) -> fold3::Result<BTreeMap<String,
 /// in the store) and made anew, seated as `seat` (its browser's name kept
 /// with it): two transactions, as `fighters::lay_and_make`.
 #[allow(clippy::too_many_arguments)]
+/// (Late deaths) Whether a bot's corpse is laid at its death rather than at
+/// its respawn: the guns-only match's native bots. Since slice 6e the
+/// native bots fall on death by their own ragdoll (as the Node helper's
+/// did), so melee's are not laid early; Shellshock keeps the early corpse
+/// until a playtest says the ragdoll there is as good.
+fn lays_at_death(guns: bool) -> bool {
+    guns && crate::native_bots::wanted(guns)
+}
+
 fn lay_and_seat(db: &Db<Arena>, id: BodyId, corpse: &Pose, now_ms: u64, seat: &DmSeat, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>, outfit: Outfit) -> fold3::Result<crate::schema::Stance> {
     db.write(|tx| if tx.read().bodies.contains(&id)? { crate::fighters::lay_in(tx, id, corpse, now_ms) } else { Ok(()) })?;
     db.write(|tx| {
