@@ -266,17 +266,21 @@ impl World {
             Msg::Caps(bodies) => self.caps_heard(bodies, now),
             Msg::Death(deaths) => self.deaths = deaths,
             Msg::Pain(rows) => {
-                // each body's pain: a flinch puts a rise back down (painFlinch;
-                // TODO(6e): it breaks a windup). (The page's flinch knock
-                // goes to its clone's guard, not a bot's: none here.)
+                // each body's pain: a flinch puts a rise back down and
+                // breaks a windup (painFlinch); its wind store follows
                 self.pain.take(&rows, now);
                 for id in self.pain.flinches() {
                     self.pain_flinch(id, now);
                 }
-                // TODO(6e): setLungsOf (Wind.setLungs, Cold.shrink)
+                self.lungs_all(now);
             }
+            // (each body's chill: its wind store follows; TODO(6e): Cold itself)
+            Msg::Warmth(_) => self.lungs_all(now),
             Msg::Float(f) => self.density.extend(f),
-            Msg::Blood(b) => self.blood = b,
+            Msg::Blood(b) => {
+                self.blood = b;
+                self.lungs_all(now);
+            }
             Msg::Organs(rows) => {
                 self.organs = rows.iter().map(|(&b, r)| (b, (if r.every_ms > 0 { Some(now - r.retch_ago_ms as f64) } else { None }, r.every_ms as f64))).collect();
             }
@@ -679,6 +683,14 @@ impl World {
         }
         self.npcs.retain(|n| n.id != id);
         self.sets.remove(&id);
+    }
+
+    /// setLungsOf for every body (bodyIds()).
+    fn lungs_all(&mut self, now: f64) {
+        let ids: Vec<i64> = self.npcs.iter().map(|n| n.id).collect();
+        for id in ids {
+            self.set_lungs_of(id, now);
+        }
     }
 
     /// painFlinch(id, now): a rise put back down; its swing still unsent

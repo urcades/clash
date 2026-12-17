@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::world::World;
+use clash_core::js;
 use crate::net::{Break, Caps, Voxel, Wound};
 
 /// Ids from here on are loose pieces (Pieces.FIRST_LOOSE).
@@ -177,6 +178,7 @@ impl World {
     /// applyCaps(body, entry): its lungs, and Mortal.showCaps.
     pub fn apply_caps(&mut self, body: i64, entry: crate::net::Caps, now: f64) {
         self.lungs.insert(body, entry.lungs_pm as f64);
+        self.set_lungs_of(body, now);
         if let Some(n) = self.npc_mut(body) {
             // Mortal.showCaps: its limp parts, stands, dead, down
             let (parts, caps) = (entry.parts, entry.caps);
@@ -197,6 +199,20 @@ impl World {
             }
             n.pose.down = down;
             n.caps = Some(entry);
+        }
+    }
+
+    /// setLungsOf(id): its wind store from its lungs, less while woozy
+    /// (Stage.lungs). TODO(6e): Cold.shrink (a chilled body's store; the
+    /// arena's chill is next to nothing).
+    pub fn set_lungs_of(&mut self, id: i64, now: f64) {
+        const WIND: f64 = 0.45;
+        let lungs = self.lungs.get(&id).copied().unwrap_or(1000.0);
+        let d = self.woozy_of(id, now);
+        let pm = js::round(lungs * (1.0 - (1.0 - WIND) * js::min(1.0, js::max(0.0, d))));
+        let wk = self.knobs.wind.clone();
+        if let Some(n) = self.npc_mut(id) {
+            super::wind::set_lungs(&mut n.wind, pm, &wk);
         }
     }
 
