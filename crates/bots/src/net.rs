@@ -427,6 +427,9 @@ pub enum Msg {
     Figures(BTreeMap<i64, Figures>),
     Eyes(BTreeMap<i64, [i64; 2]>),
     Organs(BTreeMap<i64, Organs>),
+    /// (grappling) the holds that stand: holder, holding part, body and
+    /// part held, ms held, act, ms of the act, work
+    Grabs(Vec<[i64; 8]>),
     Grid(Grid),
     GridChange(GridChange),
     GridClock(i64),
@@ -805,8 +808,9 @@ pub fn decode_text(text: &str) -> Option<Msg> {
             let mut bodies = BTreeMap::new();
             for line in rest.split('\n') {
                 if let Some(n) = ints(line) {
-                    if n.len() == 3 || (n.len() == 4 && n[3] >= 0) {
-                        bodies.insert(n[0], Caps { parts: n[1], caps: n[2], lungs_pm: if n.len() == 4 { n[3] } else { 1000 } });
+                    // (cords: a line may end with its numb and cut-tendon bits)
+                    if n.len() == 3 || ((4..=6).contains(&n.len()) && n[3] >= 0) {
+                        bodies.insert(n[0], Caps { parts: n[1], caps: n[2], lungs_pm: if n.len() >= 4 { n[3] } else { 1000 } });
                     }
                 }
             }
@@ -1116,6 +1120,10 @@ pub fn decode_text(text: &str) -> Option<Msg> {
                 }
             }
             return Some(Msg::Eyes(e));
+        }
+        "grabs" => {
+            let rows = rest.split('\n').filter_map(|line| ints(line).filter(|n| n.len() == 8)).map(|n| [n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]]).collect();
+            return Some(Msg::Grabs(rows));
         }
         "organs" => {
             let mut o = BTreeMap::new();

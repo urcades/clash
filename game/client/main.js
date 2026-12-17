@@ -911,9 +911,11 @@ const duelMain = (DM) => {
     // their sconces), lit by the hour: drawn as a carried torch is, and heard
     const lamps = FireLight.lamps(b), share = FireLight.lampShare(light);
     if (share > 0) for (const l of lamps) {
+      if (l.kind !== "lamp") continue;
       fireExtra.push({ p: [l.p[0], l.p[1] - 0.1, l.p[2]], size: 0.22 * share });
       if (share > 0.5) litDrawn.push({ id: l.name, p: l.p, lit: true });
     }
+    for (const w of FireLight.wicks(b)) fireExtra.push({ p: w.p, size: 0.022 }); // (yard light: each votive's own small flame; its bank's light is FireLight's)
     flameLights = FireLight.gather(fire, b, now / 1000, fireExtra, lamps, share, Math.min(1, gale.speed / 16)); // (weather, slice 4: guttering in the wind)
     if (HEADLESS) return null; // (perf 1: the flames' light only; their shapes and smoke are seen)
     firePoints = Fire.points(fire, b, now / 1000, fireExtra, firePoints, gale.speed > 0.3 ? (p) => Gale.flameLean(gale, Gale.keep(gale, skyMap, p)) : null); // (slice 4: leaning downwind, less in shelter)
@@ -4688,7 +4690,7 @@ const duelMain = (DM) => {
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, false, Sky.phase(lightState.hour));
     }
     lightState.at = now;
-    const sky = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)) }); // (weather, slice 2: cloud under the rain; slice 3: and the snow)
+    const sky = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)), moon: sight.moon_pm }); // (yard light: the moon as bright as the knob) // (weather, slice 2: cloud under the rain; slice 3: and the snow)
     return (lastDaylight = stormFrame(now, sky));
   }
   // (lightning and thunder) Storm: the strikes from the shared clock and
@@ -9007,6 +9009,18 @@ const duelMain = (DM) => {
     for (const id of [`upper-${side}-arm`, `lower-${side}-arm`, `${side}-hand`]) if (partLimp(rec, id)) return false;
     return true;
   }
+  // (beasts, slice 1b) Whether a beast held in its stance (Creature.stance)
+  // can no longer stand and goes limp, a ragdoll from where it stood: fewer
+  // than three legs that work (a front leg is an arm's slots, a hind leg a
+  // leg's and foot's; a lost part is limp) or its trunk limp (the spine cut)
+  // (knocked out or killed it is limp already: Down.limp, locked).
+  function beastFalls(id, rec) {
+    if (!Creature.stance(kindOf(id))) return false;
+    if (partLimp(rec, "torso") || partLimp(rec, "hips")) return true;
+    let legs = (armWorks(rec, 0) ? 1 : 0) + (armWorks(rec, 1) ? 1 : 0);
+    for (const side of ["left", "right"]) if (!partLimp(rec, `${side}-leg`) && !partLimp(rec, `${side}-foot`)) legs++;
+    return legs < 3;
+  }
   // Whether a body's part `id` is limp (by its caps; a lost part is limp).
   function partLimp(rec, id) {
     const i = anatomyParts ? anatomyParts.findIndex((p) => p.id === id) : -1;
@@ -9731,6 +9745,10 @@ const duelMain = (DM) => {
     const mine = Grapple.holdsBy(grapple, PLAYER);
     if (!take) {
       if (mine.length && !swapOffer) grabHint = `holding the ${mine.map((g) => `${grabWord(g.target)} ${Grapple.name(g.part)}`).join(" and ")} · ${Grapple.moveWord(mine[0].part, mine[0].act)} · X + click: throw · E + click: let go`;
+      else if (!swapOffer && Grapple.holdsOn(grapple, PLAYER).length) {
+        const on = Grapple.holdsOn(grapple, PLAYER);
+        grabHint = `the ${on.map((g) => `${grabWord(g.holder).replace("'s", "")} has your ${Grapple.name(g.part)}`).join(", the ")} · dash or jump: pull free`;
+      } else if (!swapOffer) grabHint = grabOffer();
       else grabHint = null;
       return false;
     }
@@ -9739,16 +9757,42 @@ const duelMain = (DM) => {
       net.send(`letgo ${PLAYER} ${take === "left" ? 0 : 1}`);
       return true;
     }
-    if (!(fp.grasp && fp.grasp[take]) || Weapons.heldIn(holds, PLAYER, take, arms) || fp.swing) return false;
+    if (!grabFree(take)) return false;
+    const t = grabTarget(); // (window.duelGrabSeen: a testing aid)
+    if (!t) return false;
+    if (net.send(`grab ${PLAYER} ${take === "left" ? 0 : 1} ${t.body} ${t.part}`)) noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "grab" });
+    return true;
+  }
+  // A hand that can take hold: it grasps, is empty and no swing runs.
+  const grabFree = (hand) => !!(fp.grasp && fp.grasp[hand]) && !Weapons.heldIn(holds, PLAYER, hand, arms) && !fp.swing && !Grapple.holding(grapple, PLAYER, hand);
+  // The body part E + click would take hold of now, or null.
+  function grabTarget() {
     const yaw = input.yaw, pitch = Input.over(input) ? 0 : input.pitch;
     const aim = [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
     const chest = [player.p[0], player.p[1] + 1.35 - playerLow, player.p[2]];
     const alive = (id) => !deaths.has(id) && id !== PLAYER;
     const t = Grapple.pick(Overhead.parts(placedBodies(fp)), PLAYER, chest, aim, Input.over(input) ? hover : null, alive);
-    grabSeen = { chest, aim, t }; // (window.duelGrabSeen: a testing aid)
-    if (!t) return false;
-    if (net.send(`grab ${PLAYER} ${take === "left" ? 0 : 1} ${t.body} ${t.part}`)) noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "grab" });
-    return true;
+    grabSeen = { chest, aim, t };
+    return t;
+  }
+  // The hint while a grab is possible (an empty hand, a body part in reach
+  // under the aim): which button takes hold of what. Looked for 10 times
+  // a second.
+  let grabOfferAt = 0, grabOfferText = null;
+  function grabOffer() {
+    const now = performance.now();
+    if (now - grabOfferAt < 100) return grabOfferText;
+    grabOfferAt = now;
+    grabOfferText = null;
+    if (!net || !net.connected() || fp.locked) return null;
+    const hands = ["left", "right"].filter(grabFree);
+    if (!hands.length) return null;
+    const t = grabTarget();
+    if (!t) return null;
+    const what = `the ${grabWord(t.body)} ${Grapple.name(t.part)}`;
+    const keys = hands.map((h) => (h === "left" ? "left click" : "right click")).join(" or ");
+    grabOfferText = `E + ${keys}: grab ${what}`;
+    return grabOfferText;
   }
   let grabHint = null, struggleJump = false, grabSeen = null;
   // (Grappling, slice 2) The hold of the pressed hand worked: `wrestle`
@@ -12143,6 +12187,7 @@ const duelMain = (DM) => {
       breaks: breaks.filter((b) => b.body === PLAYER),
       arrows: Lodged.inBody(arrowsBy, PLAYER),
       parts: caps ? caps.parts : null, caps: caps ? caps.caps : null,
+      numb: caps ? caps.numb | 0 : 0, cut: caps ? caps.cut | 0 : 0, // (cords)
       grasp: { left: fp.grasp.left, right: fp.grasp.right },
       holds: [hand(0), hand(1)],
       stowed: stowed.get(PLAYER) || null, back: backs.get(PLAYER) || null,
@@ -12996,6 +13041,18 @@ const duelMain = (DM) => {
         cb.take = { id: decision.take, at: now };
         Rack.swapSent(swaps, cb.id, decision.takeItem ?? decision.take, now);
       }
+      // (grappling, slice 3: it grapples too, Grapple.mind; PLAYER is its foe here)
+      if (net && !cb.puppet) {
+        if (!cb.grip) cb.grip = {};
+        const foeAt = player && player.p, me = cb.state.pos;
+        const gLine = Grapple.mind(cb.grip, {
+          id: cb.id, yaw: cb.state.yaw, awake: !cb.f.locked && !cb.f.crumpled && !deaths.has(cb.id), swinging: !!cb.f.swing, fighting,
+          held: Grapple.holdsOn(grapple, cb.id).length > 0, mine: Grapple.holdsBy(grapple, cb.id),
+          free: ["left", "right"].filter((hd) => !!(cb.f.grasp && cb.f.grasp[hd]) && !Weapons.heldIn(holds, cb.id, hd, arms) && !Grapple.holding(grapple, cb.id, hd)),
+          foe: foeAt && me ? { id: PLAYER, dist: Math.hypot(foeAt[0] - me[0], foeAt[2] - me[2]), down: downOf(PLAYER).state >= Down.LIMP, alive: !deaths.has(PLAYER), armed: ["left", "right"].filter((hd) => !!Weapons.heldIn(holds, PLAYER, hd, arms)) } : null,
+        }, now, Math.random);
+        if (gLine) net.send(gLine);
+      }
       if (cb.f.swing) holdClock(cb.f.swing, prev, now);
       if (cb.f.locked) {
         cb.f.order = null;
@@ -13660,7 +13717,7 @@ const duelMain = (DM) => {
           // drawn (and struck, cut and bled from) where its posture puts it
           Motion.root(cb.pose, cb.angles, cb.root);
           // (bodies, slice 1: limp, the ragdoll's pose in its place)
-          limpFrame(cb.id, cb.f.locked || Down.limp(cloneDown), cb.state.pos, cb.pose, cb.angles, cb.root, cuttable.get(cb.id), cb.bones, velOf(cb.id, cb.state.pos, dt), dt, now);
+          limpFrame(cb.id, cb.f.locked || Down.limp(cloneDown) || beastFalls(cb.id, cb.rec), cb.state.pos, cb.pose, cb.angles, cb.root, cuttable.get(cb.id), cb.bones, velOf(cb.id, cb.state.pos, dt), dt, now);
           // the stance keeps the tilt of the posture it is settling into (so
           // a reload during the fall comes back lying the way it fell)
           const cp = cb.pose.posture;

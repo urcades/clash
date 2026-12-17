@@ -49,13 +49,16 @@ pub const YARD_FILE: &str = "game/models/yard.txt";
 /// the columns' capitals, bases and weeds, which also holds the decor's
 /// shared materials (oldstone .. fern) and their `soft` rows; the sunk
 /// garden under the court; the colonnade's vaults and the iron work; the
-/// statues (written by tools/yard-statues.py).
+/// statues (written by tools/yard-statues.py); the votive candles (written
+/// by tools/yard-candles.mjs: wax, and the `candle-*` / `wick-*` anchors
+/// the page lights).
 const YARD: &str = concat!(
     include_str!("../models/yard.txt"),
     include_str!("../models/yard-columns.txt"),
     include_str!("../models/yard-garden.txt"),
     include_str!("../models/yard-vaults.txt"),
-    include_str!("../models/yard-statues.txt")
+    include_str!("../models/yard-statues.txt"),
+    include_str!("../models/yard-candles.txt")
 );
 
 /// (Beasts, slice 1) the meadow (`game/models/meadow.txt`): an open field

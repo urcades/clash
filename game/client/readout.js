@@ -46,7 +46,7 @@ window.Readout = (() => {
   // caps bits (the server's caps.rs)
   const GRASP_LEFT = 0, GRASP_RIGHT = 1, STAND_LEFT = 2, STAND_RIGHT = 3, CONSCIOUS = 4, ALIVE = 5, EYE_LEFT = 6, EYE_RIGHT = 7;
   // the tissues' bits in a harm's `reached` (the server's Tissue order)
-  const T = { skin: 0, fat: 1, muscle: 2, bone: 3, nerve: 4, brain: 5, heart: 6, lung: 7, gut: 8, armor: 9, eyeLeft: 10, eyeRight: 11, artery: 12, stomach: 13, intestine: 14, liver: 15, spleen: 16 };
+  const T = { skin: 0, fat: 1, muscle: 2, bone: 3, nerve: 4, brain: 5, heart: 6, lung: 7, gut: 8, armor: 9, eyeLeft: 10, eyeRight: 11, artery: 12, stomach: 13, intestine: 14, liver: 15, spleen: 16, tendon: 17, sense: 18 };
   const SPURT = 1, SPRAY = 2; // wound classes (wounds.rs)
   // postures (Down's)
   const STANDING = 0, KNEELING = 1, DRAGGING = 3, LIMP = 4, DOWN = 5, ROLLING = 6, CRAWLING = 7, RISING = 8;
@@ -459,6 +459,9 @@ window.Readout = (() => {
       if (has("stomach") || has("intestine") || has("gut")) what.push(into(T.gut, "into the gut"));
       if (has("eyeLeft") || has("eyeRight")) what.push(W[T.eyeLeft] ? `put out the ${has("eyeLeft") ? "left" : "right"} ${W[T.eyeLeft]}` : `put out the ${has("eyeLeft") ? "left" : "right"} eye`);
       if (h.part === NECK && has("nerve")) what.push(W[T.nerve] ? `cut the ${W[T.nerve]}` : "cut the cord");
+      // (cords) a tendon by where it runs; the feeling nerve numbs
+      if (has("tendon")) what.push(h.part === 5 || h.part === 9 ? "cut the wrist tendons" : h.part === 13 || h.part === 15 ? "cut the heel cord" : "cut the hamstring");
+      if (has("sense") && !W[T.nerve]) what.push("cut the feeling");
       if (has("artery")) what.push(W[T.artery] ? `opened an ${W[T.artery]}` : "opened the artery");
       if (!what.length) {
         const bone = W[T.bone] || "bone", muscle = W[T.muscle] || "muscle";

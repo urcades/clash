@@ -136,7 +136,10 @@ window.Doll = (() => {
     if (ribs) out.push(ribs > 1 ? `${["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"][ribs - 2] || "many"} ribs broken` : "a rib broken");
     for (const b of view.breaks || []) if (b.part === part && part !== 2) out.push(`${part === 0 ? "skull " : part === 12 || part === 14 ? (b.segment === 1 ? "shin " : "thigh ") : ""}${b.level === 3 ? (part === 0 ? "jammed" : "out of joint")  : b.level >= 2 ? (part === 0 ? "crushed" : "broken") : "cracked"}`);
     for (const a of view.arrows || []) if (a.part === part) out.push("an arrow in it");
+    // (cords) a cut tendon (the part still moves) and a numb part
+    if ((view.cut >> part) & 1) out.push(part === 5 || part === 9 ? "wrist tendons cut, won't grip" : part === 13 || part === 15 ? "heel cord cut, won't bear weight" : "hamstring cut, won't bear weight");
     if (Number.isInteger(view.parts) && !((view.parts >> part) & 1)) out.push(wontWords(part));
+    if ((view.numb >> part) & 1 && part !== 0) out.push("numb");
     if (part === 0 && Number.isInteger(view.caps)) {
       const l = (view.caps >> EYE_LEFT) & 1, r = (view.caps >> EYE_RIGHT) & 1;
       if (!l && !r) out.push("blind");

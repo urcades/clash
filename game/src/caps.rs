@@ -296,6 +296,32 @@ mod tests {
         });
     }
 
+    /// (Cords) Cutting the wrist's tendons loses that hand's grip, and
+    /// the hamstring that leg's stand, while every part still works (the
+    /// limb moves); cutting the arm's feeling nerve numbs the arm below.
+    #[test]
+    fn a_cut_tendon_loses_the_grip_or_stand_but_not_the_part() {
+        let db = spawned();
+        let wrist = some_of(&db, PLAYER, Some(LOWER_LEFT_ARM), Tissue::Tendon, 500);
+        remove(&db, &wrist);
+        let (parts, caps) = bits_of(&db, PLAYER);
+        assert_eq!(parts, ALL_PARTS);
+        assert!(!has(caps, GRASP_LEFT) && has(caps, GRASP_RIGHT));
+        let ham = some_of(&db, PLAYER, Some(LEFT_LEG), Tissue::Tendon, 400);
+        remove(&db, &ham);
+        let (parts, caps) = bits_of(&db, PLAYER);
+        assert_eq!(parts, ALL_PARTS);
+        assert!(!has(caps, STAND_LEFT) && has(caps, STAND_RIGHT));
+        assert_eq!(db.read(|r| crate::cords::cut(r, PLAYER)).unwrap(), (1 << LOWER_LEFT_ARM) | (1 << LEFT_LEG));
+        assert_eq!(db.read(|r| crate::cords::numb(r, PLAYER)).unwrap(), 0);
+        let sense = some_of(&db, PLAYER, Some(UPPER_LEFT_ARM), Tissue::Sense, 600);
+        remove(&db, &sense);
+        let numb = db.read(|r| crate::cords::numb(r, PLAYER)).unwrap();
+        assert!(crate::cords::is_numb(numb, LEFT_HAND) && crate::cords::is_numb(numb, UPPER_LEFT_ARM));
+        assert!(!crate::cords::is_numb(numb, UPPER_RIGHT_ARM));
+        assert!(has(bits_of(&db, PLAYER).1, GRASP_RIGHT));
+    }
+
     #[test]
     fn no_signal_no_function() {
         let db = spawned();

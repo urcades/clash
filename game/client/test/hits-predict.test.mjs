@@ -24,7 +24,7 @@ test("the flesh rows are the server's (game/src/arms.rs MATERIALS)", () => {
   const rs = fs.readFileSync(path.join(here, "../../src/arms.rs"), "utf8");
   const block = rs.slice(rs.indexOf("const MATERIALS"), rs.indexOf("];", rs.indexOf("const MATERIALS")));
   const rows = [...block.matchAll(/\(Tissue::(\w+), material\((\d+), (\d+),/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-  const order = ["Skin", "Fat", "Muscle", "Bone", "Nerve", "Brain", "Heart", "Lung", "Gut", "Armor", "EyeLeft", "EyeRight", "Artery", "Stomach", "Intestine", "Liver", "Spleen"];
+  const order = ["Skin", "Fat", "Muscle", "Bone", "Nerve", "Brain", "Heart", "Lung", "Gut", "Armor", "EyeLeft", "EyeRight", "Artery", "Stomach", "Intestine", "Liver", "Spleen", "Tendon", "Sense"];
   assert.equal(rows.length, order.length);
   for (const [name, y, f] of rows) {
     const i = order.indexOf(name), row = Hits.FLESH[i];
