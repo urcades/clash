@@ -611,9 +611,15 @@ impl World {
         }; // TODO: coldPace
         let walk0w = if woozy > 0.0 { js::min(walk00, walk_k * (1.0 - (1.0 - 0.55) * js::min(1.0, woozy))) } else { walk00 };
         let walk0 = if legs > 0 { js::min(walk0w, walk_k * leg_pm / 1000.0 * if legs >= 2 { 0.5 } else { 1.0 }) } else { walk0w };
-        let walk = if n.crouch.1 > 0.0 || super::guard::opened(&n.guard, now) { js::min(walk0, ck.speed) } else { walk0 };
-        // TODO(6e): Live.wary (near your live blade it creeps)
-        let order = n.dash_order.map(|o| clone::Order { dash: o.dash, boost_scale: Some(o.boost_scale), down: o.down, toward: o.toward });
+        let walk1 = if n.crouch.1 > 0.0 || super::guard::opened(&n.guard, now) { js::min(walk0, ck.speed) } else { walk0 };
+        // Live.wary: near its foe's live blade, held where it would walk onto it, it creeps and does not dash in
+        let aid = (self.tuning.get("clone.aid").copied().filter(|v| v.is_finite()).unwrap_or(0.0) / 1000.0).round() as i64;
+        let foe_blade = n.foe.and_then(|f| self.npcs.iter().find(|m| m.id == f)).and_then(|m| m.live_tracker.prev.as_ref()).map(|p| &p.0);
+        let g = decision.get("goal");
+        let wary = fighting && aid != 2 && super::live::wary(n.state.pos, foe_blade, super::live::BODY_REACH, g.truthy().then(|| [g.n(0), 0.0, g.n(1)]));
+        let walk = if wary { js::min(walk1, super::live::CREEP) } else { walk1 };
+        if std::env::var_os("BOTS_DBG").is_some() { eprintln!("walk {} {} {} {} {:?} {}", self.frame_no, id, walk, walk0, n.crouch, super::guard::opened(&n.guard, now)); }
+        let order = n.dash_order.filter(|o| !(wary && o.toward)).map(|o| clone::Order { dash: o.dash, boost_scale: Some(o.boost_scale), down: o.down, toward: o.toward });
         let clone_from = n.state.pos;
         // placeShove: a blow stopped on its guard pushes it back
         let prev = now - self.frame_ms;
@@ -788,6 +794,11 @@ impl World {
     /// when its voxels changed.
     fn posture_for(&mut self, i: usize) -> i64 {
         let id = self.npcs[i].id;
+        // (its cuttable entry made again from its voxels as they are now: Cut.rigid)
+        if let (Some(mm), true) = (self.voxel_mm, self.vox.get(&id).is_some_and(|v| v.era != self.npcs[i].legs_of)) {
+            let splits = self.splits();
+            self.vox.get_mut(&id).unwrap().rigid(&splits, mm / 1000.0);
+        }
         if let Some(v) = self.vox.get(&id) {
             if v.era != self.npcs[i].legs_of && self.rig.is_some() {
                 let splits: Vec<(i64, f64)> = self.splits().iter().map(|s| (s.0 as i64, s.2)).collect();

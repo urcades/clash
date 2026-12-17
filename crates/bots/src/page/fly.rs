@@ -67,7 +67,7 @@ impl Vox {
         self.era += 1;
     }
     /// Cut.rigid(set, skin, voxelMetres), made again when the set changed.
-    fn rigid(&mut self, splits: &[(usize, usize, f64)], m: f64) {
+    pub fn rigid(&mut self, splits: &[(usize, usize, f64)], m: f64) {
         if !self.dirty {
             return;
         }
