@@ -4838,21 +4838,55 @@ const duelMain = (DM) => {
     dmDue = now - dmDue > 33 ? now + 33 : dmDue + 33;
     return true;
   };
+  // (deathmatch) the scoreboard card, restyled 2026-12-17 to the bottom
+  // bar's flat type (hud.js sheetDraw's look): no panel, white straight on
+  // the world with a shadow, 10 px upper-case dim keys, 11 px words, 22 px
+  // rows on faint rules; the title as the key (red at the match's end) and
+  // the clock beside it, then a header row and a row a fighter, the leader
+  // in gold, those who left dimmed.
+  const BOARD = { text: "#ece9e1", dim: "rgba(236,233,225,0.55)", rule: "rgba(255,255,255,0.28)", red: "#ff8a70", gold: "#e8c46a" };
+  function boardCard() {
+    const el = document.createElement("div");
+    el.style.cssText = "position:fixed;left:50%;top:24%;transform:translateX(-50%);pointer-events:none;z-index:5;display:grid;grid-auto-rows:22px;align-items:center;font:11px/1 ui-monospace,Menlo,Consolas,monospace;color:#ece9e1;text-shadow:0 1px 2px rgba(0,0,0,0.85),0 0 6px rgba(0,0,0,0.45);white-space:nowrap;";
+    document.body.appendChild(el);
+    return el;
+  }
+  function boardCardFill(el, t) {
+    const sig = t ? JSON.stringify(t) : "";
+    if (!t || el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    const n = t.head.length;
+    el.style.gridTemplateColumns = `minmax(160px, max-content) repeat(${n}, minmax(64px, max-content))`;
+    el.textContent = "";
+    const cell = (text, style, span) => {
+      const c = document.createElement("div");
+      c.style.cssText = `height:22px;box-sizing:border-box;display:flex;align-items:center;border-bottom:1px solid ${BOARD.rule};padding-right:18px;${span ? `grid-column:${span};` : ""}${style || ""}`;
+      c.textContent = text;
+      el.appendChild(c);
+    };
+    const key = `font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:${BOARD.dim};`;
+    const over = t.key === "match over";
+    cell(t.key, key + (over ? `color:${BOARD.red};` : ""));
+    cell(t.text, "", `2 / span ${n}`);
+    cell("", "height:11px;border-bottom:none;", `1 / span ${n + 1}`);
+    cell("", key);
+    for (const h of t.head) cell(h, key);
+    const top = t.rows.length ? Math.max(...t.rows.map((r) => +r.cells[0])) : 0;
+    t.rows.forEach((r, i) => {
+      const lead = i === 0 && top > 0 && +r.cells[0] === top;
+      const tone = r.left ? `color:${BOARD.dim};` : lead ? `color:${BOARD.gold};` : "";
+      cell(r.left ? `${r.name} (left)` : r.name, tone);
+      for (const v of r.cells) cell(v, tone);
+    });
+  }
   function dmFrame(now) {
     if (!DM) return;
     // (slice 5) the scoreboard while I is held, and all through the match's end
     const showBoard = !!dmBoard && (input.held.has("KeyI") || dmBoard.over);
-    if (showBoard && !dmBoardEl) {
-      dmBoardEl = document.createElement("pre");
-      dmBoardEl.style.cssText = "position:fixed;left:50%;top:18%;transform:translateX(-50%);margin:0;padding:16px 22px;background:rgba(10,10,12,0.78);color:#eee;font:15px/1.5 ui-monospace,Menlo,monospace;pointer-events:none;z-index:5;white-space:pre;";
-      document.body.appendChild(dmBoardEl);
-    }
+    if (showBoard && !dmBoardEl) dmBoardEl = boardCard();
     if (dmBoardEl) {
-      dmBoardEl.style.display = showBoard ? "block" : "none";
-      if (showBoard) {
-        const text = Dm.boardLines(dmBoard, now - dmBoardAt).join("\n");
-        if (dmBoardEl.textContent !== text) dmBoardEl.textContent = text;
-      }
+      dmBoardEl.style.display = showBoard ? "grid" : "none";
+      if (showBoard) boardCardFill(dmBoardEl, Dm.boardTable(dmBoard, now - dmBoardAt));
     }
     let best = CLONE, near = Infinity;
     for (const n of npcs.values()) {
