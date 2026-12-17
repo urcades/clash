@@ -46,6 +46,9 @@
 // [{ x, y, z, material, purpose, zone, state, mark, rgb, part }] };
 // none: the item is gone); and the `floor` text frame, one `<body> <item>`
 // line per item lying loose (decoded { items: Map body → item }).
+// Kinds 129/130/133 transpose the bytes of 1/2/5 into columns. Kind 136
+// adds an epoch and sparse item keys. A kind 9 patch names its baseline
+// and new epoch, then the changed keys in ascending order.
 window.Net = (() => {
   const HEADER = 9, VOXEL = 7, REMOVED = 255, ITEM_VOXEL = 15;
   const WEAPON_ID = /^[\w-]+$/; // a weapon id, or `-`
@@ -351,7 +354,8 @@ window.Net = (() => {
       for (const list of pouches.values()) list.sort((a, b) => a.slot - b.slot);
       return { type: "holds", holds, stowed, belts, ...(backs.size ? { backs } : {}), ...(hung.size ? { hung } : {}), ...(pouches.size ? { pouches } : {}), withs, packs };
     }
-    if (kind === "floor") {
+    if (kind === "floor" || kind === "arrows~") {
+      const removed = [];
       // (slice 3a-1: then an `armour` line and one `<body> <item> <piece>`
       // line per armour piece worn: `armour`, a map body → [{ item, piece }];
       // slice 3b: and the suit the piece is from, `<suit>` 0..4, as `suit`)
@@ -380,7 +384,8 @@ window.Net = (() => {
           if (n && n.length === 2) shed.set(n[0], n[1]);
         } else if (inArrows) {
           if (!n) continue;
-          if (n[0] === 0 && n.length === 4) arrows.set(n[1], { kind: "quiver", bow: n[2], slot: n[3] });
+          if (n[0] === -1 && n.length === 2) removed.push(n[1]);
+          else if (n[0] === 0 && n.length === 4) arrows.set(n[1], { kind: "quiver", bow: n[2], slot: n[3] });
           else if (n[0] === 1 && n.length === 3) arrows.set(n[1], { kind: "flying", by: n[2] });
           else if (n[0] === 2 && n.length === 9) arrows.set(n[1], { kind: "stuck", at: n.slice(2) });
           else if (n[0] === 3 && n.length === 10) arrows.set(n[1], { kind: "lodged", body: n[2], part: n[3], cell: n.slice(4, 7), dir: n.slice(7) });
@@ -397,6 +402,7 @@ window.Net = (() => {
           armour.get(n[0]).push(n.length === 4 ? { item: n[1], piece: n[2], suit: n[3] } : { item: n[1], piece: n[2] });
         }
       }
+      if (kind === "arrows~") return { type: "ammo", arrows, removed };
       return { type: "floor", items, armour, stand, arrows, shed };
     }
     if (kind === "rack") {
@@ -574,17 +580,19 @@ window.Net = (() => {
       return { type: "lineup", bodies };
     }
     // (the new-game screens) the starting kits: one `<index> <name>` line each
-    // (shellshock: a guns-only kit's line has a third word, `guns`)
+    // (shellshock: a guns-only kit's line has a third word, `guns`; a kit
+    // out of play, `off`: it keeps its index and is offered nowhere)
     if (kind === "kits") {
-      const kits = [], guns = [];
+      const kits = [], guns = [], off = [];
       for (const line of rest.split("\n")) {
         const w = line.trim().split(/\s+/);
-        if ((w.length === 2 || (w.length === 3 && w[2] === "guns")) && /^\d+$/.test(w[0]) && /^[a-z-]+$/.test(w[1])) {
+        if ((w.length === 2 || (w.length === 3 && (w[2] === "guns" || w[2] === "off"))) && /^\d+$/.test(w[0]) && /^[a-z-]+$/.test(w[1])) {
           kits[Number(w[0])] = w[1];
           if (w[2] === "guns") guns.push(Number(w[0]));
+          if (w[2] === "off") off.push(Number(w[0]));
         }
       }
-      return { type: "kits", kits: kits.filter((k) => k !== undefined), guns };
+      return { type: "kits", kits: kits.filter((k) => k !== undefined), guns, off };
     }
     if (kind === "figures") {
       // stats and builds: one `<body> <frame> <muscle> <fat> <endurance>
@@ -856,19 +864,77 @@ window.Net = (() => {
     return { type: "paint", entries };
   }
 
-  // An item's voxels (binary kind 5; see the header), or null when short.
-  function decodeItem(view) {
+  // Read directly from either layout. In a column frame, successive bytes
+  // of the same row are count bytes apart, even within an i16.
+  function itemVoxel(view, at, stride) {
+    const u = (k) => view.getUint8(at + k * stride);
+    const signed = (k) => u(k) + 256 * view.getInt8(at + (k + 1) * stride);
+    return {
+      x: signed(0), y: signed(2), z: signed(4),
+      material: u(6), purpose: u(7), zone: u(8), state: u(9), mark: u(10), rgb: [u(11), u(12), u(13)], part: u(14),
+    };
+  }
+
+  function decodeItem(view, kind) {
     const item = view.getUint32(1, true), count = view.getUint32(5, true);
-    if (view.byteLength < HEADER + ITEM_VOXEL * count) return null;
-    const voxels = [];
+    const keyed = kind === 136, columns = keyed || kind === 133;
+    const start = keyed ? HEADER + 8 : HEADER;
+    const size = start + (keyed ? ITEM_VOXEL + 2 : ITEM_VOXEL) * count;
+    if (columns ? view.byteLength !== size : view.byteLength < size) return null;
+    if (keyed && count > 65536) return null;
+    const voxels = new Array(count), keys = keyed ? new Array(count) : null;
     for (let i = 0; i < count; i++) {
-      const at = HEADER + ITEM_VOXEL * i, u = (k) => view.getUint8(at + k);
-      voxels.push({
-        x: view.getInt16(at, true), y: view.getInt16(at + 2, true), z: view.getInt16(at + 4, true),
-        material: u(6), purpose: u(7), zone: u(8), state: u(9), mark: u(10), rgb: [u(11), u(12), u(13)], part: u(14),
-      });
+      const at = start + (columns ? i : ITEM_VOXEL * i);
+      if (keyed) {
+        // The server encodes key - row number, so intact runs compress.
+        const off = at + ITEM_VOXEL * count;
+        const key = i + view.getUint8(off) + 256 * view.getUint8(off + count);
+        if (key > 65535 || (i && key <= keys[i - 1])) return null;
+        keys[i] = key;
+      }
+      voxels[i] = itemVoxel(view, at, columns ? count : 1);
     }
+    if (keyed) return { type: "itemVoxels", item, voxels, keys, epoch: view.getBigUint64(HEADER, true) };
     return { type: "itemVoxels", item, voxels };
+  }
+
+  function decodeItemPatch(view) {
+    const item = view.getUint32(1, true), count = view.getUint32(5, true);
+    let at = HEADER + 16;
+    if (count > 65536 || at + 3 * count > view.byteLength) return null;
+    const before = view.getBigUint64(HEADER, true), epoch = view.getBigUint64(HEADER + 8, true);
+    if (epoch <= before) return null;
+    const changes = new Array(count);
+    for (let i = 0; i < count; i++) {
+      if (at + 3 > view.byteLength) return null;
+      const key = view.getUint16(at, true), op = view.getUint8(at + 2);
+      if (op > 1 || (i && key <= changes[i - 1].key)) return null;
+      at += 3;
+      if (op && at + ITEM_VOXEL > view.byteLength) return null;
+      changes[i] = { key, voxel: op ? itemVoxel(view, at, 1) : null };
+      if (op) at += ITEM_VOXEL;
+    }
+    return at === view.byteLength ? { type: "itemPatch", item, before, epoch, changes } : null;
+  }
+
+  // Fold3 keys survive earlier deletions. Walk both sorted lists once,
+  // sharing unchanged cells. Inserts always arrive in a full snapshot.
+  function applyItemPatch(previous, msg, convert = (v) => v) {
+    if (!previous?.keys || previous.cells?.length !== previous.keys.length ||
+        previous.epoch !== msg.before || msg.epoch <= msg.before) return null;
+    const keys = [], cells = [];
+    let next = 0;
+    for (let i = 0; i < previous.keys.length; i++) {
+      const key = previous.keys[i], change = msg.changes[next];
+      if (change && change.key < key) return null;
+      if (change && change.key === key) {
+        next++;
+        if (change.voxel === null) continue;
+        cells.push(convert(change.voxel));
+      } else cells.push(previous.cells[i]);
+      keys.push(key);
+    }
+    return next === msg.changes.length ? { cells, keys, epoch: msg.epoch } : null;
   }
 
   function decodeBinary(data) {
@@ -879,31 +945,34 @@ window.Net = (() => {
     // (deathmatch, slice 3) kind 7: every body's pose (Dm.decode)
     if (kind === 7) return window.Dm ? window.Dm.decode(view) : null;
     if (data.byteLength < HEADER) return null;
-    if (kind === 5) return decodeItem(view);
+    if (kind === 5 || kind === 133 || kind === 136) return decodeItem(view, kind);
+    if (kind === 9) return decodeItemPatch(view);
     // (the new-game screens, slice 3) kind 6: a starting kit's look on a
     // lineup body (`index × 16 + kit` where an item has its id), its cells
     // laid out as an item's voxels
     if (kind === 6) {
-      const it = decodeItem(view);
+      const it = decodeItem(view, kind);
       return it && { type: "kitLook", index: Math.floor(it.item / 16), kit: it.item % 16, cells: it.voxels.map((v) => ({ part: v.part, x: v.x, y: v.y, z: v.z, rgb: v.rgb })) };
     }
-    if (kind !== 1 && kind !== 2 && kind !== 4) return null;
+    const columns = kind === 129 || kind === 130;
+    if (!columns && kind !== 1 && kind !== 2 && kind !== 4) return null;
     const body = view.getUint32(1, true), count = view.getUint32(5, true);
-    if (data.byteLength < HEADER + VOXEL * count) return null;
-    const voxels = [];
+    const size = HEADER + VOXEL * count, stride = columns ? count : 1;
+    if (columns ? data.byteLength !== size : data.byteLength < size) return null;
+    const voxels = new Array(count), changes = kind === 2 || kind === 130;
     for (let i = 0; i < count; i++) {
-      const at = HEADER + VOXEL * i, state = view.getUint8(at + 5);
+      const at = HEADER + (columns ? i : VOXEL * i), state = view.getUint8(at + 5 * stride);
       const v = {
-        part: view.getUint8(at), x: view.getInt8(at + 1), y: view.getInt8(at + 2), z: view.getInt8(at + 3),
-        tissue: view.getUint8(at + 4), state, mark: view.getUint8(at + 6),
+        part: view.getUint8(at), x: view.getInt8(at + stride), y: view.getInt8(at + 2 * stride), z: view.getInt8(at + 3 * stride),
+        tissue: view.getUint8(at + 4 * stride), state, mark: view.getUint8(at + 6 * stride),
       };
-      if (kind === 2) v.removed = state === REMOVED;
-      voxels.push(v);
+      if (changes) v.removed = state === REMOVED;
+      voxels[i] = v;
     }
     // (kind 4, stats and builds 2: a named body to choose, its place in
     // the lineup where a snapshot has its body id)
     if (kind === 4) return { type: "lineupBody", index: body, voxels };
-    return kind === 1 ? { type: "snapshot", body, voxels } : { type: "changes", body, changes: voxels };
+    return changes ? { type: "changes", body, changes: voxels } : { type: "snapshot", body, voxels };
   }
 
   // One message, or null for a frame this client does not know.
@@ -949,5 +1018,5 @@ window.Net = (() => {
     };
   }
 
-  return { decode, usableArms, connect };
+  return { decode, applyItemPatch, usableArms, connect };
 })();

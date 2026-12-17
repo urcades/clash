@@ -71,6 +71,16 @@ pub const OVERCHARGE: &str = "overcharge";
 /// meets, bodies and the place alike, and sears the edges.
 pub const BEAM: &str = "beam";
 pub const BEAM_PULSE: &str = "beam-pulse";
+/// Guns taken out of play until they are redone (the owner, 2026-12-17:
+/// a bot with the beam froze whole Shellshock matches): their kits are
+/// offered to no one and drawn by no bot ([`crate::kits::in_play`]); the
+/// code stays. Empty this to bring them back.
+pub const OUT_OF_PLAY: [&str; 1] = [BEAM];
+
+/// Whether `weapon` is a gun taken out of play ([`OUT_OF_PLAY`]).
+pub fn out_of_play(weapon: &str) -> bool {
+    OUT_OF_PLAY.contains(&weapon)
+}
 /// (Modern guns, slice 3) the grenade launcher and its grenade: a slow,
 /// arcing round that bursts where it lands (`blast::burst`).
 pub const GRENADE_LAUNCHER: &str = "grenade-launcher";
@@ -694,7 +704,15 @@ pub fn arm(tx: &mut ArenaWrite<'_>, body: BodyId, weapon: &str, hand: u8) -> fol
     if gun + n >= crate::hurl::FIRST {
         return refuse("no ids left for a kit's gun".into());
     }
-    tx.items.upsert(gun, ItemRow { weapon: weapon.into(), home: -1, at: Place::Held { body, hand } })?;
+    make_loaded(tx, gun, weapon, g, Place::Held { body, hand })?;
+    Ok(gun)
+}
+
+/// Gun `weapon` (row `g`) written whole as item `gun` at `at`, loaded,
+/// with its spares on the ids just after it (`gun + 1 ..= gun + mag +
+/// spare`): a kit's gun, and (Shellshock) one lying about the yard.
+pub fn make_loaded(tx: &mut ArenaWrite<'_>, gun: ItemId, weapon: &str, g: GunRow, at: Place) -> fold3::Result<()> {
+    tx.items.upsert(gun, ItemRow { weapon: weapon.into(), home: -1, at })?;
     crate::items::restore(tx, gun, weapon)?;
     for slot in 0..(g.mag + g.spare) {
         let id = gun + 1 + ItemId::from(slot);
@@ -704,7 +722,31 @@ pub fn arm(tx: &mut ArenaWrite<'_>, body: BodyId, weapon: &str, hand: u8) -> fol
         tx.items.upsert(id, ItemRow { weapon: g.round.into(), home, at: Place::Quiver { bow: gun, slot } })?;
         crate::items::restore(tx, id, g.round)?;
     }
-    Ok(gun)
+    Ok(())
+}
+
+/// (Shellshock, an ammo box taken) Gun `gun`'s spare rounds made whole
+/// (every empty spare slot filled, on kit ids past every committed one):
+/// how many went in. A battery's gun takes none (it charges itself).
+pub fn top_up(tx: &mut ArenaWrite<'_>, gun: ItemId) -> fold3::Result<usize> {
+    let Some(g) = tx.items.get(&gun)?.and_then(|i| row(&i.weapon)) else { return Ok(0) };
+    if g.battery {
+        return Ok(0);
+    }
+    let r = tx.read();
+    let have = rounds(&r, gun)?;
+    let mut next = next_kit(&r, KIT_FIRST)?;
+    drop(r);
+    let mut n = 0;
+    for slot in g.mag..g.mag + g.spare {
+        if !have.iter().any(|(s, _)| *s == slot) {
+            tx.items.upsert(next, ItemRow { weapon: g.round.into(), home: -1, at: Place::Quiver { bow: gun, slot } })?;
+            crate::items::restore(tx, next, g.round)?;
+            next += 1;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// The rows `want` written whole in ids `from..to`, and no other row there

@@ -1,0 +1,352 @@
+# The yard (Shellshock's own place, 2026-12-17: Ed asked for a map about
+# twice the hall and more vertical for gunplay, then chose 96 m): the
+# hall's concrete island in a spiked moat, four times its floor, with
+# height to fight over. The guns-only match plays here (dm.rs, `mode=guns`);
+# the melee deathmatch keeps the hall. Lines as `place.txt`'s header says.
+# Every number moves after Ed walks it.
+#
+# Units: millimetres; x right (east), y up, z north. The deck is at 0.
+#   the island: 96 m square (±48 m), its edge a sheer 4 m face
+#   the moat: 6 m wide (48 to 54 m out), its floor at -4 m, iron spikes
+#   every 250 mm whose tops are at -2.2 m; a concrete rim beyond it
+#   the court: 80 m square (±40 m), sunk 250 mm under the deck and stepped
+#   50 mm down three times toward the middle (-400 inside 10 m)
+#   the terrace: a 4.5 m band of deck round the court (40 to 44.5 m)
+#   the walkway: a 3.5 m slab round the island (44.5 to 48 m out) whose
+#   top is 4 m up, on piers, a wall under its outer edge; a 1 m parapet
+#   on the moat side, rails on the court side with 3 m gaps (a drop) and
+#   a broad stair up from the court in the middle of each side; the
+#   spawns are on it (`gun-spawn-*`)
+#   the towers: four, 8 m square, solid, at the court's corners (±34 m),
+#   their roofs 8 m up with a 1 m parapet; a long stair (34 steps) up each
+#   tower's side from the court
+#   the high ring: four bridges 2.5 m wide whose tops are 8 m up, tower to
+#   tower along each side (over the court, 34 m out), on piers, no parapet
+#   the keep: 16 m square at the middle, open sides on pillars, a floor
+#   4 m up (a stair up its west face from the court) and a roof 8 m up (a
+#   stair on the floor, its north-west quarter left open over it)
+#   the spokes: four bridges 2.5 m wide, 8 m up, from the middle of each
+#   side of the high ring to the keep's roof
+#   the cover: low walls (1.2 m) and blocks (2.6 m) over the court,
+#   the same each quarter turned
+#   the light: torches on the towers' court faces and the keep's pillars,
+#   and four braziers in the court
+
+plan 1
+field -55000 -6000 -55000 55000 24000 55000
+
+material concrete stone flag 184 180 171 5 2300
+material iron stone iron 70 68 66 10 7800
+material timber timber grain 102 72 46 12 600
+material coal stone coal 38 34 32 20 1350
+material spikes stone iron 92 84 78 12 7800
+matter concrete 3000 300 3000 1000 3 0
+matter iron 0 0 0 1200 0 0
+matter timber 90 140 120 250 4 5000
+matter coal 0 200 0 500 4 0
+matter spikes 0 0 0 1200 0 0
+burn timber 700 120 30000 0 6
+burn coal 900 200 0 0 1
+
+# ---- the ground: the moat's floor, the island's deck at 0, the court sunk ----
+ground 500 -6000 4000 0 1 concrete concrete 4000 0
+flat -55000 -55000 55000 55000 -4000 1
+flat -48000 -48000 48000 48000 0 1
+dip -40000 -40000 40000 40000 250 1
+dip -30000 -30000 30000 30000 50 1
+dip -20000 -20000 20000 20000 50 1
+dip -10000 -10000 10000 10000 50 1
+catch court -40000 -40000 40000 40000 0 0
+catch moat-s -55000 -55000 55000 -48000 0 -51000
+catch moat-n -55000 48000 55000 55000 0 51000
+catch moat-w -55000 -48000 -48000 48000 -51000 0
+catch moat-e 48000 -48000 55000 48000 51000 0
+
+# ---- the moat's rim and spikes ----
+box rim-s concrete -55000 -4000 -55000 55000 1000 -54000 1500 1000 1000 0 0
+box rim-n concrete -55000 -4000 54000 55000 1000 55000 1500 1000 1000 0 0
+box rim-w concrete -55000 -4000 -54000 -54000 1000 54000 1000 1000 1500 0 0
+box rim-e concrete 54000 -4000 -54000 55000 1000 54000 1000 1000 1500 0 0
+grid moat-spikes-s spikes -53800 -4000 -53800 53800 -2200 -48200 250 250 150 1800 150
+grid moat-spikes-n spikes -53800 -4000 48200 53800 -2200 53800 250 250 150 1800 150
+grid moat-spikes-w spikes -53800 -4000 -47800 -48200 -2200 47800 250 250 150 1800 150
+grid moat-spikes-e spikes 48200 -4000 -47800 53800 -2200 47800 250 250 150 1800 150
+
+# ---- the walkway: a wall under its outer edge, piers under its inner, the slab 4 m up ----
+box under-wall-s concrete -48000 0 -48000 48000 3700 -47500 1500 1000 500 0 0
+box under-wall-n concrete -48000 0 47500 48000 3700 48000 1500 1000 500 0 0
+box under-wall-w concrete -48000 0 -47500 -47500 3700 47500 500 1000 1500 0 0
+box under-wall-e concrete 47500 0 -47500 48000 3700 47500 500 1000 1500 0 0
+box pier-1 concrete -42300 0 -45300 -41700 3700 -44700 600 1000 600 0 0
+box pier-2 concrete -42300 0 44700 -41700 3700 45300 600 1000 600 0 0
+box pier-3 concrete -45300 0 -42300 -44700 3700 -41700 600 1000 600 0 0
+box pier-4 concrete 44700 0 -42300 45300 3700 -41700 600 1000 600 0 0
+box pier-5 concrete -36300 0 -45300 -35700 3700 -44700 600 1000 600 0 0
+box pier-6 concrete -36300 0 44700 -35700 3700 45300 600 1000 600 0 0
+box pier-7 concrete -45300 0 -36300 -44700 3700 -35700 600 1000 600 0 0
+box pier-8 concrete 44700 0 -36300 45300 3700 -35700 600 1000 600 0 0
+box pier-9 concrete -30300 0 -45300 -29700 3700 -44700 600 1000 600 0 0
+box pier-10 concrete -30300 0 44700 -29700 3700 45300 600 1000 600 0 0
+box pier-11 concrete -45300 0 -30300 -44700 3700 -29700 600 1000 600 0 0
+box pier-12 concrete 44700 0 -30300 45300 3700 -29700 600 1000 600 0 0
+box pier-13 concrete -24300 0 -45300 -23700 3700 -44700 600 1000 600 0 0
+box pier-14 concrete -24300 0 44700 -23700 3700 45300 600 1000 600 0 0
+box pier-15 concrete -45300 0 -24300 -44700 3700 -23700 600 1000 600 0 0
+box pier-16 concrete 44700 0 -24300 45300 3700 -23700 600 1000 600 0 0
+box pier-17 concrete -18300 0 -45300 -17700 3700 -44700 600 1000 600 0 0
+box pier-18 concrete -18300 0 44700 -17700 3700 45300 600 1000 600 0 0
+box pier-19 concrete -45300 0 -18300 -44700 3700 -17700 600 1000 600 0 0
+box pier-20 concrete 44700 0 -18300 45300 3700 -17700 600 1000 600 0 0
+box pier-21 concrete -12300 0 -45300 -11700 3700 -44700 600 1000 600 0 0
+box pier-22 concrete -12300 0 44700 -11700 3700 45300 600 1000 600 0 0
+box pier-23 concrete -45300 0 -12300 -44700 3700 -11700 600 1000 600 0 0
+box pier-24 concrete 44700 0 -12300 45300 3700 -11700 600 1000 600 0 0
+box pier-25 concrete -6300 0 -45300 -5700 3700 -44700 600 1000 600 0 0
+box pier-26 concrete -6300 0 44700 -5700 3700 45300 600 1000 600 0 0
+box pier-27 concrete -45300 0 -6300 -44700 3700 -5700 600 1000 600 0 0
+box pier-28 concrete 44700 0 -6300 45300 3700 -5700 600 1000 600 0 0
+box pier-29 concrete -300 0 -45300 300 3700 -44700 600 1000 600 0 0
+box pier-30 concrete -300 0 44700 300 3700 45300 600 1000 600 0 0
+box pier-31 concrete -45300 0 -300 -44700 3700 300 600 1000 600 0 0
+box pier-32 concrete 44700 0 -300 45300 3700 300 600 1000 600 0 0
+box pier-33 concrete 5700 0 -45300 6300 3700 -44700 600 1000 600 0 0
+box pier-34 concrete 5700 0 44700 6300 3700 45300 600 1000 600 0 0
+box pier-35 concrete -45300 0 5700 -44700 3700 6300 600 1000 600 0 0
+box pier-36 concrete 44700 0 5700 45300 3700 6300 600 1000 600 0 0
+box pier-37 concrete 11700 0 -45300 12300 3700 -44700 600 1000 600 0 0
+box pier-38 concrete 11700 0 44700 12300 3700 45300 600 1000 600 0 0
+box pier-39 concrete -45300 0 11700 -44700 3700 12300 600 1000 600 0 0
+box pier-40 concrete 44700 0 11700 45300 3700 12300 600 1000 600 0 0
+box pier-41 concrete 17700 0 -45300 18300 3700 -44700 600 1000 600 0 0
+box pier-42 concrete 17700 0 44700 18300 3700 45300 600 1000 600 0 0
+box pier-43 concrete -45300 0 17700 -44700 3700 18300 600 1000 600 0 0
+box pier-44 concrete 44700 0 17700 45300 3700 18300 600 1000 600 0 0
+box pier-45 concrete 23700 0 -45300 24300 3700 -44700 600 1000 600 0 0
+box pier-46 concrete 23700 0 44700 24300 3700 45300 600 1000 600 0 0
+box pier-47 concrete -45300 0 23700 -44700 3700 24300 600 1000 600 0 0
+box pier-48 concrete 44700 0 23700 45300 3700 24300 600 1000 600 0 0
+box pier-49 concrete 29700 0 -45300 30300 3700 -44700 600 1000 600 0 0
+box pier-50 concrete 29700 0 44700 30300 3700 45300 600 1000 600 0 0
+box pier-51 concrete -45300 0 29700 -44700 3700 30300 600 1000 600 0 0
+box pier-52 concrete 44700 0 29700 45300 3700 30300 600 1000 600 0 0
+box pier-53 concrete 35700 0 -45300 36300 3700 -44700 600 1000 600 0 0
+box pier-54 concrete 35700 0 44700 36300 3700 45300 600 1000 600 0 0
+box pier-55 concrete -45300 0 35700 -44700 3700 36300 600 1000 600 0 0
+box pier-56 concrete 44700 0 35700 45300 3700 36300 600 1000 600 0 0
+box pier-57 concrete 41700 0 -45300 42300 3700 -44700 600 1000 600 0 0
+box pier-58 concrete 41700 0 44700 42300 3700 45300 600 1000 600 0 0
+box pier-59 concrete -45300 0 41700 -44700 3700 42300 600 1000 600 0 0
+box pier-60 concrete 44700 0 41700 45300 3700 42300 600 1000 600 0 0
+box pier-61 concrete -45300 0 -45300 -44700 3700 -44700 600 1000 600 0 0
+box pier-62 concrete 44700 0 -45300 45300 3700 -44700 600 1000 600 0 0
+box pier-63 concrete -45300 0 44700 -44700 3700 45300 600 1000 600 0 0
+box pier-64 concrete 44700 0 44700 45300 3700 45300 600 1000 600 0 0
+box walk-s concrete -48000 3700 -48000 48000 4000 -44500 1500 300 1750 0 0
+box walk-n concrete -48000 3700 44500 48000 4000 48000 1500 300 1750 0 0
+box walk-w concrete -48000 3700 -44500 -44500 4000 44500 1750 300 1500 0 0
+box walk-e concrete 44500 3700 -44500 48000 4000 44500 1750 300 1500 0 0
+box rail1-s concrete -44800 4000 -44800 -25500 5000 -44500 1500 1000 300 0 0
+box rail1-n concrete -44800 4000 44500 -25500 5000 44800 1500 1000 300 0 0
+box rail1-w concrete -44800 4000 -44800 -44500 5000 -25500 300 1000 1500 0 0
+box rail1-e concrete 44500 4000 -44800 44800 5000 -25500 300 1000 1500 0 0
+box rail2-s concrete -22500 4000 -44800 -2000 5000 -44500 1500 1000 300 0 0
+box rail2-n concrete -22500 4000 44500 -2000 5000 44800 1500 1000 300 0 0
+box rail2-w concrete -44800 4000 -22500 -44500 5000 -2000 300 1000 1500 0 0
+box rail2-e concrete 44500 4000 -22500 44800 5000 -2000 300 1000 1500 0 0
+box rail3-s concrete 2000 4000 -44800 22500 5000 -44500 1500 1000 300 0 0
+box rail3-n concrete 2000 4000 44500 22500 5000 44800 1500 1000 300 0 0
+box rail3-w concrete -44800 4000 2000 -44500 5000 22500 300 1000 1500 0 0
+box rail3-e concrete 44500 4000 2000 44800 5000 22500 300 1000 1500 0 0
+box rail4-s concrete 25500 4000 -44800 44800 5000 -44500 1500 1000 300 0 0
+box rail4-n concrete 25500 4000 44500 44800 5000 44800 1500 1000 300 0 0
+box rail4-w concrete -44800 4000 25500 -44500 5000 44800 300 1000 1500 0 0
+box rail4-e concrete 44500 4000 25500 44800 5000 44800 300 1000 1500 0 0
+box parapet-s concrete -48000 4000 -48000 48000 5000 -47700 1500 1000 300 0 0
+box parapet-n concrete -48000 4000 47700 48000 5000 48000 1500 1000 300 0 0
+box parapet-w concrete -48000 4000 -48000 -47700 5000 48000 300 1000 1500 0 0
+box parapet-e concrete 47700 4000 -48000 48000 5000 48000 300 1000 1500 0 0
+
+# ---- the broad stairs: from the court up to the walkway, mid-side ----
+stair stair-e concrete 39700 -320 -2000 44500 2000 px 16 270 0 300 270 4000 1
+stair stair-w concrete -44500 -320 -2000 -39700 2000 nx 16 270 0 300 270 4000 1
+stair stair-n concrete -2000 -320 39700 2000 44500 pz 16 270 0 4000 270 300 1
+stair stair-s concrete -2000 -320 -44500 2000 -39700 nz 16 270 0 4000 270 300 1
+
+# ---- the towers: solid, roofs 8 m up, a parapet with gaps; a long stair up each ----
+box tower-sw concrete -38000 -1000 -38000 -30000 8000 -30000 1500 1000 1500 1 1
+box tower-sw-wall-x concrete -38000 8000 -38000 -30000 9000 -37700 1500 1000 300 0 0
+box tower-sw-wall-z concrete -38000 8000 -38000 -37700 9000 -30000 300 1000 1500 0 0
+stair tower-sw-stair concrete -30000 -400 -38000 -19800 -35500 nx 34 247 0 300 247 2500 1
+box tower-nw concrete -38000 -1000 30000 -30000 8000 38000 1500 1000 1500 1 1
+box tower-nw-wall-x concrete -38000 8000 37700 -30000 9000 38000 1500 1000 300 0 0
+box tower-nw-wall-z concrete -38000 8000 30000 -37700 9000 38000 300 1000 1500 0 0
+stair tower-nw-stair concrete -30000 -400 35500 -19800 38000 nx 34 247 0 300 247 2500 1
+box tower-se concrete 30000 -1000 -38000 38000 8000 -30000 1500 1000 1500 1 1
+box tower-se-wall-x concrete 30000 8000 -38000 38000 9000 -37700 1500 1000 300 0 0
+box tower-se-wall-z concrete 37700 8000 -38000 38000 9000 -30000 300 1000 1500 0 0
+stair tower-se-stair concrete 19800 -400 -38000 30000 -35500 px 34 247 0 300 247 2500 1
+box tower-ne concrete 30000 -1000 30000 38000 8000 38000 1500 1000 1500 1 1
+box tower-ne-wall-x concrete 30000 8000 37700 38000 9000 38000 1500 1000 300 0 0
+box tower-ne-wall-z concrete 37700 8000 30000 38000 9000 38000 300 1000 1500 0 0
+stair tower-ne-stair concrete 19800 -400 35500 30000 38000 px 34 247 0 300 247 2500 1
+
+# ---- the high ring: bridges 8 m up, tower to tower, on piers ----
+box ring-s concrete -30000 7700 -35250 30000 8000 -32750 1500 300 1250 0 0
+box ring-n concrete -30000 7700 32750 30000 8000 35250 1500 300 1250 0 0
+box ring-w concrete -35250 7700 -30000 -32750 8000 30000 1250 300 1500 0 0
+box ring-e concrete 32750 7700 -30000 35250 8000 30000 1250 300 1500 0 0
+box ring-pier-1 concrete -20300 -1000 -34300 -19700 7700 -33700 600 1000 600 0 1
+box ring-pier-2 concrete -20300 -1000 33700 -19700 7700 34300 600 1000 600 0 1
+box ring-pier-3 concrete -34300 -1000 -20300 -33700 7700 -19700 600 1000 600 0 1
+box ring-pier-4 concrete 33700 -1000 -20300 34300 7700 -19700 600 1000 600 0 1
+box ring-pier-5 concrete -10300 -1000 -34300 -9700 7700 -33700 600 1000 600 0 1
+box ring-pier-6 concrete -10300 -1000 33700 -9700 7700 34300 600 1000 600 0 1
+box ring-pier-7 concrete -34300 -1000 -10300 -33700 7700 -9700 600 1000 600 0 1
+box ring-pier-8 concrete 33700 -1000 -10300 34300 7700 -9700 600 1000 600 0 1
+box ring-pier-9 concrete 9700 -1000 -34300 10300 7700 -33700 600 1000 600 0 1
+box ring-pier-10 concrete 9700 -1000 33700 10300 7700 34300 600 1000 600 0 1
+box ring-pier-11 concrete -34300 -1000 9700 -33700 7700 10300 600 1000 600 0 1
+box ring-pier-12 concrete 33700 -1000 9700 34300 7700 10300 600 1000 600 0 1
+box ring-pier-13 concrete 19700 -1000 -34300 20300 7700 -33700 600 1000 600 0 1
+box ring-pier-14 concrete 19700 -1000 33700 20300 7700 34300 600 1000 600 0 1
+box ring-pier-15 concrete -34300 -1000 19700 -33700 7700 20300 600 1000 600 0 1
+box ring-pier-16 concrete 33700 -1000 19700 34300 7700 20300 600 1000 600 0 1
+
+# ---- the keep: pillars, a floor 4 m up, a roof 8 m up ----
+box keep-pillar-sw concrete -8000 -1000 -8000 -7400 7700 -7400 600 1000 600 0 1
+box keep-pillar-se concrete 7400 -1000 -8000 8000 7700 -7400 600 1000 600 0 1
+box keep-pillar-nw concrete -8000 -1000 7400 -7400 7700 8000 600 1000 600 0 1
+box keep-pillar-ne concrete 7400 -1000 7400 8000 7700 8000 600 1000 600 0 1
+box keep-pillar-s concrete -300 -1000 -8000 300 3700 -7400 600 1000 600 0 1
+box keep-pillar-n concrete -300 -1000 7400 300 3700 8000 600 1000 600 0 1
+box keep-pillar-e concrete 7400 -1000 -300 8000 3700 300 600 1000 600 0 1
+box keep-floor concrete -8000 3700 -8000 8000 4000 8000 1500 300 1500 2 0
+box keep-roof-e concrete -2000 7700 -8000 8000 8000 8000 1500 300 1500 2 0
+box keep-roof-sw concrete -8000 7700 -8000 -2000 8000 2500 1500 300 1500 2 0
+box keep-floor-wall-w1 concrete -8000 4000 -8000 -7700 5000 -1500 300 1000 1500 0 0
+box keep-floor-wall-w2 concrete -8000 4000 1500 -7700 5000 8000 300 1000 1500 0 0
+box keep-floor-wall-s1 concrete -8000 4000 -8000 -1500 5000 -7700 1500 1000 300 0 0
+box keep-floor-wall-n1 concrete -8000 4000 7700 -1500 5000 8000 1500 1000 300 0 0
+box keep-floor-wall-s2 concrete 1500 4000 -8000 8000 5000 -7700 1500 1000 300 0 0
+box keep-floor-wall-n2 concrete 1500 4000 7700 8000 5000 8000 1500 1000 300 0 0
+box keep-floor-wall-e1 concrete 7700 4000 -8000 8000 5000 -1500 300 1000 1500 0 0
+box keep-floor-wall-e2 concrete 7700 4000 1500 8000 5000 8000 300 1000 1500 0 0
+stair keep-stair-up concrete -13100 -400 -1500 -8000 1500 px 17 259 0 300 259 3000 1
+stair keep-stair-roof concrete -7000 4000 3000 -2200 6000 px 16 250 0 300 250 3000 0
+
+# ---- the spokes: bridges 8 m up from the high ring's middles to the keep's roof ----
+box spoke-s concrete -1250 7700 -32750 1250 8000 -8000 1250 300 1500 0 0
+box spoke-n concrete -1250 7700 8000 1250 8000 32750 1250 300 1500 0 0
+box spoke-w concrete -32750 7700 -1250 -8000 8000 1250 1500 300 1250 0 0
+box spoke-e concrete 8000 7700 -1250 32750 8000 1250 1500 300 1250 0 0
+box spoke-pier-1 concrete -300 -1000 -16300 300 7700 -15700 600 1000 600 0 1
+box spoke-pier-2 concrete -300 -1000 15700 300 7700 16300 600 1000 600 0 1
+box spoke-pier-3 concrete -16300 -1000 -300 -15700 7700 300 600 1000 600 0 1
+box spoke-pier-4 concrete 15700 -1000 -300 16300 7700 300 600 1000 600 0 1
+box spoke-pier-5 concrete -300 -1000 -24300 300 7700 -23700 600 1000 600 0 1
+box spoke-pier-6 concrete -300 -1000 23700 300 7700 24300 600 1000 600 0 1
+box spoke-pier-7 concrete -24300 -1000 -300 -23700 7700 300 600 1000 600 0 1
+box spoke-pier-8 concrete 23700 -1000 -300 24300 7700 300 600 1000 600 0 1
+
+# ---- the cover, the same each quarter turned: low walls 1.2 m, blocks 2.6 m ----
+box cover-1 concrete 11000 -1000 -20300 17000 850 -19700 1500 1000 600 1 1
+box cover-2 concrete 23700 -1000 -15000 24300 850 -9000 600 1000 1500 1 1
+box cover-3 concrete 18500 -1000 -27500 21500 2250 -24500 1500 1000 1500 1 1
+box cover-4 concrete 3500 -1000 -28300 8500 850 -27700 1500 1000 600 1 1
+box cover-5 concrete 26500 -1000 -6500 29500 2250 -3500 1500 1000 1500 1 1
+box cover-6 concrete 10500 -1000 -12300 13500 850 -11700 1500 1000 600 1 1
+box cover-7 concrete 14800 -1000 -7200 17200 2250 -4800 1500 1000 1500 1 1
+box cover-8 concrete 29700 -1000 -26000 30300 850 -22000 600 1000 1500 1 1
+box cover-9 concrete 19700 -1000 11000 20300 850 17000 600 1000 1500 1 1
+box cover-10 concrete 9000 -1000 23700 15000 850 24300 1500 1000 600 1 1
+box cover-11 concrete 24500 -1000 18500 27500 2250 21500 1500 1000 1500 1 1
+box cover-12 concrete 27700 -1000 3500 28300 850 8500 600 1000 1500 1 1
+box cover-13 concrete 3500 -1000 26500 6500 2250 29500 1500 1000 1500 1 1
+box cover-14 concrete 11700 -1000 10500 12300 850 13500 600 1000 1500 1 1
+box cover-15 concrete 4800 -1000 14800 7200 2250 17200 1500 1000 1500 1 1
+box cover-16 concrete 22000 -1000 29700 26000 850 30300 1500 1000 600 1 1
+box cover-17 concrete -17000 -1000 19700 -11000 850 20300 1500 1000 600 1 1
+box cover-18 concrete -24300 -1000 9000 -23700 850 15000 600 1000 1500 1 1
+box cover-19 concrete -21500 -1000 24500 -18500 2250 27500 1500 1000 1500 1 1
+box cover-20 concrete -8500 -1000 27700 -3500 850 28300 1500 1000 600 1 1
+box cover-21 concrete -29500 -1000 3500 -26500 2250 6500 1500 1000 1500 1 1
+box cover-22 concrete -13500 -1000 11700 -10500 850 12300 1500 1000 600 1 1
+box cover-23 concrete -17200 -1000 4800 -14800 2250 7200 1500 1000 1500 1 1
+box cover-24 concrete -30300 -1000 22000 -29700 850 26000 600 1000 1500 1 1
+box cover-25 concrete -20300 -1000 -17000 -19700 850 -11000 600 1000 1500 1 1
+box cover-26 concrete -15000 -1000 -24300 -9000 850 -23700 1500 1000 600 1 1
+box cover-27 concrete -27500 -1000 -21500 -24500 2250 -18500 1500 1000 1500 1 1
+box cover-28 concrete -28300 -1000 -8500 -27700 850 -3500 600 1000 1500 1 1
+box cover-29 concrete -6500 -1000 -29500 -3500 2250 -26500 1500 1000 1500 1 1
+box cover-30 concrete -12300 -1000 -13500 -11700 850 -10500 600 1000 1500 1 1
+box cover-31 concrete -7200 -1000 -17200 -4800 2250 -14800 1500 1000 1500 1 1
+box cover-32 concrete -26000 -1000 -30300 -22000 850 -29700 1500 1000 600 1 1
+
+# ---- the braziers ----
+box brazier-1-leg iron -20050 -400 -20050 -19950 300 -19950 100 750 100 0 0
+box brazier-1-bowl iron -20300 300 -20300 -19700 450 -19700 600 150 600 0 0
+box brazier-1-coal coal -20200 450 -20200 -19800 530 -19800 400 80 400 0 0
+box brazier-2-leg iron 19950 -400 19950 20050 300 20050 100 750 100 0 0
+box brazier-2-bowl iron 19700 300 19700 20300 450 20300 600 150 600 0 0
+box brazier-2-coal coal 19800 450 19800 20200 530 20200 400 80 400 0 0
+box brazier-3-leg iron 19950 -400 -20050 20050 300 -19950 100 750 100 0 0
+box brazier-3-bowl iron 19700 300 -20300 20300 450 -19700 600 150 600 0 0
+box brazier-3-coal coal 19800 450 -20200 20200 530 -19800 400 80 400 0 0
+box brazier-4-leg iron -20050 -400 19950 -19950 300 20050 100 750 100 0 0
+box brazier-4-bowl iron -20300 300 19700 -19700 450 20300 600 150 600 0 0
+box brazier-4-coal coal -20200 450 19800 -19800 530 20200 400 80 400 0 0
+lit brazier-1-coal
+lit brazier-2-coal
+lit brazier-3-coal
+lit brazier-4-coal
+
+# ---- the lamps: torches on the towers' court faces and the keep's pillars ----
+box lamp-tower-sw-bracket iron -32075 2100 -30000 -31925 2250 -29840 150 150 160 0 0
+box lamp-tower-sw-torch timber -32030 2250 -29940 -31970 2460 -29880 60 210 60 0 0
+box lamp-tower-nw-bracket iron -32075 2100 29840 -31925 2250 30000 150 150 160 0 0
+box lamp-tower-nw-torch timber -32030 2250 29880 -31970 2460 29940 60 210 60 0 0
+box lamp-tower-se-bracket iron 31925 2100 -30000 32075 2250 -29840 150 150 160 0 0
+box lamp-tower-se-torch timber 31970 2250 -29940 32030 2460 -29880 60 210 60 0 0
+box lamp-tower-ne-bracket iron 31925 2100 29840 32075 2250 30000 150 150 160 0 0
+box lamp-tower-ne-torch timber 31970 2250 29880 32030 2460 29940 60 210 60 0 0
+anchor lamp-tower-sw -32000 2560 -29900 0
+anchor lamp-tower-nw -32000 2560 29900 3142
+anchor lamp-tower-se 32000 2560 -29900 0
+anchor lamp-tower-ne 32000 2560 29900 3142
+
+# ---- named places ----
+# the duel's marks (the yard is not offered to the duel; they stand in the court)
+anchor player -3000 -400 -12000 3142
+anchor clone 3000 -400 12000 0
+# the racks' and stands' walls: the wall under the south and west walkway
+anchor rack 0 0 -47500 0
+anchor stand -47500 0 -1500 0
+anchor great-rack 0 8000 0 0
+# the melee spawns (unused: the guns-only match spawns at gun-spawn-*); one each tower roof
+anchor spawn-1 -34000 8000 -34000 -2356
+anchor spawn-2 34000 8000 34000 785
+anchor spawn-3 34000 8000 -34000 2356
+anchor spawn-4 -34000 8000 34000 -785
+# the guns-only match's spawns: on the walkway round the edge, facing the
+# middle: the corners, three along each side (about 23 m apart), and the
+# four tower roofs: as far from each other as the place allows
+anchor gun-spawn-1 -46250 4000 -46250 -2356
+anchor gun-spawn-2 46250 4000 46250 785
+anchor gun-spawn-3 46250 4000 -46250 2356
+anchor gun-spawn-4 -46250 4000 46250 -785
+anchor gun-spawn-5 -23000 4000 -46250 -2680
+anchor gun-spawn-6 23000 4000 46250 461
+anchor gun-spawn-7 46250 4000 -23000 2032
+anchor gun-spawn-8 -46250 4000 23000 -1109
+anchor gun-spawn-9 23000 4000 -46250 2680
+anchor gun-spawn-10 -23000 4000 46250 -461
+anchor gun-spawn-11 46250 4000 23000 1109
+anchor gun-spawn-12 -46250 4000 -23000 -2032
+anchor gun-spawn-13 6000 4000 -46250 3013
+anchor gun-spawn-14 -6000 4000 46250 -129
+anchor gun-spawn-15 46250 4000 6000 1442
+anchor gun-spawn-16 -46250 4000 -6000 -1700
+anchor gun-spawn-17 -34000 8000 -34000 -2356
+anchor gun-spawn-18 34000 8000 34000 785
+anchor gun-spawn-19 34000 8000 -34000 2356
+anchor gun-spawn-20 -34000 8000 34000 -785

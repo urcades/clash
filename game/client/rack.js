@@ -228,6 +228,9 @@ window.Rack = (() => {
   // puts one in the chest rig (the server's gun::MAGS)
   const MAGS = new Set(["pistol-mag", "speedloader", "rifle-mag", "carbine-mag"]);
   const isMag = (weapon) => MAGS.has(weapon);
+  // (Shellshock) an ammo box lying about the yard: no weapon row; a take
+  // makes the held gun's spares whole (the server's strew::AMMO_BOX)
+  const AMMO_BOX = "ammo-box";
   // How a weapon is named on screen.
   const name = (weapon) => String(weapon).replace(/-/g, " ");
 
@@ -494,6 +497,7 @@ window.Rack = (() => {
     if (target.weapon === "debris") return { text: "hold E: take up the broken-off end", take: true };
     // (the gun range: a magazine or a speedloader goes in the chest rig)
     if (MAGS.has(target.weapon)) return { text: `hold E: put the ${name(target.weapon)} in your chest rig`, take: true };
+    if (target.weapon === AMMO_BOX) return { text: "hold E: take rounds for your gun from the ammo box", take: true };
     const row = weapons && weapons[target.weapon];
     if (!row) return null;
     const oneHand = !!(attacks && attacks[`${target.weapon}/light-1h`]) || oneHandToo === true;
@@ -625,7 +629,7 @@ window.Rack = (() => {
 
   return {
     swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
-    setRange, isMag,
+    setRange, isMag, AMMO_BOX,
     places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, sheatheLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
     PER, BAR2, WALLS, get WALL_Z() { return WALL_Z; }, rackOf, wallOf, inward, stand, setPlace,

@@ -801,9 +801,9 @@ pub const KNOBS: &[Knob] = &[
     // from this up to `dm.interp_ms` (ms; set it to `dm.interp_ms` for a
     // fixed delay)
     knob("dm.interp_min_ms", 70000, 0, 1000000),
-    // (faster networking) the most bots a match fills with (each costs the
-    // bots' helper about a fifth of its time; at most 5)
-    knob("dm.bots", 5000, 0, 5000),
+    // Leave two seats free for arrivals in a solo match by default.
+    // Operators can still choose any cap from zero to five.
+    knob("dm.bots", crate::dm::DEFAULT_BOTS * 1000, 0, 5000),
     knob("dm.move_mm_s", 14000000, 0, 100000000),
     knob("dm.slack_mm", 1500000, 0, 20000000),
     // (rules as data, slice 3: `dm::Match::check_blow`) a blow's target is
@@ -1436,14 +1436,16 @@ pub fn effective_in(r: &ArenaRead<'_>) -> fold3::Result<Vec<(String, i64)>> {
         .collect()
 }
 
+// Index immutable definitions and reuse the owned keys Fold3 expects.
+// Overrides still come from the caller's exact snapshot on every read.
+static BY_KEY: std::sync::LazyLock<std::collections::HashMap<String, &'static Knob>> =
+    std::sync::LazyLock::new(|| KNOBS.iter().map(|k| (k.key.to_owned(), k)).collect());
+
 /// One knob's value as `r` holds it: the stored value, else the default.
 /// Panics for a key that is not in `KNOBS` (a programming error).
 pub fn value_in(r: &ArenaRead<'_>, key: &str) -> fold3::Result<i64> {
-    let knob = KNOBS
-        .iter()
-        .find(|k| k.key == key)
-        .unwrap_or_else(|| panic!("{key} is not in tuning::KNOBS"));
-    Ok(r.tuning.get(&key.to_string())?.unwrap_or(knob.default))
+    let (name, knob) = BY_KEY.get_key_value(key).unwrap_or_else(|| panic!("{key} is not in tuning::KNOBS"));
+    Ok(r.tuning.get(name)?.unwrap_or(knob.default))
 }
 
 /// Store an override. Errs for an unknown key or a value outside the knob's bounds.

@@ -55,6 +55,8 @@ use crate::wire::ClientMsg;
 
 /// The place the match plays in.
 pub const PLACE: &str = "hall";
+/// (Shellshock) The guns-only match's place: the yard.
+pub const GUNS_PLACE: &str = "yard";
 
 /// How often the match's own work runs (about 30 a second): the leavers,
 /// the referee, the bots.
@@ -261,6 +263,12 @@ pub fn death_line(dead: &str, killer: Option<&str>, death: &Death, last: Option<
 /// (Rules as data, slice 6: a death's reach, `DEATH_NEAR_MM`, is its
 /// heat's; the 20 s a death counted fully became the heat's cooling.)
 const NEAR_MM: i64 = 20_000;
+/// (Shellshock) A body's reach over the spawns in the guns-only match:
+/// guns reach across the yard, so a spawn 20 m from one is no refuge;
+/// and nearness weighs twice a melee spawn's (mm a point), so a spawn
+/// half the yard away in sight is safer than one 23 m off behind a wall.
+const GUN_NEAR_MM: i64 = 50_000;
+const GUN_NEAR_PER: i64 = 50;
 const DEATH_NEAR_MM: i64 = 12_000;
 const SEEN: i64 = 400;
 const SLACK: i64 = 60;
@@ -276,7 +284,7 @@ fn dist(a: [i32; 3], b: [i32; 3]) -> i64 {
 /// (rules as data, slice 6: the fighting and dying near it lately, in
 /// the motion store; it was the places bodies died in the last 20 s);
 /// none chosen within 2 m of one standing.
-pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], sees: impl Fn([i32; 3], [i32; 3]) -> bool) -> Vec<(i64, bool)> {
+pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], near: (i64, i64), sees: impl Fn([i32; 3], [i32; 3]) -> bool) -> Vec<(i64, bool)> {
     spawns
         .iter()
         .enumerate()
@@ -287,7 +295,7 @@ pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], sees
             for p in living {
                 let d = dist(at, *p);
                 ok &= (i64::from(p[0] - at[0])).pow(2) + (i64::from(p[2] - at[2])).pow(2) > 2_000 * 2_000;
-                score += (NEAR_MM - d).max(0) / 100;
+                score += (near.0 - d).max(0) / near.1;
                 if sees(at, *p) {
                     score += SEEN;
                 }
@@ -326,10 +334,20 @@ fn sees(a: [i32; 3], b: [i32; 3]) -> bool {
 }
 
 /// (Rules as data, slice 6) The place's spawn points: each one's number
-/// (`spawn-<n>`) and feet.
-fn spawn_points() -> Vec<(u16, [i32; 3])> {
+/// (`spawn-<n>`) and feet. (Shellshock) In the guns-only match, its own
+/// (`gun-spawn-<n>`: the yard's walkway round the edge and its towers).
+fn spawn_points(guns: bool) -> Vec<(u16, [i32; 3])> {
+    spawn_anchors(guns).into_iter().zip(1..).map(|(a, n)| (n, [a[0], a[1], a[2]])).collect()
+}
+
+/// The place's spawn anchors (feet, yaw), in order: `spawn-<n>`, or
+/// (Shellshock) `gun-spawn-<n>` in the guns-only match while the place
+/// has them.
+fn spawn_anchors(guns: bool) -> Vec<[i32; 4]> {
     let plan = crate::place::get();
-    (1..=99u16).map_while(|n| plan.anchor(&format!("spawn-{n}")).map(|a| (n, [a[0], a[1], a[2]]))).collect()
+    let named = |prefix: &str| -> Vec<[i32; 4]> { (1..=99).map_while(|n| plan.anchor(&format!("{prefix}-{n}"))).collect() };
+    let gun = if guns { named("gun-spawn") } else { Vec::new() };
+    if gun.is_empty() { named("spawn") } else { gun }
 }
 
 fn splitmix(s: &mut u64) -> u64 {
@@ -342,6 +360,8 @@ fn splitmix(s: &mut u64) -> u64 {
 
 /// (Slice 4) The most bots in a match: "Bot 1" to "Bot 5".
 pub const BOTS: u8 = 5;
+pub(crate) const DEFAULT_BOTS: i64 = 3;
+const BOT_REFILL_DELAY: Duration = Duration::from_secs(3);
 
 /// (Slice 4) The host's body id in the outboxes: the bots' helper's socket,
 /// which plays every bot body.
@@ -474,6 +494,8 @@ struct Inner {
     /// (Slice 4) Humans who asked for a seat while bots held them all (their
     /// `who`, when): a bot makes room for each.
     waiting: BTreeMap<String, Instant>,
+    /// After a human leaves, give the next human first use of the free seat.
+    refill_after: Option<Instant>,
     /// (Slice 4) The bots' helper processes, and the bots last told to
     /// them. (Bots over both cores: [`crate::bots::hosts`] helpers, each
     /// playing its share of the bots on a socket of its own.)
@@ -484,6 +506,20 @@ struct Inner {
     /// helper's socket (by its connection) is.
     bot_host: BTreeMap<BodyId, u8>,
     host_conns: BTreeMap<u64, u8>,
+}
+
+impl Inner {
+    fn wanted_bots(&self, humans: usize, limit: i64, current: usize, now: Instant) -> usize {
+        let cap = limit.clamp(0, i64::from(BOTS)) as usize;
+        let wanted = (MAX_FIGHTERS as usize).saturating_sub(humans + self.waiting.len()).min(cap);
+        // Only delay additions. Even during the grace period, a waiting
+        // human or a lower live cap should still retire a bot immediately.
+        if self.refill_after.is_some_and(|until| now < until) {
+            wanted.min(current)
+        } else {
+            wanted
+        }
+    }
 }
 
 /// The one deathmatch: its store and its pages.
@@ -555,7 +591,7 @@ impl Match {
 
     /// (Shellshock) As [`Match::open`], the guns-only match when `guns`.
     pub fn open_mode(path: &Path, guns: bool) -> Result<Arc<Match>, String> {
-        let hall = crate::place::index_of(PLACE).ok_or("no hall")?;
+        let hall = crate::place::index_of(if guns { GUNS_PLACE } else { PLACE }).ok_or("no hall")?;
         let _here = crate::place::Here::set(hall);
         let db = crate::arenas::open_arena(path)?;
         let db = Arc::new(db);
@@ -592,6 +628,11 @@ impl Match {
         // to their guns, neither re-arming, re-dressing nor throwing)
         if guns {
             guns_only(&db).map_err(|e| format!("making the match guns only: {e}"))?;
+            // (guns and ammo boxes about the yard: a match that goes on
+            // keeps its round's, one before them gets some now)
+            if !crate::strew::strewn(&db).unwrap_or(true) {
+                strew_round(&db, seed, now);
+            }
         }
         let inner = Inner { slots, roll: seed, ..Inner::default() };
         let mut s = seed ^ 0x5eed;
@@ -838,9 +879,11 @@ impl Match {
     /// the place it is pulled back to.
     pub fn report(&self, body: BodyId, pose: Pose, t: u64) -> Result<(), [i32; 3]> {
         let _here = self.here();
-        let fastest = self.knob("dm.move_mm_s", 14_000);
-        let slack = self.knob("dm.slack_mm", 1_500);
-        let (rise, rise_s) = (self.knob("place.rise_mm", 1_300), self.knob("place.rise_mm_s", 6_000));
+        // All four limits from the same snapshot, once per incoming pose.
+        let (fastest, slack, rise, rise_s) = self.db.read(|r| {
+            let k = |key, default| crate::tuning::value_in(r, key).map_or(default, |v| v / 1000);
+            (k("dm.move_mm_s", 14_000), k("dm.slack_mm", 1_500), k("place.rise_mm", 1_300), k("place.rise_mm_s", 6_000))
+        });
         let mut inner = self.lock();
         let Some(slot) = inner.slots.get_mut(&body) else { return Ok(()) };
         let was = slot.seen.back().map(|(t0, p)| (*t0, p.pos_mm));
@@ -1060,6 +1103,7 @@ impl Match {
             self.anew(id, None, now);
             inner.slots.remove(&id);
         }
+        inner.refill_after = inner.slots.values().any(|s| s.bot.is_none()).then(|| Instant::now() + BOT_REFILL_DELAY);
         let roster = roster_frame(&inner);
         send_all(&mut inner, &roster);
     }
@@ -1072,19 +1116,23 @@ impl Match {
     }
 
     fn safest_among(&self, inner: &mut Inner, body: BodyId, also: &[[i32; 3]]) -> Option<[i32; 4]> {
-        let plan = crate::place::get();
-        let spawns: Vec<[i32; 4]> = (1..=99).map_while(|n| plan.anchor(&format!("spawn-{n}"))).collect();
+        let spawns = spawn_anchors(self.guns);
         if spawns.is_empty() {
             return None;
         }
         // (rules as data, slice 6: the living from the motion store's
         // `latest`, each point's heat from its `heat`)
         let motion = crate::motion::of(&self.db);
+        // (Shellshock: a body made a moment ago, as the bots are one after
+        // another at a match's start, is put through the motion store's
+        // thread: wait for it, or the next spawns on top of it)
+        motion.sync();
         let mut living: Vec<[i32; 3]> = motion.everyone().into_iter().filter(|(id, _)| *id != body && inner.slots.get(id).is_some_and(|s| s.dead.is_none())).map(|(_, (_, m))| m.pos_mm).collect();
         living.extend_from_slice(also);
         let rows = motion.heat();
         let heat: Vec<i64> = (1..=spawns.len()).map(|n| u16::try_from(n).ok().and_then(|n| rows.get(&n)).map_or(0, crate::heat::Heat::points)).collect();
-        let scored = spawn_scores(&spawns, &living, &heat, sees);
+        let near = if self.guns { (GUN_NEAR_MM, GUN_NEAR_PER) } else { (NEAR_MM, 100) };
+        let scored = spawn_scores(&spawns, &living, &heat, near, sees);
         let roll = splitmix(&mut inner.roll);
         pick_spawn(&scored, roll).map(|i| spawns[i])
     }
@@ -1168,7 +1216,7 @@ impl Match {
     fn warm(&self, inner: &mut Inner, now: u64) {
         let start = Instant::now();
         inner.heat_ms = now;
-        let spawns = spawn_points();
+        let spawns = spawn_points(self.guns);
         if spawns.is_empty() {
             return;
         }
@@ -1368,18 +1416,20 @@ impl Match {
             for (part, h) in inner.helpers.iter_mut().enumerate() {
                 h.ensure(&self.dir, port, &self.key, self.guns, part as u8);
             }
-            // (faster networking: `dm.bots`, the most bots a match fills with: each
-            // costs the bots' helper about a fifth of its time)
-            let most = usize::try_from(self.knob("dm.bots", i64::from(BOTS)).clamp(0, i64::from(BOTS))).unwrap_or(0);
-            let want = (MAX_FIGHTERS as usize).saturating_sub(humans + inner.waiting.len()).min(most);
             let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
+            let want = inner.wanted_bots(humans, self.knob("dm.bots", DEFAULT_BOTS), staying.len(), Instant::now());
             if staying.len() > want {
-                self.let_go(inner, &staying, staying.len() - want, now);
+                self.let_go(inner, &staying, now);
             } else if staying.len() < want && self.match_row().ending_ms.is_none() {
-                for _ in staying.len()..want {
-                    if !self.add_bot(inner, now) {
-                        break;
-                    }
+                // Building five dressed bodies in one critical section
+                // stalls every socket and pose broadcast. Let players act
+                // between spawns and recheck demand on the next beat.
+                if let Some(bot) = inner.slots.values_mut().find(|s| s.leaving) {
+                    // A seat freed up before this fighter died. Keep the
+                    // existing body instead of building a replacement.
+                    bot.leaving = false;
+                } else {
+                    self.add_bot(inner, now);
                 }
             }
         }
@@ -1401,10 +1451,10 @@ impl Match {
         }
     }
 
-    /// (Slice 4) `count` of the bots `staying` let go: the dead and those out
-    /// of the fight (none of their blows, nor any blow on them, within
-    /// `dm.credit_s`) at once, else the rest at their next death.
-    fn let_go(&self, inner: &mut Inner, staying: &[BodyId], mut count: usize, now: u64) {
+    /// Retire at most one bot per pass while players are present. Each
+    /// retirement deletes a body's worth of voxels under the match lock.
+    /// Prefer dead bots, then idle ones. Fighters leave at their next death.
+    fn let_go(&self, inner: &mut Inner, staying: &[BodyId], now: u64) {
         let credit_ms = u64::try_from(self.knob("dm.credit_s", 5).max(0)).unwrap_or(0) * 1000;
         let fighting = |id: BodyId| -> bool {
             self.db
@@ -1419,19 +1469,14 @@ impl Match {
                 })
                 .unwrap_or(true)
         };
-        let mut order: Vec<(u8, BodyId)> = staying
+        let candidate = staying
             .iter()
             .map(|id| {
                 let dead = inner.slots.get(id).is_some_and(|s| s.dead.is_some());
                 (if dead { 0 } else if !fighting(*id) { 1 } else { 2 }, *id)
             })
-            .collect();
-        order.sort();
-        for (rank, id) in order {
-            if count == 0 {
-                break;
-            }
-            count -= 1;
+            .min();
+        if let Some((rank, id)) = candidate {
             if rank < 2 {
                 self.drop_bot(inner, id, now);
             } else if let Some(s) = inner.slots.get_mut(&id) {
@@ -1598,6 +1643,10 @@ impl Match {
         });
         for (id, s) in &stances {
             self.anew(*id, Some(s), now);
+        }
+        // (shellshock: a new round's guns and ammo boxes, somewhere new)
+        if self.guns {
+            strew_round(&self.db, splitmix(&mut inner.roll), now);
         }
         println!("dm: a new match begins");
         // (slice 4: the pages load again; the bots' host is told each bot's place)
@@ -1908,6 +1957,15 @@ fn guns_only(db: &Db<Arena>) -> fold3::Result<()> {
     Ok(())
 }
 
+/// (Shellshock) [`crate::strew::strew`], said in the log.
+fn strew_round(db: &Db<Arena>, seed: u64, now: u64) {
+    let t = std::time::Instant::now();
+    match crate::strew::strew(db, seed, now) {
+        Ok(n) => println!("shellshock: {n} guns and ammo boxes strewn in {} ms", t.elapsed().as_millis()),
+        Err(e) => eprintln!("shellshock: could not strew guns and ammo: {e}"),
+    }
+}
+
 fn draw_bot(roll: &mut u64, guns: bool) -> (u8, u8, Outfit) {
     let r = splitmix(roll);
     // (shellshock: among the match's own kits, and an outfit over it)
@@ -2009,6 +2067,26 @@ fn send_all(inner: &mut Inner, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bots_leave_room_for_humans_before_refilling() {
+        let db = crate::schema::memory();
+        let limit = || db.read(|r| crate::tuning::value_in(r, "dm.bots")).unwrap() / 1000;
+        let mut inner = Inner::default();
+        let now = Instant::now();
+        assert_eq!(limit(), DEFAULT_BOTS);
+        assert_eq!(inner.wanted_bots(1, limit(), 0, now), 3);
+        crate::tuning::set(&db, "dm.bots", 5000).unwrap();
+        assert_eq!(inner.wanted_bots(1, limit(), 0, now), 5);
+        assert_eq!(inner.wanted_bots(6, limit(), 0, now), 0);
+        inner.refill_after = Some(now + BOT_REFILL_DELAY);
+        assert_eq!(inner.wanted_bots(3, limit(), 2, now), 2);
+        assert_eq!(inner.wanted_bots(3, limit(), 2, now + BOT_REFILL_DELAY), 3);
+        inner.waiting.insert("next".into(), now);
+        assert_eq!(inner.wanted_bots(4, limit(), 2, now), 1);
+        crate::tuning::set(&db, "dm.bots", 0).unwrap();
+        assert_eq!(inner.wanted_bots(1, limit(), 2, now), 0);
+    }
 
     /// (Shellshock) A bot made in a drawn outfit wears it in place of its
     /// kit's suit, and dies in it: made again, its corpse still wears the
@@ -2413,6 +2491,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// (Shellshock) The guns-only match plays in the yard and spawns its
+    /// bodies on its walkway round the edge or its towers' roofs, never in
+    /// the court, and the next one away from those already standing.
+    #[test]
+    fn shellshock_spawns_on_the_walkway_far_apart() {
+        let dir = std::env::temp_dir().join(format!("dm-gunspawn-{}-{}", std::process::id(), now_ms()));
+        let m = Match::open_mode(&dir.join("shellshock"), true).unwrap();
+        let _here = m.here();
+        assert_eq!(spawn_anchors(true).len(), 20, "the yard's gun spawns");
+        let mut at = Vec::new();
+        for (who, kit) in [("aaa", 0), ("bbb", 1), ("ccc", 2)] {
+            let (_, s) = m.join(who, who, "slight", 0, kit).unwrap();
+            assert!(s.pos_mm[1] >= 4_000, "{who} on the walkway or a tower: {:?}", s.pos_mm);
+            assert!(s.pos_mm[0].abs().max(s.pos_mm[2].abs()) >= 30_000, "{who} at the edge: {:?}", s.pos_mm);
+            at.push(s.pos_mm);
+        }
+        // (each far from the others: the reach is most of the yard)
+        for (i, a) in at.iter().enumerate() {
+            for b in &at[..i] {
+                assert!(dist(*a, *b) >= 30_000, "{a:?} near {b:?}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// (Rules as data, slice 6) A death heats the spawn points near it in
     /// the motion store, a living body near warms them, and a restart (a
     /// new, empty motion store) reads the durable store's deaths again.
@@ -2423,7 +2526,7 @@ mod tests {
         let m = Match::open(&path).unwrap();
         let _here = m.here();
         crate::tuning::set(m.db(), "dm.respawn_s", 60_000).unwrap();
-        let spawns = spawn_points();
+        let spawns = spawn_points(false);
         let (n, s3) = spawns[2];
         let (a, _) = m.join("aaa", "Ana", "slight", 0, 0).unwrap();
         let (b, _) = m.join("bbb", "Bo", "slight", 1, 1).unwrap();

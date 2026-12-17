@@ -67,6 +67,7 @@ pub mod stone;
 pub mod sever;
 pub mod shot;
 pub mod strap;
+pub mod strew;
 pub mod strike;
 pub mod fxhash;
 pub mod throw;
@@ -204,7 +205,7 @@ pub fn arenas_app_ranged(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
             // (slice 4: `/ws?dm=bots&key=<key>`, the bots' helper)
             // (bots over both cores: `&part=<n>`, which of the helpers)
             let key = if who == "bots" { Some((req.param("key").unwrap_or(""), req.param("part").and_then(|p| p.parse().ok()).unwrap_or(0))) } else { None };
-            session::run_dm(m.clone(), who, key, stream, &offer);
+            session::run_dm(m.clone(), who, key, stream, &offer, req.param("vox") == Some("1"));
             return None;
         }
         // (the gun range: its own arenas, played in its plan)

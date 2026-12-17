@@ -317,6 +317,7 @@
 // null), or once a page of the match (`/?dm`, Dm.boot) has joined: `DM` its
 // seat ({ id, who, pos, yaw, name }), its body the player's.
 const duelMain = (DM) => {
+  const frameBudget = { level: 0, slow: 0, fast: 0 }; // (perf/arena-latency) Dm.frameBudget
   const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack, Camera, Hands, Crouch, Guard } = window;
   // SWORD and CLONE_SWORD: the weapons in the player's and the clone's
   // hands, client-made voxel bodies
@@ -2366,7 +2367,7 @@ const duelMain = (DM) => {
     if (message.startsWith("loose: ")) { for (const [id, f] of flying) if (!f.confirmed) flying.delete(id); return true; }
     if (message.startsWith("nock: ")) { bowDraw = null; return true; }
     // (firearms, slice 1: a refused shot is not flown here; a refused reload ends it here)
-    if (message.startsWith("fire: ")) { for (const [id, f] of flying) if (f.round && !f.confirmed) flying.delete(id); return true; }
+    if (message.startsWith("fire: ")) { Gun.refused(flying, message); return true; }
     if (message.startsWith("reload: ")) { gunReload.since = null; heldSound(`loading:${PLAYER}`, "loading", null, null); return true; }
     // (slice 3: a refused pull ends it here; a refused pull from the fallen is harmless)
     if (/^pull(-done)?: /.test(message)) { pullState.since = null; console.warn(message); return true; }
@@ -2600,7 +2601,10 @@ const duelMain = (DM) => {
         const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
         if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; }
         if (f.weapon === Gun.NAPALM) { fuelLands(null, f, at, 0, now, false); return; } // (modern guns, slice 3: seen to burst here too)
-        if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
+        if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) {
+          ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
+          ghostOnArmour(f, seg.hit.v, at, seg.to.v, row, reach, now); // (hits that show: sparks off armour on every page)
+        }
         if (Gun.sears(f.weapon)) { // (modern guns: it glows where it seared, and what it tore flies off glowing)
           const onBody = seg.hit && seg.hit.u === u;
           searAt(at, onBody ? 4 : 2);
@@ -2613,6 +2617,66 @@ const duelMain = (DM) => {
       f.s = seg.to;
       if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, trailM(f) + 0.1);
     }
+  }
+  // ---- rounds on armour, shown (hits that show, Ed 2026-12-17) ----
+  // Ed, playing Shellshock: kills took longer than he expected, and hits on
+  // power armour did not show themselves. A round that meets worn armour
+  // now shows it at once, on every page: sparks burst off the face, a
+  // short flash lights it, and on pages other than the shooter's (which
+  // hears the shot's reply) the armour rings. Where it shatters power
+  // armour's ceramic the chips burst off too (shellShatters, own page; the
+  // ceramic's here); one that goes on into flesh sprays blood as well
+  // (gunExit, ghostTorn), so a round stopped and one through read apart.
+  // armourShotAt: body → when its last flash and ring were shown (a
+  // shotgun's pellets together are one).
+  const armourShotAt = new Map(), ARMOUR_SHOT_SAME_MS = 60, CERAMIC_MATERIAL = 9;
+  function roundOnArmour(body, at, d, much, now, heard, by, ceramic = false) {
+    if (HEADLESS) return;
+    const place = Place.current(), g = place ? Place.groundAt(place, at[0], at[2], at[1], 0) : null;
+    const floor = g === null || g === undefined ? -Infinity : g + 0.01;
+    const o = [-d[0], 0.35 - d[1], -d[2]], ol = Math.hypot(o[0], o[1], o[2]) || 1, out = o.map((x) => x / ol);
+    at = at.map((c, i) => c - d[i] * 0.07); // (met.at is the body voxel under the shell: out on its face)
+    Gun.throwDebris(debris, "spark", at, out, Math.round(16 + 20 * much), 5 + 4 * much, 0.75, floor);
+    Gun.throwDebris(debris, "spark", at, out, Math.round(4 + 6 * much), 11 + 5 * much, 0.25, floor); // (a few fast streaks)
+    if (ceramic) Gun.throwDebris(debris, "ceramic", at, out, 12, 3.4, 0.7, floor);
+    if (now - (armourShotAt.get(body) ?? -Infinity) < ARMOUR_SHOT_SAME_MS) return;
+    armourShotAt.set(body, now);
+    if (armourShotAt.size > 64) armourShotAt.delete(armourShotAt.keys().next().value);
+    flashes.push({ p: at.map((c, i) => c - d[i] * 0.04), much: 0.25 + 0.35 * much, born: now, shown: false, key: `a${++flashSeq}` });
+    if (!heard) return;
+    try {
+      Sound.play(SoundEvents.describe("blow", at, 0, now, {
+        by, contact: "point", missile: "round", momentum: 150 + 450 * much, tissue: { armor: 1 },
+        armour: armourKind(body) || "plate", own: body === PLAYER || by === PLAYER,
+      }), listenerView);
+    } catch (e) {
+      logOnce("armour shot sound", e);
+    }
+  }
+  window.duelArmourShot = (body, at, d, much = 0.7, ceramic = true) => roundOnArmour(body, at, d, much, performance.now(), true, -1, ceramic); // (browser checks: a round on armour shown there)
+  window.duelRoundBlood = (at, d, torn = 20, exit = null) => roundBlood(at, d, torn, exit); // (browser checks: a round's blood there)
+  // Another page's round (`f`, a tracer) met placed body `v` at `at` going
+  // `vel`: what it met first there (Hits.first, as its own page does), and
+  // when that is worn armour, shown so.
+  function ghostOnArmour(f, v, at, vel, row, reach, now) {
+    if (HEADLESS || !v || !v.rigid) return;
+    const sp = Math.hypot(vel[0], vel[1], vel[2]) || 1, d = vel.map((x) => x / sp), samples = [];
+    for (let i = 0; i < 9; i++) {
+      const t = -0.1 + (0.9 * i) / 8;
+      samples.push(Bow.blade(at.map((c, k) => c + d[k] * t), vel, f.len));
+    }
+    let met = null;
+    try {
+      met = Hits.first(samples, [v], reach, [], row, armourOver, 4);
+    } catch (e) {
+      logOnce("ghost armour", e);
+      return;
+    }
+    if (!met || met.kind !== "armour") return;
+    const cover = coverOf(met.body), mv = met.voxel;
+    let ceramic = false;
+    if (cover && mv) for (let dx = -2; dx <= 2 && !ceramic; dx++) for (let dy = -2; dy <= 2 && !ceramic; dy++) for (let dz = -2; dz <= 2 && !ceramic; dz++) ceramic = cover.hard.get(Voxels.key(mv.part, mv.x + dx, mv.y + dy, mv.z + dz)) === CERAMIC_MATERIAL;
+    roundOnArmour(met.body, met.at, d, Math.min(1, ((f.kg || 0.008) * sp) / 4), now, true, f.by, ceramic);
   }
   // (Blood on every page) Another page's round sprays here too: its own
   // page sprays from its shot's reply (gunExit, roundBores), this one when
@@ -2640,10 +2704,8 @@ const duelMain = (DM) => {
   }
   function ghostSpray(body, at, d, torn) {
     if (body < Pieces.FIRST_LOOSE && fluidOf(body) !== "blood") return;
-    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS), back = d.map((x) => -x);
-    Blood.spray(blood, at, back, Math.min(240, 40 + 2 * torn), 3, 0.6, cap);
     const depth = Math.min(0.5, (torn * (voxelMm || 25)) / 1000);
-    Blood.spray(blood, at.map((c, k) => c + d[k] * depth), d, Math.min(480, 80 + 4 * torn), 6, 0.45, cap);
+    roundBlood(at, d, torn, at.map((c, k) => c + d[k] * depth));
   }
   // (Firearms, slice 2) Round `arrow` (flight `f`) met the place (`m`, Bow.meets)
   // in `seg`: the block takes it (`meets`, once a block), a hole is left
@@ -3413,14 +3475,25 @@ const duelMain = (DM) => {
     if (!f || !f.round || !f.s || !(msg.removed + msg.crushed > 0) || f.sprayed || f.energy) return; // (modern guns: a bolt sears, no blood) // (bullet hits at once: sprayed at contact already)
     const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp), back = d.map((x) => -x);
     const torn = msg.removed + msg.crushed, through = msg.momentum - msg.absorbed > 0 && msg.stoppedPm < 0;
-    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
-    Blood.spray(blood, f.s.p, back, Math.min(240, 40 + 2 * torn), 3, 0.6, cap);
-    if (!through) return;
     const depth = Math.min(0.5, (msg.removed * (voxelMm || 25)) / 1000);
-    const at = f.s.p.map((c, k) => c + d[k] * depth);
-    Blood.spray(blood, at, d, Math.min(480, 80 + 4 * torn), 6, 0.45, cap);
+    roundBlood(f.s.p, d, torn, through ? f.s.p.map((c, k) => c + d[k] * depth) : null);
   }
-  const GUN_DROPS = 1500; // (the most drops a shot's spray may keep in the air)
+  const GUN_DROPS = 3000; // (the most drops a shot's spray may keep in the air) (hits that show: twice as many, for the bigger sprays)
+  // (Hits that show, Ed 2026-12-17: "blood spatter/sprays a little more
+  // dramatic without modifying the bleed-out timing") A round's blood at
+  // contact, from unit way `d`, `torn` voxels taken: a burst back out of
+  // the entry at `at` toward the shooter with a fine mist hanging round
+  // it, and, out of `exit` (null: it stayed in), a heavier cone along the
+  // way on with its own mist. Drops in the air only: the wounds' bleeding
+  // (the server's) is untouched.
+  function roundBlood(at, d, torn, exit) {
+    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS), back = d.map((x) => -x), lift = [back[0], back[1] + 0.4, back[2]];
+    Blood.spray(blood, at, back, Math.min(420, 90 + 4 * torn), 4.2, 0.65, cap);
+    Blood.spray(blood, at, lift, Math.min(160, 50 + 2 * torn), 1.6, 1.1, cap); // (the mist)
+    if (!exit) return;
+    Blood.spray(blood, exit, d, Math.min(900, 180 + 8 * torn), 7.5, 0.5, cap);
+    Blood.spray(blood, exit, d, Math.min(220, 60 + 3 * torn), 2.4, 1.2, cap);
+  }
 
   // ---- throwing (ranged, part 2, slice 1; throw.js) ----
   // A body's wind-up (body → { hand (0 left, 1 right), since (ms), item,
@@ -3674,6 +3747,7 @@ const duelMain = (DM) => {
   // known this frame), heldAt (ms) } or null. The player's are as last
   // drawn; the clone's follow its hand every frame it is drawn (a weapon
   // the server has just dropped is carried until its cut's reveal).
+  const lastPlace = new Map(); // (dropped gear lies where it fell) body → where it was when its record went (bodyDropAt)
   const lastHeld = new Map([[PLAYER, { left: null, right: null }], [CLONE, { left: null, right: null }]]);
   // What carried `c` (carriedBy's, of body `id`) is held at, from its drawn
   // model's matrix `m` (null: worked out by followHeld), noted for its hand.
@@ -4801,6 +4875,7 @@ const duelMain = (DM) => {
     if (!n || id === CLONE) return;
     npcs.delete(id);
     mortals.delete(id);
+    if (n.state && n.state.pos) lastPlace.set(id, n.state.pos.slice(0, 3)); // (dropped gear lies where it fell: bodyDropAt)
     for (const m of [downs, lungsOf, paleShown, coldShown, bandsShown, bowShows, gunShows, lastHeld, snowSoak, stuckBy, liveStates, liveTrackers, trackers, travels]) m.delete(id);
     delete waterHow[id];
     for (const d of Object.values(n.draw)) if (itemShown.has(d)) dropSet(d);
@@ -4836,21 +4911,55 @@ const duelMain = (DM) => {
     dmDue = now - dmDue > 33 ? now + 33 : dmDue + 33;
     return true;
   };
+  // (deathmatch) the scoreboard card, restyled 2026-12-17 to the bottom
+  // bar's flat type (hud.js sheetDraw's look): no panel, white straight on
+  // the world with a shadow, 10 px upper-case dim keys, 11 px words, 22 px
+  // rows on faint rules; the title as the key (red at the match's end) and
+  // the clock beside it, then a header row and a row a fighter, the leader
+  // in gold, those who left dimmed.
+  const BOARD = { text: "#ece9e1", dim: "rgba(236,233,225,0.55)", rule: "rgba(255,255,255,0.28)", red: "#ff8a70", gold: "#e8c46a" };
+  function boardCard() {
+    const el = document.createElement("div");
+    el.style.cssText = "position:fixed;left:50%;top:24%;transform:translateX(-50%);pointer-events:none;z-index:5;display:grid;grid-auto-rows:22px;align-items:center;font:11px/1 ui-monospace,Menlo,Consolas,monospace;color:#ece9e1;text-shadow:0 1px 2px rgba(0,0,0,0.85),0 0 6px rgba(0,0,0,0.45);white-space:nowrap;";
+    document.body.appendChild(el);
+    return el;
+  }
+  function boardCardFill(el, t) {
+    const sig = t ? JSON.stringify(t) : "";
+    if (!t || el.dataset.sig === sig) return;
+    el.dataset.sig = sig;
+    const n = t.head.length;
+    el.style.gridTemplateColumns = `minmax(160px, max-content) repeat(${n}, minmax(64px, max-content))`;
+    el.textContent = "";
+    const cell = (text, style, span) => {
+      const c = document.createElement("div");
+      c.style.cssText = `height:22px;box-sizing:border-box;display:flex;align-items:center;border-bottom:1px solid ${BOARD.rule};padding-right:18px;${span ? `grid-column:${span};` : ""}${style || ""}`;
+      c.textContent = text;
+      el.appendChild(c);
+    };
+    const key = `font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:${BOARD.dim};`;
+    const over = t.key === "match over";
+    cell(t.key, key + (over ? `color:${BOARD.red};` : ""));
+    cell(t.text, "", `2 / span ${n}`);
+    cell("", "height:11px;border-bottom:none;", `1 / span ${n + 1}`);
+    cell("", key);
+    for (const h of t.head) cell(h, key);
+    const top = t.rows.length ? Math.max(...t.rows.map((r) => +r.cells[0])) : 0;
+    t.rows.forEach((r, i) => {
+      const lead = i === 0 && top > 0 && +r.cells[0] === top;
+      const tone = r.left ? `color:${BOARD.dim};` : lead ? `color:${BOARD.gold};` : "";
+      cell(r.left ? `${r.name} (left)` : r.name, tone);
+      for (const v of r.cells) cell(v, tone);
+    });
+  }
   function dmFrame(now) {
     if (!DM) return;
     // (slice 5) the scoreboard while I is held, and all through the match's end
     const showBoard = !!dmBoard && (input.held.has("KeyI") || dmBoard.over);
-    if (showBoard && !dmBoardEl) {
-      dmBoardEl = document.createElement("pre");
-      dmBoardEl.style.cssText = "position:fixed;left:50%;top:18%;transform:translateX(-50%);margin:0;padding:16px 22px;background:rgba(10,10,12,0.78);color:#eee;font:15px/1.5 ui-monospace,Menlo,monospace;pointer-events:none;z-index:5;white-space:pre;";
-      document.body.appendChild(dmBoardEl);
-    }
+    if (showBoard && !dmBoardEl) dmBoardEl = boardCard();
     if (dmBoardEl) {
-      dmBoardEl.style.display = showBoard ? "block" : "none";
-      if (showBoard) {
-        const text = Dm.boardLines(dmBoard, now - dmBoardAt).join("\n");
-        if (dmBoardEl.textContent !== text) dmBoardEl.textContent = text;
-      }
+      dmBoardEl.style.display = showBoard ? "grid" : "none";
+      if (showBoard) boardCardFill(dmBoardEl, Dm.boardTable(dmBoard, now - dmBoardAt));
     }
     let best = CLONE, near = Infinity;
     for (const n of npcs.values()) {
@@ -4910,6 +5019,26 @@ const duelMain = (DM) => {
       }
     }
   }
+  let resyncItems = false;
+
+  function itemCell(v) {
+    return { part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material, state: v.state, mark: v.mark };
+  }
+
+  // Full inventory and sparse damage share sound, shell and mesh updates.
+  // Only newly arrived cells need the wear tint.
+  function storeItem(item, next) {
+    const before = itemCells.get(item), cells = next.cells;
+    shellHide.delete(item);
+    if (before && cells.length && cells.length < before.cells.length) lastBroke = { item, at: performance.now() };
+    if (before) itemChanged(item, before.cells, cells);
+    if (cells.length) itemCells.set(item, { ...next, ver: ++itemVer });
+    else itemCells.delete(item);
+    const wearer = wearerOf(item), ws = wearer !== null ? sets.get(wearer) : null;
+    if (ws) ws.dirty = true;
+    for (const k of itemModels.keys()) if (k.startsWith(`${item}:`)) itemModels.delete(k);
+  }
+
   const handlers = {
     place(msg) {
       let b;
@@ -5070,7 +5199,7 @@ const duelMain = (DM) => {
       Chooser.draw(chooser);
     },
     kits(msg) {
-      Chooser.kits(chooser, msg.kits, msg.guns || []);
+      Chooser.kits(chooser, msg.kits, msg.guns || [], msg.off || []);
       Chooser.draw(chooser);
     },
     lineupBody(msg) {
@@ -5250,24 +5379,21 @@ const duelMain = (DM) => {
     worn(msg) {
       Weapons.setWorn(msg.item, msg.worn);
     },
-    // (items as matter, slice 1) an item's voxels, whole; none: it is gone
     itemVoxels(msg) {
-      // (weapon damage, slice 3: the item that last lost voxels, where its
-      // debris starts)
-      const before = itemCells.get(msg.item);
-      shellHide.delete(msg.item); // (bullet hits at once: the server's shell now, not the guess)
-      if (before && msg.voxels.length && msg.voxels.length < before.cells.length) lastBroke = { item: msg.item, at: performance.now() };
-      if (before) itemChanged(msg.item, before.cells, msg.voxels); // (the sound pass, slice 3: armour met, a weapon damaged)
-      // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
-      // (slice 3a-1: an armour voxel keeps the body part it sits on; its
-      // wearer is dressed anew)
-      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material, state: v.state, mark: v.mark })), ver: ++itemVer });
-      else itemCells.delete(msg.item);
-      const wearer = wearerOf(msg.item), ws = wearer !== null ? sets.get(wearer) : null;
-      if (ws) ws.dirty = true;
-      for (const k of Array.from(itemModels.keys())) if (k.startsWith(`${msg.item}:`)) itemModels.delete(k);
+      storeItem(msg.item, { cells: msg.voxels.map(itemCell), keys: msg.keys, epoch: msg.epoch });
+    },
+    itemPatch(msg) {
+      const next = Net.applyItemPatch(itemCells.get(msg.item), msg, itemCell);
+      if (next) storeItem(msg.item, next);
+      // Never apply an edit to the wrong life or index. An explicit
+      // inventory request always sends fresh baselines before its floor.
+      else if (!resyncItems && net) resyncItems = net.send("items");
+    },
+    ammo(msg) {
+      Gun.applyAmmo(arrowsBy, flying, msg);
     },
     floor(msg) {
+      resyncItems = false;
       floorItem = msg.items;
       bowFloor(msg.arrows || new Map()); // (the bow, ranged slice 1: where each arrow is)
       throwFloor(msg.arrows || new Map()); // (throwing, slice 1: and each thrown thing)
@@ -5740,7 +5866,10 @@ const duelMain = (DM) => {
       // (the weapon lab, slice 1: the ` menu's lab weapons)
       Panel.setLab(panel, Object.entries(msg.weapons).filter(([, w]) => w && w.lab).map(([id]) => id).sort());
       // (items as matter, slice 1: each item's voxels, sent on every connect)
-      if (net) net.send("items");
+      if (net) {
+        if (DM) net.send("arrows~");
+        net.send("items");
+      }
     },
     error(msg) {
       // (deathmatch, slice 3: its seat gone, its page too long away: join again)
@@ -5851,7 +5980,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) : Room.wsUrl(location, arenaId, RANGE), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's
@@ -6094,6 +6223,21 @@ const duelMain = (DM) => {
         }
         for (const v of mc) { Voxels.put(ms, v.part, v.x, v.y, v.z, 0, 0, v.rgb); mp.push(v.x * metres, v.y * metres, v.z * metres); }
         models.set(name, { cells: mc, set: ms, points: Float32Array.from(mp) });
+      }
+      // (Shellshock: an ammo box lying about the yard, the browser's own
+      // model: an olive steel can about 30 cm long, a pale band round it and
+      // a carry handle on its lid, big enough to spot across the court)
+      {
+        const ac = [], as = Voxels.create(), ap = [], OLIVE = [92, 98, 58], DARK = [70, 74, 44], BAND = [214, 196, 120], STEEL = [80, 82, 86];
+        const L = Math.round(0.15 / metres), W = Math.round(0.07 / metres), H = Math.round(0.18 / metres);
+        for (let x = -L; x < L; x++) for (let y = 0; y < H; y++) for (let z = -W; z < W; z++) {
+          const edge = (x === -L || x === L - 1) + (z === -W || z === W - 1) + (y === 0 || y === H - 1) >= 2;
+          const rgb = edge ? DARK : Math.abs(x) <= 1 ? BAND : OLIVE;
+          ac.push({ part: 0, x, y, z, rgb });
+        }
+        for (let x = -3; x <= 3; x++) ac.push({ part: 0, x, y: H + (Math.abs(x) < 3 ? 1 : 0), z: 0, rgb: STEEL });
+        for (const v of ac) { Voxels.put(as, v.part, v.x, v.y, v.z, 0, 0, v.rgb); ap.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(Rack.AMMO_BOX, { cells: ac, set: as, points: Float32Array.from(ap) });
       }
       // (the gun range's racks: the revolver's speedloader, a black ring of
       // six brass rounds about a knurled knob, about 4 cm across)
@@ -6970,6 +7114,16 @@ const duelMain = (DM) => {
   // Where a dropped sword the browser has never placed falls from (1 m above
   // it): the clone's place.
   const itemDropAt = () => (stanceSeen ? cb.state.pos : null);
+  // (dropped gear lies where it fell) Where an item body `id` let go falls
+  // when no hand of its is known: that fighter's place, or where it was
+  // last seen if it has gone (dropNpc: a corpse laid since); outside a match the
+  // clone's (itemDropAt). In a match, null for a body never seen here.
+  function bodyDropAt(id) {
+    const n = id !== PLAYER && npcs.get(id);
+    if (n && n.state && n.state.pos && (DM || id !== CLONE)) return n.state.pos;
+    if (lastPlace.has(id)) return lastPlace.get(id);
+    return DM ? null : itemDropAt();
+  }
 
   // The bodies placed this frame (the clone, pieces that have voxels and a
   // record, and the player): what drops land on and paint runs over.
@@ -9173,7 +9327,7 @@ const duelMain = (DM) => {
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.placed === false || !piece.item || !piece.at) continue;
       if (!floorItem || !floorItem.has(piece.id)) continue;
-      if (!arms.weapons[piece.item] && !(debris && piece.item === "debris")) continue; // (items as matter, 2a: debris is no weapon to take)
+      if (!arms.weapons[piece.item] && !(debris && piece.item === "debris") && !Rack.isMag(piece.item) && piece.item !== Rack.AMMO_BOX) continue; // (items as matter, 2a: debris is no weapon to take) (Shellshock: a magazine or an ammo box lying about is taken too)
       out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at, moving: !!piece.sim && !piece.sim.asleep });
     }
     return out;
@@ -9778,7 +9932,10 @@ const duelMain = (DM) => {
     if (npcs.has(body)) { const n = npcs.get(body); n.flinch = fl(n.pose.yaw) || n.flinch; }
     else if (body === PLAYER) playerFlinch = fl(playerPose.yaw) || playerFlinch;
     try {
-      if (met.kind === "armour") shellShatters(body, r, met, vm, now);
+      if (met.kind === "armour") {
+        roundOnArmour(body, met.at, r.d, Math.min(1, (r.kg * r.speed) / 4), now, false, h.by); // (hits that show: sparks and a flash, every armour; heard from the reply)
+        shellShatters(body, r, met, vm, now);
+      }
       else if (met.kind === "flesh") roundBores(c, h, met, vm, fast, now);
     } catch (e) {
       logOnce("round felt", e);
@@ -9818,12 +9975,8 @@ const duelMain = (DM) => {
       searedGibs(met.at, r.d, take.length, r.f);
       return;
     }
-    const back = r.d.map((x) => -x), cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
-    Blood.spray(blood, met.at, back, Math.min(240, 40 + 2 * take.length), 3, 0.6, cap);
-    if (through && last !== null) {
-      const w = met.rigid.world, out = [w[3 * last], w[3 * last + 1], w[3 * last + 2]];
-      Blood.spray(blood, out, r.d, Math.min(480, 80 + 4 * take.length), 6, 0.45, cap);
-    }
+    const w = met.rigid.world;
+    roundBlood(met.at, r.d, take.length, through && last !== null ? [w[3 * last], w[3 * last + 1], w[3 * last + 2]] : null);
     r.f.sprayed = true; // (the reply's spray not again: gunExit)
   }
   // Power armour's ceramic met: the disc the server shatters round the
@@ -9866,8 +10019,8 @@ const duelMain = (DM) => {
     if (set) set.dirty = true;
     const place = Place.current(), g = place ? Place.groundAt(place, best.p[0], best.p[2], best.p[1], 0) : null;
     const floor = g === null || g === undefined ? -Infinity : g + 0.01, up = [-r.d[0], 0.5 - r.d[1], -r.d[2]];
-    Gun.throwDebris(debris, "ceramic", best.p, up, 10, 3.2, 0.6, floor);
-    Gun.throwDebris(debris, "spark", best.p, up, 6, 6, 0.5, floor);
+    Gun.throwDebris(debris, "ceramic", best.p, up, 18, 3.6, 0.7, floor); // (hits that show: more of them; the sparks are roundOnArmour's)
+    Gun.throwDebris(debris, "fibre", best.p, up, 4, 1.5, 0.8, floor); // (the gold backing frayed where it broke)
   }
   // Item `item`'s cells as drawn (`known`, itemCells'): less a shattered
   // disc not yet confirmed (the same object while that does not change).
@@ -13171,7 +13324,7 @@ const duelMain = (DM) => {
             if (cv.placed) cb.top = cv.top - cb.pose.pos[1];
           }
           const gloves = wears(cb.id);
-          bodies.push({ id: cb.id, bones: cb.bones, rest: cb.rec.rest || rest, hide: hideOf(false, gloves) });
+          bodies.push({ id: cb.id, bones: cb.bones, rest: cb.rec.rest || rest, hide: hideOf(false, gloves), bound: DM && cv && cv.placed ? { centre: cv.centre, radius: cv.radius + 0.5 } : null });
           if (gloves) drawGloves(bodies, cb.draw.gloves, cb.bones, cb.gloveBones, cb.rec);
           // its weapon in the hand that holds it, drawn while the server says
           // it holds it (where the one it held last would be, in the hand it
@@ -13214,7 +13367,11 @@ const duelMain = (DM) => {
       const cuts = running();
       // (each from the hand that held it: dropFrom, 3D-1)
       const dropClaims = new Map(bodyIds().map((id) => [id, new Set()]));
-      Pieces.placeItems(pieces, (piece) => dropFrom(CLONE, piece, dropClaims), itemDropAt(), Rack.dropAt(player.p, bodyYaw()), (piece) => dropFrom(PLAYER, piece, dropClaims), (origin) => Bout.holding(waiting, cuts, origin));
+      // (dropped gear lies where it fell: another fighter's item starts from
+      // that fighter's own hand, or falls at its own place; never the
+      // clone's, which in a match is no one's and stands in one spot)
+      const dropper = (piece) => (piece.origin !== PLAYER && lastHeld.has(piece.origin) ? piece.origin : CLONE);
+      Pieces.placeItems(pieces, (piece) => dropFrom(dropper(piece), piece, dropClaims), (piece) => bodyDropAt(piece.origin), Rack.dropAt(player.p, bodyYaw()), (piece) => dropFrom(PLAYER, piece, dropClaims), (origin) => Bout.holding(waiting, cuts, origin));
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
       const ITEM_REACH = 2.5; // m: (deathmatch, slice 6) how far a lying item reaches from its transform's origin, at most (its bounds when frozen)
       for (const piece of listed) {
@@ -13419,7 +13576,11 @@ const duelMain = (DM) => {
       readoutFrame(now);
       return;
     }
+    // (perf/arena-latency) in a match, sustained slow frames lower the
+    // pixel ratio and shadow work; sustained headroom brings them back
+    if (DM) Dm.frameBudget(frameBudget, frameMs);
     Render.draw(renderer, {
+      budget: frameBudget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       clear: firstPerson ? Camera.clear(cam) : null,

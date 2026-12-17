@@ -328,7 +328,12 @@ pub(crate) fn blocks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 }
 
 /// Items as matter, slice 1: the `floor` frame (each item lying loose).
+#[cfg(test)]
 pub(crate) fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
+    floor_with_armour(r).map(|(frame, _)| frame)
+}
+
+pub(crate) fn floor_with_armour(r: &ArenaRead<'_>) -> fold3::Result<(String, std::collections::BTreeSet<ItemId>)> {
     let mut rows = Vec::new();
     let mut worn = Vec::new();
     let mut hung = Vec::new();
@@ -354,7 +359,8 @@ pub(crate) fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let arrows = crate::shot::arrows(r)?;
     // (bodies, slice 5: each loose armour piece's piece, before the arrows)
     let shed = r.shed.iter().collect::<fold3::Result<Vec<_>>>()?;
-    Ok(format!("{}{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::shed(&shed), wire::arrows(&arrows)))
+    let frame = format!("{}{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::shed(&shed), wire::arrows(&arrows));
+    Ok((frame, worn.into_iter().map(|(_, item, _, _)| item).collect()))
 }
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
@@ -690,7 +696,7 @@ pub(crate) fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 
 /// Serve one WebSocket until it closes. Blocks the calling thread.
 pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
-    run_in(db, stream, offer, None);
+    run_in(db, stream, offer, false, None);
 }
 
 /// (Deathmatch, slice 3) A page of the match, `who` (which joined): the
@@ -700,12 +706,12 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 /// were (`dm::Match::check_blow`).
 /// (Slice 4) `key`: the bots' helper's socket, which plays every bot body.
 /// (Bots over both cores) `key` comes with the helper's `part`.
-pub fn run_dm(m: Arc<crate::dm::Match>, who: &str, key: Option<(&str, u8)>, stream: TcpStream, offer: &Offer) {
+pub fn run_dm(m: Arc<crate::dm::Match>, who: &str, key: Option<(&str, u8)>, stream: TcpStream, offer: &Offer, packed: bool) {
     let _here = m.here();
-    run_in(m.db().clone(), stream, offer, Some((m, who.to_string(), key.map(|(k, p)| (k.to_string(), p)))));
+    run_in(m.db().clone(), stream, offer, packed, Some((m, who.to_string(), key.map(|(k, p)| (k.to_string(), p)))));
 }
 
-fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<crate::dm::Match>, String, Option<(String, u8)>)>) {
+fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm: Option<(Arc<crate::dm::Match>, String, Option<(String, u8)>)>) {
     let Ok(sock) = Socket::accept(stream, offer) else {
         return;
     };
@@ -764,6 +770,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         Ok(c) => c,
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
     };
+    if packed { feeds.enable_packed_voxels(); }
     let setup = {
         let snap = db.snapshot();
         let since = snap.epoch();
@@ -840,7 +847,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
     out.text(&wire::tuning(&knobs));
     out.text(&wire::arms(&arms_json));
     for (body, voxels) in &by_body {
-        out.send(&Frame::Binary(wire::snapshot(*body, voxels)));
+        let bytes = wire::snapshot(*body, voxels);
+        out.send(&Frame::Binary(if packed { wire::columnar(bytes) } else { bytes }));
     }
     drop(by_body);
     // always sent, even bare: it ends the snapshots
@@ -1046,6 +1054,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         if let Some(seat) = &seat {
             // (slice 5: a page whose body was made anew is loading again)
             if seat.m.stale(seat.body, seat.conn) {
+                continue;
+            }
+            if line == "arrows~" {
+                feeds.enable_ammo_deltas();
                 continue;
             }
             if let Some(rest) = line.strip_prefix("dm-at ") {
@@ -1966,7 +1978,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                             seat.m.fired(seat.conn, body, f.round, l.from, l.vel);
                         }
                     })
-                    .map_err(|why| format!("body {body}: {why}"))
+                    .map_err(|why| format!("body {body}: round {}: {why}", f.round))
             }
             Ok(ClientMsg::Reload(body, step)) => match step {
                 wire::WRAP_START => crate::gun::reload_start(&db, body, at_ms),
