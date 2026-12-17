@@ -389,13 +389,9 @@ window.Gun = (() => {
   // the knob's whole load.
   function reloadMs(row, loaded, spare, knobMs, fromMag = false) {
     const per = Number(row && row.round_ms) || 0;
-<<<<<<< HEAD
     if (!(per > 0)) return Number(row && row.reload_ms) > 0 ? Number(row.reload_ms) : knobMs; // (modern guns: a gun's own)
-=======
-    if (!(per > 0)) return knobMs;
     // (the gun range: from a speedloader the whole cylinder goes in at once)
     if (fromMag) return SPEEDLOADER_ROUNDS * per;
->>>>>>> origin/main
     const pel = Math.max(1, Number(row.pellets) || 1); // (shellshock: a shell's pellets go in together)
     return per * Math.max(1, Math.ceil(Math.min(spare, Math.max(0, (Number(row.mag) || 0) - loaded)) / pel));
   }
