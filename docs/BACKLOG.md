@@ -1434,6 +1434,12 @@ Add to it as work goes; nothing here is scheduled.
 - Aramid is "dented" by blunt blows like cloth; it should only take cuts and points.
 - Bots pistol-whip at close range instead of firing.
 - Shellshock bots' outfits (2026-12-16): the insurgents are left out (no ballistic armour); the heavy powered suits may slow bots down; the class screen's preview shows the chosen armour without the kit's gun.
+- Native bots have no fall of their own on death yet (slice 6e): until they
+  do, a bot's corpse is laid the moment it dies (`dm::lays_at_death`), so it
+  drops at once instead of standing frozen until its respawn 4 s later.
+  Turn that off, or make it wait, once native bots ragdoll.
+- A respawning bot was seen for a frame as a bare body (no outfit) where it
+  stood before it was dressed (Ed's recording, 2026-12-17).
 - Balance knobs to judge in play: `armour.shatter_mm`, the ceramic and aramid
   rows of the item materials (aramid's point resistance decides whether a
   pistol goes through a broken patch).
