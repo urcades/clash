@@ -2174,6 +2174,9 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     let h = host(db)?;
     let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
     let b = crate::place::get();
+    let mut slow = Slow::new();
+    let later = take_later(db);
+    snow_changes_in(&mut h, &later);
     // (`R` moved the epoch on: start again from the store)
     let stored = db.read(|r| r.grid_clock.get(&0)).map_err(|e| e.to_string())?.unwrap_or_default();
     if stored.epoch != h.grid.epoch {
@@ -2197,6 +2200,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     if (h.grid.step + steps) / LOOK_EVERY != h.grid.step / LOOK_EVERY {
         liquids(db, &mut h, now_ms)?;
     }
+    slow.mark("liquids");
     if h.grid.is_empty() {
         h.grid.step += steps;
         return Ok(());
@@ -2204,6 +2208,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     let (ch, levels, k) = db
         .read(|r| Ok((crate::matter::read(r)?, crate::water::levels(r, now_ms)?, Knobs::read(r)?)))
         .map_err(|e: fold3::Error| format!("could not read the place for the grid: {e}"))?;
+    slow.mark("read");
     let sig = signature(&ch);
     if h.sig != Some(sig) {
         if h.sig.is_some() {
@@ -2237,6 +2242,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     } else if h.seen_ch.is_none() {
         h.seen_ch = Some(ch.clone());
     }
+    slow.mark("forget");
     let w = World { b, ch: &ch, levels: &levels };
     let mut melts = false;
     for _ in 0..steps {
@@ -2250,6 +2256,7 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
         }
         melts |= h.grid.step.is_multiple_of(MELT_EVERY);
     }
+    slow.mark("steps");
     // (slice 3) every fire melts the snow round it, every MELT_EVERY steps:
     // a change, sent to the pages (the fires are the server's)
     if melts && h.grid.fallen > 0 {
@@ -2268,7 +2275,39 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
         h.saved_fallen = drift_sum;
         save(db, &mut h.grid)?;
     }
+    slow.mark("melt, flames, save");
+    slow.report(steps, ch.len(), h.grid.active.len());
     Ok(())
+}
+
+/// (Shellshock lag) Where a slow grid tick spent its time: a `grid: slow
+/// tick` line when one takes over [`SLOW_TICK_MS`], by part.
+struct Slow {
+    at: std::time::Instant,
+    start: std::time::Instant,
+    parts: Vec<(&'static str, u128)>,
+}
+
+const SLOW_TICK_MS: u128 = 250;
+
+impl Slow {
+    fn new() -> Self {
+        let now = std::time::Instant::now();
+        Slow { at: now, start: now, parts: Vec::new() }
+    }
+    fn mark(&mut self, part: &'static str) {
+        let now = std::time::Instant::now();
+        self.parts.push((part, (now - self.at).as_millis()));
+        self.at = now;
+    }
+    fn report(&self, steps: u64, changed: usize, active: usize) {
+        let all = self.start.elapsed().as_millis();
+        if all < SLOW_TICK_MS {
+            return;
+        }
+        let parts: Vec<String> = self.parts.iter().map(|(p, ms)| format!("{p} {ms}")).collect();
+        println!("grid: slow tick {all} ms ({} ms) · {steps} steps, {changed} blocks changed, {active} chunks awake", parts.join(", "));
+    }
 }
 
 /// (Shellshock lag) `GRID_WHOLE=1` forgets every floor on any change, as
@@ -2701,13 +2740,7 @@ pub fn press(db: &Arc<Db<Arena>>, at: [i32; 3], dir: [i32; 2], hl: i32, hw: i32)
         return Err("a press is a unit direction (per mille), 10 to 1200 mm long and 10 to 500 mm wide".into());
     }
     let keep = db.read(|r| tuning::value_in(r, "snow.pack_pm")).map_err(|e| e.to_string())? / 1000;
-    let h = host(db)?;
-    let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
-    if h.grid.fallen == 0 && h.grid.snow == 0 {
-        return Ok(());
-    }
-    push(&mut h, Change::Press { at, dir, hl, hw, keep_pm: i32::try_from(keep.clamp(0, 1000)).unwrap_or(350) });
-    Ok(())
+    snow_changes(db, &[Change::Press { at, dir, hl, hw, keep_pm: i32::try_from(keep.clamp(0, 1000)).unwrap_or(350) }])
 }
 
 /// (Slice 3) A `dig <x> <y> <z> <r> <dx> <dz> <pm>` line: a blow into the
@@ -2717,40 +2750,84 @@ pub fn dig(db: &Arc<Db<Arena>>, at: [i32; 3], r: i32, dir: [i32; 2], pm: i32) ->
         return Err("a dig is 10 to 600 mm round, a unit direction (per mille) and 0 to 1000 per mille of the bite".into());
     }
     let bite = db.read(|r| tuning::value_in(r, "snow.bite_mm")).map_err(|e| e.to_string())? / 1000 * PER_MM * i64::from(pm) / 1000;
-    let h = host(db)?;
-    let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
-    if h.grid.fallen == 0 && h.grid.snow == 0 || bite <= 0 {
+    if bite <= 0 {
         return Ok(());
     }
-    push(&mut h, Change::Dig { at, r, dir, bite: i32::try_from(bite.min(200_000)).unwrap_or(0) });
-    Ok(())
+    snow_changes(db, &[Change::Dig { at, r, dir, bite: i32::try_from(bite.min(200_000)).unwrap_or(0) }])
 }
 
 /// (Fix-ups: blood on snow) A `snowblood <kind> <x> <y> <z> <n> …` line:
 /// drops of a liquid landed on the snow (a `Change::Stain` each
 /// [`STAIN_SPOTS`]).
 pub fn stain(db: &Arc<Db<Arena>>, kind: u8, spots: &[[i32; 4]]) -> Result<(), String> {
-    let h = host(db)?;
-    let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
-    if h.grid.fallen == 0 && h.grid.snow == 0 {
-        return Ok(());
-    }
+    let mut cs = Vec::new();
     for group in spots.chunks(STAIN_SPOTS) {
         let mut out = [[0; 4]; STAIN_SPOTS];
         for (o, s) in out.iter_mut().zip(group) {
             *o = [s[0], s[1], s[2], s[3].clamp(1, 15)];
         }
-        push(&mut h, Change::Stain { kind: kind.clamp(1, OIL), count: u8::try_from(group.len()).unwrap_or(0), spots: out });
+        cs.push(Change::Stain { kind: kind.clamp(1, OIL), count: u8::try_from(group.len()).unwrap_or(0), spots: out });
     }
+    snow_changes(db, &cs)
+}
+
+/// (Shellshock lag) Changes to the snow from a socket's line (`press`,
+/// `dig`, `stain`), made at the grid's next step where snow lies. A socket
+/// never waits on a long grid tick: while one runs they are kept aside and
+/// made at the start of the next ([`take_later`]).
+fn snow_changes(db: &Arc<Db<Arena>>, cs: &[Change]) -> Result<(), String> {
+    let h = host(db)?;
+    let mut h = match h.try_lock() {
+        Ok(h) => h,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let mut all = LATER.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
+            all.retain(|(w, _)| w.strong_count() > 0);
+            match all.iter_mut().find(|(w, _)| same(w, db)) {
+                Some((_, v)) if v.len() < LATER_MOST => v.extend_from_slice(cs),
+                Some(_) => {}
+                None => all.push((Arc::downgrade(db), cs.to_vec())),
+            }
+            return Ok(());
+        }
+    };
+    snow_changes_in(&mut h, cs);
     Ok(())
 }
+
+fn snow_changes_in(h: &mut Host, cs: &[Change]) {
+    if h.grid.fallen == 0 && h.grid.snow == 0 {
+        return;
+    }
+    for &c in cs {
+        push(h, c);
+    }
+}
+
+/// The snow changes kept aside for `db` while its grid ticked.
+fn take_later(db: &Db<Arena>) -> Vec<Change> {
+    let Some(all) = LATER.get() else { return Vec::new() };
+    let mut all = all.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter_mut().find(|(w, _)| same(w, db)).map(|(_, v)| std::mem::take(v)).unwrap_or_default()
+}
+
+static LATER: OnceLock<Mutex<Vec<(Weak<Db<Arena>>, Vec<Change>)>>> = OnceLock::new();
+/// The most snow changes kept aside (more are dropped).
+const LATER_MOST: usize = 4096;
 
 /// The stack under a body's feet at `pos` (mm) on `db`'s grid: its top
 /// and floor (mm). None with no grid kept or no liquid there. (The grid's
 /// lock is taken first, then the store read: never inside a transaction.)
 pub fn water_at(db: &Db<Arena>, pos: [i32; 3], now_ms: u64) -> fold3::Result<Option<(i32, i32)>> {
     let Some(h) = host_of(db) else { return Ok(None) };
-    let mut h = h.lock().unwrap_or_else(|e| e.into_inner());
+    // (Shellshock lag) a `wet` line is read on its socket's thread: never
+    // wait there on a long grid tick (the blows after it queued behind
+    // it, once for 18 s). A busy grid counts as no water on the floor.
+    let mut h = match h.try_lock() {
+        Ok(h) => h,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+    };
     if h.grid.chunks.is_empty() {
         return Ok(None);
     }

@@ -621,9 +621,12 @@ window.Pieces = (() => {
     // (each may be asked per item, `(piece) => matrix | null`: a body that
     // held two lets each fall from its own hand, 3D-1)
     const swordOf = typeof swordAt === "function" ? swordAt : () => swordAt, handOf = typeof handAt === "function" ? handAt : () => handAt;
+    // (dropped gear lies where it fell: where a body with no hand to drop
+    // from lets go, asked per item, its own body's place)
+    const dropOf = typeof dropAt === "function" ? dropAt : () => dropAt;
     for (const piece of state.pieces.values()) {
       if (piece.kind !== ITEM || piece.sim) continue;
-      const swordAt = swordOf(piece), handAt = handOf(piece);
+      const swordAt = swordOf(piece), handAt = handOf(piece), dropAt = dropOf(piece);
       const mine = piece.origin === PLAYER, held = !!waits(piece.origin);
       // where a waiting item follows its own body's hand until released
       // (also once no cut strikes that body any more: the reveal or the
