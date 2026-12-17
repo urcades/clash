@@ -3,11 +3,11 @@
 fighters themselves (the man, the woman, the orc, the skeleton), posed,
 worn (limbs lost, surface eaten) and merged into as few boxes as cover them.
 
-    python3 tools/yard-statues.py game/models/yard.txt
+    python3 tools/yard-statues.py game/models/yard-statues.txt
 
-Rewrites the statues' section of the yard (between the two `statues:`
-marker comments at the end of the file; appended if missing) and adds the
-materials it needs if the plan lacks them. Run again after moving anything.
+Writes the statues' own part of the yard (place.rs runs the yard's files
+together; the materials are yard-columns.txt's). Run again after moving
+anything.
 Needs numpy and scipy. The bodies' voxels (yard-statues/bodies.json) were
 dumped from game/src/voxels.rs (the man, the woman, the brute, the skeleton
 at 20 mm).
@@ -235,20 +235,6 @@ def statue(name, body, pose, at, yaw_deg, scale=1.0, lost=(), wear=0.5, seed=1, 
     STATUE_COUNT[1] += len(world)
 
 GV_FOUNT, GV_NICHE, GV_FIG, GV_GIANT, GV_HEAD = 40, 40, 20, 40, 40
-BEGIN = "# ---- statues: stone copies of the fighters (tools/yard-statues.py writes this section) ----"
-END = "# ---- statues: end ----"
-MATERIALS = [
-    "material oldstone stone ashlar 150 146 132 10 2300",
-    "material statue stone rock 158 154 140 14 2400",
-    "material hollow stone rock 22 20 19 4 2400",
-    "material pool stone water 46 58 52 10 1000",
-]
-MATTER = [
-    "matter oldstone 3000 300 3000 1000 3 0",
-    "matter statue 2000 250 2000 1000 4 0",
-    "matter hollow 2000 250 2000 1000 4 0",
-    "matter pool 2000 250 2000 1000 4 0",
-]
 OUT = []
 def box(name, mat, x0, y0, z0, x1, y1, z1, bx, by, bz):
     OUT.append(f"box {name} {mat} {x0} {y0} {z0} {x1} {y1} {z1} {bx} {by} {bz} 0 0")
@@ -353,21 +339,14 @@ for n, (x, z, body) in enumerate(((-10000, -26000, "man"), (10000, 26000, "skele
 c(f"(statues: {STATUE_COUNT[0]} boxes, {STATUE_COUNT[1]} voxels)")
 
 
-def write(path):
-    text = open(path).read()
-    lines = text.rstrip("\n").split("\n")
-    if BEGIN in lines:
-        i = lines.index(BEGIN); j = lines.index(END) if END in lines else len(lines) - 1
-        lines = lines[:i] + lines[j + 1:]
-        while lines and not lines[-1].strip(): lines.pop()
-    have = {tuple(l.split()[:2]) for l in lines if l.startswith(("material ", "matter "))}
-    for group, kind in ((MATERIALS, "material"), (MATTER, "matter")):
-        new = [l for l in group if tuple(l.split()[:2]) not in have]
-        if not new: continue
-        at = max(k for k, l in enumerate(lines) if l.startswith(kind + " "))
-        lines[at + 1:at + 1] = new
-    lines += ["", BEGIN] + OUT + [END]
-    open(path, "w").write("\n".join(lines) + "\n")
-    print(f"{path}: {STATUE_COUNT[0]} statue boxes, {sum(l.startswith('box ') for l in OUT)} boxes in the section", file=sys.stderr)
+HEADER = """# The yard's statues (Ed, 2026-12-17, from the viewer "The yard, worn"),
+# read after yard.txt and yard-columns.txt (place.rs concatenates them),
+# whose materials (oldstone, statue, hollow, pool) it uses. Written by
+# tools/yard-statues.py: rerun it, don't edit these lines by hand.
+"""
 
-write(sys.argv[1] if len(sys.argv) > 1 else "game/models/yard.txt")
+def write(path):
+    open(path, "w").write(HEADER + "\n".join(OUT) + "\n")
+    print(f"{path}: {STATUE_COUNT[0]} statue boxes, {sum(l.startswith('box ') for l in OUT)} boxes", file=sys.stderr)
+
+write(sys.argv[1] if len(sys.argv) > 1 else "game/models/yard-statues.txt")
