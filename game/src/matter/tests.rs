@@ -351,3 +351,34 @@ fn a_beam_pulse_cuts_a_cobble_out_where_a_round_only_chips_it() {
     assert_eq!(thing_meets(&db, 3, cobble, 4, "point", T0).unwrap().now, BlockState::GONE);
     assert_eq!(state(&db, cobble).level, BlockState::GONE);
 }
+
+/// Times a beam cutting many blocks, and the fire after (run with
+/// --ignored --nocapture).
+#[test]
+#[ignore]
+fn beam_cut_profile() {
+    let db = arena();
+    let b = crate::place::get();
+    let n = b.blocks.len();
+    println!("blocks {} ground {}", n, b.ground_count);
+    let mut now = T0;
+    let mut cut = 0;
+    let t = std::time::Instant::now();
+    for id in (b.ground_count as u32..n as u32).step_by(3).take(400) {
+        now += 5;
+        let t1 = std::time::Instant::now();
+        db.write(|tx| beam_cut(tx, id, now)).unwrap();
+        cut += 1;
+        if cut % 50 == 0 {
+            println!("cut {cut}: last {} us, changes {}", t1.elapsed().as_micros(), db.read(|r| Ok::<_, fold3::Error>(r.place_changes.iter().count())).unwrap());
+        }
+    }
+    println!("cut {cut} blocks in {} ms", t.elapsed().as_millis());
+    for s in 0..10 {
+        now += 1000;
+        let t = std::time::Instant::now();
+        let steps = crate::fire::tick(&db, now).unwrap();
+        let fires = db.read(|r| Ok::<_, fold3::Error>(r.fires.iter().count())).unwrap();
+        println!("fire second {s}: {steps} steps {} ms, fires {fires}, changes {}", t.elapsed().as_millis(), db.read(|r| Ok::<_, fold3::Error>(r.place_changes.iter().count())).unwrap());
+    }
+}

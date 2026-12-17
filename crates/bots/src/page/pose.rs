@@ -103,21 +103,27 @@ impl World {
             return;
         }
         let orig = b.orig.as_ref().unwrap_or(&b.core.blocks);
-        let mut bx: Option<[f64; 4]> = None;
+        // (Place.redraw's boxes: the changes kept by 4 m squares, so a beam's
+        // cut down the place is mapped again round itself, not as one box)
+        let mut tiles: Vec<((i32, i32), [f64; 4])> = Vec::new();
         for &id in changed {
             let o = 7 * id;
+            let t = (orig[o].div_euclid(4000), orig[o + 2].div_euclid(4000));
             let c = [f64::from(orig[o]) / 1000.0, f64::from(orig[o + 2]) / 1000.0, f64::from(orig[o + 3]) / 1000.0, f64::from(orig[o + 5]) / 1000.0];
-            bx = Some(match bx {
-                None => c,
-                Some(x) => [js::min(x[0], c[0]), js::min(x[1], c[1]), js::max(x[2], c[2]), js::max(x[3], c[3])],
-            });
+            match tiles.iter_mut().find(|(k, _)| *k == t) {
+                Some((_, x)) => *x = [js::min(x[0], c[0]), js::min(x[1], c[1]), js::max(x[2], c[2]), js::max(x[3], c[3])],
+                None => tiles.push((t, c)),
+            }
         }
-        let Some(bx) = bx else { return };
-        if let Some(s) = self.sky.as_mut() {
-            s.touch(&b.core, bx);
+        for (_, bx) in &tiles {
+            if let Some(s) = self.sky.as_mut() {
+                s.touch(&b.core, *bx);
+            }
+            if let Some(n) = self.nav.as_mut() {
+                n.touch(bx[0] - 0.5, bx[1] - 0.5, bx[2] + 0.5, bx[3] + 0.5);
+            }
         }
         if let Some(n) = self.nav.as_mut() {
-            n.touch(bx[0] - 0.5, bx[1] - 0.5, bx[2] + 0.5, bx[3] + 0.5);
             n.grow(&b.core, || true);
         }
     }

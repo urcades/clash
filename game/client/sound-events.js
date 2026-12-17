@@ -445,7 +445,8 @@ window.SoundEvents = (() => {
     // (the sound pass, slice 2) and its row's own facts: the round's
     // `energy` at the muzzle (J: its weight and speed), the gun's `barrel`
     // (mm, its row's length), `long` (a two-handed gun), `auto` (fires on)
-    return { weapon: str(d.weapon), speed: num(d.speed) ?? 350, empty: !!d.empty, energy: num(d.energy), barrel: num(d.barrel), long: !!d.long, auto: !!d.auto };
+    // (modern guns: an energy gun's `zap`, "bolt" or "beam", and a `charged` bolt)
+    return { weapon: str(d.weapon), speed: num(d.speed) ?? 350, empty: !!d.empty, energy: num(d.energy), barrel: num(d.barrel), long: !!d.long, auto: !!d.auto, zap: ZAPS.includes(d.zap) ? d.zap : null, charged: !!d.charged };
   }
 
   // ---- (the sound pass, slice 2) ranged ----
@@ -454,7 +455,8 @@ window.SoundEvents = (() => {
   const BOW_KINDS = ["bow", "longbow", "crossbow"];
   const BOW_STAGES = ["nock", "loose", "latch", "letdown"];
   const FLIGHTS = ["point", "tumble", "flat"];
-  const FEEDS = ["magazine", "cylinder", "rifle", "tube"];
+  const FEEDS = ["magazine", "cylinder", "rifle", "tube", "cell"];
+  const ZAPS = ["bolt", "beam"];
   // What sort of bow row `row` (its `bows` row) named `weapon` is: a
   // crossbow spans (span_ms), the longbow by its name, else a bow.
   const bowKindOf = (weapon, row) => (row && Number(row.span_ms) > 0 ? "crossbow" : weapon === "longbow" ? "longbow" : "bow");
@@ -462,7 +464,8 @@ window.SoundEvents = (() => {
   // pump gun's tube (round_ms, several pellets a shell), round by round
   // into a cylinder (round_ms), a two-handed gun's magazine and bolt, a
   // magazine.
-  const feedOf = (row, hands) => (row && Number(row.round_ms) > 0 ? (Number(row.pellets) > 1 ? "tube" : "cylinder") : Number(hands) >= 2 ? "rifle" : "magazine");
+  // (modern guns: a battery gun's cell is swapped: "cell")
+  const feedOf = (row, hands) => (row && row.battery ? "cell" : row && Number(row.round_ms) > 0 ? (Number(row.pellets) > 1 ? "tube" : "cylinder") : Number(hands) >= 2 ? "rifle" : "magazine");
   // A bow's moment: `stage` nock | loose | latch (a crossbow spanned) |
   // letdown; the bow (`weapon`, `bow` its kind: bow | longbow | crossbow),
   // its draw `weight` (its draw_pm ÷ 1000: 1 a plain bow), the `share` of
