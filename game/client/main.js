@@ -335,6 +335,10 @@ const duelMain = (DM) => {
   // (the gun range, slice 1: `/?range=1`, the ring's loop in a long lane
   // for gunfights, in the server's range arenas)
   const RANGE = !DM && typeof location !== "undefined" && new URLSearchParams(location.search).has("range");
+  // (beasts, slice 1: `/?meadow=1`, the open field to walk among the
+  // creatures, in the server's meadow arenas; no bouts: body 2 is a dog
+  // held in its stance, never thinking)
+  const MEADOW = !DM && !RANGE && typeof location !== "undefined" && new URLSearchParams(location.search).has("meadow");
   // (performance pass, slice 1) The bots' host with no screen (bots.mjs
   // sets `window.duelHeadless`; a browser's page never has it, and it is
   // read only on the host): nothing drawn, no mesh built for looks, no
@@ -1064,7 +1068,7 @@ const duelMain = (DM) => {
   // (wind.clone_rest and wind.clone_ready as cloneRest and cloneReady: when it rests)
   const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 2.8, cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready };
   // (a new mind waits a pause before its first attack: Mind.rested)
-  let fighting = true, modeNote = null;
+  let fighting = !MEADOW, modeNote = null; // (beasts, slice 1: the meadow never fights)
   // Its feet (Feet, stage 3E-1): the clever footwork over the plain mind,
   // on while clone.mind is (mindKnobs.mind, with clone.skill and
   // clone.bold_pm as skill and bold: none until the tuning frame tells
@@ -1222,6 +1226,7 @@ const duelMain = (DM) => {
   const storedLook = () => { try { const v = window.localStorage.getItem(LOOK_KEY); return v !== null && /^\d+$/.test(v) ? Number(v) : null; } catch { return null; } };
   const chooser = Chooser.create();
   chooser.range = RANGE; // (the gun range: its gun kits, its title)
+  chooser.meadow = MEADOW; // (beasts, slice 1: its title)
   try { chooser.name = (Dm.load(window.localStorage) || {}).name || ""; } catch { /* (no storage) */ } // (deathmatch, slice 3: the name kept)
   let chooserFighting = null;
   function openChooser() {
@@ -1238,7 +1243,7 @@ const duelMain = (DM) => {
     Chooser.setOpen(chooser, false);
     barUp = true; Bar.setShown(barDom, true);
     Sound.ui("close"); // (the sound pass, slice 6)
-    fighting = chooserFighting === null ? true : chooserFighting;
+    fighting = MEADOW ? false : chooserFighting === null ? true : chooserFighting; // (beasts, slice 1: the meadow's beasts never fight)
     chooserFighting = null;
     cb.mind = Mind.rested(now, mindKnobs, Math.random);
     cb.feet = Feet.create();
@@ -1597,7 +1602,7 @@ const duelMain = (DM) => {
   // reload still knows them), its words on the death screen, and the ten
   // best runs kept in this browser (an arena's store goes after a day idle)
   // (the gun range: its runs and its best kept apart from the ring's)
-  const RUN_KEY = () => `clash.run.${RANGE ? "range-" : ""}${arenaId}`, BEST_KEY = RANGE ? "clash.best-range" : "clash.best", BEST_MAX = 10;
+  const RUN_KEY = () => `clash.run.${RANGE ? "range-" : MEADOW ? "meadow-" : ""}${arenaId}`, BEST_KEY = RANGE ? "clash.best-range" : "clash.best", BEST_MAX = 10;
   const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* (private mode: kept for this page only) */ } }, drop: (k) => { try { localStorage.removeItem(k); } catch (e) { /* */ } } };
   const figs = (f) => (f ? { frame: f.frame | 0, muscle: f.muscle | 0, endurance: f.endurance | 0, speed: f.speed | 0 } : null);
   function runStart() {
@@ -1634,7 +1639,7 @@ const duelMain = (DM) => {
   // seconds while they change, and put back as an item's kept stains before
   // it is first taken in hand (Paint.keepWeapon); R forgets them
   const bladeStore = {
-    key: () => `clash.blood.${RANGE ? "range-" : ""}${arenaId}`, at: -Infinity, last: "", loaded: null,
+    key: () => `clash.blood.${RANGE ? "range-" : MEADOW ? "meadow-" : ""}${arenaId}`, at: -Infinity, last: "", loaded: null,
     fill(item) {
       if (this.loaded === null) this.loaded = store.get(this.key()) || {};
       if (item !== null && item !== undefined) Paint.keepWeapon(paint, item, this.loaded[item]);
@@ -6180,7 +6185,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, RANGE), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, MEADOW ? "meadow" : RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's
@@ -13508,7 +13513,9 @@ const duelMain = (DM) => {
           // unless it flees or you are below and it is losing; with a bow the
           // high ground, against yours from cover to cover: cloneGoal)
           const routed = fighting && decision.goal ? cloneGoal(decision, now) : null;
-          const moved = Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
+          // (beasts, slice 1: a beast held in its stance stands where it is)
+          const beastStill = !!Creature.stance(kindOf(cb.id));
+          const moved = beastStill ? { yaw: cb.state.yaw, speed: 0, travel: [0, 1] } : Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
           setWaterHow(cb.id, cb.wind, cb.f.locked, cb.pose.down, now);
           placeClone(cloneFrom, dt, routed && routed.jump);
           // (the arena, slice 2: its landing by the player's rule: landed)
@@ -13608,6 +13615,9 @@ const duelMain = (DM) => {
             // arms, waist and head, Cower.pose: a pose only, never a guard; a
             // held item stays carried; on the floor, its posture's own)
             if (fighting && !cb.f.swing) Cower.pose(rig, cb.angles, cb.cower, { works: cb.pose.armsWork, held: [0, 1].map((n) => !!(holds && holds.get(`${cb.id}:${n}`))), lying: lies || cb.f.locked, t });
+            // (beasts, slice 1: a dog is held in its stance, the pose its
+            // voxels were sculpted in; drawn, struck and cut so)
+            Creature.hold(kindOf(cb.id), cb.angles);
           }
           // drawn (and struck, cut and bled from) where its posture puts it
           Motion.root(cb.pose, cb.angles, cb.root);

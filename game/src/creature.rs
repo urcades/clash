@@ -42,6 +42,9 @@ pub const UNDEAD: u8 = 2;
 pub const SKELETON: u8 = 3;
 /// Slice 4.
 pub const AUTOMATON: u8 = 4;
+/// Beasts, slice 1 (docs/superpowers/specs/2026-12-17-beasts-design.md):
+/// a dog on a man's 16 parts, held in its stance (`dog.rs`).
+pub const DOG: u8 = 5;
 
 /// What `spawn.pin` asks for: 0 the mix; 1 a man; 2 a woman; 3 an orc;
 /// 4 (slice 2) an undead; 5 (slice 3) a skeleton; 6 (slice 4) an
@@ -53,6 +56,8 @@ pub const PIN_ORC: i64 = 3;
 pub const PIN_UNDEAD: i64 = 4;
 pub const PIN_SKELETON: i64 = 5;
 pub const PIN_AUTOMATON: i64 = 6;
+/// (beasts, slice 1) a dog: never drawn by the mix, only pinned.
+pub const PIN_DOG: i64 = 7;
 
 /// One kind's row (design 3.3).
 #[derive(Debug)]
@@ -184,6 +189,10 @@ pub const ORC_HIDE: Material = material(32, 64, 22, 75, 100);
 /// 70, 250.
 pub const ORC_MUSCLE: Material = material(40, 68, 34, 78, 250);
 
+/// (beasts, slice 1) The dog's hide under its coat: a little tougher
+/// than a man's skin to cut (shear × 1.25), as tough to bruise.
+pub const DOG_HIDE: Material = material(25, 50, 15, 50, 100);
+
 /// The automaton's frame (design 8.2: iron tubes), its works (gears,
 /// springs, cable; its linkage, pump, tank, lines and lenses too) and its
 /// core.
@@ -198,7 +207,7 @@ const LIVING: (bool, bool, bool, bool, bool, &[Tissue], bool) =
     (true, true, true, true, true, &[Tissue::Brain, Tissue::Heart], true);
 
 /// The kinds' rows, by kind number.
-pub const ROWS: [KindRow; 5] = [
+pub const ROWS: [KindRow; 6] = [
     KindRow {
         kind: HUMAN,
         name: "man",
@@ -426,6 +435,47 @@ pub const ROWS: [KindRow; 5] = [
         jams: true,
         foot: "foot-frame",
     },
+    // (beasts, slice 1) a dog, its own sculpt on a man's parts (`dog.rs`):
+    // a living body as a man is (it faints and bleeds out, clots, feels,
+    // breathes, dies without its brain or its heart), with a tougher hide
+    // under its coat; it takes no bandage (no hands to wrap with) and
+    // wears nothing made for a man (`suited`: its fill is its own)
+    KindRow {
+        kind: DOG,
+        name: "dog",
+        fill: DOG,
+        forms: false,
+        builds: &[],
+        grit: ("pain.grit_min_pm", "pain.grit_top_pm"),
+        materials: &[(Tissue::Skin, DOG_HIDE)],
+        densities: &[],
+        faints: LIVING.0,
+        dries: LIVING.1,
+        clots: true,
+        feels: LIVING.3,
+        breathes: LIVING.4,
+        vitals: LIVING.5,
+        halved_ends: LIVING.6,
+        ooze: None,
+        speed: None,
+        head_ends: true,
+        fluid: true,
+        signal: Tissue::Nerve,
+        holds_by: None,
+        muscle: None,
+        fat: None,
+        frame: None,
+        held_speed: None,
+        pool: None,
+        refills: true,
+        chars: true,
+        oily: false,
+        slows: None,
+        suit: None,
+        bolted: false,
+        jams: false,
+        foot: "foot",
+    },
 ];
 
 /// Kind `kind`'s row: the human's for a kind with none (yet).
@@ -638,6 +688,7 @@ pub fn kind_of(seed: u64, pin: i64, weights: &[(u8, i64)]) -> u8 {
         PIN_UNDEAD => UNDEAD,
         PIN_SKELETON => SKELETON,
         PIN_AUTOMATON => AUTOMATON,
+        PIN_DOG => DOG,
         _ => {
             let total: i64 = weights.iter().map(|(_, w)| (*w).max(0)).sum();
             if total <= 0 {
