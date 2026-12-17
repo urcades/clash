@@ -608,3 +608,31 @@ fn shot_profile() {
         println!("shot {shot}: {:?} {} us", s.as_ref().map(|s| s.momentum), t.elapsed().as_micros());
     }
 }
+
+/// Times judging beam pulses and rifle rounds into power armour at the
+/// chest, one after another (run with --ignored --nocapture).
+#[test]
+#[ignore]
+fn beam_profile() {
+    for (weapon, speed) in [(RIFLE_ROUND, 830_000i64), (BEAM_PULSE, 1_500_000)] {
+        let db = arena();
+        crate::armour::choose(&db, CLONE, crate::armour::POWER).unwrap();
+        for shot in 0..6u64 {
+            let round = FIRST + 2;
+            db.write(|tx| {
+                let row = tx.items.get(&round)?.unwrap();
+                tx.items.upsert(round, ItemRow { weapon: weapon.into(), ..row })
+            })
+            .unwrap();
+            let off = [[0.0, 0.0], [40.0, 0.0], [0.0, 40.0], [-40.0, 0.0], [0.0, -40.0], [40.0, 40.0]][shot as usize];
+            let axis = [0.0, 0.0, -1.0];
+            let entry = [CHEST[0] + off[0], CHEST[1] + off[1], CHEST[2]];
+            let from = [0, 1, 2].map(|k| entry[k] - axis[k] * 10_000.0);
+            let round = fired(&db, from, axis, speed, 40);
+            let req = Request { weapon: weapon.into(), ..shot_req(entry, axis, speed, 100.0, 700.0) };
+            let t = std::time::Instant::now();
+            let s = crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0 + shot * 50);
+            println!("{weapon} {shot}: {:?} {} us", s.as_ref().map(|s| s.momentum), t.elapsed().as_micros());
+        }
+    }
+}

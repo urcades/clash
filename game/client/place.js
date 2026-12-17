@@ -747,7 +747,7 @@ window.Place = (() => {
   // covered shows), and the box (m: x0 z0 x1 z1) they span, for the clone's
   // map (Nav.touch).
   function redraw(b, changes) {
-    const keys = new Set();
+    const keys = new Set(), tiles = new Map();
     let box = null;
     const grow = (x0, z0, x1, z1) => { box = box ? [Math.min(box[0], x0), Math.min(box[1], z0), Math.max(box[2], x1), Math.max(box[3], z1)] : [x0, z0, x1, z1]; };
     for (const c of changes) {
@@ -757,9 +757,16 @@ window.Place = (() => {
       const now = [orig[o], orig[o + 1] - c.drop, orig[o + 2], orig[o + 3], orig[o + 4] - c.drop, orig[o + 5]];
       for (const bx of [was, now]) for (const n of touching(b, bx, c.id)) keys.add(chunkKey(b, n));
       grow(orig[o] / 1000, orig[o + 2] / 1000, orig[o + 3] / 1000, orig[o + 5] / 1000);
+      const t = `${Math.floor(orig[o] / TILE)},${Math.floor(orig[o + 2] / TILE)}`;
+      const had = tiles.get(t), c4 = [orig[o] / 1000, orig[o + 2] / 1000, orig[o + 3] / 1000, orig[o + 5] / 1000];
+      tiles.set(t, had ? [Math.min(had[0], c4[0]), Math.min(had[1], c4[1]), Math.max(had[2], c4[2]), Math.max(had[3], c4[3])] : c4);
     }
-    return { keys, box };
+    // (modern guns: a beam's cut runs the length of the place, so what is
+    // to be mapped again is told by the few metres round each change, not
+    // the one box round them all)
+    return { keys, box, boxes: [...tiles.values()] };
   }
+  const TILE = 4000; // mm: the squares redraw's boxes are kept by
 
   // ---- drawing ----
   // The faces to draw, in chunks of CHUNK mm (by a block's low corner),

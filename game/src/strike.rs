@@ -3940,6 +3940,30 @@ fn apply_as(
                 }
             }
         }
+        // (modern guns: a seared hole's rim is burnt: the flesh round what
+        // the bolt or beam took away is charred, and stays so to be seen)
+        if seared {
+            let gone: FxSet<&VoxelKey> = outcome.effects.iter().filter(|(_, e)| matches!(e, Effect::Removed)).map(|(k, _)| k).collect();
+            let mut rim: FxSet<VoxelKey> = FxSet::default();
+            for k in &gone {
+                for dx in -1i16..=1 {
+                    for dy in -1i16..=1 {
+                        for dz in -1i16..=1 {
+                            let n = VoxelKey { x: k.x + dx, y: k.y + dy, z: k.z + dz, ..(*k).clone() };
+                            if !gone.contains(&n) && !effects.contains_key(&n) && rows.contains_key(&n) {
+                                rim.insert(n);
+                            }
+                        }
+                    }
+                }
+            }
+            for n in rim {
+                let row = rows[&n];
+                if row.state != crate::schema::VoxelState::Charred {
+                    tx.voxels.upsert(n.clone(), VoxelRow { state: crate::schema::VoxelState::Charred, mark: 0, ..row.clone() })?;
+                }
+            }
+        }
 
         // What each struck body still holds: a body the blade removed
         // voxels from is walked for what came loose; a body that keeps

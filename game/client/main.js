@@ -801,6 +801,32 @@ const duelMain = (DM) => {
   // OWN_FLASH of its strength: in fog a flash at the eye lights all the air
   // seen, a white-out each shot.
   const flashes = [], OWN_FLASH = 0.2;
+  // (modern guns: what a bolt or the beam sears glows and smoulders a while
+  // where it met, a body or the place: { p, born, ms, much })
+  const embers = [], EMBERS_MOST = 160;
+  function searAt(p, n = 3, ms = 2600) {
+    if (!p) return;
+    const now = performance.now();
+    for (let i = 0; i < n; i++) {
+      const j = n > 1 ? 0.04 : 0;
+      embers.push({ p: [p[0] + j * Math.sin(i * 2.1), p[1] + j * Math.cos(i * 1.7), p[2] + j * Math.cos(i * 2.9)], born: now, ms: ms * (0.7 + 0.3 * ((i * 7) % 5) / 4), much: 1 });
+    }
+    while (embers.length > EMBERS_MOST) embers.shift();
+  }
+  // The beam's tunnel: the faces round where it cut through are burnt, in
+  // four rays out from its way at `p` (along `d`), as far as `reach` m.
+  function searRound(p, d, reach = 0.7) {
+    const up = Math.abs(d[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+    const a = [d[1] * up[2] - d[2] * up[1], d[2] * up[0] - d[0] * up[2], d[0] * up[1] - d[1] * up[0]], al = Math.hypot(...a) || 1;
+    const u = a.map((c) => c / al), w = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+    for (const r of [u, w, u.map((c) => -c), w.map((c) => -c)]) {
+      const m = Bow.meets(p, p.map((c, i) => c + r[i] * reach));
+      if (!m || m.block === null || m.block === undefined || m.block < 0) continue;
+      const ax = Math.abs(m.normal[0]) > 0.5 ? 0 : Math.abs(m.normal[1]) > 0.5 ? 1 : 2;
+      Paint.hole(paint, m.block, 2 * ax + (m.normal[ax] < 0 ? 1 : 0), m.at, 2);
+      searAt(m.at, 1);
+    }
+  }
   let flashSeq = 0;
   function muzzleFlash(from, v, kg, now, own) {
     const sp = Math.hypot(v[0], v[1], v[2]) || 1, p = from.map((c, i) => c + (v[i] / sp) * 0.1);
@@ -847,6 +873,12 @@ const duelMain = (DM) => {
       f.shown = true;
       const fade = Math.max(0.4, 1 - Math.max(0, age) / ms);
       fireExtra.push({ p: f.p, size: (f.ms ? 0.5 : 0.05) + 0.07 * f.much * fade, light: "muzzle", much: f.much * fade, key: f.key });
+    }
+    for (let i = embers.length - 1; i >= 0; i--) {
+      const e = embers[i], age = now - e.born;
+      if (age > e.ms || age < -1000) { embers.splice(i, 1); continue; }
+      const fade = 1 - age / e.ms;
+      fireExtra.push({ p: e.p, size: 0.02 + 0.07 * fade * fade, by: "sear" });
     }
     const b = Place.current();
     // (weather and light, slice L2) the place's lamps (the ring's torches in
@@ -2557,6 +2589,7 @@ const duelMain = (DM) => {
         if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; }
         if (f.weapon === Gun.NAPALM) { fuelLands(null, f, at, 0, now, false); return; } // (modern guns, slice 3: seen to burst here too)
         if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
+        if (Gun.sears(f.weapon)) searAt(at, seg.hit && seg.hit.u === u ? 4 : 2); // (modern guns: it glows where it seared)
         if (f.trail) Bow.trailPush(f.trail, at, trailM(f) + 0.1);
         f.done = true; f.doneAt = now; f.at = at;
         return;
@@ -2665,6 +2698,7 @@ const duelMain = (DM) => {
     if (own) {
       const ax = Math.abs(m.normal[0]) > 0.5 ? 0 : Math.abs(m.normal[1]) > 0.5 ? 1 : 2;
       Paint.hole(paint, id, 2 * ax + (m.normal[ax] < 0 ? 1 : 0), m.at, 2); // (a scorch where it stopped)
+      searAt(m.at, 3);
       noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: "stone", charge: 1 }, true);
       f.done = true; f.doneAt = now; f.at = m.at;
       if (f.trail) Bow.trailPush(f.trail, m.at.slice(), trailM(f) + 0.1);
@@ -2679,6 +2713,8 @@ const duelMain = (DM) => {
       placeChanged(list, now, false);
     }
     Gun.throwDebris(debris, "spark", past, d, 8, 6, 0.5, floor);
+    // (its edges sear: the faces round the hole burnt, glowing a while)
+    if (!HEADLESS) { searRound(m.at.map((c, i) => c + d[i] * 0.05), d); searRound(past.map((c, i) => c - d[i] * 0.05), d); }
     if (!f.cutSound) { f.cutSound = true; noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: "stone", charge: 1, through: true }, true); }
     f.s = { p: past, v };
     if (f.trail) Bow.trailPush(f.trail, past.slice(), trailM(f) + 0.1);
@@ -2707,7 +2743,8 @@ const duelMain = (DM) => {
       if (f.trail) Bow.trailPush(f.trail, m.at.slice(), trailM(f) + 0.1);
       return true;
     }
-    Paint.hole(paint, id, r.face, m.at, kind === "stone" ? 2 : 1);
+    Paint.hole(paint, id, r.face, m.at, kind === "stone" || f.energy ? 2 : 1);
+    if (f.energy) searAt(out, f.over ? 6 : 3); // (modern guns: a bolt's scorch glows a while)
     const n = kind === "timber" ? 18 + 30 * much : kind === "earth" ? 24 + 30 * much : 14 + 26 * much;
     Gun.throwDebris(debris, kind, out, back, Math.round(n), kind === "earth" ? 2.5 : 3.5, kind === "earth" ? 0.9 : 0.7, floor);
     noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: kind, charge: much, through: r.kind === "through" }, true); // (the sound pass, slice 2: on through a plank)
@@ -3143,7 +3180,7 @@ const duelMain = (DM) => {
       input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
       input.yaw += d.aside;
     }
-    noiseAt("shot", from, undefined, PLAYER, 1, gunShotFacts(gun));
+    noiseAt("shot", from, undefined, PLAYER, 1, { ...gunShotFacts(gun), charged }); // (modern guns: an overcharge sounds its own)
   }
   // (Slice 2a) How far the player's battery gun is charged (0..1), or null
   // when it is not charging.
@@ -4581,12 +4618,14 @@ const duelMain = (DM) => {
         fallingPieces.push({ key: `fall${fallCount++}`, ids, from: d / 1000, t0: now, mesh, lift: d / 1000 });
       }
     }
-    const { keys, box } = Place.redraw(b, changes);
+    const { keys, box, boxes } = Place.redraw(b, changes);
     if (grid) Grid.placeChanged(grid); // (weather, slice 1: the grid's floors again)
     for (const k of mechChanged(changes) || []) keys.add(k); // (hazards, slice 4)
     drawPlaceChunks(keys);
-    if (skyMap && box && Sky.touch(skyMap, b, box)) Render.setSkyMap(renderer, skyMap); // (L1: a roof broken lets the sky in)
-    if (nav && box) Nav.touch(nav, box[0] - 0.5, box[1] - 0.5, box[2] + 0.5, box[3] + 0.5);
+    let skyChanged = false;
+    for (const bx of skyMap ? boxes : []) skyChanged = Sky.touch(skyMap, b, bx) || skyChanged;
+    if (skyChanged) Render.setSkyMap(renderer, skyMap); // (L1: a roof broken lets the sky in)
+    for (const bx of nav ? boxes : []) Nav.touch(nav, bx[0] - 0.5, bx[1] - 0.5, bx[2] + 0.5, bx[3] + 0.5);
     // (a weapon lodged in a block now gone is free: its swing runs on)
     for (const [id, st] of stuckBy) {
       if (!Number.isInteger(st.block) || st.block < 0 || b.level[st.block] < Place.GONE) continue;
@@ -9702,7 +9741,7 @@ const duelMain = (DM) => {
       if (shown) meshAgain([met.body]);
     }
     if (met.body !== PLAYER && npcs.has(met.body) && fluidOf(met.body) !== "blood") return;
-    if (r.f && r.f.energy) { r.f.sprayed = true; return; } // (modern guns, slice 2a: a bolt sears: no blood)
+    if (r.f && r.f.energy) { r.f.sprayed = true; searAt(met.at, 5); return; } // (modern guns, slice 2a: a bolt sears: no blood, it glows)
     const back = r.d.map((x) => -x), cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
     Blood.spray(blood, met.at, back, Math.min(240, 40 + 2 * take.length), 3, 0.6, cap);
     if (through && last !== null) {
@@ -10338,7 +10377,8 @@ const duelMain = (DM) => {
   // speed and energy, its barrel's length, held in two hands, firing on.
   function gunShotFacts(gun) {
     const row = rowOf(gun.weapon), speed = gun.row.speed_mm_s / 1000, kg = Gun.roundKg(arms, gun.row.round);
-    return { weapon: gun.weapon, speed, energy: 0.5 * kg * speed * speed, barrel: row ? Weapons.lengthOf(row) : null, long: Number(row && row.hands) >= 2, auto: Gun.auto(gun.row) };
+    const zap = Gun.battery(gun.row) ? (gun.row.round === Gun.BEAM_PULSE ? "beam" : "bolt") : null; // (modern guns: an energy gun zaps)
+    return { weapon: gun.weapon, speed, energy: 0.5 * kg * speed * speed, barrel: row ? Weapons.lengthOf(row) : null, long: Number(row && row.hands) >= 2, auto: Gun.auto(gun.row), zap };
   }
   // The armour body `body` wears, by most of its cells (Weapons' MAIL 7,
   // CLOTH 8, the rest plate), or null: none.

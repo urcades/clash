@@ -1656,6 +1656,7 @@ window.Sound = (() => {
   // cycling just after, where the gun works itself (not the revolver: its
   // hammer and cylinder turn before). Without the facts, slice 1's.
   function shot(v, d) {
+    if (d.zap && !d.empty) { zap(v, d); return; } // (modern guns: an energy gun zaps)
     if (d.empty) {
       tone(v, { dur: 0.012, type: "triangle", freq: 1800 * vary(0.08), gain: 0.05 * vary(0.2), attack: 0.001 });
       return;
@@ -1689,6 +1690,46 @@ window.Sound = (() => {
       // (a spent case tinkling down, now and then heard)
       if (Math.random() < 0.6) ring(v, { delay: 0.35 + Math.random() * 0.2, f0: 4200 * vary(0.12), decay: 0.06, gain: 0.008, n: 2 });
     }
+  }
+
+  // (Modern guns) An energy gun fired: no powder, no action. A tap's bolt
+  // is a classic laser's "pew": a bright square and sawtooth falling fast
+  // in pitch, a thin hiss over it; an overcharge a deeper, longer, wobbling
+  // whoomp with a rising whine before it lets go. A beam's pulse (twenty a
+  // second) is a short buzz and whine that run together into a hum.
+  function zap(v, d) {
+    if (d.zap === "beam") {
+      tone(v, { dur: 0.07, type: "sawtooth", freq: 140 * vary(0.03), to: 120, gain: 0.07, attack: 0.004 });
+      tone(v, { dur: 0.07, type: "square", freq: 1250 * vary(0.02), to: 1180, gain: 0.025, attack: 0.004 });
+      noise(v, { dur: 0.06, type: "highpass", freq: 5200, q: 0.7, gain: 0.03 * vary(0.3), attack: 0.003 });
+      return;
+    }
+    if (d.charged) {
+      tone(v, { dur: 0.42 * vary(0.08), type: "sawtooth", freq: 900 * vary(0.05), to: 70, glide: 0.4, gain: 0.32, attack: 0.002 });
+      tone(v, { dur: 0.36, type: "square", freq: 450 * vary(0.05), to: 55, glide: 0.34, gain: 0.18, attack: 0.002 });
+      tone(v, { dur: 0.5, type: "sine", freq: 90, to: 40, gain: 0.35, attack: 0.004 });
+      noise(v, { dur: 0.25, type: "lowpass", freq: [[0, 2400], [0.25, 300]], q: 1.2, gain: 0.12, attack: 0.003 });
+      return;
+    }
+    const f = 2600 * vary(0.08);
+    tone(v, { dur: 0.17 * vary(0.1), type: "square", freq: f, to: f * 0.13, glide: 0.15, gain: 0.16, attack: 0.001 });
+    tone(v, { dur: 0.15 * vary(0.1), type: "sawtooth", freq: f * 0.5, to: f * 0.08, glide: 0.13, gain: 0.1, attack: 0.001 });
+    noise(v, { dur: 0.05, type: "highpass", freq: 4200, q: 0.7, gain: 0.06 * vary(0.2), attack: 0.001 });
+  }
+  // (Modern guns) A battery gun's cell let out (a latch, the hum dying)
+  // or seated (a clunk, the hum rising as it charges up).
+  function cellSwap(v, d) {
+    if (d.stage === "start") {
+      clack(v, { f: 2100, gain: 0.1, ringy: 0 });
+      tone(v, { delay: 0.04, dur: 0.45, type: "sawtooth", freq: 520, to: 60, glide: 0.42, gain: 0.05, attack: 0.01 });
+      noise(v, { delay: 0.05, dur: 0.12, freq: [[0, 1500], [0.12, 700]], q: 2.5, gain: 0.05, attack: 0.01 });
+      return;
+    }
+    if (d.stage !== "done") return;
+    clack(v, { f: 900, gain: 0.22, ringy: 0.15 });
+    tone(v, { delay: 0.06, dur: 0.6, type: "sawtooth", freq: 80, to: 900, glide: 0.55, gain: 0.05, attack: 0.02 });
+    tone(v, { delay: 0.06, dur: 0.6, type: "sine", freq: 160, to: 1800, glide: 0.55, gain: 0.04, attack: 0.02 });
+    tone(v, { delay: 0.68, dur: 0.05, type: "square", freq: 1800, gain: 0.03, attack: 0.002 });
   }
 
   // ---- (the sound pass, slice 2) ranged ----
@@ -2006,6 +2047,7 @@ window.Sound = (() => {
   // forward. Let go early, a click.
   function reload(v, d) {
     const feed = d.feed || "magazine";
+    if (feed === "cell" && d.stage !== "stop") { cellSwap(v, d); return; } // (modern guns: a battery's cell)
     if (d.stage === "stop") {
       clack(v, { f: 1700, gain: 0.08, ringy: 0 });
       return;
