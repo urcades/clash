@@ -1507,6 +1507,9 @@ mod tests {
         assert_eq!(b.standing_top(4000, 4000, 2000), 16000, "its second");
         assert_eq!(b.standing_top(0, 0, 2000), 20000, "its third, inside the spire");
         assert_eq!(b.ground_at(0, 0, 11000), Some(8000), "inside its first storey");
+        assert_eq!(b.plan.climbs.len(), 5, "the ladders");
+        assert!(b.in_climb([-36500, 4000, -29600]), "halfway up the south-west tower's ladder");
+        assert!(!b.in_climb([-36500, 4000, -27000]), "off it");
         assert_eq!(b.ground_at(4000, 4000, 6000), Some(4000), "the keep's floor");
     }
 

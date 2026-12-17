@@ -64,6 +64,8 @@ matter ladder-timber 90 140 120 250 4 5000
 burn timber 700 120 30000 0 6
 burn coal 900 200 0 0 1
 burn ladder-timber 700 120 30000 0 6
+soft ladder-iron
+soft ladder-timber
 
 # ---- the ground: the moat's floor, the island's deck at 0, the court sunk ----
 ground 500 -6000 4000 0 1 concrete concrete 4000 0
