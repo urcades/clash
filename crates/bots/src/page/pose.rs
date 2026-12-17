@@ -111,6 +111,32 @@ pub struct Limp {
     pub yaw: f64,
 }
 
+/// Crouch.DASH_DROP (m)
+const DASH_DROP: f64 = 0.35;
+fn smooth(u: f64) -> f64 {
+    u * u * (3.0 - 2.0 * u)
+}
+/// Crouch.dashDrop(elapsedMs, totalMs, depth)
+fn dash_drop(t: f64, total: f64, depth: f64) -> f64 {
+    let d = js::max(0.0, depth);
+    if !(total > 0.0) || !(t >= 0.0 && t <= total) {
+        return 0.0;
+    }
+    let q = total / 4.0;
+    let u = if t < q { t / q } else if t > total - q { (total - t) / q } else { 1.0 };
+    d * smooth(js::min(1.0, js::max(0.0, u)))
+}
+/// Crouch.dashFrame(was, { boost, alpha: 1, tickMs: 0, totalMs, depth, travel, frameMs })
+fn dash_frame(was: f64, elapsed: Option<f64>, total: f64, depth: f64, travel: [f64; 2], frame_ms: f64) -> f64 {
+    let x = js::min(1.0, travel[0].abs());
+    let d = js::min(js::max(0.0, depth), 0.24 + (0.4 - 0.24) * (1.0 - x));
+    if let Some(e) = elapsed {
+        return dash_drop(js::max(0.0, e), total, d);
+    }
+    let rate = d / js::max(1.0, total / 4.0);
+    js::max(0.0, was - rate * js::max(0.0, frame_ms))
+}
+
 /// throwOf's lying down: a push toward `dir` with a tip that way (m/s, rad/s).
 const LIE_PUSH: f64 = 1.2;
 const LIE_TIP: f64 = 2.5;
@@ -640,7 +666,14 @@ impl World {
         if n.state.dash.is_none() {
             super::wind::dash_ended(&mut n.wind, now, &wk);
         }
-        // TODO: Crouch.dashFrame (the dash's duck, posed)
+        // Crouch.dashFrame: the dash's duck, posed (along last frame's travel)
+        {
+            let depth = self.tuning.get("dash.drop_mm").copied().filter(|v| v.is_finite()).map_or(DASH_DROP, |v| js::max(0.0, v / 1000.0));
+            let total = self.move_c.BOOST_MS;
+            let n = &mut self.npcs[i];
+            n.dash_drop = dash_frame(n.dash_drop, n.state.dash.as_ref().map(|d| d.elapsed), total, depth, n.pose.travel, dt * 1000.0);
+        }
+        let n = &mut self.npcs[i];
         let boost_to = if n.state.dash.is_some() { 1.0 } else { 0.0 };
         let most = BOOST_RAMP * dt;
         n.pose.boost = if n.pose.boost < boost_to { js::min(boost_to, n.pose.boost + most) } else { js::max(boost_to, n.pose.boost - most) };
@@ -700,7 +733,8 @@ impl World {
                     v
                 }),
                 dead: p.dead,
-                crouch: n.crouch.1,
+                // Crouch.posed(Crouch.lower(crouch drop, dash drop), swing, t) (TODO(6e): swings)
+                crouch: js::max(n.crouch.1, n.dash_drop),
                 posing,
             };
             let feet = if p.feet.ready { Some(&p.feet) } else { None };

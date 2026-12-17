@@ -205,6 +205,8 @@ pub struct Npc {
     pub kit_stopped: bool,
     /// Its crouch (Crouch.create's u, drop), the drop its swings aim from.
     pub crouch: (f64, f64),
+    /// dashDrop: the dash's duck (m)
+    pub dash_drop: f64,
     pub aim_drop: f64,
     /// What npcPose's Clone.step is told: the dash asked, the decision.
     pub dash_order: Option<DashOrder>,
@@ -309,6 +311,7 @@ impl Npc {
             hip_tried: Default::default(),
             kit_stopped: false,
             crouch: (0.0, 0.0),
+            dash_drop: 0.0,
             aim_drop: 0.0,
             dash_order: None,
             decision: clash_core::val::Val::Null,

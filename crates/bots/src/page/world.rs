@@ -725,6 +725,7 @@ impl World {
         n.fall = Default::default();
         n.walker.vy = 0.0;
         n.walker.air = false;
+        n.dash_drop = 0.0;
     }
 
     fn on_place(&mut self, blocks: i64, digest: i64, plan: &str, changes: &[[i64; 3]]) {
