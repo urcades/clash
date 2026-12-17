@@ -319,6 +319,24 @@ pub fn swap(
             }
             return bodies::move_item(tx, taken, Place::Belt { body, slot });
         }
+        // (Shellshock: an ammo box lying about the yard makes the held
+        // gun's spares whole, and goes; no hand changes)
+        if taken_row.weapon == crate::strew::AMMO_BOX {
+            let Some((gun, _, g)) = crate::gun::held(tx, body)? else {
+                return refuse("hold a gun to take rounds for it".into());
+            };
+            if g.battery {
+                return refuse("that gun charges itself".into());
+            }
+            if crate::gun::top_up(tx, gun)? == 0 {
+                return refuse("your gun's spares are full".into());
+            }
+            if let Take::Floor(id) = take {
+                bodies::remove_loose(tx, id)?;
+            }
+            tx.items.remove(&taken)?;
+            return crate::items::forget(tx, taken);
+        }
         let Some(weapon) = r.weapons.get(&taken_row.weapon)? else {
             return refuse(format!("there is no weapon {:?}", taken_row.weapon));
         };
