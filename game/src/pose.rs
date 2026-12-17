@@ -433,7 +433,7 @@ mod tests {
         p.lift_mm = -2001;
         assert!(check(&p).is_err());
         p.lift_mm = 0;
-        p.pos_mm[2] = 100_001;
+        p.pos_mm[2] = (MAX_POS_MM + 1) as i32;
         assert!(check(&p).is_err());
     }
 
