@@ -206,6 +206,8 @@ pub struct World {
     pub foot_new: std::cell::Cell<usize>,
     /// shovedAt: when each body last took a shove
     pub shoved_at: HashMap<i64, f64>,
+    /// the swings' caches (Bout.fitReach's)
+    pub swing_caches: super::swing::Caches,
 }
 
 impl World {
@@ -726,6 +728,15 @@ impl World {
         n.walker.vy = 0.0;
         n.walker.air = false;
         n.dash_drop = 0.0;
+        // (its swing, early press, order and step back gone; its mind's
+        // swing and the swing paid for)
+        n.f.swing = None;
+        n.f.early = None;
+        n.f.order = None;
+        n.f.step_back = None;
+        n.mind_swing = None;
+        n.mind_swing_end = None;
+        n.swing_paid = None;
     }
 
     fn on_place(&mut self, blocks: i64, digest: i64, plan: &str, changes: &[[i64; 3]]) {

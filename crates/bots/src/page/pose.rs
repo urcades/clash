@@ -632,7 +632,9 @@ impl World {
             }
         };
         let player = sensed_pos.unwrap_or_else(|| self.you_pos(i));
+        let planted = self.npcs[i].f.step_back.is_some();
         let goal = match routed {
+            _ if planted => None,
             Some(r) => r.goal,
             None => {
                 let g = decision.get("goal");
@@ -645,7 +647,7 @@ impl World {
         });
         let over_turn = self.tuned("cam.over_turn").map_or(540.0, |v| v / 1000.0);
         let crawl = self.tuned("crawl.speed_mm_s").map_or(0.25, |v| v / 1e6);
-        let knobs = clone::Knobs { evade: false, range: 0.0, goal: Some(goal), face, walk: Some(walk), turn: Some(over_turn * std::f64::consts::PI / 180.0), crawl: Some(crawl) };
+        let knobs = clone::Knobs { evade: false, range: 0.0, goal: Some(goal), face, walk: Some(walk), turn: if self.npcs[i].f.swing.is_some() { None } else { Some(over_turn * std::f64::consts::PI / 180.0) }, crawl: Some(crawl) };
         let place = self.place.as_ref();
         let n = &mut self.npcs[i];
         let moved = clone::step(&mut n.state, dt, Some(player), posture, &knobs, None, order.as_ref(), &self.move_c, place);
@@ -657,7 +659,8 @@ impl World {
             let n = &self.npcs[i];
             (n.state.pos, n.state.dash.is_some(), n.crouch.1 > 0.0)
         };
-        self.tell_poise(id, pos, false, dashing, low, now);
+        let swinging = self.npcs[i].f.swing.as_ref().is_some_and(|s| matches!(clash_core::attack::phase(&s.s, now).stage, clash_core::attack::Stage::Windup | clash_core::attack::Stage::Hold | clash_core::attack::Stage::Active));
+        self.tell_poise(id, pos, swinging, dashing, low, now);
         let dash_cost = burden.dash_cost;
         let n = &mut self.npcs[i];
         n.dash_order = None;
@@ -733,8 +736,8 @@ impl World {
                     v
                 }),
                 dead: p.dead,
-                // Crouch.posed(Crouch.lower(crouch drop, dash drop), swing, t) (TODO(6e): swings)
-                crouch: js::max(n.crouch.1, n.dash_drop),
+                // Crouch.posed(Crouch.lower(crouch drop, dash drop), swing, now)
+                crouch: super::swing::crouch_posed(js::max(n.crouch.1, n.dash_drop), n.f.swing.as_ref().map(|s| &s.s), now),
                 posing,
             };
             let feet = if p.feet.ready { Some(&p.feet) } else { None };

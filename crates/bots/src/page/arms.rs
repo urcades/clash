@@ -435,7 +435,8 @@ impl World {
         // liveLag: no swing, guard or posture owns the arm (TODO(6e): guards, swings)
         let pair = super::weapons::pair(&self.holds, id);
         let lag = {
-            let c = match (held.as_ref(), pair || lies || !standing) {
+            let swinging = self.npcs[i].f.swing.is_some();
+            let c = match (held.as_ref(), pair || lies || !standing || swinging) {
                 (Some(h), false) => self.arms.as_ref().and_then(|ar| ar.row(&h.weapon).cloned()).map(|row| (row, h)),
                 _ => None,
             };
@@ -448,41 +449,74 @@ impl World {
         if std::env::var("BOTS_DBG").is_ok() {
             eprintln!("lag {id} {:?} held {:?}", lag, held.as_ref().map(|h| (&h.weapon, h.hands)));
         }
-        if let (Some(h), false) = (held.as_ref(), lies) {
-            let row = self.arms.as_ref().and_then(|ar| {
+        let crumpled = self.npcs[i].pose.posture.as_ref().is_some_and(|p| p.to == super::clone::CRUMPLED);
+        let swing = self.npcs[i].f.swing.clone().filter(|_| !crumpled);
+        if swing.is_some() || (held.is_some() && !lies) {
+            // what it carries (carriedBy), in the swing's grip (Hands.swingCarried)
+            let carried = held.as_ref().and_then(|h| {
+                let ar = self.arms.as_ref()?;
                 let s = super::weapons::swing_for(ar, &self.weps, &self.holds, id, "light", None, None);
-                match s {
+                let row = match s {
                     Some(s) if !s.bare => Some(s.row),
                     _ => ar.row(&h.weapon).cloned(),
-                }
+                }?;
+                Some(match swing.as_ref() {
+                    Some(sw) if sw.weapon == h.weapon && (sw.grip == 1 || sw.grip == 2) && sw.grip != h.hands => (sw.row.clone(), sw.grip, h.left),
+                    _ => (row, h.hands, h.left),
+                })
             });
-            let t = self.npcs[i].pose.t;
+            let t = if swing.is_some() { now } else { self.npcs[i].pose.t };
             let mut angles = self.npcs[i].angles.take();
-            if let (Some(row), Some(m), Some(a)) = (row, self.motion.as_mut(), angles.as_mut()) {
-                let row = clash_core::attack::Row::from_val(&row);
-                let grip = f64::from(h.hands);
-                m.attack().apply(&r.core, a, None, t, Some(&row), h.left, Some(grip), false);
-                // (the live weapon: Attack.lagArm turns its arm by liveLag's offset)
-                if let Some((left, yaw, pitch)) = lag {
-                    lag_arm(&r.core, a, left, yaw, pitch);
+            if let (Some(m), Some(a)) = (self.motion.as_mut(), angles.as_mut()) {
+                let row = carried.as_ref().map(|(row, _, _)| clash_core::attack::Row::from_val(row));
+                let grip = carried.as_ref().map(|c| f64::from(c.1));
+                let left = carried.as_ref().is_some_and(|c| c.2);
+                if let Some(sw) = swing.as_ref() {
+                    // Hands.poseFists: a one-arm punch rises from the item
+                    // carried; holding nothing, from the arms as motion has
+                    // them and back to them (bareWeight)
+                    if sw.s.one_arm && row.is_some() && held.is_some() {
+                        m.attack().apply(&r.core, a, None, 0.0, row.as_ref(), left, grip, false);
+                    }
+                    let fists = sw.s.style == Some(clash_core::attack::Style::Fists);
+                    let kept = if fists { Some(punch_joints(&r.core, a)) } else { None };
+                    m.attack().apply(&r.core, a, Some(&sw.s), t, row.as_ref(), left, grip, false);
+                    if sw.weapon == super::weapons::BARE {
+                        if let Some(kept) = kept.as_ref() {
+                            let w = bare_weight(clash_core::attack::phase(&sw.s, t));
+                            for (j, v) in kept {
+                                for (k, x) in v.iter().enumerate() {
+                                    a.v[*j][k] = x + (a.v[*j][k] - x) * w;
+                                }
+                            }
+                        }
+                    }
+                    // TODO(6e): the guards beside the swing (Attack.guards)
+                } else if let Some(row) = row.as_ref() {
+                    m.attack().apply(&r.core, a, None, t, Some(row), left, grip, false);
+                    // (the live weapon: Attack.lagArm turns its arm by liveLag's offset)
+                    if let Some((left, yaw, pitch)) = lag {
+                        lag_arm(&r.core, a, left, yaw, pitch);
+                    }
                 }
                 // (two hands: the left on the handle or the shaft, eased on and off)
                 let n = &mut self.npcs[i];
-                if h.hands >= 2 && n.pose.hands[0] {
-                    r.core.clamp(a);
-                    if self.left_hold.is_none() {
-                        self.left_hold = Some(clash_core::hold::Left::new(&r.core));
-                    }
-                    if let Some(Some(l)) = self.left_hold.as_mut() {
-                        if clash_core::attack::style(Some(&row), Some(grip)) == clash_core::attack::Style::Blade2 {
-                            let hand = r.core.side[1].hand.and_then(|j| r.core.joint_part[j]).unwrap_or(0);
-                            clash_core::hold::off_hand(&r.core, hand, l, a, &row, n.off_hold.get_or_insert_with(Default::default), now);
-                        } else {
-                            clash_core::hold::two_hands(&r.core, l, a, &row, &mut n.left_hold, now);
+                match (row.as_ref(), grip) {
+                    (Some(row), Some(grip)) if grip >= 2.0 && !lies && n.pose.hands[0] => {
+                        r.core.clamp(a);
+                        if self.left_hold.is_none() {
+                            self.left_hold = Some(clash_core::hold::Left::new(&r.core));
+                        }
+                        if let Some(Some(l)) = self.left_hold.as_mut() {
+                            if clash_core::attack::style(Some(row), Some(grip)) == clash_core::attack::Style::Blade2 {
+                                let hand = r.core.side[1].hand.and_then(|j| r.core.joint_part[j]).unwrap_or(0);
+                                clash_core::hold::off_hand(&r.core, hand, l, a, row, n.off_hold.get_or_insert_with(Default::default), now);
+                            } else {
+                                clash_core::hold::two_hands(&r.core, l, a, row, &mut n.left_hold, now);
+                            }
                         }
                     }
-                } else {
-                    n.off_hold = None;
+                    _ => n.off_hold = None,
                 }
             }
             self.npcs[i].angles = angles;
@@ -511,7 +545,7 @@ impl World {
             let bow = bow.filter(|row| !(row.get("span_ms").num() > 0.0));
             let k = BowKnobs::of(&self.tuning);
             let n = &mut self.npcs[i];
-            show_step(&mut n.bow_show, &k, now, None, 1.0, bow.is_some() && !lies && standing);
+            show_step(&mut n.bow_show, &k, now, None, 1.0, bow.is_some() && !lies && standing && n.f.swing.is_none());
             if bow.is_some() && n.bow_show.w > 0.0 {
                 let (ly, lp, yaw) = (n.pose.look_yaw, n.pose.look_pitch, n.pose.yaw);
                 let (sy, cy) = (js::sin(yaw + ly), js::cos(yaw + ly));
@@ -531,7 +565,7 @@ impl World {
         let st = &mut n.gun_show;
         let dt = js::max(0.0, js::min(100.0, now - st.t.unwrap_or(now)));
         st.t = Some(now);
-        let can = !lies && standing;
+        let can = !lies && standing && n.f.swing.is_none();
         let want = gun.is_some() && can;
         st.w = if want { js::min(1.0, st.w + dt / GUN_EASE_MS) } else { js::max(0.0, st.w - dt / GUN_EASE_MS) };
         let Some(g) = gun else { return };
@@ -589,6 +623,32 @@ fn live_lag(n: &mut super::npc::Npc, c: Option<(clash_core::val::Val, &super::we
     };
     let (y, p) = live::offset(&l.s);
     Some((l.left, y, p))
+}
+
+/// Hands.keep: the joints a punch moves (the waist, both arms and
+/// fingers), as they are.
+fn punch_joints(rig: &clash_core::rig::Rig, a: &clash_core::rig::Angles) -> Vec<(usize, Vec<f64>)> {
+    let mut js = vec![rig.torso];
+    for s in &rig.side {
+        js.extend([s.arm, s.forearm, s.hand, s.fingers]);
+    }
+    js.into_iter().flatten().map(|j| (j, a.v[j][..rig.joints[j].dofs.len().min(3)].to_vec())).collect()
+}
+
+/// Hands.bareWeight(phase): a bare punch eased up over its windup, held,
+/// eased back over its recovery.
+fn bare_weight(ph: clash_core::attack::Phase) -> f64 {
+    use clash_core::attack::Stage;
+    let smooth = |u: f64| {
+        let u = u.clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    };
+    match ph.stage {
+        Stage::Windup => smooth(ph.u),
+        Stage::Hold | Stage::Active => 1.0,
+        Stage::Recover => 1.0 - smooth(ph.u),
+        Stage::Done => 0.0,
+    }
 }
 
 /// Attack.lagArm(rig, angles, hand, yaw, pitch).

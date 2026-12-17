@@ -151,6 +151,61 @@ pub struct Fighter {
     pub crumpled: bool,
     /// the body it fights (its live weapon's foe)
     pub other: i64,
+    /// its running swing (Attack.step's), an early press kept, the order
+    /// its mind gave (Bout.give), its swings' count, its step back
+    pub swing: Option<Swung>,
+    pub early: Option<String>,
+    pub order: Option<Order>,
+    pub seq: i64,
+    pub step_back: Option<StepBack>,
+    pub heard: bool,
+    /// Bout.place's: where it stood last frame and its velocity from there
+    pub position: Option<[f64; 3]>,
+    pub velocity: [f64; 3],
+}
+
+/// An order of its mind's (Bout.give): { kind, holdUntil, height, hand, move, pressed }.
+#[derive(Debug, Clone, Default)]
+pub struct Order {
+    pub kind: String,
+    pub hold_until: f64,
+    pub height: f64,
+    /// Some(true): the left
+    pub hand: Option<bool>,
+    pub mv: Option<(f64, f64)>,
+    pub pressed: bool,
+}
+
+/// A swing as the page keeps it: the core's, and what Overhead.beginSwing
+/// and cloneSwing add.
+#[derive(Debug, Clone)]
+pub struct Swung {
+    pub s: clash_core::attack::Swing,
+    /// `press`: the kind its order pressed
+    pub press: String,
+    pub kind: String,
+    pub weapon: String,
+    pub row: clash_core::val::Val,
+    pub grip: u8,
+    pub attack: String,
+    pub wind_pm: Option<f64>,
+    pub item: Option<i64>,
+    pub model: Option<String>,
+    /// its number (beginCut's), 0 until begun
+    pub id: i64,
+    /// a hit-pause (from, until)
+    pub pause: Option<(f64, f64)>,
+}
+
+/// Its step back (stepBackFrame): { swing, m, away, at, planted, given }.
+#[derive(Debug, Clone)]
+pub struct StepBack {
+    pub swing: i64,
+    pub m: f64,
+    pub away: [f64; 2],
+    pub at: f64,
+    pub planted: bool,
+    pub given: bool,
 }
 
 pub struct Npc {
@@ -203,6 +258,10 @@ pub struct Npc {
     pub hip_tried: std::collections::HashSet<i64>,
     /// `kitStopped`: its blow met a guard (Gear.blow's "guarded").
     pub kit_stopped: bool,
+    /// `mindSwing`: the swing (its id) its mind's pause waits on
+    pub mind_swing: Option<i64>,
+    /// that swing's (activeEnd, recover) as last seen
+    pub mind_swing_end: Option<(f64, f64)>,
     /// Its crouch (Crouch.create's u, drop), the drop its swings aim from.
     pub crouch: (f64, f64),
     /// dashDrop: the dash's duck (m)
@@ -218,7 +277,8 @@ pub struct Npc {
     pub sensed: clash_core::val::Val,
     pub ran: bool,
     pub ward_aim: clash_core::val::Val,
-    pub swing_paid: bool,
+    /// `swingPaid`: the swing (its id) its wind paid for
+    pub swing_paid: Option<i64>,
     /// its way (Nav.router), the dashes paid for (cb.paid)
     pub router: super::pose::Router,
     /// `spot`: the bow's place it goes to (cloneGoal)
@@ -310,6 +370,8 @@ impl Npc {
             hazard_line_at: f64::NEG_INFINITY,
             hip_tried: Default::default(),
             kit_stopped: false,
+            mind_swing: None,
+            mind_swing_end: None,
             crouch: (0.0, 0.0),
             dash_drop: 0.0,
             aim_drop: 0.0,
@@ -321,7 +383,7 @@ impl Npc {
             sensed: clash_core::val::Val::Null,
             ran: false,
             ward_aim: clash_core::val::Val::Null,
-            swing_paid: false,
+            swing_paid: None,
             router: super::pose::Router::default(),
             spot: super::pose::Spot::default(),
             paid: None,

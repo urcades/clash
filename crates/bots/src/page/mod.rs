@@ -25,6 +25,7 @@ pub mod gear;
 pub mod pain;
 pub mod pose;
 pub mod posture;
+pub mod swing;
 pub mod ragdoll;
 pub mod weather;
 pub mod view;

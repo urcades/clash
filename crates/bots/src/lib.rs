@@ -124,6 +124,9 @@ impl Host {
         self.world.walker_pushes(dt);
         // (bowFly: the rounds the bots fired, after every body is placed)
         self.world.bow_fly(now, dt);
+        // (Bout.place: every fighter as the frame left it)
+        let frame_s = self.world.frame_ms / 1000.0;
+        self.world.fighters_placed(frame_s);
         // (the live weapons' walls: liveFrame)
         if self.world.rig.is_some() {
             self.world.live_frame(now, dt);

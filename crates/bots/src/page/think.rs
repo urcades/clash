@@ -383,7 +383,10 @@ impl World {
             },
         };
         let items: Vec<FloorItem> = vec![]; // TODO: floorItems() not moving
-        let fighter = view::Fighter { id, grasp, swing: None, order: false };
+        let fighter = {
+            let f = &self.npcs[i].f;
+            view::Fighter { id, grasp, swing: f.swing.as_ref().map(|s| (clash_core::attack::active_end(&s.s), s.s.recover)), order: f.order.is_some() }
+        };
         let truth = {
             let rig_handle = self.motion.as_deref_mut().map_or(0.0, |m| clash_core::ffi::handle(m));
             let places = crate::page::rack::places(self.place.as_ref().map(|b| b.anchors.as_slice()));
@@ -861,7 +864,7 @@ impl World {
         let limit = b.map_or(12.0, |b| b.half) - 1.5;
         let zm = b.map_or(0.0, |b| b.z_more);
         // Mend
-        let mend = if true /* TODO(6e): fighting && !cb.f.swing */ {
+        let mend = if self.npcs[i].f.swing.is_none() {
             let hands = caps.map_or(2.0, |c| (if c & 1 != 0 { 1.0 } else { 0.0 }) + (if c & 2 != 0 { 1.0 } else { 0.0 }));
             let n = &self.npcs[i];
             let struck = n.hit_at > n.mend_seen_at || n.struck_at > n.mend_seen_at;
@@ -1160,7 +1163,7 @@ impl World {
         let geared0 = if b.gear.truthy() && gr.truthy() { minds::took2(&mut m.kit, gr) } else { rec! { "decision" => paced.get("decision").clone(), "guard" => paced.get("guard").truthy(), "line" => Val::Null } };
         if let Some(l) = geared0.get("line").str() {
             // (fighting, on its feet, no take waited on, no swing running)
-            if b.on_feet && n.take.is_none() {
+            if b.on_feet && n.take.is_none() && n.f.swing.is_none() {
                 lines.push(l.to_string());
                 n.kit_line_at = now;
             }
@@ -1340,12 +1343,44 @@ impl World {
         super::guard::key(&mut n.guard, mind_guard, now);
         let opened = super::guard::opened(&n.guard, now);
         let guard_key = super::guard::test_key(&mut n.guard, false, now) || mind_guard;
-        // TODO(6e): the attack's order (Bout.give), melee
+        if opened {
+            n.f.order = None;
+        }
+        let _ = n;
+        // the attack's order (Bout.give): not knocked open, not while a
+        // guard it wants stays up for a swing that lowers it, no order or
+        // swing already, not locked
+        let mut decision = decision;
+        {
+            let st = self.npcs[i].down.state;
+            let a = decision.get("attack");
+            if a.truthy() && !super::down::allows(st, "swing") {
+                let mut o = decision.spread();
+                o.set("attack", Val::Null);
+                decision = o;
+            } else if a.truthy() && a.get("kind").is("heavy") && !super::down::allows(st, "heavy") {
+                let mut aa = a.spread();
+                aa.set("kind", "light".into());
+                let mut o = decision.spread();
+                o.set("attack", aa);
+                decision = o;
+            }
+        }
+        let a = decision.get("attack").clone();
+        if a.truthy() && !opened {
+            let hand = if a.get("hand").is("left") { Some(true) } else if a.get("hand").is("right") { Some(false) } else { None };
+            let lowers = self.swing_lowers(id, self.hand_for(id, hand));
+            let f = &self.npcs[i].f;
+            if !(self.npc_wants_guard(i, guard_key, now) && lowers) && f.order.is_none() && f.swing.is_none() && !f.locked && self.motion.is_some() {
+                self.npc_give(i, now, &a);
+            }
+        }
+        let n = &mut self.npcs[i];
         // its crouch
         let cp0 = n.pose.posture.as_ref();
         let stands = n.state.posture == super::clone::STANDING && cp0.is_none_or(|p| p.to == super::clone::STANDING && p.u >= 1.0);
         let you_down = seen.get("other").get("down").truthy();
-        let clone_wants = decision.get("crouch").truthy() || (you_down && false); // TODO(6e): its order or swing over you down
+        let clone_wants = decision.get("crouch").truthy() || (you_down && (n.f.order.is_some() || n.f.swing.is_some()));
         let crouching = (clone_wants || n.wrapping || retching) && stands && !n.f.locked && !opened;
         if n.f.locked {
             n.crouch = (0.0, 0.0);
@@ -1394,16 +1429,20 @@ impl World {
         let _ = n;
         self.swaps.retain(|s| now - s.2 <= SWAP_FORGET_MS);
         let take_lines = self.take_ask(i, &decision, now);
+        self.npc_swing_frame(i, now, now - frame_ms);
+        let wants = self.npc_wants_guard(i, guard_key, now);
         let n = &mut self.npcs[i];
         super::guard::holding(&mut n.guard, held_key, now);
-        let wants = super::guard::wants(&n.guard, &super::guard::Wants { held: guard_key, swinging: false, pressed: false, locked: n.f.locked, crumpled: n.f.crumpled }, now);
         let gline = super::guard::step(&mut n.guard, wants, now);
-        // its wind (TODO(6e): a swing's cost, Cold, fire, water)
+        // its wind (TODO(6e): Cold, fire, water)
+        let _ = n;
+        let (holding, swinging) = self.npc_swung(i, now);
+        let n = &mut self.npcs[i];
         if n.f.locked {
             let lungs = 1000.0;
             wind::refill(&mut n.wind, lungs, &wk);
         } else {
-            let doing = wind::Doing { running: n.ran, air: false, dashing: n.state.dash.is_some(), holding: false, swinging: false, guarding: n.guard.up, swimming: false, under: false, smoky: false, aflame: false, chill: None };
+            let doing = wind::Doing { running: n.ran, air: false, dashing: n.state.dash.is_some(), holding, swinging, guarding: n.guard.up, swimming: false, under: false, smoky: false, aflame: false, chill: None };
             wind::step(&mut n.wind, frame_ms, &doing, now, &wk);
         }
         n.clone_stands = stands;
@@ -1429,7 +1468,23 @@ impl World {
                 Some([b.phase, b.depth, b.sag, b.gasp])
             };
         }
-        // TODO(6e): Mind.swung after a swing
+        // a swing of its mind's over: its pause runs from then
+        let last = self.npcs[i].mind_swing_end;
+        self.npc_mind_swung(i, now, last);
+        self.npcs[i].mind_swing_end = self.npcs[i].f.swing.as_ref().map(|s| (clash_core::attack::active_end(&s.s), s.s.recover));
+    }
+
+    /// Guard.swingLowers(arms, holds, id, hand, wears(id)).
+    pub fn swing_lowers(&self, id: i64, left: Option<bool>) -> bool {
+        super::guard::swing_lowers(self.arms.as_ref(), &self.holds, id, left, self.wears(id))
+    }
+
+    /// cloneWantsGuard(): Guard.wants with its swing and order.
+    fn npc_wants_guard(&self, i: usize, held: bool, now: f64) -> bool {
+        let n = &self.npcs[i];
+        let swinging = n.f.swing.as_ref().is_some_and(|s| self.swing_lowers(n.id, Some(s.s.left)));
+        let pressed = n.f.order.as_ref().is_some_and(|o| self.swing_lowers(n.id, self.hand_for(n.id, o.hand)));
+        super::guard::wants(&n.guard, &super::guard::Wants { held, swinging, pressed, locked: n.f.locked, crumpled: n.f.crumpled }, now)
     }
 
     /// Bout.takeLine and its hip (a one-handed weapon in the hand the take
