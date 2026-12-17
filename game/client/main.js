@@ -317,6 +317,7 @@
 // null), or once a page of the match (`/?dm`, Dm.boot) has joined: `DM` its
 // seat ({ id, who, pos, yaw, name }), its body the player's.
 const duelMain = (DM) => {
+  const frameBudget = { level: 0, slow: 0, fast: 0 }; // (perf/arena-latency) Dm.frameBudget
   const { Move, Mat, Rig, Motion, Attack, Voxels, Net, Input, Render, Cut, Hud, Pieces, Blood, Paint, Clone, Weapons, Rack, Camera, Hands, Crouch, Guard } = window;
   // SWORD and CLONE_SWORD: the weapons in the player's and the clone's
   // hands, client-made voxel bodies
@@ -13469,7 +13470,11 @@ const duelMain = (DM) => {
       readoutFrame(now);
       return;
     }
+    // (perf/arena-latency) in a match, sustained slow frames lower the
+    // pixel ratio and shadow work; sustained headroom brings them back
+    if (DM) Dm.frameBudget(frameBudget, frameMs);
     Render.draw(renderer, {
+      budget: frameBudget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       clear: firstPerson ? Camera.clear(cam) : null,

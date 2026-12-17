@@ -874,9 +874,11 @@ impl Match {
     /// the place it is pulled back to.
     pub fn report(&self, body: BodyId, pose: Pose, t: u64) -> Result<(), [i32; 3]> {
         let _here = self.here();
-        let fastest = self.knob("dm.move_mm_s", 14_000);
-        let slack = self.knob("dm.slack_mm", 1_500);
-        let (rise, rise_s) = (self.knob("place.rise_mm", 1_300), self.knob("place.rise_mm_s", 6_000));
+        // All four limits from the same snapshot, once per incoming pose.
+        let (fastest, slack, rise, rise_s) = self.db.read(|r| {
+            let k = |key, default| crate::tuning::value_in(r, key).map_or(default, |v| v / 1000);
+            (k("dm.move_mm_s", 14_000), k("dm.slack_mm", 1_500), k("place.rise_mm", 1_300), k("place.rise_mm_s", 6_000))
+        });
         let mut inner = self.lock();
         let Some(slot) = inner.slots.get_mut(&body) else { return Ok(()) };
         let was = slot.seen.back().map(|(t0, p)| (*t0, p.pos_mm));
