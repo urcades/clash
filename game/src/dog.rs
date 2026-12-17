@@ -409,10 +409,12 @@ pub fn fill() -> [Fill; 16] {
             rest.entry(r).or_insert((part, c, dog.tissue(part, w, -d)));
         }
     }
+    skin_over(&mut rest);
     set_eyes(&mut rest);
     join_flesh(&mut rest);
     seed_nerves(&mut rest);
     join_nerves(&mut rest);
+    skin_bridges(&mut rest);
     let mut fills: [Fill; 16] = Default::default();
     for (part, c, t) in rest.values() {
         let local = c.map(|v| {
@@ -440,6 +442,32 @@ fn invert(m: &[f32; 16]) -> [f32; 16] {
     }
     out[15] = 1.0;
     out
+}
+
+/// Skin on every cell with a face open in the rest grid: the page draws a
+/// body's faces by its rest grid, so a part's cut face at a joint (where
+/// its neighbour, posed elsewhere, is not beside it at rest) would show
+/// its muscle, bone or brain; it shows the coat instead.
+fn skin_over(rest: &mut BTreeMap<Cell, (PartIx, Cell, Tissue)>) {
+    let open: Vec<Cell> = rest.keys().filter(|c| FACES.iter().any(|&d| !rest.contains_key(&step(**c, d)))).copied().collect();
+    for c in open {
+        rest.get_mut(&c).expect("an open cell is the body's").2 = Tissue::Skin;
+    }
+}
+
+/// The joining lines' muscle, where open in the rest grid, laid as skin
+/// too, but for the cell where a line meets another part's flesh (across
+/// parts only flesh holds flesh in the structural walk: `sever::may_hold`).
+fn skin_bridges(rest: &mut BTreeMap<Cell, (PartIx, Cell, Tissue)>) {
+    let open: Vec<Cell> = rest
+        .iter()
+        .filter(|(c, e)| e.2 == Tissue::Muscle && FACES.iter().any(|&d| !rest.contains_key(&step(**c, d))))
+        .filter(|(c, e)| !FACES.iter().any(|&d| rest.get(&step(**c, d)).is_some_and(|n| n.0 != e.0 && inner(n.2))))
+        .map(|(c, _)| *c)
+        .collect();
+    for c in open {
+        rest.get_mut(&c).expect("an open cell is the body's").2 = Tissue::Skin;
+    }
 }
 
 /// The eyes where a man's are in the head's frame (`voxels::eye_cells`,

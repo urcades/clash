@@ -51,9 +51,16 @@ pub const YARD_FILE: &str = "game/models/yard.txt";
 /// garden under the court.
 const YARD: &str = concat!(include_str!("../models/yard.txt"), include_str!("../models/yard-columns.txt"), include_str!("../models/yard-garden.txt"));
 
+/// (Beasts, slice 1) the meadow (`game/models/meadow.txt`): an open field
+/// to walk among the creatures, a mode of its own; its own arenas
+/// (`{data}/arenas-meadow`), a page's choice whatever `DUEL_PLACE` chose.
+pub const MEADOW_FILE: &str = "game/models/meadow.txt";
+const MEADOW: &str = include_str!("../models/meadow.txt");
+
 /// The plans by name: the field (the arena, project 10), the ring, the
-/// hall, (the gun range) the range and (Shellshock) the yard.
-pub const PLACES: [&str; 5] = ["field", "ring", "hall", "range", "yard"];
+/// hall, (the gun range) the range, (Shellshock) the yard and (beasts)
+/// the meadow.
+pub const PLACES: [&str; 6] = ["field", "ring", "hall", "range", "yard", "meadow"];
 static CHOSEN: OnceLock<usize> = OnceLock::new(); // an index into PLACES
 
 /// Chooses the plan the server builds, by name ([`PLACES`]), before the
@@ -121,6 +128,11 @@ pub fn is_range() -> bool {
     current() == 3
 }
 
+/// (Beasts, slice 1) Whether this thread plays in the meadow.
+pub fn is_meadow() -> bool {
+    current() == 5
+}
+
 /// (The gun range) The ring's square's inner faces, mm: x then z (the
 /// plan's `square` anchor; the ring's 12 m square without one).
 pub fn square_mm() -> [i32; 2] {
@@ -144,6 +156,7 @@ fn plan_of(i: usize) -> (&'static str, &'static str) {
         2 => (HALL, HALL_FILE),
         3 => (RANGE, RANGE_FILE),
         4 => (YARD, YARD_FILE),
+        5 => (MEADOW, MEADOW_FILE),
         _ => (PLAN, PLAN_FILE),
     }
 }

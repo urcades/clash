@@ -151,6 +151,8 @@ window.Chooser = (() => {
       if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); } // (shellshock: the guns-only match)
       // (the gun range: its own page, `/?range=1`; from there, back to the ring)
       if (code === "KeyG" && typeof location !== "undefined") location.href = s.range ? "/" : "/?range=1";
+      // (beasts, slice 1: the meadow, its own page, `/?meadow=1`; from there, back to the ring)
+      if (code === "KeyM" && typeof location !== "undefined") location.href = s.meadow ? "/" : "/?meadow=1";
       return null;
     }
     if (s.step === "start") return enter ? { start: true } : null;
@@ -360,6 +362,9 @@ window.Chooser = (() => {
     // (the gun range) the title's fourth button: the range, or back to the ring from it
     const rangeButton = document.createElement("button");
     rangeButton.style.cssText = BUTTON + "margin-top:10px;";
+    // (beasts, slice 1) the title's fifth button: the meadow, or back to the ring from it
+    const meadowButton = document.createElement("button");
+    meadowButton.style.cssText = BUTTON + "margin-top:10px;";
     const nameLine = document.createElement("input");
     nameLine.type = "text";
     nameLine.maxLength = 16;
@@ -394,9 +399,9 @@ window.Chooser = (() => {
     randomButton.textContent = "Random";
     randomButton.style.cssText = BUTTON + "margin-top:10px;padding:4px 16px;font-size:13px;";
     randomButton.addEventListener("click", (e) => { e.stopPropagation(); rollLook(s); uiSound("click"); draw(s); });
-    root.append(backButton, titleLink, heading, row, label, armourBox, lookBox, randomButton, nameLine, action, dmButton, gunsButton, rangeButton, hint);
+    root.append(backButton, titleLink, heading, row, label, armourBox, lookBox, randomButton, nameLine, action, dmButton, gunsButton, rangeButton, meadowButton, hint);
     document.body.appendChild(root);
-    s.dom = { root, backButton, titleLink, heading, row, label, armourBox, armourVal, action, dmButton, gunsButton, rangeButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
+    s.dom = { root, backButton, titleLink, heading, row, label, armourBox, armourVal, action, dmButton, gunsButton, rangeButton, meadowButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
     s.onStart = onStart;
     const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
     const state = () => `${s.step}:${s.sel}:${s.kit}`;
@@ -412,6 +417,7 @@ window.Chooser = (() => {
     dmButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyD"), was); });
     gunsButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyS"), was); });
     rangeButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyG"), was); });
+    meadowButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyM"), was); });
     nameLine.addEventListener("input", () => { s.name = nameLine.value; });
     // keys while open are the screens' alone
     const keys = (e) => {
@@ -504,7 +510,7 @@ window.Chooser = (() => {
 
   const HEADINGS = { title: "CLASH", body: "Select Body", look: "Choose a Look", kit: "Select Starting Class", start: "Start" };
   const HINTS = {
-    title: "Enter: new game · D: deathmatch · S: shellshock (guns only) · G: the gun range",
+    title: "Enter: new game · D: deathmatch · S: shellshock (guns only) · G: the gun range · M: the meadow",
     body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
     look: "↑ ↓ a row · ← → change it · R: random · Enter: choose · Esc: back",
     kit: "← → to look · a number or Enter to choose · or click one · Esc: back",
@@ -556,11 +562,16 @@ window.Chooser = (() => {
     d.rangeButton.style.display = title ? "" : "none";
     d.rangeButton.textContent = s.range ? "Back to the Ring" : "Gun Range";
     d.rangeButton.title = s.range ? "the melee ring" : "the long lane: gunfights from cover, the loop of the ring";
+    d.rangeButton.style.display = title && !s.meadow ? "" : "none";
+    d.meadowButton.style.display = title && !s.range ? "" : "none";
+    d.meadowButton.textContent = s.meadow ? "Back to the Ring" : "The Meadow";
+    d.meadowButton.title = s.meadow ? "the melee ring" : "an open field to walk among the creatures";
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
-    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : s.meadow && title ? "Enter: walk into the meadow · M: back to the ring · D: deathmatch · S: shellshock" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
     if (s.range && title) d.heading.textContent = "THE RANGE";
+    if (s.meadow && title) d.heading.textContent = "THE MEADOW";
   }
 
   function setOpen(s, open, origins) {

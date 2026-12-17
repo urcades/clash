@@ -1465,7 +1465,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 fire_seen.clear();
                 postures.forget(None);
                 // (inventory, slice 3: and the packs laid again by the racks)
-                bodies::reset(&db).and_then(|()| crate::gear::lay_packs(&db, true)).and_then(|()| crate::ladder::range_arm(&db)).map_err(|e| e.to_string())
+                bodies::reset(&db).and_then(|()| crate::gear::lay_packs(&db, true)).and_then(|()| crate::ladder::range_arm(&db)).and_then(|()| crate::meadow::ready(&db)).map_err(|e| e.to_string())
             }
             Ok(ClientMsg::Rest(id, at, pose)) => bodies::set_rest_posed(&db, id, at, pose.as_deref()),
             Ok(ClientMsg::Paint(entries)) => {

@@ -1,0 +1,63 @@
+# The meadow (beasts, slice 1: docs/superpowers/specs/2026-12-17-beasts-
+# design.md): an open field to walk out into and look at the creatures, a
+# mode of its own beside the ladder and the deathmatch. Grass on gentle
+# rises 80 m across, a pond, a few rocks and dead trees, and by the gate
+# where you come in a weapon rack. No bell, no gates, no bouts: the dog
+# stands out in the grass (slice 1: one dog, standing still). The lines
+# are the field's (`place.txt`'s header says them); the server builds this
+# plan for a page that asks for the meadow (`/?meadow=1`), in its own
+# arenas (`{data}/arenas-meadow`), whatever DUEL_PLACE chose.
+#
+# Units: millimetres; x right, y up, z north. You come in at the south
+# edge facing north.
+
+plan 1
+field -40000 -3000 -40000 40000 14000 40000
+
+material grass  earth  grass  92 124 58    18 1300
+material earth  earth  earth  116 92 62    14 1600
+material rock   stone  rock   112 108 100  14 2700
+material timber timber grain  96 74 52     14 600
+material water  earth  water  52 86 104    0  1000
+matter grass  0    0    0    100  0 3500
+matter earth  0    0    0    100  0 3500
+matter rock   3000 300  3000 1000 3 0
+matter timber 90   140  120  250  4 5000
+
+# the grass: a gentle swell of ±0.7 m on a 14 m lattice, bare earth in
+# patches; held flat where you come in and round the pond's rim
+ground 500 -3000 14000 700 11 grass earth 6000 120
+flat -6000 -40000 6000 -30000 0 4000
+flat 9000 6000 23000 20000 -150 3000
+
+# ---- the pond: a shallow dish north-east of the middle ----
+dip 11000 8000 21000 18000 900 2500
+basin pond 11000 8000 21000 18000 -1000 -500 -400
+
+# ---- rocks: grey boulders half sunk in the grass ----
+box rock-1 rock -14200 -600 -2400 -12600 700 -1000 800 650 700 0 1
+box rock-2 rock -13000 -600 -1200 -12100 300 -300 900 450 900 0 1
+box rock-3 rock 6200 -600 -13400 7400 900 -12000 600 750 700 0 1
+box rock-4 rock -22600 -600 15200 -20800 1100 17400 900 850 1100 0 1
+box rock-5 rock 26000 -600 -6000 27200 500 -4800 600 550 600 0 1
+
+# ---- dead trees: bare trunks with a broken limb ----
+box tree-1-trunk timber -9300 -400 9700 -8700 5200 10300 600 1300 600 0 1
+box tree-1-limb timber -8700 3600 9800 -6400 4000 10200 2300 400 400 0 0
+box tree-2-trunk timber 21700 -400 -21300 22300 4300 -20700 600 1100 600 0 1
+box tree-2-limb timber 22300 2800 -21200 22700 3200 -19200 400 400 2000 0 0
+box tree-3-trunk timber -28300 -400 -10300 -27700 3800 -9700 600 1050 600 0 1
+
+# ---- the gate where you come in: two posts and a beam ----
+box gate-post-w timber -2300 -200 -36200 -2000 2600 -35900 300 1400 300 0 1
+box gate-post-e timber 2000 -200 -36200 2300 2600 -35900 300 1400 300 0 1
+box gate-beam timber -2300 2600 -36200 2300 2900 -35900 2300 300 300 0 0
+
+# ---- named places ----
+# you at the gate facing north; the dog 9 m in, facing you (the clone's
+# mark: the page puts body 2 there); the rack a little west of the gate,
+# along a low timber rail (the page hangs the rack's weapons on its anchor)
+anchor player 0 0 -33000 3142
+anchor clone 0 0 -24000 0
+anchor rack -6000 0 -37000 0
+box rack-rail timber -9000 -200 -37600 -3000 300 -37300 2000 500 300 0 1
