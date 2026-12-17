@@ -154,6 +154,7 @@ window.Fire = (() => {
     }
     for (let j = 0; extra && j < extra.length; j++) {
       const e = extra[j], s = e.size || 0.25;
+      if (e.noFlame) continue; // (modern guns: a plasma bolt's light, no flame)
       tongue(push, e.p[0], e.p[1], e.p[2], s, s * 1.6, leanAt(e.p), t, 7919 + j * 31, Math.max(6, Math.round(TORCH_VOXELS * Math.min(1.5, s / 0.22))));
     }
     o.flames.data = grow(o.flames.data, fl.length);

@@ -198,21 +198,22 @@ window.Move = (() => {
   // ---- the move, swept an axis at a time ----
   // move `s` by v × dt along `axis`; on contact, back to a hair off the
   // face (bisection) and that axis of the velocity clipped. The face's
-  // normal sign, or 0 if it moved freely.
-  function sweep(s, axis, dist, env) {
+  // normal sign, or 0 if it moved freely. (`height`: the hull's, C.HEIGHT
+  // unless given: Move.carry's)
+  function sweep(s, axis, dist, env, height = C.HEIGHT) {
     if (dist === 0) return 0;
     const base = s.p[axis];
     s.p[axis] = base + dist;
-    if (!env.hits(s.p, C.HEIGHT)) return 0;
+    if (!env.hits(s.p, height)) return 0;
     let lo = 0, hi = 1;
     for (let i = 0; i < 12; i++) {
       const mid = (lo + hi) / 2;
       s.p[axis] = base + dist * mid;
-      if (env.hits(s.p, C.HEIGHT)) hi = mid;
+      if (env.hits(s.p, height)) hi = mid;
       else lo = mid;
     }
     s.p[axis] = base + dist * lo;
-    if (env.hits(s.p, C.HEIGHT)) s.p[axis] = base;
+    if (env.hits(s.p, height)) s.p[axis] = base;
     return dist > 0 ? -1 : 1;
   }
   // TryPlayerMove: y, then x, then z; contact zeroes that axis
@@ -368,6 +369,7 @@ window.Move = (() => {
     s.t += dt * 1000;
     s.landed = 0;
     s.hopped = false;
+    unstick(s, env); // (stuck in walls)
     // (hazards, slice 2) in water: its own tick (water); dry, nothing here
     // is touched
     const wet = env.water ? env.water(s.p) : null;
@@ -434,6 +436,37 @@ window.Move = (() => {
     else s.v[1] = 0;
     checkVelocity(s);
     return s;
+  }
+
+  // ---- (stuck in walls) ----
+  // A body whose hull is already in the place (knocked or thrown into a
+  // wall by a ragdoll, a block fallen or built onto it, a door shut on it)
+  // could never move again: every sweep starts inside and goes nowhere.
+  // Each tick, before it moves, such a body is put at the nearest free spot
+  // (env.free(p, height): Place.free's), in place; its velocity into what
+  // held it kept, as the next sweep clips it. Whether it was moved.
+  // (A body with nowhere free within reach, which the search costs most to
+  // find, is tried again only every UNSTICK_RETRY ms.)
+  const UNSTICK_RETRY = 500;
+  function unstick(s, env) {
+    if (!env.free || (s.unstickAt && s.t < s.unstickAt) || !env.hits(s.p, C.HEIGHT)) return false;
+    const q = env.free(s.p, C.HEIGHT);
+    if (!q) { s.unstickAt = s.t + UNSTICK_RETRY; return false; }
+    if (s.prev) for (let k = 0; k < 3; k++) s.prev[k] += q[k] - s.p[k];
+    for (let k = 0; k < 3; k++) s.p[k] = q[k];
+    s.unstuck = (s.unstuck || 0) + 1;
+    return true;
+  }
+  // carry(p, dx, dz, height, env): feet `p` (moved in place) carried
+  // [dx, dz] m against the place, an axis at a time, stopping a hair off
+  // what it meets (as a gust's nudge). For a move made outside the tick (a
+  // ragdoll's feet): it cannot take a free body into a wall. A body already
+  // in something goes as it likes (the next tick puts it out).
+  function carry(p, dx, dz, height, env) {
+    if (env.hits(p, height)) { p[0] += dx; p[2] += dz; return; }
+    const s = { p };
+    sweep(s, 0, dx, env, height);
+    sweep(s, 2, dz, env, height);
   }
 
   // ---- (hazards, slice 2) a tick in water ----
@@ -668,5 +701,5 @@ window.Move = (() => {
     const k = Number(weightG) > 0 ? Math.sqrt(Number(weightG) / DEFAULT_BODY_G) : 1;
     return radius * Math.max(0.85, Math.min(1.2, k));
   }
-  return { shove, shoveStep, BURDEN, burden, pace, DEFAULT_BODY_G, BODY_BURDEN, LEG_DRIVE, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, grip, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS, part, heft, bodyRadius };
+  return { unstick, carry, shove, shoveStep, BURDEN, burden, pace, DEFAULT_BODY_G, BODY_BURDEN, LEG_DRIVE, burdened, C, make, step, advance, taps, tapDown, tapUp, eye, applyTuning, blocks, friction, grip, dashSpeed, dashLeft, dashOver, dashExit, BODY_RADIUS, part, heft, bodyRadius };
 })();

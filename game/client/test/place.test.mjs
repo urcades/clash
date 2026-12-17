@@ -204,3 +204,16 @@ test("the bridge's middle fallen: it lies on the floor, a body on it lands on it
   Place.apply(b, []);
   assert.equal(Place.groundAt(b, -0.4, 2.2), 3);
 });
+
+test("stuck in walls: a body put into the keep's wall is put out and walks again", () => {
+  const H = Move.C.HEIGHT, r = 0.4;
+  const env = { hits: (p, h) => Place.hits(arena, p, h, r), free: (p, h) => Place.free(arena, p, h, r), autohop: true };
+  const s = Move.make([0, 0, -9.3]);
+  assert.equal(env.hits(s.p, H), true, "starts in the wall");
+  const out = Place.free(arena, s.p, H, r);
+  assert.ok(out && !env.hits(out, H) && Math.hypot(out[0] - s.p[0], out[2] - s.p[2]) < 1.5, `near and free: ${out}`);
+  const was = s.p.slice();
+  for (let i = 0; i < 60; i++) Move.step(s, { yaw: 0, fwd: -1, side: 0, jump: false, boost: null }, env);
+  assert.equal(env.hits(s.p, H), false);
+  assert.ok(Math.hypot(s.p[0] - was[0], s.p[2] - was[2]) > 1, `moves: ${s.p}`);
+});

@@ -175,7 +175,7 @@ window.Bar = (() => {
 
   function mount() {
     const right = el("div", `${BASE}right:${EDGE}px;width:380px;display:grid;grid-template-columns:${RIGHT_COLS};grid-auto-rows:${ROW}px;align-items:center;`);
-    const left = el("div", `${BASE}left:${EDGE}px;display:grid;grid-template-columns:${LEFT_COLS};grid-auto-rows:${ROW}px;align-items:center;`);
+    const left = el("div", `${BASE}left:${EDGE}px;display:grid;grid-template-columns:${LEFT_COLS};grid-auto-rows:${ROW}px;align-items:center;align-content:end;`);
     document.body.appendChild(right); document.body.appendChild(left);
     const body = el("canvas", "position:absolute;left:0;bottom:2px;display:block;image-rendering:pixelated;", left);
     return { right, left, body, rows: [], leftRows: [], pics: new Map() };
@@ -329,8 +329,10 @@ window.Bar = (() => {
       r.wide.style.fontSize = l.v ? "11px" : "11px";
       text(r.wide, l.v ? `${l.v}   ${l.rest}` : l.rest);
     });
-    // the body beside them, as tall as the rows (three at least)
-    // (four rows tall, standing on the lowest rule)
+    // the body beside them, four rows tall, standing on the lowest rule.
+    // The rows pack to the bottom (align-content:end), so the last row
+    // sits on the same line as the right corner's last row; new felt rows
+    // push the rung up and the corner grows upward.
     bodyDraw(s.body, extra.body || null, BODY_W, 4 * ROW - 4);
     s.left.style.minHeight = `${4 * ROW}px`;
   }

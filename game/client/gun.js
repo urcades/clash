@@ -98,8 +98,11 @@ window.Gun = (() => {
   // 7 earth, 8 a spark). They fly under gravity and are gone after their
   // life, or on reaching the ground under where they were thrown.
   // (shellshock: 9 a chip of power armour's black ceramic, 10 a tuft of its gold aramid)
-  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25, 4, 2.5]; // (s: chips and splinters lie a while)
-  const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8, ceramic: 9, fibre: 10 };
+  // (modern guns: 11-13 plasma sparks, green, red, blue; 14-17 a seared
+  // gib, glowing white-hot, cooling through orange and red to char)
+  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25, 4, 2.5, 0.35, 0.35, 0.35, 4.5, 4.5, 4.5, 4.5]; // (s: chips and splinters lie a while)
+  const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8, ceramic: 9, fibre: 10, "plasma-green": 11, "plasma-red": 12, "plasma-blue": 13, ember: 14 };
+  const EMBER = 14, EMBER_STEPS = 4; // (a gib cools through shades 14..17, the last 40% of its life as char)
   function debrisNew() {
     return { count: 0, next: 0, pos: new Float32Array(3 * DEBRIS_MAX), vel: new Float32Array(3 * DEBRIS_MAX), age: new Float32Array(DEBRIS_MAX), life: new Float32Array(DEBRIS_MAX), floor: new Float32Array(DEBRIS_MAX), shades: new Uint8Array(DEBRIS_MAX), rnd: 0x2545f491 };
   }
@@ -136,7 +139,9 @@ window.Gun = (() => {
         continue;
       }
       const o = 3 * i;
-      st.vel[o + 1] -= 9.81 * dt;
+      if (st.shades[i] >= EMBER) st.shades[i] = EMBER + Math.min(EMBER_STEPS - 1, Math.floor((st.age[i] / st.life[i]) * 5)); // (cooling)
+      const plasma = st.shades[i] >= 11 && st.shades[i] <= 13;
+      st.vel[o + 1] -= (plasma ? 2 : 9.81) * dt; // (a plasma spark hangs, as burning gas)
       const drag = st.shades[i] === 5 + 2 ? 0.92 : 0.985; // (dust hangs a little)
       for (let a = 0; a < 3; a++) { st.vel[o + a] *= drag; st.pos[o + a] += st.vel[o + a] * dt; }
       if (st.pos[o + 1] < st.floor[i]) { st.pos[o + 1] = st.floor[i]; st.vel[o] = st.vel[o + 1] = st.vel[o + 2] = 0; }
@@ -424,7 +429,7 @@ window.Gun = (() => {
   // it out), stopping at a body or the ground; drawn as one hot line BEAM_M
   // long that fades over BEAM_MS, so pulses BEAM_MS apart read as a
   // steady beam. A pulse flies BEAM_RANGE_MS at most.
-  const BEAM_PULSE = "beam-pulse", BEAM_M = 200, BEAM_MS = 90, BEAM_RANGE_MS = 160, BEAM_RGB = [255, 236, 200], BEAM_WIDTH = 5;
+  const BEAM_PULSE = "beam-pulse", BEAM_M = 200, BEAM_MS = 90, BEAM_RANGE_MS = 160, BEAM_RGB = [70, 160, 255], BEAM_WIDTH = 5; // (the beam's blue)
   // ---- (slice 3) the grenade: it bursts where it lands ----
   // Its burst knocks out the blocks within BLAST_CUT (m) and cracks those
   // within BLAST_RADIUS (the server's blast::CUT_MM, RADIUS_MM); its flash
@@ -477,7 +482,7 @@ window.Gun = (() => {
     return n.map((c) => (c / nl) * sp);
   }
   // A bolt's glow: a tap's, an overcharge's.
-  const BOLT_RGB = [140, 255, 190], OVER_RGB = [210, 255, 120];
+  const BOLT_RGB = [60, 255, 110], OVER_RGB = [255, 40, 70]; // (Ed: bright plasma: a tap's green, an overcharge's red)
 
   // ---- (Shellshock, from Blocks) the cone a round leaves in ----
   // A gun throws its rounds about its aim by a cone (rad, its half-angle):

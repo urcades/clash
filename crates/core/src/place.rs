@@ -43,6 +43,24 @@ pub struct Cols {
     pub top: Vec<f64>,
 }
 
+/// (Stuck in walls) `Place.free`'s search: its shell steps and reaches (m),
+/// the lifts tried at each level spot and its level directions, the same
+/// numbers as place.js.
+pub const FREE_STEP: f64 = 0.05;
+pub const FREE_NEAR: f64 = 3.0;
+pub const FREE_FAR_STEP: f64 = 0.25;
+pub const FREE_REACH: f64 = 12.0;
+pub const FREE_LIFTS: [f64; 4] = [0.0, 0.1, 0.2, 0.3];
+const FREE_S: f64 = 0.7071067811865476;
+const FREE_C: f64 = 0.9238795325112867;
+const FREE_N: f64 = 0.3826834323650898;
+pub const FREE_DIRS: [(f64, f64); 16] = [
+    (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0),
+    (FREE_S, FREE_S), (-FREE_S, FREE_S), (-FREE_S, -FREE_S), (FREE_S, -FREE_S),
+    (FREE_C, FREE_N), (FREE_N, FREE_C), (-FREE_N, FREE_C), (-FREE_C, FREE_N),
+    (-FREE_C, -FREE_N), (-FREE_N, -FREE_C), (FREE_N, -FREE_C), (FREE_C, -FREE_N),
+];
+
 /// The place, as its queries read it.
 #[derive(Default)]
 pub struct Place {
@@ -165,6 +183,42 @@ impl Place {
         }
         let test = |id: usize| x0 < self.hi(id, 0) && x1 > self.lo(id, 0) && y0 < self.hi(id, 1) && y1 > self.lo(id, 1) && z0 < self.hi(id, 2) && z1 > self.lo(id, 2);
         self.near_ground(x0, z0, x1, z1, y0, test) || self.near(x0, z0, x1, z1, y0, test)
+    }
+
+    /// The nearest feet to `p` where the hull meets nothing (`Place.free`,
+    /// line for line): `p` itself when free; else out in shells to `reach`
+    /// m, at each distance straight up, then round about level (FREE_DIRS,
+    /// each at FREE_LIFTS), then straight down. None when nothing within
+    /// reach is.
+    pub fn free(&self, p: [f64; 3], h: f64, r: f64, reach: f64) -> Option<[f64; 3]> {
+        if !self.hits(p, h, r) {
+            return Some(p);
+        }
+        let near = (FREE_NEAR / FREE_STEP).round() as i32;
+        let far = ((FREE_REACH - FREE_NEAR) / FREE_FAR_STEP).round() as i32;
+        for i in 1..=near + far {
+            let d = if i <= near { i as f64 * FREE_STEP } else { FREE_NEAR + (i - near) as f64 * FREE_FAR_STEP };
+            if d > reach + 1e-9 {
+                break;
+            }
+            let up = [p[0], p[1] + d, p[2]];
+            if !self.hits(up, h, r) {
+                return Some(up);
+            }
+            for (dx, dz) in FREE_DIRS {
+                for lift in FREE_LIFTS {
+                    let q = [p[0] + dx * d, p[1] + lift, p[2] + dz * d];
+                    if !self.hits(q, h, r) {
+                        return Some(q);
+                    }
+                }
+            }
+            let down = [p[0], p[1] - d, p[2]];
+            if !self.hits(down, h, r) {
+                return Some(down);
+            }
+        }
+        None
     }
 
     /// The highest top under (x, z) at or under y + reach (`Place.groundAt`).
