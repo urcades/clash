@@ -4055,5 +4055,32 @@ window.Attack = (() => {
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,
   };
-  return { fit, fits, fitAt, fitRange, DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, edge, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  // (Grappling, slice 1) The arm of `hand` ("left" | "right") reaching for
+  // `at` (body frame, metres: the frame the rig's root sets, before its
+  // yaw), eased in by `weight` (0..1) over the pose in `angles`: the wrist
+  // put on the point (as near as the arm reaches), the hand along the reach,
+  // the fingers closed on it. The left arm is solved as the right for the
+  // mirrored point and waist (the rig mirrors its numbers).
+  const REACH_Q = new Array(6), REACH_CURL = 70;
+  function reachPose(rig, angles, hand, at, weight = 1) {
+    const left = hand === "left", arm = left ? LEFT : ARM;
+    if (!(weight > 0) || !at || !angles[arm[0]] || !angles[arm[1]] || !angles[arm[2]]) return angles;
+    const c = cache(rig), tw = angles.torso || [0, 0, 0];
+    const sh = shoulderOf(c, { torso: left ? [-tw[0], tw[1], -(tw[2] || 0)] : [tw[0], tw[1], tw[2] || 0], lift: angles.lift || 0 });
+    const p = left ? [-at[0], at[1], at[2]] : [at[0], at[1], at[2]];
+    const d = norm([p[0] - sh.at[0], p[1] - sh.at[1], p[2] - sh.at[2]]);
+    const up = Math.abs(d[1]) > 0.95 ? [0, 0, -1] : [0, 1, 0], k = Ik.dot(up, d);
+    const z = norm([up[0] - d[0] * k, up[1] - d[1] * k, up[2] - d[2] * k]);
+    const o = { p, y: d, z, sh };
+    const r = reach(c, o), phi = bestSwivel(c, r), t = trial(c, r, phi, c.trials[0]);
+    const was = [angles[arm[0]][0], angles[arm[0]][1], angles[arm[0]][2], angles[arm[1]][0], angles[arm[2]][0], angles[arm[2]][1]];
+    const want = [t.s[0], t.s[1], t.s[2], t.e[0], t.w[0], t.w[1]], w = Math.min(1, weight);
+    for (let i = 0; i < 6; i++) REACH_Q[i] = was[i] + (want[i] - was[i]) * w;
+    putArm(angles, arm, REACH_Q);
+    const f = left ? LEFT_FINGERS : FINGERS;
+    if (angles[f]) angles[f][0] = angles[f][0] + (REACH_CURL - angles[f][0]) * w;
+    return angles;
+  }
+
+  return { fit, fits, fitAt, fitRange, DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, edge, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, reachPose, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();
