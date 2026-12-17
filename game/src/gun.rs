@@ -844,6 +844,14 @@ fn refusal(e: fold3::Error) -> String {
 /// cannot: a fighter, alive and awake, that hand grasps, and it is not
 /// knocked open, blocking, clashed, flinched, retching, moving an item or
 /// mid-swing.
+/// (Crippling) Whether `body` has a leg that does not stand or a hand that
+/// does not grasp.
+fn crippled(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<bool> {
+    use crate::caps::{GRASP_LEFT, GRASP_RIGHT, STAND_LEFT, STAND_RIGHT};
+    let (_, held) = crate::caps::read(r, body)?;
+    Ok([GRASP_LEFT, GRASP_RIGHT, STAND_LEFT, STAND_RIGHT].iter().any(|b| held & (1 << b) == 0))
+}
+
 fn unable(r: &ArenaRead<'_>, body: BodyId, hand: u8, now_ms: u64) -> fold3::Result<Option<String>> {
     if !bodies::is_fighter(body) {
         return Ok(Some(format!("body {body} is no fighter")));
@@ -941,7 +949,10 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
             return refuse(why);
         }
         // (modern guns: the hand cannon fires only in both hands)
-        if g.two_hand && tx.holds.get(&(f.body, if hand == LEFT { RIGHT } else { LEFT }))? != Some(gun) {
+        // (crippling, the owner: a crippled body, a leg that does not stand
+        // or a hand that does not grasp, fires it in one hand anyway, a
+        // last-ditch effort: its page throws the rounds wild)
+        if g.two_hand && tx.holds.get(&(f.body, if hand == LEFT { RIGHT } else { LEFT }))? != Some(gun) && !crippled(&r, f.body)? {
             return refuse("it takes both hands".into());
         }
         let had = r.draws.get(&f.body)?.unwrap_or(Draw { since_ms: 0, ready_ms: 0 });

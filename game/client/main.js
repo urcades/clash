@@ -3321,6 +3321,20 @@ const duelMain = (DM) => {
   const GUN_EASE_MS = 140;
   // How many hands hold body `body`'s gun.
   let gunAuto = false; // (slice 3: a held button fires on, from its press until let go or empty)
+  // (crippling, the owner: "a last-ditch effort") Lying down or crawling, a
+  // gun still fires; crippled (a leg that does not stand, a hand that does
+  // not grasp) a two-handed gun fires in one hand; lying, a leg gone or
+  // a two-handed gun in one hand, the player is desperate and every round
+  // goes wild (its cone × DESPERATE, plus
+  // DESPERATE_RAD; its kick × DESPERATE_KICK).
+  const DESPERATE = 3, DESPERATE_RAD = 0.06, DESPERATE_KICK = 2;
+  const gunPosture = () => { const p = downOf(PLAYER).state; return Down.allows(p, "throw") || p === Down.DOWN || p === Down.CRAWLING; };
+  const crippled = () => { const c = playerCaps; return c !== null && c !== undefined && [0, 1, 2, 3].some((bit) => !(c & (1 << bit))); }; // (the server's gun::crippled)
+  function desperate(gun) {
+    const p = downOf(PLAYER).state, c = playerCaps;
+    const legless = c !== null && c !== undefined && (!(c & (1 << 2)) || !(c & (1 << 3)));
+    return legless || p === Down.DOWN || p === Down.CRAWLING || (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2);
+  }
   const gunHands = (body, g) => { const o = holds.get(`${body}:${1 - g.hand}`); return o && o.item === g.item ? 2 : 1; };
   // Where a round leaves from: the muzzle, in front of the eye along the aim
   // (the pose holds the gun there).
@@ -3338,7 +3352,7 @@ const duelMain = (DM) => {
     const charged = !!(opts && opts.charged), roundRow = charged ? "overcharge" : row.round;
     const ready = loaded.filter((q) => !flying.has(q.round)).slice(0, n);
     if (!ready.length) return false;
-    const cone = Gun.cone(st, row, vel, gunHands(body, gun), aimed, now);
+    const cone = Gun.cone(st, row, vel, gunHands(body, gun), aimed, now) * (opts && opts.wild > 1 ? opts.wild : 1) + (opts && opts.wild > 1 ? DESPERATE_RAD : 0);
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const k = bowKnobs(), kg = Gun.roundKg(arms, roundRow);
     let any = false;
@@ -3380,9 +3394,9 @@ const duelMain = (DM) => {
       // keeps the rounds in by then; the next press fires)
       if (gunReload.since !== null) { gunReloadStop(now); gunAuto = false; return; }
     }
-    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
+    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !gunPosture() || Lodged.armHindered(arrowsBy, PLAYER)) return;
     // (modern guns: one that takes both hands clicks dry in one)
-    if (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2) { gunTrigger.burstLeft = 0; if (press) noiseAt("shot", gunFrom(bowAim(standEye || player.p)), 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
+    if (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2 && !crippled()) { gunTrigger.burstLeft = 0; if (press) noiseAt("shot", gunFrom(bowAim(standEye || player.p)), 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     // (modern guns: the gatling turns before its first round, held)
     const spin = Gun.spinMs(gun.row);
     if (spin > 0) {
@@ -3398,8 +3412,10 @@ const duelMain = (DM) => {
     const r = gunRounds(PLAYER, gun), next = r.loaded.find((q) => !flying.has(q.round));
     const dir = bowAim(standEye || player.p, true, press ? inp.pressLook : null), from = gunFrom(dir);
     if (!next) { gunAuto = false; gunTrigger.burstLeft = 0; if (press) noiseAt("shot", from, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
-    if (!gunVolley(PLAYER, gun, gunRecoil, r.loaded, from, dir, player.v, aimUp, now, (line) => net && net.send(line))) return;
+    const wild = desperate(gun) ? DESPERATE : 1; // (crippling: down or crippled, the aim is wild)
+    if (!gunVolley(PLAYER, gun, gunRecoil, r.loaded, from, dir, player.v, aimUp, now, (line) => net && net.send(line), wild > 1 ? { wild } : null)) return;
     const d = Gun.shot(gunRecoil, gun.row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
+    if (wild > 1) { d.up *= DESPERATE_KICK; d.aside *= DESPERATE_KICK; }
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
     input.yaw += d.aside;
     noiseAt("shot", from, undefined, PLAYER, 1, gunShotFacts(gun)); // (the sound pass, slice 2: the gun's own)
@@ -3421,7 +3437,7 @@ const duelMain = (DM) => {
     if (tr.chargeSince === null || anyHeld) return;
     const held = now - tr.chargeSince;
     tr.chargeSince = null;
-    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
+    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !gunPosture() || Lodged.armHindered(arrowsBy, PLAYER)) return;
     const dir = bowAim(standEye || player.p, true), from = gunFrom(dir);
     const r = gunRounds(PLAYER, gun), free = r.loaded.filter((q) => !flying.has(q.round));
     if (Gun.venting(tr, now) || !free.length) { noiseAt("shot", from, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
