@@ -684,6 +684,7 @@ fn live_lag(n: &mut super::npc::Npc, c: Option<(clash_core::val::Val, &super::we
         Some(w) => live::against(&mut l.s, &w, Some(pos)),
         None => None,
     };
+    if std::env::var_os("BOTS_DBG").is_some() { eprintln!("livestep {:?} wall {:?} hit {:?}", (l.s.yaw, l.s.pitch, l.s.wy, l.s.wp, l.s.ty, l.s.tp), l.wall.as_ref().map(|w| (w.depth, w.g, w.normal, w.yaw, w.pitch)), l.hit); }
     let (y, p) = live::offset(&l.s);
     Some((l.left, y, p))
 }

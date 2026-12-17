@@ -1291,8 +1291,9 @@ impl World {
             let l = n.live.as_ref().unwrap();
             // (the shoulder of the arm that carries it)
             let sh = r.core.side[if l.left { 0 } else { 1 }].arm.and_then(|j| r.core.joint_part[j]).filter(|&p| n.bones.len() >= 16 * p + 15).map(|p| [n.bones[16 * p + 12] as f64, n.bones[16 * p + 13] as f64, n.bones[16 * p + 14] as f64]);
-            // TODO(6e, close): the page's bodyAt here is its clone's (id 0) pos, not this bot's
-            let pos = n.state.pos;
+            // (page quirk, kept for like-for-like: liveFrame runs outside
+            // drive(), so bodyAt() is npc 0's place, whoever's weapon it is)
+            let pos = self.npcs.first().map_or(n.state.pos, |m| m.state.pos);
             let id = n.id;
             let place = self.place.as_ref();
             let n = &mut self.npcs[i];
