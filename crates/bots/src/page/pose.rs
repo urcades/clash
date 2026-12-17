@@ -91,6 +91,46 @@ pub enum SpotKind {
 }
 /// Motion.root(s, a): where a body at `pos` facing `yaw` is drawn, its
 /// hips kept over its place under the tilt (pitch, roll).
+/// Move.carry(p, dx, dz, height, env): feet carried against the place an
+/// axis at a time, a hair off what they meet; already inside, as they like.
+fn move_carry(p: &mut [f64; 3], dx: f64, dz: f64, height: f64, place: Option<&super::place::Built>) {
+    let Some(b) = place else {
+        p[0] += dx;
+        p[2] += dz;
+        return;
+    };
+    let hits = |q: [f64; 3]| b.hits(q, height, HULL);
+    if hits(*p) {
+        p[0] += dx;
+        p[2] += dz;
+        return;
+    }
+    for (axis, dist) in [(0, dx), (2, dz)] {
+        if dist == 0.0 {
+            continue;
+        }
+        let base = p[axis];
+        p[axis] = base + dist;
+        if !hits(*p) {
+            continue;
+        }
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..12 {
+            let mid = (lo + hi) / 2.0;
+            p[axis] = base + dist * mid;
+            if hits(*p) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        p[axis] = base + dist * lo;
+        if hits(*p) {
+            p[axis] = base;
+        }
+    }
+}
+
 pub fn motion_root(pos: [f64; 3], yaw: f64, pitch: f64, roll: f64, lift: f64) -> Root {
     const HIP_H: f64 = 0.95;
     let (pitch, roll) = (js::or0(pitch), js::or0(roll));
@@ -1060,9 +1100,10 @@ impl World {
         a.pitch = rpitch;
         a.roll = rroll;
         // its feet under its hips: its place moved so its posture's root would be the ragdoll's
+        // (stuck in walls: carried against the place, Move.carry)
         let lr = motion_root(n.state.pos, n.pose.yaw, rpitch, rroll, 0.0);
-        n.state.pos[0] += root_pos[0] - lr.pos[0];
-        n.state.pos[2] += root_pos[2] - lr.pos[2];
+        let height = self.move_c.HEIGHT;
+        move_carry(&mut n.state.pos, root_pos[0] - lr.pos[0], root_pos[2] - lr.pos[2], height, self.place.as_ref());
         n.root = Root { pos: root_pos, yaw: ryaw, pitch: rpitch, roll: rroll, lift: 0.0 };
         n.rag.as_mut().unwrap().yaw = ryaw;
         if let Some(l) = line {
