@@ -260,6 +260,10 @@ pub struct Npc {
     pub kit_stopped: bool,
     /// `mindSwing`: the swing (its id) its mind's pause waits on
     pub mind_swing: Option<i64>,
+    /// its last blow's lean (Cut.flinch)
+    pub flinch: Option<super::blows::Flinch>,
+    /// its live contacts' bookkeeping (liveTrackers')
+    pub live_tracker: super::live::Tracker,
     /// that swing's (activeEnd, recover) as last seen
     pub mind_swing_end: Option<(f64, f64)>,
     /// Its crouch (Crouch.create's u, drop), the drop its swings aim from.
@@ -371,6 +375,8 @@ impl Npc {
             hip_tried: Default::default(),
             kit_stopped: false,
             mind_swing: None,
+            flinch: None,
+            live_tracker: Default::default(),
             mind_swing_end: None,
             crouch: (0.0, 0.0),
             dash_drop: 0.0,

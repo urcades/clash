@@ -156,6 +156,8 @@ pub struct World {
     pub weps: Weps,
     /// `itemCells`: each item's voxels' materials, in order (what armour weighs).
     pub cells: HashMap<i64, Vec<u8>>,
+    /// itemCells' places: (part, x, y, z, material) of each item's voxels
+    pub item_cells: HashMap<i64, Vec<(u8, i16, i16, i16, u8)>>,
     /// armourWeight's 250 ms memory and burdenOf's for the frame.
     pub armour_weights: HashMap<i64, (f64, f64)>,
     pub burden_memo: HashMap<i64, movement::Burden>,
@@ -208,6 +210,9 @@ pub struct World {
     pub shoved_at: HashMap<i64, f64>,
     /// the swings' caches (Bout.fitReach's)
     pub swing_caches: super::swing::Caches,
+    /// liveSent: the live contacts sent, oldest first, each answered in
+    /// order by a `lived` frame or a `live:` refusal
+    pub live_sent: std::collections::VecDeque<super::blows::Blow>,
 }
 
 impl World {
@@ -313,8 +318,10 @@ impl World {
             Msg::ItemVoxels { item, voxels } => {
                 if voxels.is_empty() {
                     self.cells.remove(&(item as i64));
+                    self.item_cells.remove(&(item as i64));
                 } else {
                     self.cells.insert(item as i64, voxels.iter().map(|v| v.material).collect());
+                    self.item_cells.insert(item as i64, voxels.iter().map(|v| (v.part, v.x, v.y, v.z, v.material)).collect());
                 }
                 // (its wearer is dressed anew: wearerOf, `ws.dirty`)
                 let wearer = self.armour.iter().find(|(_, l)| l.iter().any(|a| a.item == item as i64)).map(|(b, _)| *b);
@@ -521,6 +528,13 @@ impl World {
                     n.pose.yaw = n.state.yaw;
                     n.pose.settle(0, None);
                 }
+            }
+            Msg::Struck(st) if st.kind == "lived" => {
+                let c = self.live_sent.pop_front();
+                self.blow_answered(c, st.absorbed as f64, now);
+            }
+            Msg::Error(m) if m.starts_with("live:") => {
+                self.live_sent.pop_front();
             }
             _ => {}
         }
@@ -737,6 +751,8 @@ impl World {
         n.mind_swing = None;
         n.mind_swing_end = None;
         n.swing_paid = None;
+        n.flinch = None;
+        n.live_tracker = Default::default();
     }
 
     fn on_place(&mut self, blocks: i64, digest: i64, plan: &str, changes: &[[i64; 3]]) {

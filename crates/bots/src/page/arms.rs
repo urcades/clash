@@ -523,6 +523,17 @@ impl World {
         } else {
             self.npcs[i].off_hold = None;
         }
+        // (Cut.lean: its last blow's flinch, not lying)
+        {
+            let n = &mut self.npcs[i];
+            let to = n.pose.posture.as_ref().map_or(0, |p| p.to);
+            if to < super::clone::DRAGGING {
+                let fl = n.flinch;
+                if let Some(a) = n.angles.as_mut() {
+                    super::blows::lean(fl.as_ref(), now, &r.core, a);
+                }
+            }
+        }
         {
             let n = &mut self.npcs[i];
             if let Some(a) = n.angles.as_mut() {
