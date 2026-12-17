@@ -253,7 +253,7 @@ window.Hud = (() => {
 
   // (blood, slice 2) With `wrap` (0..1 while the player wraps, else null)
   // the wrap's meter rings the same place the charge meter would.
-  function draw(ctx, { width, height, points, felt = null, seen: seenLog = null, report = null, reach, contact, charge = null, wrap = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null, cross = null, inset = 0 }) {
+  function draw(ctx, { width, height, points, felt = null, seen: seenLog = null, report = null, reach, contact, charge = null, wrap = null, head = null, swap = null, close = false, view = null, cursor = null, label = null, screen = null, wind = null, vignette: closing = null, cross = null, inset = 0, bottom = 0 }) {
     const look = chargeLook(charge), over = view === "over";
     const seen = !points || points.every((p) => seeOf(p) >= 1);
     ctx.clearRect(0, 0, width, height);
@@ -347,8 +347,7 @@ window.Hud = (() => {
     const bars = wind ? windBars(wind, { width, height }) : [];
     if (felt && felt.length) logDraw(ctx, felt, height - MARGIN - inset - (bars.length ? bars.length * (BAR_H + BAR_GAP) + 12 : 0), true);
     if (wind) windDraw(ctx, bars);
-    if (screen) screenText(ctx, width, height, screen);
-    if (report) reportDraw(ctx, width, height, report, !!screen);
+    if (screen || report) sheetDraw(ctx, width, height, screen, report, bottom);
   }
 
   // A log's lines ({ text, alpha }) on a dark backing at the left, from `y`
@@ -387,76 +386,97 @@ window.Hud = (() => {
     return out;
   }
 
-  // The after-fight report (Readout.report's { columns: [{ title, lines,
-  // killed }] }, and its `alpha`): two columns on a dark backing, yours on
-  // the left, each harm a line, what killed last; under the death screen
-  // when it shows, else in the upper middle.
-  const REPORT_W = 920, REPORT_PX = 13, REPORT_LINE = 17, REPORT_MOST = 22;
-  function reportDraw(ctx, width, height, report, under) {
-    const cols = report.columns || [];
-    if (!cols.length) return;
-    const w = Math.min(REPORT_W, width - 2 * MARGIN), colW = (w - 3 * PAD * 2) / 2;
-    const x0 = (width - w) / 2;
-    ctx.font = `${REPORT_PX}px ui-monospace, Menlo, Consolas, monospace`;
-    ctx.textBaseline = "top";
+  // The death screen and the after-fight report, as one sheet (the HUD
+  // pass, round 3, 2026-12-17): flat, in the bottom bar's type (11 px
+  // words, 10 px upper-case keys in a column of their own, 22 px rows on
+  // faint rules), white straight on the world (no panel; the death
+  // screen's dim behind), in the middle and above the bar (`bottom`: css
+  // px the bar takes at the bottom edge). The death screen's rows: the
+  // title as the key and the cause beside it; then the run's (`run`:
+  // [{ key, text }] or strings); then the report's two columns (yours on
+  // the left; each harm a line, what killed last, red); then the hint.
+  const SHEET = { px: 11, key: 10, row: 22, line: 16, keyW: 84, w: 760, gap: 28, top: 0.24 };
+  const SHEET_TEXT = "#ece9e1", SHEET_DIM = "rgba(236,233,225,0.55)", SHEET_RULE = "rgba(255,255,255,0.28)", SHEET_RED = "#ff8a70";
+  const SHEET_FONT = "ui-monospace, Menlo, Consolas, monospace";
+  const REPORT_MOST = 22;
+  function sheetDraw(ctx, width, height, screen, report, bottom) {
+    const w = Math.min(SHEET.w, width - 2 * MARGIN), x0 = Math.round((width - w) / 2), valW = w - SHEET.keyW;
+    const word = () => { ctx.font = `${SHEET.px}px ${SHEET_FONT}`; ctx.letterSpacing = "0px"; };
+    const keyFont = () => { ctx.font = `${SHEET.key}px ${SHEET_FONT}`; ctx.letterSpacing = "0.6px"; };
+    word();
     const measure = (t) => ctx.measureText(t).width;
-    const laid = cols.map((c) => {
-      let rows = [];
-      for (const l of c.lines) rows.push(...wrapText(l, colW, measure).map((t, i) => (i ? `  ${t}` : t)));
-      if (rows.length > REPORT_MOST) rows = rows.slice(0, REPORT_MOST - 1).concat("  and more.");
-      return { title: c.title, rows, killed: wrapText(c.killed, colW, measure) };
-    });
-    const tall = Math.max(...laid.map((c) => c.rows.length + c.killed.length + 2));
-    const h = tall * REPORT_LINE + 3 * PAD + REPORT_LINE;
-    const y0 = under ? Math.min(height - h - MARGIN, height * 0.62) : Math.max(MARGIN + 30, height * 0.18);
-    ctx.globalAlpha = Math.max(0, Math.min(1, report.alpha ?? 1));
-    ctx.fillStyle = "rgba(0, 0, 0, 0.72)";
-    ctx.fillRect(x0, y0, w, h);
-    laid.forEach((c, k) => {
-      const x = x0 + 2 * PAD + k * (colW + 2 * PAD);
-      let y = y0 + PAD;
-      ctx.font = `bold ${REPORT_PX + 1}px ui-monospace, Menlo, Consolas, monospace`;
-      ctx.fillStyle = TEXT;
-      ctx.fillText(c.title, x, y);
-      y += REPORT_LINE * 1.5;
-      ctx.font = `${REPORT_PX}px ui-monospace, Menlo, Consolas, monospace`;
-      for (const r of c.rows) { ctx.fillText(r, x, y); y += REPORT_LINE; }
-      ctx.fillStyle = ERROR;
-      for (const r of c.killed) { ctx.fillText(r, x, y); y += REPORT_LINE; }
-    });
-    ctx.font = `${REPORT_PX - 2}px ui-monospace, Menlo, Consolas, monospace`;
-    ctx.fillStyle = "rgba(242, 239, 230, 0.6)";
-    ctx.fillText("Esc, TAB or an attack closes this", x0 + 2 * PAD, y0 + h - PAD - REPORT_LINE + 4);
-    ctx.globalAlpha = 1;
-  }
-
-  // The death or unconscious screen's words, centred: the title at 42 % of
-  // the height, the cause under it at a third of its size, the hint at a
-  // quarter; white with a dark outline.
-  function screenText(ctx, width, height, { title, sub, hint, run }) {
-    const big = Math.min(width / 8, 96);
-    ctx.textAlign = "center";
+    // the key/value rows, top down
+    const rows = [];
+    if (screen) {
+      const [title, tail] = String(screen.title || "").split(" — ");
+      const cause = wrapText(screen.sub || "", valW, measure);
+      rows.push({ key: title, keyColor: SHEET_RED, text: cause[0] || "" });
+      for (const more of cause.slice(1)) rows.push({ key: "", text: more });
+      for (const r of Array.isArray(screen.run) ? screen.run : []) {
+        const { key, text } = typeof r === "string" ? { key: "", text: r } : r;
+        wrapText(text, valW, measure).forEach((t, i) => rows.push({ key: i ? "" : key, text: t }));
+      }
+      screen = { hint: screen.hint || tail || null };
+    }
+    const cols = report ? report.columns || [] : [];
+    let colRows = null, colW = 0;
+    if (cols.length) {
+      colW = (w - SHEET.gap * (cols.length - 1)) / cols.length;
+      colRows = cols.map((c) => {
+        let lines = [];
+        for (const l of c.lines) lines.push(...wrapText(l, colW - 12, measure).map((t, i) => (i ? `  ${t}` : t)));
+        if (lines.length > REPORT_MOST) lines = lines.slice(0, REPORT_MOST - 1).concat("  and more.");
+        return { title: c.title, lines, killed: wrapText(c.killed, colW, measure) };
+      });
+    }
+    const colTall = colRows ? Math.max(...colRows.map((c) => c.lines.length + c.killed.length)) : 0;
+    const hintAfter = screen ? screen.hint : cols.length ? "Esc, TAB or an attack closes this" : null;
+    const h = rows.length * SHEET.row + (colRows ? (rows.length ? SHEET.row / 2 : 0) + SHEET.row + 6 + colTall * SHEET.line : 0) + (hintAfter ? SHEET.row : 0);
+    const floor = height - (bottom > 0 ? bottom : MARGIN) - 12;
+    const y0 = Math.round(Math.max(MARGIN, Math.min(height * SHEET.top, floor - h)));
+    ctx.save();
+    ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.lineJoin = "round";
-    const put = (text, nominal, y, weight) => {
-      if (!text) return;
-      ctx.font = `${weight}${nominal}px ui-monospace, Menlo, Consolas, monospace`;
-      const measured = ctx.measureText(text).width;
-      const px = measured > 0 ? nominal * Math.min(1, (width - 32) / measured) : nominal;
-      ctx.font = `${weight}${px}px ui-monospace, Menlo, Consolas, monospace`;
-      ctx.lineWidth = Math.max(2, px / 8);
-      ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
-      ctx.strokeText(text, width / 2, y);
-      ctx.fillStyle = "#fff";
-      ctx.fillText(text, width / 2, y);
-    };
-    const y = height * 0.42;
-    put(title, big, y, "bold ");
-    put(sub, big / 3, y + big * 0.8, "");
-    put(hint, big / 4, y + big * 0.8 + big / 3 + big * 0.2, "");
-    // (the ladder, slice 6) the run, a line each, over the title (the
-    // after-fight report takes the space under it)
-    if (Array.isArray(run)) run.forEach((line, i) => put(line, big / 5, y - big * 0.75 - (run.length - 1 - i) * (big / 5) * 1.4, ""));
+    ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+    ctx.shadowOffsetY = 1;
+    ctx.shadowBlur = 2;
+    const rule = (x, y, len, color = SHEET_RULE) => { ctx.fillStyle = color; ctx.fillRect(x, y - 1, len, 1); };
+    let y = y0;
+    for (const r of rows) {
+      const mid = y + SHEET.row / 2;
+      if (r.key) { keyFont(); ctx.fillStyle = r.keyColor || SHEET_DIM; ctx.fillText(String(r.key).toUpperCase(), x0, mid); }
+      word();
+      ctx.fillStyle = r.color || SHEET_TEXT;
+      if (r.text) ctx.fillText(r.text, x0 + SHEET.keyW, mid);
+      y += SHEET.row;
+      rule(x0, y, w);
+    }
+    if (colRows) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, report.alpha ?? 1));
+      if (rows.length) y += SHEET.row / 2;
+      colRows.forEach((c, k) => {
+        const x = x0 + k * (colW + SHEET.gap);
+        keyFont();
+        ctx.fillStyle = SHEET_DIM;
+        ctx.fillText(String(c.title).toUpperCase(), x, y + SHEET.row / 2);
+        rule(x, y + SHEET.row, colW);
+        let ly = y + SHEET.row + 6 + SHEET.line / 2;
+        word();
+        ctx.fillStyle = SHEET_TEXT;
+        for (const t of c.lines) { ctx.fillText(t, x, ly); ly += SHEET.line; }
+        ctx.fillStyle = SHEET_RED;
+        for (const t of c.killed) { ctx.fillText(t, x, ly); ly += SHEET.line; }
+      });
+      y += SHEET.row + 6 + colTall * SHEET.line;
+      ctx.globalAlpha = 1;
+    }
+    if (hintAfter) {
+      word();
+      ctx.fillStyle = SHEET_DIM;
+      ctx.fillText(hintAfter, x0 + (screen ? SHEET.keyW : 0), y + SHEET.row / 2);
+    }
+    ctx.restore();
+    ctx.letterSpacing = "0px";
     ctx.textAlign = "start";
     ctx.textBaseline = "top";
   }

@@ -96,7 +96,7 @@ test("the_logs_and_the_report_are_drawn_in_words", () => {
   const at = (t) => texts.find((c) => c[1] === t);
   assert.ok(at("It drops its sword.")[3] < H / 2, "the clone's at the top");
   assert.ok(at("A cut across your left forearm.")[3] > H / 2, "yours at the bottom");
-  for (const t of ["You", "The clone", "Lived.", "Drowned."]) assert.ok(at(t), t);
+  for (const t of ["YOU", "THE CLONE", "Lived.", "Drowned."]) assert.ok(at(t), t);
   assert.ok(texts.some((c) => String(c[1]).startsWith("A blow to the head")), "a harm's line");
   // nothing to say: none of it drawn
   const none = recorder();
@@ -298,8 +298,6 @@ test("the death screen dims the world and writes the cause", () => {
   for (const text of ["YOU DIED", "Decapitated by a sword", "press R"]) {
     assert.equal(ctx.calls.filter((c) => c[0] === "fillText" && c[1] === text).length, 1, text);
   }
-  const title = ctx.calls.find((c) => c[0] === "fillText" && c[1] === "YOU DIED");
-  assert.equal(title[3], H * 0.42);
   const last = ctx.calls.map((c) => c[0]).lastIndexOf("fillText");
   assert.equal(ctx.calls[last][1], "press R", "text comes after everything else");
 });
@@ -308,7 +306,7 @@ test("an unconscious screen draws no dim", () => {
   const ctx = recorder();
   Hud.draw(ctx, { width: W, height: H, points: null, lines: [], reach: false, contact: null, screen: { title: "UNCONSCIOUS — press R", sub: "", hint: "", dim: 0, murk: true } });
   assert.ok(!ctx.calls.some((c) => c[0] === "fillRect" && c[3] === H));
-  assert.equal(ctx.calls.filter((c) => c[0] === "fillText").length, 1);
+  for (const text of ["UNCONSCIOUS", "press R"]) assert.equal(ctx.calls.filter((c) => c[0] === "fillText" && c[1] === text).length, 1, text);
 });
 
 test("notice with no since is null", () => {
@@ -316,24 +314,11 @@ test("notice with no since is null", () => {
   assert.equal(Hud.notice("hello", undefined, 0), null);
 });
 
-test("the death screen's text shrinks to fit the canvas", () => {
-  const sized = (w, text) => {
-    const calls = [];
-    let font = "";
-    const ctx = new Proxy({}, {
-      get(_, key) {
-        if (key === "measureText") return (t) => ({ width: 0.6 * Number(/(\d+(?:\.\d+)?)px/.exec(font)[1]) * t.length });
-        return (...a) => calls.push([key, ...a, font]);
-      },
-      set(_, key, v) { if (key === "font") font = v; return true; },
-    });
-    Hud.draw(ctx, { width: w, height: 600, points: null, lines: [], reach: false, contact: null, screen: { title: text, sub: "", hint: "", dim: 0, murk: true } });
-    const f = calls.find((c) => c[0] === "fillText").at(-1);
-    return Number(/(\d+(?:\.\d+)?)px/.exec(f)[1]);
-  };
-  const title = "UNCONSCIOUS — press R";
-  for (const w of [375, 800]) assert.ok(0.6 * sized(w, title) * title.length <= w - 32 + 1e-9, `fits ${w}`);
-  assert.equal(sized(1600, "YOU DIED"), 96);
+test("the death screen is in the bar's small type", () => {
+  const ctx = recorder();
+  Hud.draw(ctx, { width: W, height: H, points: null, lines: [], reach: false, contact: null, screen: { title: "YOU DIED", sub: "Decapitated by a sword", hint: "press Esc", dim: 0.55, murk: false } });
+  const px = ctx.calls.filter((c) => c[0] === "=font").map((c) => Number(/(\d+(?:\.\d+)?)px/.exec(c[1])[1]));
+  assert.ok(px.length && px.every((p) => p <= 11), String(px));
 });
 
 test("slot shows the view's name or the notice, the later of the two", () => {
