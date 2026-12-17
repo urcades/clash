@@ -313,9 +313,6 @@ pub(crate) fn lay_in(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Pose, now_m
         crate::armour::to_corpse(tx, body, id)?;
         crate::shot::to_corpse(tx, body, id)?;
         crate::respawn::drop_belongings(tx, body, &corpse, now_ms)?;
-        for (_, roll) in crate::bandage::pouches_of(&tx.read(), body)? {
-            bodies::put_on_floor(tx, roll, id, now_ms, [0; 6])?;
-        }
         unmake(tx, body)
     }
 }

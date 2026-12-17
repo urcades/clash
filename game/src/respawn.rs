@@ -346,12 +346,9 @@ pub fn spawn_suited(
         crate::armour::to_corpse(tx, CLONE, id)?;
         // (the bow, ranged slice 1: and the arrows in it)
         crate::shot::to_corpse(tx, CLONE, id)?;
+        // (blood, slice 2: its rolls too; inventory, slice 1: and whatever
+        // else is in its pouches)
         drop_belongings(tx, CLONE, &corpse, now_ms)?;
-        // (blood, slice 2) the dead clone's rolls fall beside its corpse
-        // (inventory, slice 1: and whatever else is in its pouches)
-        for (_, roll) in crate::bandage::pouches_of(&tx.read(), CLONE)? {
-            bodies::put_on_floor(tx, roll, id, now_ms, [0; 6])?;
-        }
         // whole again, as `R` makes it (written over: see `bodies::reset`)
         bodies::remake(tx, CLONE, "clone", &build)?;
         // (slice 3: the killer's body re-forms to what it has grown into,
@@ -557,18 +554,23 @@ pub(crate) fn lay_corpse(tx: &mut ArenaWrite<'_>, body: BodyId, id: BodyId, froz
     )
 }
 
-/// Every item still on the clone (held, worn or stowed), in id order, put
+/// Every item still on the clone (held, worn or stowed, then what is in its
+/// pouches), in id order, put
 /// on the floor above the corpse's root, side by side; (throwing, slice 3)
 /// the arrows it carried with no bow lying beside them.
 pub(crate) fn drop_belongings(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Pose, now_ms: u64) -> fold3::Result<()> {
     // (performance pass, slice 4: the items on it, not every item)
-    let items: Vec<ItemId> = crate::items::held(&tx.read(), crate::schema::Holder::Body(body))?
+    let mut items: Vec<ItemId> = crate::items::held(&tx.read(), crate::schema::Holder::Body(body))?
         .into_iter()
         .filter_map(|(id, row)| match row.at {
             Place::Held { body: on, .. } | Place::Worn { body: on } | Place::Stowed { body: on } | Place::OnBack { body: on } | Place::Hung { body: on, .. } if on == body => Some(id),
             _ => None,
         })
         .collect();
+    // (dropped gear lies where it fell: the rolls and whatever else is in
+    // its pouches lie beside the corpse too, not at no place for each page
+    // to guess)
+    items.extend(crate::bandage::pouches_of(&tx.read(), body)?.into_iter().map(|(_, roll)| roll));
     let [x, cy, z] = corpse.pos_mm;
     for (i, item) in items.into_iter().enumerate() {
         let id = bodies::put_on_floor(tx, item, body, now_ms, [0; 6])?;
