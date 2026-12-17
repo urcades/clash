@@ -141,7 +141,6 @@ impl Host {
         }
         // (a surge's crash: its wind to nothing)
         for id in self.world.pain.crashes(now) {
-            if std::env::var_os("BOTS_DBG").is_some() { eprintln!("crash {} {}", self.world.frame_no, id); }
             if let Some(n) = self.world.npcs.iter_mut().find(|n| n.id == id) {
                 n.wind.wind = 0.0;
             }

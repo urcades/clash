@@ -363,9 +363,6 @@ impl World {
         if pitch.is_finite() {
             s.pitch = pitch;
         }
-        if std::env::var("BOTS_DBG").is_ok() {
-            eprintln!("swing {id} {kind} {} pitch {} windup {} active {} recover {} style {:?} height {height} feet {feet}", s.variant, s.pitch, s.windup, s.active, s.recover, s.style);
-        }
         let wpm = held.def.get("wind_pm");
         Some(Swung {
             s,

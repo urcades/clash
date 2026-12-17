@@ -445,12 +445,8 @@ impl World {
             let wk = &self.knobs.wind;
             let muscle = self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64);
             let n = &mut self.npcs[i];
-            if std::env::var_os("BOTS_DBG").is_some() { eprintln!("wind {} {} {} {}", self.frame_no, id, n.wind.wind, super::wind::strength(&n.wind, now, wk)); }
             live_lag(n, c, &materials, super::wind::strength(&n.wind, now, wk), muscle, dt)
         };
-        if std::env::var("BOTS_DBG").is_ok() {
-            eprintln!("lag {id} {:?} held {:?}", lag, held.as_ref().map(|h| (&h.weapon, h.hands)));
-        }
         let crumpled = self.npcs[i].pose.posture.as_ref().is_some_and(|p| p.to == super::clone::CRUMPLED);
         let swing = self.npcs[i].f.swing.clone().filter(|_| !crumpled);
         if swing.is_some() || (held.is_some() && !lies) {
@@ -684,7 +680,6 @@ fn live_lag(n: &mut super::npc::Npc, c: Option<(clash_core::val::Val, &super::we
         Some(w) => live::against(&mut l.s, &w, Some(pos)),
         None => None,
     };
-    if std::env::var_os("BOTS_DBG").is_some() { eprintln!("livestep {:?} wall {:?} hit {:?}", (l.s.yaw, l.s.pitch, l.s.wy, l.s.wp, l.s.ty, l.s.tp), l.wall.as_ref().map(|w| (w.depth, w.g, w.normal, w.yaw, w.pitch)), l.hit); }
     let (y, p) = live::offset(&l.s);
     Some((l.left, y, p))
 }

@@ -129,7 +129,6 @@ impl World {
         let n = &self.npcs[i];
         let Some(l) = n.live.as_ref() else { return };
         let row = l.row.clone();
-        if std::env::var("BOTS_DBG").is_ok() { eprintln!("rel {} {} {:?} {:?} {:?}", now, n.id, blade.base, blade.tip, other_at); }
         let rel = live::relative(&n.live_tracker, &row, &blade, other_at, dt, Some(other));
         live::keep(&mut self.npcs[i].live_tracker, Some(&blade), other_at, Some(other));
         let Some(rel) = rel else { return };
@@ -275,7 +274,6 @@ impl World {
         if felt && !turned && momentum > 0.0 {
             if let Some(o) = self.npc_mut(other) {
                 let yaw = o.pose.yaw;
-                if std::env::var("BOTS_DBG").is_ok() { eprintln!("flinch {} {:?} {} {} {:?}", momentum, rel.v, yaw, now, axis); }
                 o.flinch = flinch(momentum * k_flinch, rel.v, yaw, now).or(o.flinch);
             }
         }
@@ -335,7 +333,6 @@ impl World {
         let Some(c) = c else { return };
         let Some(n) = self.npc_mut(c.target) else { return };
         let leans = flinch(absorbed, c.travel, n.pose.yaw, now);
-        if std::env::var("BOTS_DBG").is_ok() { eprintln!("answered {} {} {} {:?} felt {}", now, c.target, absorbed, c.travel, c.felt); }
         if !c.felt {
             n.flinch = leans.or(n.flinch);
         }

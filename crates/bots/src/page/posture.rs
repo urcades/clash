@@ -691,9 +691,6 @@ pub fn posture(s: &mut Pose, target: i64, dt: f64, last: Option<&Angles>, span: 
     p.u = js::min(1.0, p.u + dt / if p.span != 0.0 { p.span } else { STUMBLE_S });
     p.dt = dt;
     p.go = toward(p.go, if js::or0(speed) > 0.02 { 1.0 } else { 0.0 }, GO_RATE * dt);
-    if std::env::var_os("BOTS_DBG").is_some() && (p.to != 0 || p.u < 1.0) {
-        eprintln!("posture target {target} dt {dt} u {} from {} to {} fall {} span {span}", p.u, p.from, p.to, p.fall);
-    }
 }
 
 /// Motion.lay(rig, s, fall, last)

@@ -658,7 +658,6 @@ impl World {
         let g = decision.get("goal");
         let wary = fighting && aid != 2 && super::live::wary(n.state.pos, foe_blade, super::live::BODY_REACH, g.truthy().then(|| [g.n(0), 0.0, g.n(1)]));
         let walk = if wary { js::min(walk1, super::live::CREEP) } else { walk1 };
-        if std::env::var_os("BOTS_DBG").is_some() { eprintln!("walk {} {} {} {} {:?} {}", self.frame_no, id, walk, walk0, n.crouch, super::guard::opened(&n.guard, now)); }
         let order = n.dash_order.filter(|o| !(wary && o.toward)).map(|o| clone::Order { dash: o.dash, boost_scale: Some(o.boost_scale), down: o.down, toward: o.toward });
         let clone_from = n.state.pos;
         // placeShove: a blow stopped on its guard pushes it back
@@ -667,7 +666,6 @@ impl World {
         let push = super::guard::push_step(&mut self.npcs[i].guard, prev, now, give_ms);
         self.place_shove(i, push);
         let routed = if fighting && decision.get("goal").truthy() { self.clone_goal(i, &decision, now) } else { None };
-        if std::env::var_os("BOTS_DBG").is_some() { eprintln!("goal {} {} {:?} {:?}", self.frame_no, id, crate::json::stringify(decision.get("goal")), routed.map(|r| (r.goal, r.face))); }
         let sensed_pos = {
             let s = &self.npcs[i].sensed;
             if fighting && s.truthy() {
@@ -1050,7 +1048,6 @@ impl World {
             }
             let Some(mut rd) = super::ragdoll::make(rig, &v.body.bone, &v.local, metres / 2.0, &from, density, Some(metres)) else { return false };
             let thrown = n.down_throw.take();
-            if std::env::var_os("BOTS_DBG").is_some() { eprintln!("rag make {} {} vel {:?} thrown {:?} x {:?} {:?} mass {} n {} b12 {:?}", self.frame_no, id, vel, thrown, rd.bodies[0].x, rd.bodies[1].x, rd.mass, rd.bodies.len(), &from[12..15]); }
             let old = n.rag.take();
             if old.is_some() {
                 super::ragdoll::wake(&mut rd);
