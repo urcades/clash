@@ -3827,6 +3827,43 @@ window.Sound = (() => {
     if (!was || Math.abs(was.strength - d.strength) > 0.03 || Math.abs(was.open - d.open) > 0.1) { st.fog.update(d); st.fogDesc = d; }
   }
 
+  // (lightning and thunder) A strike's thunder, `dist` m away (the game
+  // calls it when the sound arrives), from the side `pan` (−1..1), `open`
+  // (0..1: the sky round the ear; under a roof, duller). Near: a tearing
+  // crack, then the roll; far: a low roll only, slower to rise, quieter.
+  // Never echoed (it fills the whole sky); not counted among the voices.
+  const THUNDER_LEVEL = 0.55;
+  function thunder(dist, pan = 0, open = 1) {
+    if (!st.ctx || st.muted) return false;
+    try {
+      const d = Math.max(100, Number(dist) || 3000), near = Math.max(0, Math.min(1, (2500 - d) / 2200)), far = Math.max(0, Math.min(1, (d - 400) / 8000));
+      const shut = 1 - Math.max(0, Math.min(1, Number(open) || 0));
+      const v = voice({ dist: 0, pan: 0, gain: THUNDER_LEVEL * Math.min(1, Math.pow(1200 / d, 0.55)), behind: 0 }, 0.35 * shut, false, false);
+      if (v.pan) v.pan.pan.value = Math.max(-1, Math.min(1, Number(pan) || 0)) * (1 - 0.5 * far);
+      v.lp.frequency.value = Math.max(180, (near > 0 ? 9000 : 1400 - 1100 * far) * (1 - 0.75 * shut));
+      const e = { v, weight: 1, bg: false, gone: false, onSteal: null };
+      if (near > 0) {
+        // the crack: bright tearing noise, then crackles
+        noise(v, { dur: 0.18 + 0.15 * near, type: "highpass", freq: 1800, q: 0.7, gain: 0.9 * near, attack: 0.004 });
+        noise(v, { dur: 0.5 + 0.4 * near, type: "bandpass", freq: [[0, 2400], [0.5, 500]], q: 0.8, gain: 0.7 * near, attack: 0.006 });
+        clicks(v, { delay: 0.02, n: 10 + Math.round(14 * near), gap: 0.022, spread: 0.8, freq: 1400, gain: 0.35 * near, dur: 0.012 });
+        noise(v, { dur: 1.2, type: "lowpass", freq: 90, q: 0.9, gain: 1.1 * near, attack: 0.01 }); // (the blow of it, felt)
+      }
+      // the roll: swells of low noise, strewn over a few seconds, longer far away
+      const len = 2.5 + 4 * far + 2 * Math.random(), swells = 4 + Math.round(4 * Math.random() + 3 * far);
+      for (let i = 0; i < swells; i++) {
+        const at = (near > 0 ? 0.08 : 0.25 + 0.4 * far) + (i / swells) * len * (0.6 + 0.4 * Math.random());
+        const dur = 0.9 + 1.6 * Math.random() + 1.2 * far;
+        noise(v, { delay: at, dur, type: "lowpass", freq: (70 + 90 * Math.random()) * (1 - 0.3 * far), q: 0.8, gain: (0.6 + 0.5 * Math.random()) * (1 - 0.6 * (i / swells)), attack: 0.15 + 0.4 * far + 0.2 * Math.random() });
+        noise(v, { delay: at + 0.05, dur: dur * 0.7, type: "bandpass", freq: (240 + 260 * Math.random()) * (1 - 0.5 * far), q: 1.1, gain: (0.25 + 0.25 * near) * (0.5 + 0.5 * Math.random()) * (1 - 0.5 * far), attack: 0.08 + 0.3 * far });
+      }
+      release(e);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // The interface layer's sounds: soft and dry, never placed or echoed.
   // A click (a small wooden tick), a confirmation (two rising ticks), a
   // refusal (two low dull knocks, falling), opening and closing (a short
@@ -4100,5 +4137,5 @@ window.Sound = (() => {
   }
 
   return { MUTE_KEY, DEFAULT_VOLUME, DEFAULT_UI_VOLUME, IMPORTANCE, play, hold, attach, dock, unlock, ready, volume, setVolume, uiVolume, setUiVolume, ui,
-    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain, setSnow, setGale, setFog };
+    muted, setMuted, toggleMute, setMuffle, muffle, setPlace, place, setRain, setSnow, setGale, setFog, thunder };
 })();
