@@ -40,11 +40,15 @@ material iron stone iron 70 68 66 10 7800
 material timber timber grain 102 72 46 12 600
 material coal stone coal 38 34 32 20 1350
 material spikes stone iron 92 84 78 12 7800
+material oldstone stone ashlar 150 146 132 10 2300
+material statue stone rock 158 154 140 14 2400
 matter concrete 3000 300 3000 1000 3 0
 matter iron 0 0 0 1200 0 0
 matter timber 90 140 120 250 4 5000
 matter coal 0 200 0 500 4 0
 matter spikes 0 0 0 1200 0 0
+matter oldstone 3000 300 3000 1000 3 0
+matter statue 2000 250 2000 1000 4 0
 burn timber 700 120 30000 0 6
 burn coal 900 200 0 0 1
 

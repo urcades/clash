@@ -43,8 +43,13 @@ const RANGE: &str = include_str!("../models/range.txt");
 /// (Shellshock) the yard (`game/models/yard.txt`): the guns-only match's
 /// own place, the hall's island four times over with towers, a keep and
 /// bridges 8 m up; played as the hall is ([`is_hall`]).
+/// Its colonnade vaults and iron work are in `yard-vaults.txt`, read after
+/// it (so the map's threads don't all edit one file).
 pub const YARD_FILE: &str = "game/models/yard.txt";
-const YARD: &str = include_str!("../models/yard.txt");
+const YARD: &str = concat!(
+    include_str!("../models/yard.txt"),
+    include_str!("../models/yard-vaults.txt")
+);
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range and (Shellshock) the yard.
