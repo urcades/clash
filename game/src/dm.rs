@@ -264,8 +264,11 @@ pub fn death_line(dead: &str, killer: Option<&str>, death: &Death, last: Option<
 /// heat's; the 20 s a death counted fully became the heat's cooling.)
 const NEAR_MM: i64 = 20_000;
 /// (Shellshock) A body's reach over the spawns in the guns-only match:
-/// guns reach across the yard, so a spawn 20 m from one is no refuge.
+/// guns reach across the yard, so a spawn 20 m from one is no refuge;
+/// and nearness weighs twice a melee spawn's (mm a point), so a spawn
+/// half the yard away in sight is safer than one 23 m off behind a wall.
 const GUN_NEAR_MM: i64 = 50_000;
+const GUN_NEAR_PER: i64 = 50;
 const DEATH_NEAR_MM: i64 = 12_000;
 const SEEN: i64 = 400;
 const SLACK: i64 = 60;
@@ -281,7 +284,7 @@ fn dist(a: [i32; 3], b: [i32; 3]) -> i64 {
 /// (rules as data, slice 6: the fighting and dying near it lately, in
 /// the motion store; it was the places bodies died in the last 20 s);
 /// none chosen within 2 m of one standing.
-pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], near_mm: i64, sees: impl Fn([i32; 3], [i32; 3]) -> bool) -> Vec<(i64, bool)> {
+pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], near: (i64, i64), sees: impl Fn([i32; 3], [i32; 3]) -> bool) -> Vec<(i64, bool)> {
     spawns
         .iter()
         .enumerate()
@@ -292,7 +295,7 @@ pub fn spawn_scores(spawns: &[[i32; 4]], living: &[[i32; 3]], heat: &[i64], near
             for p in living {
                 let d = dist(at, *p);
                 ok &= (i64::from(p[0] - at[0])).pow(2) + (i64::from(p[2] - at[2])).pow(2) > 2_000 * 2_000;
-                score += (near_mm - d).max(0) / 100;
+                score += (near.0 - d).max(0) / near.1;
                 if sees(at, *p) {
                     score += SEEN;
                 }
@@ -1094,11 +1097,15 @@ impl Match {
         // (rules as data, slice 6: the living from the motion store's
         // `latest`, each point's heat from its `heat`)
         let motion = crate::motion::of(&self.db);
+        // (Shellshock: a body made a moment ago, as the bots are one after
+        // another at a match's start, is put through the motion store's
+        // thread: wait for it, or the next spawns on top of it)
+        motion.sync();
         let mut living: Vec<[i32; 3]> = motion.everyone().into_iter().filter(|(id, _)| *id != body && inner.slots.get(id).is_some_and(|s| s.dead.is_none())).map(|(_, (_, m))| m.pos_mm).collect();
         living.extend_from_slice(also);
         let rows = motion.heat();
         let heat: Vec<i64> = (1..=spawns.len()).map(|n| u16::try_from(n).ok().and_then(|n| rows.get(&n)).map_or(0, crate::heat::Heat::points)).collect();
-        let near = if self.guns { GUN_NEAR_MM } else { NEAR_MM };
+        let near = if self.guns { (GUN_NEAR_MM, GUN_NEAR_PER) } else { (NEAR_MM, 100) };
         let scored = spawn_scores(&spawns, &living, &heat, near, sees);
         let roll = splitmix(&mut inner.roll);
         pick_spawn(&scored, roll).map(|i| spawns[i])
