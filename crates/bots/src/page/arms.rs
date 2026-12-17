@@ -429,11 +429,12 @@ impl World {
     pub fn npc_arms(&mut self, i: usize, now: f64, dt: f64) {
         let (Some(r), Some(arms)) = (self.rig.as_ref(), self.arms_of.as_ref()) else { return };
         let id = self.npcs[i].id;
+        let worn = self.wears(id);
         let standing = self.npcs[i].pose.posture.as_ref().is_none_or(|p| p.to == 0);
         let lies = self.npcs[i].pose.posture.as_ref().is_some_and(|p| p.to >= super::clone::DRAGGING);
         // Clone.finish: arm(...) when it carries
         let held = super::weapons::held(&self.holds, id);
-        // liveLag: no swing, guard or posture owns the arm (TODO(6e): guards, swings)
+        // liveLag: no swing, guard or posture owns the arm
         let pair = super::weapons::pair(&self.holds, id);
         let lag = {
             let swinging = self.npcs[i].f.swing.is_some();
@@ -489,7 +490,14 @@ impl World {
                             }
                         }
                     }
-                    // TODO(6e): the guards beside the swing (Attack.guards)
+                    // (beside the swing: each guarding item's arm but the swing's own)
+                    if !crumpled {
+                        let sleft = sw.s.left;
+                        if let Some((aim, w, list)) = guard_posed_of(&self.npcs[i], self.arms.as_ref(), &self.weps, &self.holds, &self.knobs, id, now, carried.as_ref(), Some(sleft), worn) {
+                            let list: Vec<_> = list.into_iter().filter(|g| g.left != sleft).collect();
+                            m.attack().guards(&r.core, a, &list, aim, w);
+                        }
+                    }
                 } else if let Some(row) = row.as_ref() {
                     m.attack().apply(&r.core, a, None, t, Some(row), left, grip, false);
                     // (tired, the carried weapon hangs lower, standing: Hands.lower
@@ -504,6 +512,13 @@ impl World {
                         };
                         if let Some(side_left) = side {
                             hands_lower(&r.core, a, side_left, carry_low(b) * (1.0 - gw));
+                        }
+                    }
+                    // (its guard as far as it has risen, toward its own look: every
+                    // guarding item on its own arm, Attack.guards)
+                    if !crumpled {
+                        if let Some((aim, w, list)) = guard_posed_of(&self.npcs[i], self.arms.as_ref(), &self.weps, &self.holds, &self.knobs, id, now, carried.as_ref(), None, worn) {
+                            m.attack().guards(&r.core, a, &list, aim, w);
                         }
                     }
                     // (the live weapon: Attack.lagArm turns its arm by liveLag's offset)
@@ -1013,4 +1028,46 @@ pub fn bow_pose(r: &Rig, arms: &ArmsOf, a: &mut Angles, ph: &Phases, d: V3, time
         }
     }
     true
+}
+
+
+/// Its guard this frame (main.js's Guard.posed for the clone, Clone.finish's
+/// `s.guard`): the aim (Ward's, else its look's), how far it has risen
+/// (Guard.weight by raiseFor) and every guarding item ({ hand, row, grip }:
+/// the carried one's grip for the guarding hand, Guard.raised for the
+/// rest). None: not risen, or (with `swing_left`) a swing that lowers it.
+#[allow(clippy::too_many_arguments)]
+fn guard_posed_of(n: &super::npc::Npc, arms: Option<&super::weapons::Arms>, weps: &super::weapons::Weps, holds: &super::weapons::HoldMap, k: &super::knobs::Knobs, id: i64, now: f64, carried: Option<&(clash_core::val::Val, u8, bool)>, swing_left: Option<bool>, worn: bool) -> Option<((f64, f64), f64, Vec<clash_core::attack::Guarding>)> {
+    let ar = arms?;
+    let rise = {
+        let base = super::guard::raise_ms(k.raise_ms, super::guard::grams(arms, holds, id), k.raise_g);
+        super::wind::raise(base, super::wind::strength(&n.wind, now, &k.wind), &k.wind)
+    };
+    let mut g = n.guard.clone();
+    let w = super::guard::weight(&mut g, now, rise);
+    if !(w > 0.0) {
+        return None;
+    }
+    if let Some(l) = swing_left {
+        if super::guard::swing_lowers(arms, holds, id, Some(l), worn) {
+            return None;
+        }
+    }
+    let aim = if n.ward_aim.truthy() {
+        (n.ward_aim.get("level").num(), n.ward_aim.get("side").num())
+    } else {
+        super::guard::aim(false, n.pose.look_pitch, n.pose.look_yaw, None, 0.0)
+    };
+    let hands = super::guard::hands(arms, holds, id);
+    let mut list = Vec::new();
+    for (k_, &left) in hands.iter().enumerate() {
+        let c = match carried {
+            Some((row, grip, cl)) if k_ == 0 && *cl == left || (k_ == 0 && holds.get(&(id, 0)).zip(holds.get(&(id, 1))).is_some_and(|(a, b)| a.item == b.item)) => Some((row.clone(), f64::from(*grip))),
+            _ => super::weapons::swing_for(ar, weps, holds, id, "light", Some(left), None).filter(|s| !s.bare).map(|s| (s.row, 1.0)),
+        };
+        if let Some((row, grip)) = c {
+            list.push(clash_core::attack::Guarding { left, row: clash_core::attack::Row::from_val(&row), grip: Some(grip) });
+        }
+    }
+    Some((aim, w, list))
 }

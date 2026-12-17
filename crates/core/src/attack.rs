@@ -868,6 +868,8 @@ pub struct Cache {
     rest_at: V3,
     spear_guard: Option<[f64; 6]>,
     spear1_guard: Option<[f64; 6]>,
+    /// guardKeys' grids, by family (and `|left`)
+    guard_grids: HashMap<String, Vec<f64>>,
     sole: Option<f64>,
     measured: HashMap<(u32, String), std::rc::Rc<Vec<f64>>>,
     stab_limits: HashMap<String, [f64; 2]>,
@@ -948,6 +950,7 @@ impl Cache {
             rest_at: [0.0; 3],
             spear_guard: None,
             spear1_guard: None,
+            guard_grids: HashMap::new(),
             sole: None,
             measured: HashMap::new(),
             stab_limits: HashMap::new(),
@@ -2682,4 +2685,235 @@ pub fn trial_gap(samples: Option<&[(V3, V3)]>, fwd: f64, right: f64, at: f64) ->
         best = js::min(best, hypot3(q[0] - t * d[0], q[1] - t * d[1], q[2] - t * d[2]));
     }
     best
+}
+
+
+// ---- the guard (attack.js guardFamily, guardAt, guardKeys, guardArm,
+// shieldArm, guard, guards) ----
+
+const GUARD_LEVELS: [f64; 5] = [-1.0, -0.5, 0.0, 0.5, 1.0];
+const GUARD_SIDES: [f64; 3] = [-1.0, 0.0, 1.0];
+const GUARD_KEY_ITER: usize = 60;
+const GUARD_ITER: usize = 8;
+const GUARD_LEVER: f64 = 1.2;
+const ONE_POSITION_MM: f64 = 1000.0;
+const SHIELD_LIFT: f64 = 0.35;
+const HIP_FREE: f64 = 5.0;
+const HIP_SPAN: f64 = 25.0;
+const SHIELD_LEAD: f64 = 1.6;
+const CROUCH_FREE: f64 = 8.0;
+const CROUCH_RISE: f64 = 0.009;
+const KITE_CROUCH_SPAN: f64 = 52.0;
+
+fn by_level(l: f64, lo: f64, mi: f64, hi: f64) -> f64 {
+    if l < 0.0 { mi + (mi - lo) * l } else { mi + (hi - mi) * l }
+}
+fn guard_keys_of(family: &str) -> Option<&'static data::GuardKeys> {
+    data::GUARDS.iter().find(|e| e.0 == family).map(|e| &e.1)
+}
+
+/// A guarding item: its hand (true the left), row and grip (Guard.raised's).
+#[derive(Clone, Debug)]
+pub struct Guarding {
+    pub left: bool,
+    pub row: Row,
+    pub grip: Option<f64>,
+}
+
+impl Cache {
+    /// guardAt: the guard's grip centre and weapon way for the aim.
+    fn guard_at(&self, family: &str, level: f64, side: f64, w: &[f64; 3], left: bool) -> (V3, V3) {
+        let g = guard_keys_of(family).unwrap();
+        let (keys, f) = match (left, g.left.as_ref()) {
+            (true, Some(l)) => (l, -1.0),
+            _ => (&g.keys, 1.0),
+        };
+        let l = clamp(level, -1.0, 1.0);
+        let sd = clamp(side, -1.0, 1.0);
+        let th = sd * g.side_turn * DEG;
+        let (cs, sn) = (js::cos(th), js::sin(th));
+        let at = self.shoulder_of(w, 0.0).at;
+        let mut y = [0.0; 3];
+        for k in 0..3 {
+            y[k] = by_level(l, keys.low.1[k], keys.mid.1[k], keys.high.1[k]) * if k == 0 { f } else { 1.0 };
+        }
+        let n = hypot3(y[0], y[1], y[2]);
+        let d = if n > 0.0 { [y[0] / n, y[1] / n, y[2] / n] } else { y };
+        let mut p: V3 = std::array::from_fn(|k| at[k] + by_level(l, keys.low.0[k], keys.mid.0[k], keys.high.0[k]) * if k == 0 { f } else { 1.0 });
+        p[0] += sd * g.side_m;
+        (p, [d[0] * cs + d[2] * sn, d[1], d[2] * cs - d[0] * sn])
+    }
+
+    /// carriedArm: the family's carried arm, standing.
+    fn carried_arm(&mut self, family: &str, zero: &Angles) -> [f64; 6] {
+        match family {
+            "spear" => self.spear_guard(false),
+            "spear1" => self.spear_guard(true),
+            "fists" => FIST_GUARD,
+            _ => self.carried_q(zero, CarryKind::of(family).unwrap_or(CarryKind::Blade)),
+        }
+    }
+
+    /// guardKeys: the family's guard arms on the grid of aims, made once.
+    fn guard_keys(&mut self, family: &str, left: bool, zero: &Angles) -> Vec<f64> {
+        let name = if left && guard_keys_of(family).is_some_and(|g| g.left.is_some()) { format!("{family}|left") } else { family.to_string() };
+        if let Some(q) = self.guard_grids.get(&name) {
+            return q.clone();
+        }
+        let (nl, ns) = (GUARD_LEVELS.len(), GUARD_SIDES.len());
+        let mut q = vec![0.0; 6 * nl * ns];
+        let (ci, cj) = ((nl - 1) as f64 / 2.0, (ns - 1) as f64 / 2.0);
+        let mut order: Vec<(usize, usize)> = (0..nl).flat_map(|i| (0..ns).map(move |j| (i, j))).collect();
+        order.sort_by(|a, b| {
+            let da = (a.0 as f64 - ci).abs() + (a.1 as f64 - cj).abs();
+            let db = (b.0 as f64 - ci).abs() + (b.1 as f64 - cj).abs();
+            da.partial_cmp(&db).unwrap()
+        });
+        let mut done = vec![false; nl * ns];
+        for (i, j) in order {
+            let mut from = self.carried_arm(family, zero);
+            let sg = |c: f64, x: usize| if c > x as f64 { 1i64 } else if c < x as f64 { -1 } else { 0 };
+            for (ii, jj) in [((i as i64 + sg(ci, i)) as usize, j), (i, (j as i64 + sg(cj, j)) as usize)] {
+                let k = ii * ns + jj;
+                if (ii != i || jj != j) && done[k] {
+                    from.copy_from_slice(&q[6 * k..6 * k + 6]);
+                    break;
+                }
+            }
+            let (p, d) = self.guard_at(family, GUARD_LEVELS[i], GUARD_SIDES[j], &[0.0; 3], left);
+            let r = self.stroke_arm(&[0.0; 3], p, d, GUARD_LEVER, &from, GUARD_KEY_ITER);
+            q[6 * (i * ns + j)..6 * (i * ns + j) + 6].copy_from_slice(&r);
+            done[i * ns + j] = true;
+        }
+        self.guard_grids.insert(name, q.clone());
+        q
+    }
+
+    /// guardArm: the family's guard arm for the aim and the waist `torso`.
+    fn guard_arm(&mut self, torso: [f64; 3], family: &str, level: f64, side: f64, left: bool, zero: &Angles) -> [f64; 6] {
+        let keys = self.guard_keys(family, left, zero);
+        let (p, d) = self.guard_at(family, level, side, &torso, left);
+        let (nl, ns) = (GUARD_LEVELS.len(), GUARD_SIDES.len());
+        let li = (clamp(level, -1.0, 1.0) + 1.0) * ((nl - 1) as f64 / 2.0);
+        let i = ((nl - 2) as f64).min(li.floor()) as usize;
+        let u = li - i as f64;
+        let sj = (clamp(side, -1.0, 1.0) + 1.0) * ((ns - 1) as f64 / 2.0);
+        let j = ((ns - 2) as f64).min(sj.floor()) as usize;
+        let v = sj - j as f64;
+        let (a, b) = (6 * (i * ns + j), 6 * (i * ns + j) + 6);
+        let (e, f) = (a + 6 * ns, a + 6 * ns + 6);
+        let rf: [f64; 6] = std::array::from_fn(|k| (1.0 - u) * ((1.0 - v) * keys[a + k] + v * keys[b + k]) + u * ((1.0 - v) * keys[e + k] + v * keys[f + k]));
+        self.stroke_arm(&torso, p, d, GUARD_LEVER, &rf, GUARD_ITER)
+    }
+
+    fn blend_joints(rig: &Rig, a: &mut Angles, arm: &[Option<usize>; 4], q: &[f64; 6], w: f64, from: usize) {
+        if !has_arm(arm) {
+            return;
+        }
+        let mut n = if from == 1 { 3 } else { 0 };
+        for id in arm[from..3].iter().flatten() {
+            let d = &rig.joints[*id].dofs;
+            for i in 0..d.len() {
+                a.v[*id][i] = clamp(a.v[*id][i] + (q[n] - a.v[*id][i]) * w, d[i].lo, d[i].hi);
+                n += 1;
+            }
+        }
+    }
+
+    fn legs_flex(&self, a: &Angles) -> (f64, f64) {
+        let l = self.leg[0][0].map_or(0.0, |j| a.v[j][0]);
+        let r = self.leg[1][0].map_or(0.0, |j| a.v[j][0]);
+        (l, r)
+    }
+
+    /// Attack.guard(rig, angles, weapon, hand, grip, aim, weight, pair).
+    #[allow(clippy::too_many_arguments)]
+    pub fn guard(&mut self, rig: &Rig, a: &mut Angles, w: Option<&Row>, left: bool, grip: Option<f64>, aim: (f64, f64), weight: f64, pair: bool) {
+        let Some(tj) = self.torso_j else { return };
+        if !(weight > 0.0) {
+            return;
+        }
+        let wt = js::min(1.0, weight);
+        let family = match w {
+            Some(_) => carry_of(w, grip, false).name(),
+            None => "fists",
+        };
+        let (level, side) = (if aim.0.is_finite() { aim.0 } else { 0.0 }, if aim.1.is_finite() { aim.1 } else { 0.0 });
+        let zero = { let mut z = a.clone(); for v in z.v.iter_mut() { *v = [0.0; 3]; } z.lift = 0.0; z };
+        let tw = a.v[tj];
+        let mirrored = |c: &mut Cache, s: f64, l: bool| c.guard_arm([-tw[0], tw[1], -tw[2]], family, level, s, l, &zero);
+        let (right_arm, left_arm) = (self.arm[1], self.arm[0]);
+        if family == "fists" {
+            let q = self.guard_arm(tw, family, level, side, false, &zero);
+            Self::blend_joints(rig, a, &right_arm, &q, wt, 0);
+            let q = mirrored(self, -side, false);
+            Self::blend_joints(rig, a, &left_arm, &q, wt, 0);
+            for f in [right_arm[3], left_arm[3]].into_iter().flatten() {
+                a.v[f][0] += (FIST_CURL - a.v[f][0]) * wt;
+            }
+            return;
+        }
+        if family == "shield" {
+            let pl = w.and_then(|w| w.plate.as_ref());
+            let arm = if left { left_arm } else { right_arm };
+            let one = pl.is_some_and(|p| p.high - p.low >= ONE_POSITION_MM);
+            let (l, r) = self.legs_flex(a);
+            let floor = {
+                let f = js::max(l, r) - js::max(0.0, js::min(l, r) - HIP_FREE);
+                let walk = -1.0 + SHIELD_LIFT * clamp((f - HIP_FREE) / HIP_SPAN, 0.0, 1.0);
+                let crouch = -1.0 + CROUCH_RISE * js::max(0.0, js::min(l, r) - CROUCH_FREE);
+                js::max(walk, crouch)
+            };
+            let mut q = shield_arm(if one { 0.0 } else { js::max(level, floor) }, pair);
+            if one && !pair {
+                let u = clamp((js::min(l, r) - CROUCH_FREE) / KITE_CROUCH_SPAN, 0.0, 1.0);
+                let k = data::SHIELD_GUARD_CROUCHED;
+                for i in 0..6 {
+                    q[i] += (k[i] - q[i]) * u;
+                }
+            }
+            if let Some(sj) = arm[0] {
+                let d = &rig.joints[sj].dofs;
+                let ws = js::min(1.0, wt * SHIELD_LEAD);
+                for i in 0..3.min(d.len()) {
+                    a.v[sj][i] = clamp(a.v[sj][i] + (q[i] - a.v[sj][i]) * ws, d[i].lo, d[i].hi);
+                }
+                Self::blend_joints(rig, a, &arm, &q, wt, 1);
+            }
+            return;
+        }
+        if left && family != "spear" && family != "blade2" {
+            let q = mirrored(self, -side, true);
+            Self::blend_joints(rig, a, &left_arm, &q, wt, 0);
+        } else {
+            let q = self.guard_arm(tw, family, level, side, false, &zero);
+            Self::blend_joints(rig, a, &right_arm, &q, wt, 0);
+        }
+    }
+
+    /// Attack.guards(rig, angles, list, aim, weight).
+    pub fn guards(&mut self, rig: &Rig, a: &mut Angles, list: &[Guarding], aim: (f64, f64), weight: f64) {
+        let pair = list.len() == 2 && list[0].left != list[1].left && list.iter().all(|g| g.row.plate.is_some());
+        for g in list {
+            self.guard(rig, a, Some(&g.row), g.left, g.grip, aim, weight, pair);
+        }
+    }
+}
+
+/// shieldArm(level, q, pair).
+fn shield_arm(level: f64, pair: bool) -> [f64; 6] {
+    let l = clamp(level, -1.0, 1.0);
+    if pair {
+        let g = data::SHIELD_PAIR_GUARD;
+        let (a, b, u) = (g[1], if l < 0.0 { g[0] } else { g[2] }, l.abs());
+        return std::array::from_fn(|k| a[k] + (b[k] - a[k]) * u);
+    }
+    let ks = data::SHIELD_GUARD_KEYS;
+    let mut i = 0;
+    while i < ks.len() - 2 && l > ks[i + 1].0 {
+        i += 1;
+    }
+    let (a, b) = (ks[i].1, ks[i + 1].1);
+    let u = clamp((l - ks[i].0) / (ks[i + 1].0 - ks[i].0), 0.0, 1.0);
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * u)
 }
