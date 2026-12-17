@@ -3,6 +3,7 @@
 // --old expects a45529a's five-bot default and mimics its browser retry.
 // Neither version writes tuning. Use --fourth to start with three humans,
 // or --no-join to measure the same burst with no arriving player.
+// --plain keeps the current join policy while disabling packed voxels.
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -11,8 +12,9 @@ await import("../dm.js");
 await import("../net.js");
 const { Dm, Net } = window;
 const flags = process.argv.slice(2);
-for (const flag of flags) assert.ok(["--old", "--fourth", "--no-join"].includes(flag), flag);
+for (const flag of flags) assert.ok(["--old", "--fourth", "--no-join", "--plain"].includes(flag), flag);
 const old = flags.includes("--old"), control = flags.includes("--no-join");
+const packed = !old && !flags.includes("--plain");
 const humans = flags.includes("--fourth") ? 3 : 2;
 const expected = Math.min(6, humans + (old ? 5 : 3));
 const port = Number(process.env.PORT || 8090);
@@ -53,7 +55,7 @@ const initial = await Promise.all(["first", "second", "third"].slice(0, humans).
 const [shooter, target] = initial;
 function connect(p) {
   players.push(p);
-  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + "&mode=guns" + (old ? "" : "&vox=1"));
+  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + "&mode=guns" + (packed ? "&vox=1" : ""));
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     ws.send("arrows~");
@@ -151,7 +153,7 @@ try {
   // Continue waiting for a late admission without extending combat sampling.
   await joining;
   console.log(JSON.stringify({
-    old, control, humans, roster, windowMs, attempts, admissionMs,
+    old, packed, control, humans, roster, windowMs, attempts, admissionMs,
     firstInventoryMs: arrival?.ready ? ms(arrival.ready - began) : null,
     poses: summary(poses), fired: summary(fired), shot: summary(shot), changed, errors,
   }));
