@@ -432,7 +432,7 @@ const duelMain = (DM) => {
   const fogState = Fog.make();
   const fogKnobs = { ...Fog.DEFAULTS };
   try { if (localStorage.getItem("duel.fogDrift") === "0") Fog.setDrift(fogState, false); } catch { /* (no storage: drifting) */ }
-  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL), free: (p, h) => Place.free(Place.current(), p, h, HULL), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL), free: (p, h) => Place.free(Place.current(), p, h, HULL), footing: (p) => Place.footing(Place.current(), p, HULL), climb: (p) => Place.climbAt(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => (DM ? { pos: DM.pos.slice(), yaw: DM.yaw } : Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI }); // (deathmatch, slice 3: where the server put its body)
@@ -12095,7 +12095,7 @@ const duelMain = (DM) => {
     solidBodies(Math.min(0.1, frameMs / 1000)); // (solid bodies, slice 1: no body through another)
     // (the arena, slice 2: a landing is judged by the server: landed, Fall)
     // (hazards, slice 2: afloat, deep water caught it: a landing too)
-    landed(PLAYER, playerFallState, player.p, player.ground || player.swim, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
+    landed(PLAYER, playerFallState, player.p, player.ground || player.swim || !!player.climb, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
     sendWet(PLAYER, player.p, playerWind, fp.locked, now);
     sendHeat(PLAYER, player.p, playerWind, playerPose.down, fp.locked, now); // (hazards, slice 3)
     tellPoise(PLAYER, player.p, { swing: fp.swing, dash: !!player.boost, low: playerCrouch.drop > 0 }, now); // (solid bodies, slice 4)

@@ -135,6 +135,10 @@ pub fn footing(r: Option<&ArenaRead<'_>>, b: &Built, p: [i32; 3], t: u64, air_mm
     if p[1].saturating_sub(g) <= air_mm {
         return Ok(Some(g));
     }
+    // (the yard's ladders) on a ladder: held there, not falling
+    if b.in_climb(p) {
+        return Ok(Some(p[1]));
+    }
     let Some(r) = r else { return Ok(None) };
     // in the water or on its ice: at or under its level
     if let Some(level) = crate::water::level_at(r, p[0], p[2], t)?
