@@ -217,3 +217,16 @@ test("stuck in walls: a body put into the keep's wall is put out and walks again
   assert.equal(env.hits(s.p, H), false);
   assert.ok(Math.hypot(s.p[0] - was[0], s.p[2] - was[2]) > 1, `moves: ${s.p}`);
 });
+
+// (the yard's weeds, 2026-12-17) a `soft` material's blocks are built and
+// drawn but not in the way: the server's place.rs pins the same
+test("soft blocks are built and drawn but bodies stand through them", () => {
+  const text = "plan 0\nfield -4000 -1500 -4000 4000 4000 4000\nmaterial floor earth earth 87 92 102 0 1600\nmaterial weed earth grass 108 116 62 22 600\nmaterial stone stone ashlar 150 146 132 10 2300\nsoft weed\nground 250 -1500 4000 0 1 floor floor 4000 0\nbox weed-1 weed 1000 0 1000 1020 200 1020 20 200 20 0 0\nbox stone-1 stone -1020 0 -1020 -1000 200 -1000 20 200 20 0 0\nanchor player 0 0 -2000 0\nanchor clone 0 0 2000 0\nanchor rack 0 0 -3000 0\nanchor stand -3000 0 0 0\n";
+  const b = Place.build(Place.parse(text));
+  assert.equal(b.count, b.groundCount + 2);
+  assert.equal(Place.groundAt(b, 1.01, 1.01), 0, "the weed");
+  assert.equal(Place.groundAt(b, -1.01, -1.01), 0.2, "the stone");
+  let drawn = 0;
+  for (const c of Place.mesh(b).values()) drawn += c.faces;
+  assert.ok(drawn > 0);
+});

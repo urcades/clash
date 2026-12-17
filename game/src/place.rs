@@ -43,11 +43,15 @@ const RANGE: &str = include_str!("../models/range.txt");
 /// (Shellshock) the yard (`game/models/yard.txt`): the guns-only match's
 /// own place, the hall's island four times over with towers, a keep and
 /// bridges 8 m up; played as the hall is ([`is_hall`]).
-/// Its colonnade vaults and iron work are in `yard-vaults.txt`, read after
-/// it (so the map's threads don't all edit one file).
 pub const YARD_FILE: &str = "game/models/yard.txt";
+/// The yard's text is its files run together: the base (`yard.txt`), then
+/// each yard thread's own file (2026-12-17), so they don't collide in one:
+/// the columns' capitals, bases and weeds, which also holds the decor's
+/// shared materials (oldstone .. fern) and their `soft` rows; then the
+/// colonnade's vaults and the iron work (`yard-vaults.txt`).
 const YARD: &str = concat!(
     include_str!("../models/yard.txt"),
+    include_str!("../models/yard-columns.txt"),
     include_str!("../models/yard-vaults.txt")
 );
 
@@ -321,6 +325,10 @@ pub struct Plan {
     /// (never used up: braziers' coal, candles).
     pub rooms: Vec<Room>,
     pub lit: Vec<String>,
+    /// (The yard's weeds, 2026-12-17) the materials whose blocks are
+    /// drawn but not in the way: left out of the column index, so bodies,
+    /// shots and the bots' nav pass through them (`soft <material>`).
+    pub soft: Vec<u8>,
     /// (Hazards, slice 4) the mechanisms, what E does at things, the parts
     /// that hold a mechanism up, the pressure plates.
     pub mechs: Vec<MechDef>,
@@ -735,6 +743,13 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                 }
                 plan.lit.push(w[1].into());
             }
+            // (the yard's weeds) a material drawn but not in the way
+            "soft" => {
+                if w.len() != 2 {
+                    return Err(bad("soft <material>"));
+                }
+                plan.soft.push(mat(w[1])?);
+            }
             // (hazards, slice 4) the mechanisms; their names (drivers,
             // targets) are found when all are read
             "mech" => {
@@ -983,6 +998,9 @@ pub fn build(plan: Plan) -> Result<Built, String> {
     let (cw, cd) = ((x1 - 1).div_euclid(COL) - cx0 + 1, (z1 - 1).div_euclid(COL) - cz0 + 1);
     let mut lists: Vec<Vec<u32>> = vec![Vec::new(); (cw * cd) as usize];
     for (k, b) in parts.iter().enumerate() {
+        if plan.soft.contains(&(b[6] as u8)) {
+            continue;
+        }
         for c in b[2].div_euclid(COL) - cz0..=(b[5] - 1).div_euclid(COL) - cz0 {
             for a in b[0].div_euclid(COL) - cx0..=(b[3] - 1).div_euclid(COL) - cx0 {
                 lists[(c * cw + a) as usize].push((ground_count + k) as u32);
@@ -1455,7 +1473,11 @@ mod tests {
         assert_eq!(b.standing_top(34000, 34000, 9000), 8000, "a tower's roof");
         assert_eq!(b.standing_top(0, 20000, 9000), 8000, "a spoke");
         assert_eq!(b.standing_top(20000, 34000, 9000), 8000, "the high ring");
-        assert_eq!(b.standing_top(4000, 4000, 9000), 8000, "the keep's roof");
+        assert_eq!(b.standing_top(7000, 1500, 3000), 8000, "the keep's roof, round its first storey");
+        assert_eq!(b.standing_top(5200, 0, 2000), 12000, "the keep's first terrace");
+        assert_eq!(b.standing_top(4000, 4000, 2000), 16000, "its second");
+        assert_eq!(b.standing_top(0, 0, 2000), 20000, "its third, inside the spire");
+        assert_eq!(b.ground_at(0, 0, 11000), Some(8000), "inside its first storey");
         assert_eq!(b.ground_at(4000, 4000, 6000), Some(4000), "the keep's floor");
     }
 
@@ -1464,6 +1486,18 @@ mod tests {
         let b = get();
         assert_eq!((b.blocks.len(), b.ground_count), (76_120, 55_516));
         assert_eq!(b.digest, DIGEST, "a plan change is a format bump: pin the new digest here and in place.test.mjs");
+    }
+
+    /// (The yard's weeds) A `soft` material's blocks are built (drawn) but
+    /// not in the way: a body stands on the floor through a weed, and on a
+    /// stone block of the same size.
+    #[test]
+    fn soft_blocks_are_built_but_not_in_the_way() {
+        let flat = "plan 0\nfield -4000 -1500 -4000 4000 4000 4000\nmaterial floor earth earth 87 92 102 0 1600\nmaterial weed earth grass 108 116 62 22 600\nmaterial stone stone ashlar 150 146 132 10 2300\nsoft weed\nground 250 -1500 4000 0 1 floor floor 4000 0\nbox weed-1 weed 1000 0 1000 1020 200 1020 20 200 20 0 0\nbox stone-1 stone -1020 0 -1020 -1000 200 -1000 20 200 20 0 0\nanchor player 0 0 -2000 0\nanchor clone 0 0 2000 0\nanchor rack 0 0 -3000 0\nanchor stand -3000 0 0 0\n";
+        let b = build(parse(flat).unwrap()).unwrap();
+        assert_eq!(b.blocks.len(), b.ground_count + 2);
+        assert!(!b.solid([1010, 100, 1010]) && b.top(1010, 1010) == 0, "the weed");
+        assert!(b.solid([-1010, 100, -1010]) && b.top(-1010, -1010) == 200, "the stone");
     }
 
     #[test]

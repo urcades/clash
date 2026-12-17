@@ -96,7 +96,7 @@ window.Place = (() => {
 
   // ---- the plan ----
   function parse(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], catches: [], burn: [], rooms: [], lit: [], mechs: [], uses: [], holds: [], plates: [] };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], catches: [], burn: [], rooms: [], lit: [], soft: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
     String(text).split("\n").forEach((raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
@@ -230,6 +230,13 @@ window.Place = (() => {
           plan.lit.push(w[1]);
           break;
         }
+        // (the yard's weeds) a material drawn but not in the way: its
+        // blocks are left out of the column index (bodies and shots pass)
+        case "soft": {
+          if (w.length !== 2) bad("soft <material>");
+          plan.soft.push(mat(w[1]));
+          break;
+        }
         // (hazards, slice 4) the mechanisms (the server's: game/src/mech.rs);
         // names (drivers, targets) found when all are read
         case "mech": {
@@ -357,10 +364,11 @@ window.Place = (() => {
       const c0 = floorDiv(blocks[7 * b + 2], COL) - cz0, c1 = floorDiv(blocks[7 * b + 5] - 1, COL) - cz0;
       for (let c = c0; c <= c1; c++) for (let a = a0; a <= a1; a++) f(c * cw + a);
     };
-    for (let b = groundCount; b < count; b++) each(b, (k) => fill[k + 1]++);
+    const soft = new Set(plan.soft), hard = (b) => !soft.has(blocks[7 * b + 6]);
+    for (let b = groundCount; b < count; b++) if (hard(b)) each(b, (k) => fill[k + 1]++);
     for (let k = 1; k <= cw * cd; k++) fill[k] += fill[k - 1];
     const at = fill.slice(), ids = new Int32Array(fill[cw * cd]), colTop = new Float64Array(cw * cd).fill(-Infinity);
-    for (let b = groundCount; b < count; b++) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
+    for (let b = groundCount; b < count; b++) if (hard(b)) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
     const groundTop = Float64Array.from(heights, (h) => (h === null ? -Infinity : h));
     const anchors = new Map([...plan.anchors].map(([k, v]) => [k, v.slice()]));
     // (hazards, slice 4) each part's blocks by name; each block's mechanism
