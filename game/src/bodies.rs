@@ -860,6 +860,17 @@ const LOOSE_PER_WRITE: usize = 4;
 /// [`reset`] inside a caller's transaction (deathmatch, slice 5: the
 /// match's fresh arena, its bodies made after it).
 pub(crate) fn reset_in(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+    reset_with(tx, true)
+}
+
+/// (Shellshock lag) [`reset_in`] for a deathmatch's new match, whose
+/// fighters are all taken away and made again after it: the two bodies'
+/// voxels are not written fresh (about 4/5 of the reset's time, 5 s live).
+pub(crate) fn reset_for_match(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+    reset_with(tx, false)
+}
+
+fn reset_with(tx: &mut ArenaWrite<'_>, fill: bool) -> fold3::Result<()> {
     {
         let r = tx.read();
         let mut loose: BTreeSet<BodyId> = BTreeSet::new();
@@ -919,8 +930,18 @@ pub(crate) fn reset_in(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
         crate::ladder::clear(tx)?;
         clear_body(tx, PLAYER, &dp)?;
         clear_body(tx, CLONE, &dc)?;
-        fill_body(tx, PLAYER, "player", &dp)?;
-        fill_body(tx, CLONE, "clone", &dc)?;
+        if fill {
+            fill_body(tx, PLAYER, "player", &dp)?;
+            fill_body(tx, CLONE, "clone", &dc)?;
+        } else {
+            // (their rows kept, voxels or none, so the match's taking them
+            // away after finds them and the items seeded on them)
+            for (body, name, b) in [(PLAYER, "player", &dp), (CLONE, "clone", &dc)] {
+                let doll = anatomy::body_of(&voxels::fills_for(b));
+                let root = anatomy::part_ix(&doll.root).expect("the root is a part");
+                tx.bodies.upsert(body, BodyRow { name: name.into(), root })?;
+            }
+        }
         // items are put back whole by `seed_holds` below
         for id in loose {
             remove_loose(tx, id)?;
