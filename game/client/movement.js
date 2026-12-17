@@ -78,6 +78,13 @@ window.Move = (() => {
     // section 4; Source's 18 units was 0.45 m) higher needs a jump
     STEP: 0.3,
     sv_maxvelocity: u(3500),
+    // (the tower, Ed 2026-12-17) the air's drag on a falling body: its speed
+    // down eases toward this (m/s, a body falling flat) as gravity and the
+    // drag meet, never past it (sv_maxvelocity's clamp above is 87.5 m/s)
+    TERMINAL: 55,
+    // (m/s) under this speed down no drag at all: a jump, a hop or a drop of
+    // a storey falls as it always has (the drag rises from here to TERMINAL)
+    DRAG_FROM: 20,
     HEIGHT: u(72),
     EYE: 1.62, // Source's 64 units is 1.6; Blocks' eye has always been 1.62
     GROUND_PROBE: u(2),
@@ -436,6 +443,9 @@ window.Move = (() => {
     // FinishGravity
     if (!s.ground) s.v[1] -= g * 0.5 * dt;
     else s.v[1] = 0;
+    // the air's drag on the way down, past DRAG_FROM: rising as the square
+    // of the speed over it, to all of gravity's pull at TERMINAL (no faster)
+    if (!s.ground && -s.v[1] > C.DRAG_FROM && C.TERMINAL > C.DRAG_FROM) s.v[1] = Math.min(-C.DRAG_FROM, s.v[1] + g * dt * ((-s.v[1] - C.DRAG_FROM) / (C.TERMINAL - C.DRAG_FROM)) ** 2);
     checkVelocity(s);
     return s;
   }

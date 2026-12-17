@@ -109,6 +109,7 @@ pub struct Knobs {
     pub rise_mm: i64,
     pub lethal_mm: i64,
     pub burst_mm: i64,
+    pub terminal_mm_s: i64,
 }
 
 impl Knobs {
@@ -122,6 +123,7 @@ impl Knobs {
             rise_mm: get("place.rise_mm")?,
             lethal_mm: get("fall.lethal_mm")?,
             burst_mm: get("fall.burst_mm")?,
+            terminal_mm_s: get("fall.terminal_mm_s")?,
         })
     }
 }
@@ -559,13 +561,16 @@ pub fn judge_in(r: &ArenaRead<'_>, l: &Landing, now_ms: u64, b: &crate::place::B
     if !under.is_empty() {
         give = give * sk.give_pm.clamp(0, 1000) / 1000;
     }
-    let units = units(mass, drop, give, k.blow_pm);
+    // (the tower) no faster than the air lets a body fall: the drop that
+    // speed is reached by, past the legs' give
+    let hit = if k.terminal_mm_s > 0 { drop.min(give + k.terminal_mm_s * k.terminal_mm_s / (2 * G_MM_S2 as i64)) } else { drop };
+    let units = units(mass, hit, give, k.blow_pm);
     let points: Vec<(Vec<Sample>, Weapon)> = under
         .iter()
         .filter_map(|bx| spike_path(&placed, bx).map(|(p, len)| (p, spike(len, (bx[3] - bx[0]).min(bx[5] - bx[2]) / 2, sk.area))))
         .collect();
     let units_each = if points.is_empty() { 0 } else { i32::try_from(sk.units.max(0)).unwrap_or(i32::MAX) };
-    let speed = speed_mm_s(drop, give).max(1);
+    let speed = speed_mm_s(hit, give).max(1);
     let span_ms = i32::try_from(i64::from(DEPTH_MM) * 1000 / speed).unwrap_or(1).clamp(1, crate::strike::MAX_SPAN_MS);
     let spot = [foot[0], land, foot[2]];
     Ok(Ok(Judged { drop_mm: drop, feet, units, pose, path, span_ms, ground: ground(length, k.area), points, units_each, at: l.at, spot, ground_area: k.area }))
