@@ -405,6 +405,7 @@ leftovers are in the side list.
 ## The projects
 
 | # | Project | Needs first | State |
+| #98 | HUD polish (Ed's notes): the hold-E hint drawn in the bottom bar's type (no panel, HOLD E as a dim label) on the bar's lowest row, lined up with both corners; the lower-left table pinned to the bottom so its last row meets the right corner's, felt rows stacking upward | merged, deploying |
 |---|---|---|---|
 | 1 | Sound | nothing | built and merged 2026-11-18 (blows, voices, screams); the full sound pass over everything since designed, built, merged and deployed 2026-12-08 (generation 35, `docs/superpowers/specs/2026-12-08-sound-pass-design.md`), not yet played; **built** |
 | 2 | Weapon variety | nothing | first batch of nine built 2026-11-18; batch 2 (épée, ice pick, pickaxe, glaive, colossal sword) built and merged 2026-12-07 (PR #3, format 78, generation 26), looks approved by the owner, not yet played: `docs/superpowers/specs/2026-12-07-weapons-batch-2-design.md`; the flail its own project, designed and approved 2026-12-08 (PR #8, `docs/superpowers/specs/2026-12-08-flail-design.md`); slice 1 (the chain, seen: the flail and the chain morning star in the backtick menu, the head hanging and swinging on a simulated chain) built, merged and deployed 2026-12-08 (PR #15, generation 29), no head blows yet; flail slices 2 to 5 (swinging and spinning; the head's blows; the wrap; the lab) built, merged and deployed 2026-12-08 (generation 34), not yet played; **built** |

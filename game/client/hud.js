@@ -43,7 +43,9 @@ window.Hud = (() => {
   const PATH_WIDTH = 1.5, CHARGE_WIDTH = 2.5, METER_RADIUS = 9, HALO_RADIUS = 13;
   const PALE = [255, 244, 214], CHARGED = [255, 176, 64];
   const FONT_PX = 12, LINE_PX = 16, PAD = 6, MARGIN = 10;
-  const HINT_PX = 15, HINT_BOTTOM = 56, HINT_RING = 8, ERROR = "#ffb4a0";
+  // the swap hint: the bottom bar's type and grid (bar.js EDGE, ROW)
+  const HINT_PX = 11, HINT_KEY_PX = 10, HINT_EDGE = 22, HINT_ROW = 22, HINT_RING = 6, HINT_GAP = 8, ERROR = "#ffb4a0";
+  const HINT_TEXT = "#ece9e1", HINT_GOLD = "#e8c46a";
   const LABEL_MS = 1500, LABEL_PX = 16, LABEL_TOP = 18; // the view's name after a change
   const VIEW_NAMES = { first: "first person", third: "third person", over: "overhead" };
 
@@ -331,7 +333,7 @@ window.Hud = (() => {
       ctx.fill();
     }
     if (cross && !over) crosshair(ctx, width / 2, height / 2, cross);
-    if (swap) hintAt(ctx, width, height, swap, inset);
+    if (swap) hintAt(ctx, width, height, swap);
     if (label) {
       ctx.font = `${LABEL_PX}px ui-monospace, Menlo, Consolas, monospace`;
       ctx.textBaseline = "top";
@@ -539,44 +541,68 @@ window.Hud = (() => {
     ctx.globalAlpha = 1;
   }
 
-  // The swap hint at the bottom centre: a ring filling as E is held (none
-  // with `ring` false), then the words; a refused swap's words above it.
-  function hintAt(ctx, width, height, { text, progress = 0, ring: hasRing = true, error = null }, inset = 0) {
-    ctx.font = `${HINT_PX}px ui-monospace, Menlo, Consolas, monospace`;
+  // The swap hint at the bottom centre, in the bottom bar's type (Bar:
+  // 11px mono, white with a shadow, no panel) and on its grid: it sits on
+  // the bar's lowest row (EDGE + ROW/2 up from the bottom), over the same
+  // faint rule, so it lines up with both corners' last rows. "hold E" (or
+  // any "<keys>:" before the words) is the row's label, small and dim, as
+  // the corners' labels are; a ring fills as E is held (none with `ring`
+  // false); a refused swap's words sit one row above, in the error tone.
+  function hintAt(ctx, width, height, { text, progress = 0, ring: hasRing = true, error = null }) {
+    const FONT = "ui-monospace, Menlo, Consolas, monospace";
+    const y = height - HINT_EDGE - HINT_ROW / 2, rule = height - HINT_EDGE - 0.5;
+    ctx.save();
     ctx.textBaseline = "middle";
-    const y = height - Math.max(HINT_BOTTOM, inset + 22);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+    ctx.shadowOffsetY = 1;
+    ctx.shadowBlur = 3;
     if (error) {
+      ctx.font = `${HINT_PX}px ${FONT}`;
       const w = ctx.measureText(error).width;
-      ctx.fillStyle = BACKING;
-      ctx.fillRect(width / 2 - w / 2 - PAD, y - 34 - HINT_PX / 2 - PAD, w + 2 * PAD, HINT_PX + 2 * PAD);
       ctx.fillStyle = ERROR;
-      ctx.fillText(error, width / 2 - w / 2, y - 34);
+      ctx.fillText(error, Math.round(width / 2 - w / 2), y - HINT_ROW);
     }
-    if (!text) return;
-    const w = ctx.measureText(text).width, ring = hasRing ? 2 * HINT_RING + PAD : 0, left = width / 2 - (w + ring) / 2;
-    ctx.fillStyle = BACKING;
-    ctx.fillRect(left - PAD, y - HINT_PX / 2 - PAD, w + ring + 2 * PAD, HINT_PX + 2 * PAD);
-    if (!hasRing) {
-      ctx.fillStyle = TEXT;
-      ctx.fillText(text, left, y);
-      ctx.textBaseline = "top";
-      return;
-    }
-    const cx = left + HINT_RING, p = Math.max(0, Math.min(1, progress));
-    ctx.beginPath();
-    ctx.arc(cx, y, HINT_RING - 1, 0, 2 * Math.PI);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    if (p > 0) {
+    if (!text) { ctx.restore(); ctx.textBaseline = "top"; return; }
+    const m = /^([^:]{1,14}):\s*(.*)$/.exec(text);
+    const key = m ? m[1].toUpperCase() : "", words = m ? m[2] : text;
+    ctx.font = `${HINT_KEY_PX}px ${FONT}`;
+    const kw = key ? ctx.measureText(key).width + 0.06 * HINT_KEY_PX * key.length + HINT_GAP : 0;
+    ctx.font = `${HINT_PX}px ${FONT}`;
+    const ww = ctx.measureText(words).width, ring = hasRing ? 2 * HINT_RING + HINT_GAP : 0;
+    const total = ring + kw + ww, left = Math.round(width / 2 - total / 2);
+    // the rule under the row, as the corners' rows have
+    ctx.shadowColor = "transparent";
+    ctx.fillStyle = "rgba(255, 255, 255, 0.28)";
+    ctx.fillRect(left, Math.round(rule), Math.round(total), 1);
+    ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+    if (hasRing) {
+      const cx = left + HINT_RING, p = Math.max(0, Math.min(1, progress));
       ctx.beginPath();
-      ctx.arc(cx, y, HINT_RING - 1, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * p);
-      ctx.strokeStyle = CONTACT;
-      ctx.lineWidth = 3;
+      ctx.arc(cx, y, HINT_RING - 1, 0, 2 * Math.PI);
+      ctx.strokeStyle = "rgba(236, 233, 225, 0.55)";
+      ctx.lineWidth = 1.5;
       ctx.stroke();
+      if (p > 0) {
+        ctx.shadowColor = "transparent";
+        ctx.beginPath();
+        ctx.arc(cx, y, HINT_RING - 1, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * p);
+        ctx.strokeStyle = HINT_GOLD;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+      }
     }
-    ctx.fillStyle = TEXT;
-    ctx.fillText(text, left + ring, y);
+    if (key) {
+      ctx.font = `${HINT_KEY_PX}px ${FONT}`;
+      ctx.fillStyle = "rgba(236, 233, 225, 0.55)";
+      if ("letterSpacing" in ctx) ctx.letterSpacing = `${0.06 * HINT_KEY_PX}px`;
+      ctx.fillText(key, left + ring, y);
+      if ("letterSpacing" in ctx) ctx.letterSpacing = "0px";
+    }
+    ctx.font = `${HINT_PX}px ${FONT}`;
+    ctx.fillStyle = HINT_TEXT;
+    ctx.fillText(words, left + ring + kw, y);
+    ctx.restore();
     ctx.textBaseline = "top";
   }
 

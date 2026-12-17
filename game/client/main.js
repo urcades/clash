@@ -5374,6 +5374,14 @@ const duelMain = (DM) => {
     dmLog(msg) {
       Readout.push(seenLog, { key: `dm ${msg.text}`, one: msg.text }, performance.now(), readoutKnobs);
     },
+    // (late deaths) a fighter laid down as a corpse at its death (a native
+    // bot, which has no fall of its own): its standing puppet goes now; its
+    // respawn's snapshot makes it again
+    dmLaid(msg) {
+      if (!DM || msg.body === PLAYER) return;
+      const n = npcs.get(msg.body);
+      if (n && n.puppet) dropNpc(msg.body);
+    },
     dmRespawn(msg) {
       // (slice 4: the host's bot made anew: put where it stands, a fresh mind)
       if (HOST) { if (msg.body !== undefined) botAnew(msg.body, msg.pos, msg.yaw); return; }
