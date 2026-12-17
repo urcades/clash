@@ -590,6 +590,10 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                 });
                 have.1 = true;
             }
+            // (the yard, worn) paint only: the client draws it, the server has no use for it
+            "wear" => {
+                ints(1, 4)?;
+            }
             "flat" => plan.flats.push(ints(1, 6)?.try_into().unwrap()),
             "dip" => plan.dips.push(ints(1, 6)?.try_into().unwrap()),
             "box" => {
