@@ -1667,13 +1667,29 @@ uniform vec3 uSunColor;
 uniform vec3 uMoonDir;
 uniform vec3 uMoonColor;
 uniform vec2 uStars; // how many show (0..1), their turn (radians)
+uniform vec4 uBolt; // (lightning) toward it (radians about y, x = cos), the cloud's height (radians up), its seed, how bright (0: none)
+uniform bool uBoltOnly; // (lightning) the bolt alone, added over the sky after the air (else the rain's air hides it), at the far plane
 out vec4 outColor;
 float h31(vec3 p) { return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453); }
+float h11(float n) { return fract(sin(n * 12.9898 + 4.1414) * 43758.5453); }
+// (lightning) the bolt's sideways wander (radians) at height share t (0 ground, 1 cloud): kinked lines, each octave finer
+float boltOff(float t, float seed, float top) {
+  float off = 0.0, amp = 0.09 * top;
+  for (int i = 0; i < 5; i++) {
+    float fr = 3.0 * pow(2.0, float(i)), k = floor(t * fr), f = fract(t * fr), o = seed + float(i) * 17.31;
+    off += mix(h11(k + o) - 0.5, h11(k + 1.0 + o) - 0.5, f) * amp;
+    amp *= 0.5;
+  }
+  return off;
+}
 void main() {
   vec4 q = uInvViewProj * vec4(vNdc, 1.0, 1.0);
   vec3 d = normalize(q.xyz / q.w - uEye);
   float up = d.y;
-  vec3 c = up >= 0.0 ? mix(uHorizon, uZenith, pow(up, 0.6)) : mix(uHorizon, uHorizon * 0.5, smoothstep(0.0, 0.3, -up));
+  gl_FragDepth = 1.0;
+  vec3 c = vec3(0.0);
+  if (!uBoltOnly) {
+  c = up >= 0.0 ? mix(uHorizon, uZenith, pow(up, 0.6)) : mix(uHorizon, uHorizon * 0.5, smoothstep(0.0, 0.3, -up));
   float s = max(dot(d, uSunDir), 0.0);
   float low = 1.0 - smoothstep(0.0, 0.5, uSunDir.y);
   c += uSunColor * (pow(s, 10.0) * (0.05 + 0.12 * low) + pow(s, 200.0) * 0.25 + smoothstep(0.99955, 0.9998, s) * 2.0);
@@ -1686,6 +1702,25 @@ void main() {
     float h = h31(cell);
     float star = smoothstep(0.9975, 1.0, h) * (0.4 + 0.6 * h31(cell + 7.0));
     c += vec3(0.85, 0.88, 1.0) * star * 2.4 * uStars.x * smoothstep(0.0, 0.2, up) * (1.0 - m * m * m);
+  }
+  }
+  if (uBolt.w > 0.0 && up > -0.02) {
+    float el = asin(clamp(up, -1.0, 1.0)), t = clamp(el / uBolt.y, 0.0, 1.0);
+    if (el < uBolt.y) {
+      float az = atan(d.z, d.x);
+      float da = az - uBolt.x - boltOff(t, uBolt.z, uBolt.y);
+      da = mod(da + 3.14159265, 6.2831853) - 3.14159265;
+      float w = abs(da) * cos(el);
+      // a fork: from partway down, its own wander added to the main's
+      float tb = 0.35 + 0.35 * h11(uBolt.z + 3.0);
+      float fork = 1.0;
+      if (t < tb) {
+        float db = da - (boltOff(t, uBolt.z + 91.0, uBolt.y) - boltOff(tb, uBolt.z + 91.0, uBolt.y)) * 2.5 - (tb - t) * uBolt.y * 0.35 * sign(h11(uBolt.z + 5.0) - 0.5);
+        fork = abs(mod(db + 3.14159265, 6.2831853) - 3.14159265) * cos(el);
+      }
+      float core = smoothstep(0.0022, 0.0006, w) + 0.6 * smoothstep(0.0016, 0.0004, fork) * smoothstep(0.0, 0.25, t);
+      c += vec3(0.82, 0.87, 1.0) * (core * 5.0 + exp(-w * 90.0) * 0.35) * uBolt.w;
+    }
   }
   outColor = vec4(c, 1.0);
 }`;
@@ -2325,7 +2360,7 @@ void main() {
         paint: paintProg ? { prog: paintProg, color: gl.getUniformLocation(paintProg, "uColor"), radius: gl.getUniformLocation(paintProg, "uRadius") } : null,
         vao: gl.createVertexArray(), half: !!gl.getExtension("EXT_color_buffer_float"), size: [0, 0], t: null, failed: false,
       } : null,
-      heaven: heaven && { prog: heaven, invViewProj: gl.getUniformLocation(heaven, "uInvViewProj"), eye: gl.getUniformLocation(heaven, "uEye"), zenith: gl.getUniformLocation(heaven, "uZenith"), horizon: gl.getUniformLocation(heaven, "uHorizon"), sunDir: gl.getUniformLocation(heaven, "uSunDir"), sunColor: gl.getUniformLocation(heaven, "uSunColor"), moonDir: gl.getUniformLocation(heaven, "uMoonDir"), moonColor: gl.getUniformLocation(heaven, "uMoonColor"), stars: gl.getUniformLocation(heaven, "uStars"), vao: gl.createVertexArray() },
+      heaven: heaven && { prog: heaven, invViewProj: gl.getUniformLocation(heaven, "uInvViewProj"), eye: gl.getUniformLocation(heaven, "uEye"), zenith: gl.getUniformLocation(heaven, "uZenith"), horizon: gl.getUniformLocation(heaven, "uHorizon"), sunDir: gl.getUniformLocation(heaven, "uSunDir"), sunColor: gl.getUniformLocation(heaven, "uSunColor"), moonDir: gl.getUniformLocation(heaven, "uMoonDir"), moonColor: gl.getUniformLocation(heaven, "uMoonColor"), stars: gl.getUniformLocation(heaven, "uStars"), bolt: gl.getUniformLocation(heaven, "uBolt"), boltOnly: gl.getUniformLocation(heaven, "uBoltOnly"), vao: gl.createVertexArray() },
       voxel: { ...skinned(voxel), ...lit(voxel), look: gl.getUniformLocation(voxel, "uLook"), bands: gl.getUniformLocation(voxel, "uBands"), snowCap: gl.getUniformLocation(voxel, "uSnowCap"), tintPart: gl.getUniformLocation(voxel, "uTintPart"), tint: gl.getUniformLocation(voxel, "uTint"), clear: gl.getUniformLocation(voxel, "uClear"), viewport: gl.getUniformLocation(voxel, "uViewport") },
       glow: glow && { ...skinned(glow), glow: gl.getUniformLocation(glow, "uGlow") }, // null: no highlight
       line: line && { ...murk(line), viewProj: gl.getUniformLocation(line, "uViewProj"), color: gl.getUniformLocation(line, "uColor"), vao: lineVao, buf: lineBuf }, // null: no floor line
@@ -3650,6 +3685,8 @@ void main() {
       gl.uniform3fv(p.moonDir, light.moon);
       gl.uniform3fv(p.moonColor, light.moonColor);
       gl.uniform2f(p.stars, light.stars, light.turn);
+      gl.uniform4f(p.bolt, 0, 1, 0, 0); // (lightning: drawn after the air, boltPass)
+      gl.uniform1i(p.boltOnly, 0);
       gl.disable(gl.DEPTH_TEST);
       gl.depthMask(false);
       gl.bindVertexArray(p.vao);
@@ -4010,6 +4047,26 @@ void main() {
       gl.uniform3f(p.airEye, eye[12], eye[13], eye[14]);
     };
     if (airT) airPass(r, frame, airT, invViewProj, ambAir, blind, setLight);
+    if (r.heaven && light.bolt && light.bolt.glow > 0) {
+      // (lightning: Storm.light's bolt) added over the sky alone (the far
+      // plane's depth), after the air: the rain's air would hide it
+      const p = r.heaven, bolt = light.bolt;
+      gl.useProgram(p.prog);
+      gl.uniformMatrix4fv(p.invViewProj, false, invViewProj);
+      gl.uniform3f(p.eye, eye[12], eye[13], eye[14]);
+      gl.uniform4f(p.bolt, bolt.az, Math.max(0.01, bolt.top), bolt.seed, bolt.glow);
+      gl.uniform1i(p.boltOnly, 1);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(false);
+      gl.bindVertexArray(p.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.depthMask(true);
+      gl.depthFunc(gl.LESS);
+      gl.disable(gl.BLEND);
+      gl.uniform1i(p.boltOnly, 0);
+    }
     const wt = frame.water;
     if (r.water && wt && (wt.count > 0 || (wt.grid && wt.grid.count > 0))) {
       // (hazards, slice 2) the water's surfaces, after what is solid
