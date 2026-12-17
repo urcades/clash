@@ -1044,6 +1044,22 @@ pub struct Retch {
     pub seq: u32,
 }
 
+/// A hold one body has on another (grappling, slice 1; a `grabs` row,
+/// keyed by the holder and the part it holds with): the body and part
+/// held, since when (server `now_ms`), what the holder is doing with it
+/// (`act`: `grapple::HOLD`, `SQUEEZE`, ...) since `act_ms`, and the work
+/// that act has done so far (`work`, per mille of what it takes: a
+/// wrench's twist, a creature's shake).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Codec)]
+pub struct Grab {
+    pub target: BodyId,
+    pub part: PartIx,
+    pub since_ms: u64,
+    pub act: u8,
+    pub act_ms: u64,
+    pub work: u32,
+}
+
 /// A body's guard (stage 3B-2): since when it has been raised (server
 /// `now_ms`; 0 while it is down), the load it has taken (thousandths of
 /// momentum) as it stood at `load_at_ms` (it drains from then on, worked
@@ -1228,6 +1244,11 @@ pub struct Arena {
     /// Blood, slice 4: a body that cannot breathe -> since when (server
     /// `now_ms`; `organs::settle` faints it and kills it).
     pub breaths: Table<BodyId, u64>,
+    /// Grappling, slice 1: what a body holds with one of its own parts (a
+    /// hand, or a creature's jaw), by (holder, holding part) ([`Grab`]).
+    /// The `grabs` frame sends only the holds that still stand
+    /// (`grapple::stands`); `R` clears it.
+    pub grabs: Table<(BodyId, PartIx), Grab>,
     /// The bow (ranged, slice 1): a body's draw ([`Draw`]); cleared by
     /// `reset`.
     pub draws: Table<BodyId, Draw>,
@@ -1820,7 +1841,8 @@ pub const SCHEMA_VERSION: u64 = 29;
 /// holds them).
 /// 99: rules as data, slice 5: the match in the store (`dm_match`,
 /// `dm_seats`, `dm_players`, `dm_deaths` and their views).
-pub const FORMAT_VERSION: u64 = 99;
+/// 100: grappling, slice 1: the `grabs` table.
+pub const FORMAT_VERSION: u64 = 100;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

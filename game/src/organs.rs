@@ -112,6 +112,8 @@ pub fn start(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64) -> fold3::Resul
 /// that cannot breathe faints at `faint_ms` and dies at `dead_ms`, unless
 /// it surges (the grace) or is undead.
 pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> fold3::Result<()> {
+    // (grappling, slice 2: a squeeze whose hold has gone lets the neck breathe)
+    crate::grapple::ease_fallen(tx, body)?;
     let Some(since) = tx.breaths.get(&body)? else {
         return Ok(());
     };
@@ -143,10 +145,12 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     }
     let how = crate::harms::how(tx, body)?;
     if level >= crate::blood::DEAD {
+        // (grappling, slice 2: strangled, the death is the strangler's)
+        let attacker = if how == crate::harms::HOW_STRANGLED { crate::grapple::strangler(&tx.read(), body)?.unwrap_or(0) } else { 0 };
         tx.deaths.upsert(
             body,
             Death {
-                attacker: 0,
+                attacker,
                 weapon: "-".into(),
                 attack: "-".into(),
                 variant: "-".into(),

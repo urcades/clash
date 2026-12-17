@@ -928,6 +928,7 @@ fn reset_with(tx: &mut ArenaWrite<'_>, fill: bool) -> fold3::Result<()> {
         }
         // (the ladder, slice 3: a new run's bank)
         crate::ladder::clear(tx)?;
+        crate::grapple::clear(tx)?;
         clear_body(tx, PLAYER, &dp)?;
         clear_body(tx, CLONE, &dc)?;
         if fill {
@@ -1284,6 +1285,13 @@ fn remove_body(
     }
     if r.choking.get(&body)?.is_some() {
         tx.choking.remove(&body)?;
+    }
+    // (grappling, slice 1: its holds, and the holds on it)
+    for row in r.grabs.iter() {
+        let ((holder, part), g) = row?;
+        if holder == body || g.target == body {
+            tx.grabs.remove(&(holder, part))?;
+        }
     }
     // (hazards, slice 2: and its drowning)
     if r.drowning.get(&body)?.is_some() {

@@ -6,6 +6,7 @@ pub mod arenas;
 pub mod armour;
 pub mod arms;
 pub mod bandage;
+pub mod givein;
 pub mod benchstat;
 pub mod blood;
 pub mod blowlog;
@@ -19,6 +20,7 @@ pub mod cords;
 pub mod cold;
 pub mod creature;
 pub mod damage;
+pub mod dog;
 pub mod bots;
 pub mod native_bots;
 pub mod dm;
@@ -40,11 +42,13 @@ pub mod kits;
 pub mod lab;
 pub mod live;
 pub mod matter;
+pub mod meadow;
 pub mod mech;
 pub mod motion;
 pub mod lodged;
 pub mod page;
 pub mod organs;
+pub mod grapple;
 pub mod outfits;
 pub mod pain;
 pub mod ladder;
@@ -155,6 +159,13 @@ pub fn arenas_app_modes(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>,
 /// those, in the range's plan (`place::Here`, held on the socket's thread
 /// for its setup and its session).
 pub fn arenas_app_ranged(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::Arenas>>, dm: Option<Arc<dm::Match>>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
+    arenas_app_places(arenas, range, None, dm, guns)
+}
+
+/// As `arenas_app_ranged`, and (beasts, slice 1) the meadow's own arenas,
+/// when given: `/ws?arena=<id>&mode=meadow` plays in arena `id` of those,
+/// in the meadow's plan.
+pub fn arenas_app_places(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::Arenas>>, meadow: Option<Arc<arenas::Arenas>>, dm: Option<Arc<dm::Match>>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
     let export_arenas = arenas.clone();
     let (join_dm, join_guns) = (dm.clone(), guns.clone());
     let route: Route = Box::new(move |req, _| {
@@ -211,12 +222,16 @@ pub fn arenas_app_ranged(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
         }
         // (the gun range: its own arenas, played in its plan)
         let ranged = req.param("mode") == Some("range");
-        let _here = match (&range, ranged) {
-            (Some(_), true) => crate::place::index_of("range").map(crate::place::Here::set),
+        // (beasts, slice 1: the meadow's, played in its plan)
+        let meadowed = req.param("mode") == Some("meadow");
+        let _here = match (&range, ranged, &meadow, meadowed) {
+            (Some(_), true, _, _) => crate::place::index_of("range").map(crate::place::Here::set),
+            (_, _, Some(_), true) => crate::place::index_of("meadow").map(crate::place::Here::set),
             _ => None,
         };
-        let which = match (&range, ranged) {
-            (Some(r), true) => r,
+        let which = match (&range, ranged, &meadow, meadowed) {
+            (Some(r), true, _, _) => r,
+            (_, _, Some(m), true) => m,
             _ => &arenas,
         };
         match which.enter(req.param("arena").unwrap_or("")) {

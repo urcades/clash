@@ -35,8 +35,10 @@ pub const WATER: u8 = 4;
 pub const SMOKE: u8 = 5;
 pub const BLOOD: u8 = 6;
 pub const BREATH: u8 = 7;
+/// (Grappling, slice 2) a hold's work: a wrench, a squeeze, a throw.
+pub const GRAPPLE: u8 = 8;
 /// The causes' words on the wire, by code.
-pub const CAUSES: [&str; 8] = ["blow", "fall", "spikes", "fire", "water", "smoke", "blood", "breath"];
+pub const CAUSES: [&str; 9] = ["blow", "fall", "spikes", "fire", "water", "smoke", "blood", "breath", "grapple"];
 
 /// How ([`Harm::what`]): none, cut, crush, pierce, burn.
 pub const CUT: u8 = 1;
@@ -49,8 +51,10 @@ pub const HOW_DROWNED: u8 = 1;
 pub const HOW_SMOKE: u8 = 2;
 pub const HOW_LUNGS: u8 = 3;
 pub const HOW_CORD: u8 = 4;
+/// (Grappling, slice 2) a hand squeezing the neck shut.
+pub const HOW_STRANGLED: u8 = 5;
 /// The hows' words on the wire, by code (0 none).
-pub const HOWS: [&str; 5] = ["-", "drowned", "smoke", "lungs", "cord"];
+pub const HOWS: [&str; 6] = ["-", "drowned", "smoke", "lungs", "cord", "strangled"];
 
 /// The tissue's bit in [`Harm::reached`].
 pub const fn bit(t: Tissue) -> u32 {
@@ -164,6 +168,9 @@ pub fn how(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<u8> {
     }
     if tx.choking.get(&body)?.is_some() {
         return Ok(HOW_SMOKE);
+    }
+    if crate::grapple::strangler(&tx.read(), body)?.is_some() {
+        return Ok(HOW_STRANGLED);
     }
     let cord = rows_in(tx, body)?.iter().any(|(_, h)| h.part == NECK && h.reached & bit(Tissue::Nerve) != 0);
     Ok(if cord { HOW_CORD } else { HOW_LUNGS })

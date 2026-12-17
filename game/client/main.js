@@ -335,6 +335,10 @@ const duelMain = (DM) => {
   // (the gun range, slice 1: `/?range=1`, the ring's loop in a long lane
   // for gunfights, in the server's range arenas)
   const RANGE = !DM && typeof location !== "undefined" && new URLSearchParams(location.search).has("range");
+  // (beasts, slice 1: `/?meadow=1`, the open field to walk among the
+  // creatures, in the server's meadow arenas; no bouts: body 2 is a dog
+  // held in its stance, never thinking)
+  const MEADOW = !DM && !RANGE && typeof location !== "undefined" && new URLSearchParams(location.search).has("meadow");
   // (performance pass, slice 1) The bots' host with no screen (bots.mjs
   // sets `window.duelHeadless`; a browser's page never has it, and it is
   // read only on the host): nothing drawn, no mesh built for looks, no
@@ -432,7 +436,7 @@ const duelMain = (DM) => {
   const fogState = Fog.make();
   const fogKnobs = { ...Fog.DEFAULTS };
   try { if (localStorage.getItem("duel.fogDrift") === "0") Fog.setDrift(fogState, false); } catch { /* (no storage: drifting) */ }
-  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL), free: (p, h) => Place.free(Place.current(), p, h, HULL), footing: (p) => Place.footing(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL), free: (p, h) => Place.free(Place.current(), p, h, HULL), footing: (p) => Place.footing(Place.current(), p, HULL), climb: (p) => Place.climbAt(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => (DM ? { pos: DM.pos.slice(), yaw: DM.yaw } : Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI }); // (deathmatch, slice 3: where the server put its body)
@@ -1064,7 +1068,7 @@ const duelMain = (DM) => {
   // (wind.clone_rest and wind.clone_ready as cloneRest and cloneReady: when it rests)
   const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 2.8, cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready };
   // (a new mind waits a pause before its first attack: Mind.rested)
-  let fighting = true, modeNote = null;
+  let fighting = !MEADOW, modeNote = null; // (beasts, slice 1: the meadow never fights)
   // Its feet (Feet, stage 3E-1): the clever footwork over the plain mind,
   // on while clone.mind is (mindKnobs.mind, with clone.skill and
   // clone.bold_pm as skill and bold: none until the tuning frame tells
@@ -1131,6 +1135,8 @@ const duelMain = (DM) => {
   const painState = Pain.create();
   // (blood, slice 4) retching and breath (Organs), as the `organs` frame says
   const organsState = Organs.create();
+  const grapple = Grapple.state(); // (grappling, slice 1: the holds that stand, the server's)
+  window.duelGrabs = () => grapple.grabs.slice(); // (a testing aid, read only)
   const retchingNow = (id, now) => Organs.retching(organsState, id, now, tuningValues);
   const painKnobs = () => Pain.knobs(tuningValues);
   const stageKnobs = { ...Stage.DEFAULTS };
@@ -1220,6 +1226,7 @@ const duelMain = (DM) => {
   const storedLook = () => { try { const v = window.localStorage.getItem(LOOK_KEY); return v !== null && /^\d+$/.test(v) ? Number(v) : null; } catch { return null; } };
   const chooser = Chooser.create();
   chooser.range = RANGE; // (the gun range: its gun kits, its title)
+  chooser.meadow = MEADOW; // (beasts, slice 1: its title)
   try { chooser.name = (Dm.load(window.localStorage) || {}).name || ""; } catch { /* (no storage) */ } // (deathmatch, slice 3: the name kept)
   let chooserFighting = null;
   function openChooser() {
@@ -1236,7 +1243,7 @@ const duelMain = (DM) => {
     Chooser.setOpen(chooser, false);
     barUp = true; Bar.setShown(barDom, true);
     Sound.ui("close"); // (the sound pass, slice 6)
-    fighting = chooserFighting === null ? true : chooserFighting;
+    fighting = MEADOW ? false : chooserFighting === null ? true : chooserFighting; // (beasts, slice 1: the meadow's beasts never fight)
     chooserFighting = null;
     cb.mind = Mind.rested(now, mindKnobs, Math.random);
     cb.feet = Feet.create();
@@ -1304,7 +1311,7 @@ const duelMain = (DM) => {
   }
   function openMenu(down) {
     if (menu.open) return;
-    Menu.setOpen(menu, true, menuItems(down), DM ? "In the match the dead come back by themselves." : "R reloads a gun. E takes, puts and uses.");
+    Menu.setOpen(menu, true, menuItems(down), DM ? "In the match the dead come back by themselves. Hold K to give in: turn what you hold on yourself." : "R reloads a gun. E takes, puts and uses.");
     Input.setMenu(input, true);
     Sound.ui("open");
     if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
@@ -1595,7 +1602,7 @@ const duelMain = (DM) => {
   // reload still knows them), its words on the death screen, and the ten
   // best runs kept in this browser (an arena's store goes after a day idle)
   // (the gun range: its runs and its best kept apart from the ring's)
-  const RUN_KEY = () => `clash.run.${RANGE ? "range-" : ""}${arenaId}`, BEST_KEY = RANGE ? "clash.best-range" : "clash.best", BEST_MAX = 10;
+  const RUN_KEY = () => `clash.run.${RANGE ? "range-" : MEADOW ? "meadow-" : ""}${arenaId}`, BEST_KEY = RANGE ? "clash.best-range" : "clash.best", BEST_MAX = 10;
   const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* (private mode: kept for this page only) */ } }, drop: (k) => { try { localStorage.removeItem(k); } catch (e) { /* */ } } };
   const figs = (f) => (f ? { frame: f.frame | 0, muscle: f.muscle | 0, endurance: f.endurance | 0, speed: f.speed | 0 } : null);
   function runStart() {
@@ -1632,7 +1639,7 @@ const duelMain = (DM) => {
   // seconds while they change, and put back as an item's kept stains before
   // it is first taken in hand (Paint.keepWeapon); R forgets them
   const bladeStore = {
-    key: () => `clash.blood.${RANGE ? "range-" : ""}${arenaId}`, at: -Infinity, last: "", loaded: null,
+    key: () => `clash.blood.${RANGE ? "range-" : MEADOW ? "meadow-" : ""}${arenaId}`, at: -Infinity, last: "", loaded: null,
     fill(item) {
       if (this.loaded === null) this.loaded = store.get(this.key()) || {};
       if (item !== null && item !== undefined) Paint.keepWeapon(paint, item, this.loaded[item]);
@@ -1851,7 +1858,9 @@ const duelMain = (DM) => {
     const bodies = [];
     for (const n of npcs.values()) {
       if (!sets.has(n.id) || !n.state.known) continue;
-      bodies.push({ id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !deaths.has(n.id) && !n.f.locked, target: n.puppet ? undefined : n.foe });
+      // (crippling: down, crawling or dragging itself: weak, sought out)
+      const weak = n.state.posture !== Clone.STANDING || !!(n.pose && n.pose.posture && n.pose.posture.to !== Clone.STANDING);
+      bodies.push({ id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !deaths.has(n.id) && !n.f.locked, target: n.puppet ? undefined : n.foe, weak });
     }
     for (const n of npcs.values()) {
       if (n.puppet) continue;
@@ -2048,7 +2057,43 @@ const duelMain = (DM) => {
   const pulling = (sample) => (pullState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.knobs(tuningValues).walkPm));
   // (slice 6b) planted for a step back, the forward key gives nothing
   const planting = (sample) => (stepPlanted(fp) && sample.fwd > 0 ? { ...sample, fwd: 0 } : sample);
-  const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.legs(arrowsBy, PLAYER), Lodged.knobs(tuningValues).legPm);
+  // (crippling, felt wounds: a leg with a wound in it this life limps as a
+  // leg with an arrow in it does)
+  const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, woundedLimbs(PLAYER).legs.size, Lodged.knobs(tuningValues).legPm);
+  // (crippling, the owner: wounds you feel before the limb fails) The legs
+  // (0 left, 1 right) and the arms (hand and fingers too) of body `body`
+  // a wound or a lodged arrow is in, this life.
+  function woundedLimbs(body) {
+    const legs = new Set(), arms = new Set();
+    for (const w of woundList()) {
+      if (w.body !== body) continue;
+      const l = Lodged.legOf(w.part), a = Lodged.sideOf(w.part);
+      if (l !== null) legs.add(l);
+      if (a !== null) arms.add(a);
+    }
+    for (const a of Lodged.inBody(arrowsBy, body)) { const l = Lodged.legOf(a.part), s = Lodged.sideOf(a.part); if (l !== null) legs.add(l); if (s !== null) arms.add(s); }
+    return { legs, arms };
+  }
+  // (felt wounds) A gun held in a wounded arm wanders: the look drifts by
+  // SWAY_RAD for each wounded arm on it (the gun's hand's counts twice), a
+  // slow sum of sines, moved by its change each frame so the aim fights it.
+  const SWAY_RAD = 0.012;
+  const sway = { yaw: 0, pitch: 0 };
+  function woundSway(now) {
+    const gun = Gun.held(holds, arms, PLAYER);
+    let amp = 0;
+    if (gun && !fp.locked) {
+      const hurt = woundedLimbs(PLAYER).arms, hand = gun.hand ? 1 : 0;
+      amp = SWAY_RAD * ((hurt.has(hand) ? 2 : 0) + (hurt.has(1 - hand) && gunHands(PLAYER, gun) > 1 ? 1 : 0));
+    }
+    const t = now / 1000;
+    const yaw = amp * (Math.sin(1.3 * t) + 0.6 * Math.sin(2.9 * t + 1.1)), pitch = amp * 0.7 * (Math.sin(1.7 * t + 0.4) + 0.5 * Math.sin(3.7 * t));
+    input.yaw += yaw - sway.yaw;
+    input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + pitch - sway.pitch));
+    sway.yaw = yaw; sway.pitch = pitch;
+  }
+  // (felt wounds) A reload with a wounded arm takes RELOAD_HURT longer for each.
+  const RELOAD_HURT = 0.4;
   // (blood, slice 3) body `id` flinched: its swing still in its windup ends
   // unstruck, and it is pushed back from the other as a parried body is
   // (Guard.parried with no open time: not the parry's opened state).
@@ -2157,20 +2202,150 @@ const duelMain = (DM) => {
   // matrix made when first wanted: a bot's spilled gut threw every frame)
   const SPILL_EXTRA = 7500000, spillBones = new Map();
   const spillId = (id, k) => (id <= 2 ? 920 + 5 * (id - 1) + k : SPILL_EXTRA + 5 * id + k);
+  // (expressive gibs, Ed 2026-12-17: "the spilled organs when the body's
+  // core is cut or shot or torn open" want more emphasis) Each spilled
+  // loop now swings as it hangs (its own phase, turned a little apart from
+  // the others), and a wound newly spilled throws a gush: loops of gut and
+  // lumps of offal tumbling out onto the ground with a sheet of blood.
+  // Organ voxels torn from the core by any blow or round (organTorn, from
+  // a `changes` frame) throw their own chunks too, as many as were taken.
+  const spillSeen = new Set(), organTears = [], FRESH_SPILL = { gut: 30, offal: 6, purple: 6 };
+  const ORGAN_TISSUE = new Map([[5, "brain"], [6, "offal"], [7, "offal"], [8, "gut"], [13, "gut"], [14, "gut"], [15, "purple"], [16, "purple"]]); // (brain, heart, lung, gut, stomach, intestine, liver, spleen: readout.js T)
+  const STRANDS = "strands", BRAIN = "brain";
+  // brainOut: body → { n (brain voxels taken), made (its set's madeAt) }:
+  // past BRAIN_MIN its newest head wound shows brain spilling (drawGore)
+  const brainOut = new Map(), BRAIN_MIN = 4, HEAD_PART = 0;
+  function organTorn(body, changes) {
+    if (HEADLESS || !Array.isArray(changes) || !(body < Pieces.FIRST_LOOSE ? fluidOf(body) === "blood" : true)) return;
+    const got = { gut: 0, offal: 0, purple: 0, brain: 0 };
+    let sx = 0, sy = 0, sz = 0, part = -1, m = 0;
+    for (const c of changes) {
+      const kind = c.removed ? ORGAN_TISSUE.get(c.tissue) : undefined;
+      if (!kind) continue;
+      got[kind]++;
+      if (part < 0) part = c.part;
+      if (c.part === part) { sx += c.x; sy += c.y; sz += c.z; m++; }
+    }
+    const n = got.gut + got.offal + got.purple + got.brain;
+    if (!n) return;
+    if (got.brain) {
+      const set = sets.get(body), made = set ? set.madeAt || 0 : 0, b = brainOut.get(body);
+      brainOut.set(body, { n: (b && b.made === made ? b.n : 0) + got.brain, made });
+    }
+    const cell = [sx / m, sy / m, sz / m], o = Math.hypot(cell[0], cell[2]) > 0.5 ? [cell[0], 0, cell[2]] : [0, 0, 1], ol = Math.hypot(...o);
+    organTears.push({ body, part, cell, out: o.map((x) => Math.round((1000 * x) / ol)), got, t: performance.now() });
+    while (organTears.length > 16) organTears.shift();
+  }
+  // A gush out of `at` along unit `d`: `got` ({ gut, offal, purple, brain,
+  // scrap }: how many of each) tumbling out, and `blood0` drops.
+  function gush(at, d, got, blood0) {
+    const place = Place.current(), g = place ? Place.groundAt(place, at[0], at[2], at[1], 0) : null;
+    const floor = g === null || g === undefined ? -Infinity : g + 0.02;
+    const out = [d[0] * 0.8, d[1] * 0.8 + 0.35, d[2] * 0.8];
+    for (const kind of ["gut", "offal", "purple", "brain", "scrap"]) if (got[kind] > 0) Gun.throwDebris(debris, kind, at, out, got[kind], kind === "scrap" ? 3.2 : 2.3, 0.55, floor);
+    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
+    Blood.spray(blood, at, out, blood0, 3.0, 0.6, cap);
+    Blood.spray(blood, at, [d[0] * 0.3, -1, d[2] * 0.3], Math.round(blood0 * 0.6), 1.2, 0.5, cap); // (a sheet pouring down)
+  }
+  // A foot down at `p` pops the gibs under it: each bursts into scraps and
+  // a splat of blood (Ed: "if they're stepped on ... they might pop").
+  function squashGibs(p) {
+    if (HEADLESS || !debris.count) return;
+    const popped = Gun.squash(debris, p);
+    if (!popped.length) return;
+    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
+    for (const q of popped) {
+      const at = [q.p[0], q.p[1] + 0.03, q.p[2]];
+      Gun.throwDebris(debris, "scrap", at, [0, 1, 0], 4, 2.2, 0.9, q.p[1]);
+      Blood.spray(blood, at, [0, 1, 0], 70, 2.0, 0.9, cap);
+    }
+  }
+  window.duelGush = (at, d = [0, 0, 1]) => gush(at, d, FRESH_SPILL, 320);
+  window.duelSquash = (p) => squashGibs(p); // (browser checks) a foot down at `p` // (browser checks) a fresh spill's gush at `at`
   function drawSpills(bodies, posed) {
-    const metres = (voxelMm || 25) / 1000;
+    const metres = (voxelMm || 25) / 1000, now = performance.now();
+    while (organTears.length) {
+      const t = organTears.shift();
+      if (now - t.t > 800) continue;
+      const at = placeWound(t, posed, metres);
+      const k = t.got, more = (n) => (n ? Math.min(14, 2 + Math.round(1.5 * n)) : 0);
+      if (at) gush(at.p, at.d, { gut: k.gut ? Math.min(28, 3 + 2 * k.gut) : 0, offal: more(k.offal), purple: more(k.purple), brain: more(k.brain) }, Math.min(260, 40 + 12 * (k.gut + k.offal + k.purple + k.brain)));
+    }
     for (const id of bodyIds()) {
       const mine = Organs.spills(woundList(), id);
       for (let k = 0; k < 5; k++) {
         const drawId = spillId(id, k), w = mine[k];
         const at = w ? placeWound(w, posed, metres) : null;
         if (!at) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+        const key = `${id}:${w.seq}`;
+        if (!spillSeen.has(key)) {
+          spillSeen.add(key);
+          if (spillSeen.size > 256) spillSeen.delete(spillSeen.values().next().value);
+          const set = sets.get(id);
+          if (!HEADLESS && set && now - (set.madeAt || 0) > 1500) gush(at.p, at.d, FRESH_SPILL, 320); // (a fresh spill, not one seen on connect)
+        }
         if (!spillBones.has(drawId)) spillBones.set(drawId, new Float32Array(16));
         const m = spillBones.get(drawId);
-        m.fill(0); m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1;
+        Organs.swing(m, now / 1000, id * 1.7 + k * 2.3, k);
         for (let r = 0; r < 3; r++) m[12 + r] = at.p[r] + at.d[r] * 0.02;
         if (showWeapon(drawId, SPILL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
       }
+    }
+    drawGore(bodies, posed, metres, now);
+  }
+  // (expressive gibs, Ed 2026-12-17: for "truly destructive wounds") Every
+  // cut-off face (a severed wound of STUMP_MIN voxels or more: a limb off,
+  // a body cut in two), on a body or its piece, hangs strands of torn
+  // muscle; a face across the torso or hips hangs the spilled gut as
+  // well; a head that has lost BRAIN_MIN brain voxels hangs brain from its
+  // newest wound. A face newly seen throws its own gush. Drawn ids from
+  // GORE_DRAW, one per wound and kind while shown (at most GORE_MAX).
+  const GORE_DRAW = 9000000, GORE_MAX = 48, STUMP_MIN = 6, goreIds = new Map(), goreBones = new Map(), goreFree = [];
+  let goreNext = 0;
+  const CORE_PARTS = [2, 3]; // (torso, hips: readout.js)
+  function drawGore(bodies, posed, metres, now) {
+    const want = [], list = woundList();
+    for (let i = list.length - 1; i >= 0 && want.length < GORE_MAX; i--) {
+      const w = list[i];
+      if (!w.severed || !((w.size | 0) >= STUMP_MIN)) continue;
+      if (w.body < Pieces.FIRST_LOOSE && fluidOf(w.body) !== "blood") continue;
+      want.push({ w, kind: STRANDS });
+      if (CORE_PARTS.includes(w.part)) want.push({ w, kind: SPILL });
+    }
+    for (const [body, b] of brainOut) {
+      const set = sets.get(body);
+      if (!set || set.madeAt !== b.made) { brainOut.delete(body); continue; }
+      if (b.n < BRAIN_MIN || want.length >= GORE_MAX) continue;
+      let head = null;
+      for (const w of list) if (w.body === body && w.part === HEAD_PART) head = w;
+      if (head) want.push({ w: head, kind: BRAIN });
+    }
+    const shown = new Set();
+    want.forEach(({ w, kind }, n) => {
+      const key = `${w.body}:${w.seq}:${kind}`;
+      const at = placeWound(w, posed, metres);
+      if (!at) return;
+      if (!goreIds.has(key)) {
+        goreIds.set(key, goreFree.length ? goreFree.pop() : GORE_DRAW + goreNext++);
+        const set = sets.get(w.body);
+        if (!HEADLESS && set && now - (set.madeAt || 0) > 1500) {
+          gush(at.p, at.d, kind === SPILL ? FRESH_SPILL : kind === BRAIN ? { brain: 8, scrap: 4 } : { scrap: 8, offal: 2 }, kind === STRANDS ? 140 : 300);
+        }
+      }
+      const id = goreIds.get(key);
+      shown.add(key);
+      if (!goreBones.has(id)) goreBones.set(id, new Float32Array(16));
+      const m = goreBones.get(id);
+      Organs.swing(m, now / 1000, w.body * 0.9 + (w.seq | 0) * 1.3, kind === SPILL ? 2 : n % 5);
+      for (let r = 0; r < 3; r++) m[12 + r] = at.p[r] + at.d[r] * 0.015;
+      if (itemShown.has(id) && itemShown.get(id) !== kind) dropSet(id);
+      if (showWeapon(id, kind, false)) bodies.push({ id, bones: m, rest: swordRest, hide: NO_HIDE });
+    });
+    for (const [key, id] of goreIds) {
+      if (shown.has(key)) continue;
+      if (itemShown.has(id)) dropSet(id);
+      goreIds.delete(key);
+      goreFree.push(id);
     }
   }
   function drawBelt(bodies, id, bones) {
@@ -2865,6 +3040,9 @@ const duelMain = (DM) => {
     if (f.round) { roundsShot.set(arrow, f); if (roundsShot.size > 16) roundsShot.delete(roundsShot.keys().next().value); } // (the floor frame can drop the flight before the reply)
     if (net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy))) missileAwait(arrow, f.by || PLAYER, hit.v.id, p0, what, f.weapon || "arrow", "point", heldMet, now, { samples, v: hit.v, row: arms.weapons[f.weapon || "arrow"] || arms.weapons.arrow, round: f.round ? { arrow, f, speed: sp, kg: f.kg || 0.008, d } : null });
   }
+  // (crippling) K held in a match: since when, and whether `give-in` went
+  const GIVE_IN_MS = 1200;
+  const giveIn = { since: null, sent: false };
   const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
   // Where an arrow lodged in a body is: { p (its tip), d } (world), or
   // null when that body is not drawn.
@@ -3184,6 +3362,20 @@ const duelMain = (DM) => {
   const GUN_EASE_MS = 140;
   // How many hands hold body `body`'s gun.
   let gunAuto = false; // (slice 3: a held button fires on, from its press until let go or empty)
+  // (crippling, the owner: "a last-ditch effort") Lying down or crawling, a
+  // gun still fires; crippled (a leg that does not stand, a hand that does
+  // not grasp) a two-handed gun fires in one hand; lying, a leg gone or
+  // a two-handed gun in one hand, the player is desperate and every round
+  // goes wild (its cone × DESPERATE, plus
+  // DESPERATE_RAD; its kick × DESPERATE_KICK).
+  const DESPERATE = 3, DESPERATE_RAD = 0.06, DESPERATE_KICK = 2;
+  const gunPosture = () => { const p = downOf(PLAYER).state; return Down.allows(p, "throw") || p === Down.DOWN || p === Down.CRAWLING; };
+  const crippled = () => { const c = playerCaps; return c !== null && c !== undefined && [0, 1, 2, 3].some((bit) => !(c & (1 << bit))); }; // (the server's gun::crippled)
+  function desperate(gun) {
+    const p = downOf(PLAYER).state, c = playerCaps;
+    const legless = c !== null && c !== undefined && (!(c & (1 << 2)) || !(c & (1 << 3)));
+    return legless || p === Down.DOWN || p === Down.CRAWLING || (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2);
+  }
   const gunHands = (body, g) => { const o = holds.get(`${body}:${1 - g.hand}`); return o && o.item === g.item ? 2 : 1; };
   // Where a round leaves from: the muzzle, in front of the eye along the aim
   // (the pose holds the gun there).
@@ -3201,7 +3393,7 @@ const duelMain = (DM) => {
     const charged = !!(opts && opts.charged), roundRow = charged ? "overcharge" : row.round;
     const ready = loaded.filter((q) => !flying.has(q.round)).slice(0, n);
     if (!ready.length) return false;
-    const cone = Gun.cone(st, row, vel, gunHands(body, gun), aimed, now);
+    const cone = Gun.cone(st, row, vel, gunHands(body, gun), aimed, now) * (opts && opts.wild > 1 ? opts.wild : 1) + (opts && opts.wild > 1 ? DESPERATE_RAD : 0);
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const k = bowKnobs(), kg = Gun.roundKg(arms, roundRow);
     let any = false;
@@ -3243,9 +3435,9 @@ const duelMain = (DM) => {
       // keeps the rounds in by then; the next press fires)
       if (gunReload.since !== null) { gunReloadStop(now); gunAuto = false; return; }
     }
-    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
+    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !gunPosture() || Lodged.armHindered(arrowsBy, PLAYER)) return;
     // (modern guns: one that takes both hands clicks dry in one)
-    if (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2) { gunTrigger.burstLeft = 0; if (press) noiseAt("shot", gunFrom(bowAim(standEye || player.p)), 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
+    if (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2 && !crippled()) { gunTrigger.burstLeft = 0; if (press) noiseAt("shot", gunFrom(bowAim(standEye || player.p)), 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     // (modern guns: the gatling turns before its first round, held)
     const spin = Gun.spinMs(gun.row);
     if (spin > 0) {
@@ -3261,8 +3453,10 @@ const duelMain = (DM) => {
     const r = gunRounds(PLAYER, gun), next = r.loaded.find((q) => !flying.has(q.round));
     const dir = bowAim(standEye || player.p, true, press ? inp.pressLook : null), from = gunFrom(dir);
     if (!next) { gunAuto = false; gunTrigger.burstLeft = 0; if (press) noiseAt("shot", from, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
-    if (!gunVolley(PLAYER, gun, gunRecoil, r.loaded, from, dir, player.v, aimUp, now, (line) => net && net.send(line))) return;
+    const wild = desperate(gun) ? DESPERATE : 1; // (crippling: down or crippled, the aim is wild)
+    if (!gunVolley(PLAYER, gun, gunRecoil, r.loaded, from, dir, player.v, aimUp, now, (line) => net && net.send(line), wild > 1 ? { wild } : null)) return;
     const d = Gun.shot(gunRecoil, gun.row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
+    if (wild > 1) { d.up *= DESPERATE_KICK; d.aside *= DESPERATE_KICK; }
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
     input.yaw += d.aside;
     noiseAt("shot", from, undefined, PLAYER, 1, gunShotFacts(gun)); // (the sound pass, slice 2: the gun's own)
@@ -3284,7 +3478,7 @@ const duelMain = (DM) => {
     if (tr.chargeSince === null || anyHeld) return;
     const held = now - tr.chargeSince;
     tr.chargeSince = null;
-    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
+    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !gunPosture() || Lodged.armHindered(arrowsBy, PLAYER)) return;
     const dir = bowAim(standEye || player.p, true), from = gunFrom(dir);
     const r = gunRounds(PLAYER, gun), free = r.loaded.filter((q) => !flying.has(q.round));
     if (Gun.venting(tr, now) || !free.length) { noiseAt("shot", from, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
@@ -3367,7 +3561,7 @@ const duelMain = (DM) => {
     const r = gunRounds(PLAYER, gun);
     if (!Gun.canReload(r, gun.row.mag)) return null;
     if (pressed && !fp.locked) {
-      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs, !r.spare.some((x) => x.slot < gun.row.mag + 1000) && r.mags.some((m) => m.n > 0)); lineSound("reload 1 0", now); }
+      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs, !r.spare.some((x) => x.slot < gun.row.mag + 1000) && r.mags.some((m) => m.n > 0)) * (1 + RELOAD_HURT * woundedLimbs(PLAYER).arms.size); lineSound("reload 1 0", now); }
       return null;
     }
     const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per), fed = r.mags.filter((m) => m.n > 0);
@@ -4164,7 +4358,7 @@ const duelMain = (DM) => {
   const rainKnobs = { ...Rain.DEFAULTS };
   const materialPattern = new Map(); // a material's name → its pattern (the place's)
   panel.onRain = (pm) => { if (net) net.send(`rain ${Math.max(0, Math.min(1000, Math.round(pm)))}`); };
-  let rainShown = -1, rainAt = 0;
+  let rainShown = -1, rainAt = 0, rainOpen = 1;
   // (weather, slice 7) the grid's liquid under feet at p, if it is not
   // water: { kind, share } (Grid.waterAt's); how slick it makes the
   // ground: blood (ooze, vomit) wets it, up to liquid.blood_slip_pm of
@@ -4213,6 +4407,7 @@ const duelMain = (DM) => {
     const top = skyMap ? Sky.topAt(skyMap, eye[0], eye[2]) : -Infinity, roof = top > eye[1] && top < eye[1] + 6 ? 1 : 0;
     const puddle = grid && Grid.waterAt(grid, player.p[0], player.p[1], player.p[2]) ? 1 : 0;
     Sound.setRain(rain.share, open, roof, puddle);
+    rainOpen = open; // (the thunder's: dulled under a roof)
     return { share: rain.share, wet: rain.ground, time: now / 1000, open: Rain.open(skyMap, eye) };
   }
   // (weather, slice 3) The snow: its strength and what lies are the
@@ -4483,7 +4678,27 @@ const duelMain = (DM) => {
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, false, Sky.phase(lightState.hour));
     }
     lightState.at = now;
-    return (lastDaylight = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)) })); // (weather, slice 2: cloud under the rain; slice 3: and the snow)
+    const sky = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)) }); // (weather, slice 2: cloud under the rain; slice 3: and the snow)
+    return (lastDaylight = stormFrame(now, sky));
+  }
+  // (lightning and thunder) Storm: the strikes from the shared clock and
+  // the rain's strength, the same on every page; the flash lights the sky,
+  // the ambient and the air, and its thunder comes after its distance over
+  // sound's speed. No server work.
+  let stormAt = null, stormLast = null;
+  window.duelStorm = (t) => { stormAt = Number.isFinite(t) ? t : null; return stormLast; }; // (browser checks: hold the storm's clock at t; none: the shared clock)
+  function stormFrame(now, sky) {
+    const pm = rain.pm;
+    if (!(pm >= Storm.MIN_PM)) { stormLast = null; return sky; }
+    const t = stormAt ?? (grid ? Grid.timeOf(grid, now) : null) ?? now / 1000;
+    const f = Storm.flash(t, pm);
+    if (stormLast && !HEADLESS) for (const s of Storm.thunders(stormLast.t, t, pm)) {
+      const v = listenerView, dx = Math.cos(s.az), dz = Math.sin(s.az);
+      const side = v ? v[0] * dx + v[8] * dz : 0;
+      Sound.thunder(s.dist, Math.max(-1, Math.min(1, side)) * 0.7, rainOpen);
+    }
+    stormLast = { t, glow: f.glow, bolt: f.bolt };
+    return Storm.light(sky, f);
   }
   // (weather and light, slice L4) Darkness and sight: the one measure
   // (Sight.seen) of how much of a thing at `p` body `viewer`'s eye at `eye`
@@ -4652,7 +4867,7 @@ const duelMain = (DM) => {
   let skyMap = null;
   function usePlace(b) {
     Place.use(b);
-    Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field);
+    Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field, b.plan.wear && { ...b.plan.wear, groundCount: b.groundCount });
     skyMap = Sky.map(b);
     Render.setSkyMap(renderer, skyMap);
     placeBuilt = b;
@@ -5101,6 +5316,7 @@ const duelMain = (DM) => {
     changes(msg) {
       blowChanges(msg.body, msg.changes); // (a strike's: tallied for its sound, before they are applied)
       ghostTorn(msg.body, msg.changes); // (blood on every page: another page's round tore flesh)
+      organTorn(msg.body, msg.changes); // (expressive gibs: organs torn from the core tumble out)
       { const open = hitsAid.log ? predictBook.list.slice() : null; meshAgain(Hits.arrived(predictBook, msg.body, msg.changes, performance.now())); if (open) predictLog(open); } // (instant hits, slice 3: what the server did not take shows again)
       if (msg.body === PLAYER && playerRec.legsWait) playerRec.legsWait = "voxels"; // (the reset's: counted once remade)
       if (!sets.has(msg.body)) {
@@ -5228,6 +5444,16 @@ const duelMain = (DM) => {
     },
     organs(msg) {
       Organs.take(organsState, msg.organs, performance.now());
+    },
+    // (grappling, slice 1) the holds that stand; a pull's outcome
+    grabs(msg) {
+      Grapple.take(grapple, msg.grabs, performance.now());
+    },
+    wrestled(msg) {
+      if (msg.body === PLAYER && WRESTLED[msg.kind]) modeNote = { text: WRESTLED[msg.kind](msg.a, msg.b), since: performance.now() };
+    },
+    struggled(msg) {
+      if (msg.body === PLAYER && msg.of > 0) modeNote = { text: msg.freed > 0 ? "you pull free" : "the hold holds", since: performance.now() };
     },
     // (weather, slice 1) the grid: all of it, a change, the server's clock, its sum
     grid(msg) {
@@ -5980,7 +6206,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, RANGE), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, MEADOW ? "meadow" : RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's
@@ -6279,6 +6505,12 @@ const duelMain = (DM) => {
       const sc = Organs.spillModel(), ss = Voxels.create(), sp = [];
       for (const v of sc) { Voxels.put(ss, v.part, v.x, v.y, v.z, 0, 0, v.rgb); sp.push(v.x * metres, v.y * metres, v.z * metres); }
       models.set(SPILL, { cells: sc, set: ss, points: Float32Array.from(sp) });
+      // (expressive gibs: a stump's strands, a brain spilling)
+      for (const [name, cells] of [[STRANDS, Organs.strandsModel()], [BRAIN, Organs.brainModel()]]) {
+        const set = Voxels.create(), pts = [];
+        for (const v of cells) { Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb); pts.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(name, { cells, set, points: Float32Array.from(pts) });
+      }
     }
     for (const [id, weapon] of Object.entries(arms.weapons)) {
       if (id === Weapons.BARE) continue; // (never an item, never drawn: nothing to show, paint or drop)
@@ -6610,7 +6842,14 @@ const duelMain = (DM) => {
     const aimed = Overhead.heldAim(f.swing, aimState(), !!f.swing && pressHeld(f.swing.press), rig);
     // (3D-4: a click on a hand still stowing or drawing does nothing)
     const pressLook = input.attackLook;
-    const press = Attack.stowPress(Input.takeAttack(input), playerMove, now);
+    let press = Attack.stowPress(Input.takeAttack(input), playerMove, now);
+    // (grappling, slice 2: a press of a hand that holds a body works the
+    // hold instead of striking: a light its part's move, a heavy a throw
+    // along the look; it never swings)
+    if (press && Grapple.holding(grapple, PLAYER, press.hand)) {
+      wrestleSent(press, now);
+      press = null;
+    }
     if (press) reticleHand = press.hand; // (the reticle shows the last pressed hand's swing: call 14)
     return {
       pressed: press, pressLook, down: pressHeld, height: aimed.height,
@@ -8681,7 +8920,7 @@ const duelMain = (DM) => {
     // hand holding something, E + click puts it down: Hud.swapBox)
     const error = swapError && now < swapError.until ? swapError.text : null;
     if (swapError && !error) swapError = null;
-    const swap = Hud.swapBox({ offer: swapOffer, progress: Rack.progress(holdE), error, put: putOffer });
+    const swap = Hud.swapBox({ offer: swapOffer || (grabHint ? { text: grabHint } : null), progress: Rack.progress(holdE), error, put: putOffer });
     const cursor = input.cursor.known ? { x: input.cursor.x, y: input.cursor.y } : null;
     // (the clone's death takes the view name's place, the later of the two)
     // (and the grip's notice, the later of it and the clone's death)
@@ -8697,7 +8936,8 @@ const duelMain = (DM) => {
     // (blood, slice 1: woozy, the view darkens and closes from the edges)
     const vignette = Stage.vignette(woozyOf(PLAYER));
     // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
-    const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
+    const wrap = (giveIn.since !== null && !giveIn.sent ? Math.min(1, (now - giveIn.since) / GIVE_IN_MS) : null) // (crippling: K held, the ring fills to giving in)
+      ?? Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
       ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs) // (the bow, slice 3: the same ring for a pull)
       ?? Lodged.progress(gunReload, now, gunReload.ms || gunKnobs().reloadMs); // (firearms, slice 1: and for a reload; slice 3: the revolver's by its rounds)
     // (ranged aiming: the crosshair, red on the clone, a hit's tick, opened by the kick)
@@ -9026,6 +9266,18 @@ const duelMain = (DM) => {
     partWas.clear();
     for (const b of list) partWas.set(b.id, b.p.slice());
     partSeen = list;
+  }
+  // (Grappling, slice 1) Each body held that this page moves is kept near
+  // its holder (Grapple.leash), held inside the place.
+  function grappleLeash(dt) {
+    if (!grapple.grabs.length) return;
+    const place = Place.current(), lift = Move.C.STEP;
+    const posOf = (id) => (id === PLAYER ? (HOST ? null : player.p) : npcs.has(id) && sets.has(id) ? npcs.get(id).state.pos : null);
+    const drives = (id) => (id === PLAYER ? !HOST : npcs.has(id) && !npcs.get(id).puppet);
+    const fits = (q) => !place || !Place.hits(place, [q[0], q[1] + lift, q[2]], Move.C.HEIGHT - lift, HULL);
+    const was = player.p.slice();
+    Grapple.leash(grapple, posOf, drives, fits, dt);
+    if (player.prev) for (const k of [0, 2]) player.prev[k] += player.p[k] - was[k];
   }
   // (solid bodies, slice 1: a testing aid, read only: the bodies last parted,
   // their radius and heft, m and kg-ish)
@@ -9455,6 +9707,71 @@ const duelMain = (DM) => {
     }
     return true;
   }
+  // (Grappling, slice 1) A take (E + a hand's button: `take`, "left" |
+  // "right") by a hand that holds a body lets go; by an empty hand that
+  // grasps, with a living body's part under the aim in reach (overhead:
+  // the hovered part), takes hold of it. True when it did either (the take
+  // is spent). Held, the hint names what the hands hold.
+  function grabFrame(take) {
+    const mine = Grapple.holdsBy(grapple, PLAYER);
+    if (!take) {
+      if (mine.length && !swapOffer) grabHint = `holding the ${mine.map((g) => `${grabWord(g.target)} ${Grapple.name(g.part)}`).join(" and ")} · ${Grapple.moveWord(mine[0].part, mine[0].act)} · X + click: throw · E + click: let go`;
+      else grabHint = null;
+      return false;
+    }
+    if (!net || !net.connected() || fp.locked) return false;
+    if (Grapple.holding(grapple, PLAYER, take)) {
+      net.send(`letgo ${PLAYER} ${take === "left" ? 0 : 1}`);
+      return true;
+    }
+    if (!(fp.grasp && fp.grasp[take]) || Weapons.heldIn(holds, PLAYER, take, arms) || fp.swing) return false;
+    const yaw = input.yaw, pitch = Input.over(input) ? 0 : input.pitch;
+    const aim = [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
+    const chest = [player.p[0], player.p[1] + 1.35 - playerLow, player.p[2]];
+    const alive = (id) => !deaths.has(id) && id !== PLAYER;
+    const t = Grapple.pick(Overhead.parts(placedBodies(fp)), PLAYER, chest, aim, Input.over(input) ? hover : null, alive);
+    grabSeen = { chest, aim, t }; // (window.duelGrabSeen: a testing aid)
+    if (!t) return false;
+    if (net.send(`grab ${PLAYER} ${take === "left" ? 0 : 1} ${t.body} ${t.part}`)) noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "grab" });
+    return true;
+  }
+  let grabHint = null, struggleJump = false, grabSeen = null;
+  // (Grappling, slice 2) The hold of the pressed hand worked: `wrestle`
+  // (a light: the held part's move; a heavy: a throw along the look).
+  function wrestleSent(press, now) {
+    if (!net || fp.locked) return;
+    const throwIt = press.kind === "heavy", yaw = input.yaw;
+    const way = throwIt ? [Math.round(-Math.sin(yaw) * 1000), Math.round(-Math.cos(yaw) * 1000)] : [0, 0];
+    if (net.send(`wrestle ${PLAYER} ${press.hand === "left" ? 0 : 1} ${throwIt ? 1 : 0} ${way[0]} ${way[1]}`)) noiseAt("swap", player.p, undefined, PLAYER, 1, { action: throwIt ? "throw" : "wrestle" });
+  }
+  // What the server said a hold's work did: a note at the top.
+  const WRESTLED = {
+    squeeze: (a) => (a ? "you squeeze the throat shut" : "you ease your grip on the throat"),
+    wrench: (a, b) => (b ? "the joint gives: out of its socket" : `you wrench the joint (${Math.round(a / 10)}%)`),
+    strip: (a) => (a ? "you tear the weapon from its hand" : "it keeps hold of its weapon"),
+    throw: (a) => (a ? "you throw it down" : "it keeps its feet; you lose your hold"),
+    nothing: () => "nothing to work there: throw it (X + click)",
+  };
+  window.duelGrabSeen = () => grabSeen;
+  // (Grappling, slice 1) Each holding arm of `id` reaching for the part it
+  // holds (Attack.reachPose), eased on and off (Grapple.reachWeights), on
+  // the angles `angles` of a body at `root`.
+  function grabArms(id, angles, root, dt) {
+    const w = Grapple.reachWeights(grapple, id, dt);
+    for (const hand of ["left", "right"]) {
+      if (!(w[hand] > 0.01)) continue;
+      const g = Grapple.holding(grapple, id, hand) || (grapple.last && grapple.last.get(`${id}:${hand}`));
+      if (!g) continue;
+      const bones = g.target === PLAYER ? playerBones : npcs.has(g.target) ? npcs.get(g.target).bones : null;
+      const at = bones ? Grapple.partPoint(rig, bones, g.part) : null;
+      if (!at) continue;
+      if (!grapple.last) grapple.last = new Map();
+      grapple.last.set(`${id}:${hand}`, g);
+      Attack.reachPose(rig, angles, hand, Grapple.toBody(at, root, 0), w[hand]);
+    }
+  }
+  const grabWord = (id) => (id === CLONE ? "clone's" : "foe's");
+
   // This frame of the swap: what the player faces (none while a swing or a
   // charge runs, the panel is open or the socket is closed), and holding E
   // toward it; a full hold asks the server (the server's hand: an empty
@@ -9466,6 +9783,9 @@ const duelMain = (DM) => {
     // (R: the gun's reload, whatever is near; its hint shown below only
     // where E has nothing else to offer)
     const reloadHint = gunReloadFrame(reloadPressed);
+    // (grappling, slice 1: E + a hand's button with that hand empty takes
+    // hold of the part of a body under the aim; again, lets go)
+    if (grabFrame(take)) return;
     // (weapon damage, slice 7: U held hones what a hand holds, anywhere)
     if (honeFrame(dt)) return;
     // (the bow, slice 3: plain E with an arrow in the player pulls it)
@@ -9581,6 +9901,7 @@ const duelMain = (DM) => {
     const rec = mortals.get(id), silent = !!rec && (rec.pose.down || rec.pose.dead);
     for (const p of Noise.footfalls(prev, lands, feet)) {
       noiseAt("step", p, undefined, id, id === PLAYER && playerRunning ? Senses.RUN_LOUD : 1, stepFacts(id, feet.indexOf(p)), !silent);
+      squashGibs(p); // (expressive gibs: a foot down pops the gibs under it)
       // (weather, slice 3) a foot down in snow presses it: a print, along the stride
       if (net && snowUnder([p[0], p[1] + 0.3, p[2]])) {
         if (id === PLAYER) addSign(p, "snow"); // (weather, slice 8: a print the clone may follow)
@@ -12040,6 +12361,13 @@ const duelMain = (DM) => {
     // standing, lies down; down, rolls toward that side). What it is drawn
     // in is Down's (Down.motion); what it moves at, Down's state's pace.
     const playerDown = downOf(PLAYER);
+    // (grappling, slice 1: held, a dash or a fresh jump pulls against the
+    // hold; the server rolls it, `struggled` answers)
+    {
+      const jump = input.held.has("Space"), fresh = (!!input.boost || (jump && !struggleJump)) && !fp.locked;
+      struggleJump = jump;
+      if (fresh && net && Grapple.holdsOn(grapple, PLAYER).length) net.send(`struggle ${PLAYER}`);
+    }
     {
       const held = (c) => input.held.has(c);
       const ask = {
@@ -12094,9 +12422,10 @@ const duelMain = (DM) => {
     // it is brought back)
     placeShove(player.p, player.prev, Guard.pushStep(playerGuard, prev, now, giveMs), limitNow());
     solidBodies(Math.min(0.1, frameMs / 1000)); // (solid bodies, slice 1: no body through another)
+    grappleLeash(Math.min(0.1, frameMs / 1000)); // (grappling, slice 1: a body held is dragged with its holder)
     // (the arena, slice 2: a landing is judged by the server: landed, Fall)
     // (hazards, slice 2: afloat, deep water caught it: a landing too)
-    landed(PLAYER, playerFallState, player.p, player.ground || player.swim, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
+    landed(PLAYER, playerFallState, player.p, player.ground || player.swim || !!player.climb, !!playerGuard.push, playerStands, () => Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
     sendWet(PLAYER, player.p, playerWind, fp.locked, now);
     sendHeat(PLAYER, player.p, playerWind, playerPose.down, fp.locked, now); // (hazards, slice 3)
     tellPoise(PLAYER, player.p, { swing: fp.swing, dash: !!player.boost, low: playerCrouch.drop > 0 }, now); // (solid bodies, slice 4)
@@ -12153,7 +12482,20 @@ const duelMain = (DM) => {
     const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
     if (eyeAsked && !fp.locked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
     const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
-    if ((testAsked === "light" || testAsked === "heavy") && !fp.locked) cloneOrder(testAsked, now);
+    if ((testAsked === "light" || testAsked === "heavy") && !fp.locked && !DM) cloneOrder(testAsked, now);
+    // (crippling: in a match, K held GIVE_IN_MS turns what the player holds
+    // on itself, in any state but dead: `give-in`, the server's blow)
+    if (DM) {
+      const k = input.held.has("KeyK") && !input.panel && !input.menuOpen && playerState !== "dead";
+      if (!k) { giveIn.since = null; giveIn.sent = false; }
+      else if (!giveIn.sent) {
+        if (giveIn.since === null) giveIn.since = now;
+        if (now - giveIn.since >= GIVE_IN_MS) {
+          giveIn.sent = true;
+          if (!(net && net.send(`give-in ${PLAYER}`))) Panel.error(panel, "not connected: could not give in");
+        }
+      }
+    }
     else if (testAsked === "hand" && !fp.locked) testStrike(now);
     const cloneDashAsked = Input.takeCloneDash(input) && !fp.locked; // (a testing aid: the clone's dash, below)
     // (a hand's button while E is held: a take or a put-down, read every
@@ -12262,6 +12604,7 @@ const duelMain = (DM) => {
       }
       throwInput(inp, now); // (throwing, slice 1: Y and a button wind up, the button let go throws)
       bowInput(inp, now); // (the bow, ranged slice 1: its buttons draw and loose)
+      woundSway(now); // (crippling: a wounded arm's aim wanders)
       gunInput(inp, now); // (firearms, slice 1: the gun hand's button fires)
       playerPressed = !!inp.pressed && swingLowers(PLAYER, pressedHand(fp, inp.pressed));
       stepSwing(fp, now, inp, (press) => makeSwing(fp, press, now)); // a press let go within the frame is a click
@@ -13028,6 +13371,7 @@ const duelMain = (DM) => {
       // drawn (and struck, cut and bled from) where its posture puts it; a
       // fully broken limb hangs from its break
       Motion.root(playerPose, angles, playerRoot);
+      if (!crumpled()) grabArms(PLAYER, angles, playerRoot, dt); // (grappling, slice 1: a holding hand on what it holds)
       // (bodies, slice 1: limp, the ragdoll's pose in its place)
       if (limpFrame(PLAYER, Down.limp(playerDown), player.p, playerPose, angles, playerRoot, playerBody, playerBones, player.v, dt, now)) { player.v[0] = player.v[2] = 0; }
       if (DM && !HOST) dmPublish(now);
@@ -13191,7 +13535,9 @@ const duelMain = (DM) => {
           // unless it flees or you are below and it is losing; with a bow the
           // high ground, against yours from cover to cover: cloneGoal)
           const routed = fighting && decision.goal ? cloneGoal(decision, now) : null;
-          const moved = Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
+          // (beasts, slice 1: a beast held in its stance stands where it is)
+          const beastStill = !!Creature.stance(kindOf(cb.id));
+          const moved = beastStill ? { yaw: cb.state.yaw, speed: 0, travel: [0, 1] } : Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
           setWaterHow(cb.id, cb.wind, cb.f.locked, cb.pose.down, now);
           placeClone(cloneFrom, dt, routed && routed.jump);
           // (the arena, slice 2: its landing by the player's rule: landed)
@@ -13291,6 +13637,9 @@ const duelMain = (DM) => {
             // arms, waist and head, Cower.pose: a pose only, never a guard; a
             // held item stays carried; on the floor, its posture's own)
             if (fighting && !cb.f.swing) Cower.pose(rig, cb.angles, cb.cower, { works: cb.pose.armsWork, held: [0, 1].map((n) => !!(holds && holds.get(`${cb.id}:${n}`))), lying: lies || cb.f.locked, t });
+            // (beasts, slice 1: a dog is held in its stance, the pose its
+            // voxels were sculpted in; drawn, struck and cut so)
+            Creature.hold(kindOf(cb.id), cb.angles);
           }
           // drawn (and struck, cut and bled from) where its posture puts it
           Motion.root(cb.pose, cb.angles, cb.root);
@@ -13304,6 +13653,7 @@ const duelMain = (DM) => {
           const told = Clone.report(cb.state, now);
           if (told && net && net.send(told)) Clone.sent(cb.state, told, now);
           }
+          if (!cb.puppet && !cb.f.locked) grabArms(cb.id, cb.angles, cb.root, dt); // (grappling, slice 1)
           cb.bones = Rig.matrices(rig, cb.root, Rig.clamp(rig, cb.angles), cb.bones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
           // a fully broken limb hangs from its break (drawn, struck at, bled
           // from and painted so; the pose sent is the one unbroken)

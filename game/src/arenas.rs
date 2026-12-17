@@ -373,6 +373,8 @@ pub(crate) fn open_arena(path: &Path) -> Result<Db<Arena>, String> {
         .and_then(|()| crate::gear::lay_packs(&db, false))
         // (the gun range: its bodies start with pistols)
         .and_then(|()| crate::ladder::range_arm(&db))
+        // (beasts, slice 1: the meadow's body 2 is a dog)
+        .and_then(|()| crate::meadow::ready(&db))
         .map_err(|e| format!("setting up {shown}: {e}"))?;
     Ok(db)
 }

@@ -96,6 +96,27 @@ fn main() {
             }
         }
     };
-    let (route, sockets) = duel::arenas_app_ranged(arenas, range, dm, guns);
+    // (beasts, slice 1: the meadow's own arenas, in its plan whatever the
+    // place above)
+    let meadow_dir = format!("{data}/arenas-meadow");
+    let meadow = if place == "meadow" {
+        None
+    } else {
+        match arenas::Arenas::new(&meadow_dir) {
+            Ok(a) => {
+                let _here = duel::place::index_of("meadow").map(duel::place::Here::set);
+                for id in a.delete_stale() {
+                    println!("deleted meadow arena {id}: unused for a day");
+                }
+                a.keep();
+                Some(a)
+            }
+            Err(e) => {
+                eprintln!("the meadow is off: could not make {meadow_dir}: {e}.");
+                None
+            }
+        }
+    };
+    let (route, sockets) = duel::arenas_app_places(arenas, range, meadow, dm, guns);
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }
