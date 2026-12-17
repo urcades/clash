@@ -191,7 +191,7 @@ export function unworn(text, slot = "") {
   return head.split("\n").filter((l) => !/^(material|matter|burn)\s+\S+-worn\s/.test(l)).map((l) => l.startsWith("# worn: ") ? l.slice(8) : l).join("\n");
 }
 
-export function wear(text, { stairs = 0.97, tops = 0.37 } = {}) {
+export function wear(text, { stairs = 0.97, tops = 0.37, others = "" } = {}) {
   // (the carved section goes back where it was: SLOT holds its place)
   const SLOT = "#\u0000slot";
   text = unworn(text, (text.includes(MARK) ? "" : "\n") + SLOT + "\n");
@@ -203,7 +203,8 @@ export function wear(text, { stairs = 0.97, tops = 0.37 } = {}) {
   const worn = new Set(), carved = [], replaced = new Set();
   // every box, for what stands on a top
   const boxes = [];
-  for (const w of words) {
+  // (and the boxes of the yard's other files: statues and the like stand on its tops)
+  for (const w of [...words, ...others.split("\n").map((l) => l.trim().split(/\s+/))]) {
     if (w[0] === "box") boxes.push({ name: w[1], b: w.slice(3, 9).map(Number) });
     if (w[0] === "stair") { const [x0, y0, z0, x1, z1] = w.slice(3, 8).map(Number); boxes.push({ name: w[1], b: [x0, y0, z0, x1, y0 + Number(w[9]) * Number(w[10]), z1] }); }
   }
@@ -271,9 +272,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     else if (args[i] === "--check") check = true;
     else file = args[i];
   }
-  const before = fs.readFileSync(file, "utf8"), after = wear(before, opt);
-  // (the server reads the yard with yard-columns.txt after it: place.rs YARD)
-  const more = path.join(path.dirname(file), "yard-columns.txt"), tail = fs.existsSync(more) ? fs.readFileSync(more, "utf8") : "";
+  // (the server reads the yard with its other files after it, in place.rs's
+  // YARD order; the sibling yard-*.txt here, by name, for the measure)
+  const dir = path.dirname(file), tail = fs.readdirSync(dir).filter((f) => /^yard-.+\.txt$/.test(f)).sort().map((f) => fs.readFileSync(path.join(dir, f), "utf8")).join("");
+  const before = fs.readFileSync(file, "utf8"), after = wear(before, { ...opt, others: tail });
   const P = loadPlace();
   const t0 = performance.now(), b0 = P.build(P.parse(unworn(before) + tail)), t1 = performance.now(), b = P.build(P.parse(after + tail)), t2 = performance.now();
   console.log(`plain: ${b0.count} blocks, built in ${(t1 - t0).toFixed(0)} ms; worn: ${b.count} blocks (+${b.count - b0.count}), built in ${(t2 - t1).toFixed(0)} ms; ${(after.length / 1024).toFixed(0)} KB`);
