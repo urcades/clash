@@ -38,6 +38,7 @@ window.FireLight = (() => {
   // energy and the flash's fade)
   const MUZZLE_RGB = [1.0, 0.84, 0.55];
   const MUZZLE = { power: 4, reach: 14 };
+  const PLASMA = { power: 2.6, reach: 9 };
   const BODY = { power: 2.4, per: 0.4, reach: 10 }; // a body aflame: and per part burning
   const BLOCK = { least: 0.9, per: 5.0, most: 5.0, oil: 1.3, reach: 12 }; // a burning block: by its top's area (m²)
   const LIFT = 0.12; // m: a carried or lying flame's light, over the flame's base
@@ -113,6 +114,9 @@ window.FireLight = (() => {
       else if (e.light === "muzzle") {
         const f = MUZZLE.power * e.much;
         out.push({ p: e.p, color: MUZZLE_RGB.map((c) => c * f), power: f * 2.39, reach: MUZZLE.reach, key: e.key, skip: null, kind: "muzzle", size: SIZE.muzzle });
+      } else if (e.light === "plasma") { // (modern guns: a plasma bolt lights what it passes, in its own colour)
+        const f = PLASMA.power * (e.much || 1);
+        out.push({ p: e.p, color: e.rgb.map((c) => (c / 255) * f), power: f * 2, reach: PLASMA.reach, key: e.key, skip: null, kind: "muzzle", size: SIZE.muzzle });
       } else if (e.light === "hot") out.push(light(e.p, HOT, HOT_METAL.power, HOT_METAL.reach, t, `h${e.skip}`, e.skip, "hot"));
     }
     for (const [by, q] of bodies) {

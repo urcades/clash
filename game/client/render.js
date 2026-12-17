@@ -799,12 +799,17 @@ void main() {
   // (creatures, slice 4: shade 4 is oil, near black) (firearms, slice 2:
   // Gun's debris: 5 stone chips, 6 timber splinters, 7 earth, 8 a spark)
   // (shellshock: 9 a black ceramic chip, 10 gold aramid fibre)
-  const vec3 reds[11] = vec3[11](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015), vec3(0.086, 0.078, 0.07),
-    vec3(0.62, 0.60, 0.56), vec3(0.58, 0.42, 0.25), vec3(0.42, 0.33, 0.22), vec3(1.6, 1.25, 0.6), vec3(0.10, 0.10, 0.12), vec3(0.70, 0.56, 0.20));
+  // (modern guns: 11-13 plasma sparks, green, red, blue; 14-17 a seared
+  // gib cooling: white-hot, orange, red, char)
+  const vec3 reds[18] = vec3[18](vec3(0.42, 0.02, 0.03), vec3(0.34, 0.01, 0.02), vec3(0.50, 0.04, 0.04), vec3(0.28, 0.01, 0.015), vec3(0.086, 0.078, 0.07),
+    vec3(0.62, 0.60, 0.56), vec3(0.58, 0.42, 0.25), vec3(0.42, 0.33, 0.22), vec3(1.6, 1.25, 0.6), vec3(0.10, 0.10, 0.12), vec3(0.70, 0.56, 0.20),
+    vec3(0.6, 2.0, 0.8), vec3(2.0, 0.5, 0.6), vec3(0.6, 1.2, 2.0),
+    vec3(2.0, 1.7, 1.2), vec3(1.8, 0.8, 0.2), vec3(1.1, 0.25, 0.05), vec3(0.13, 0.10, 0.09));
   float face = aNormal.y > 0.5 ? 1.0 : aNormal.y < -0.5 ? 0.6 : 0.8;
-  vColor = reds[int(clamp(aShade, 0.0, 10.0))] * face;
+  int sh = int(clamp(aShade, 0.0, 17.0));
+  vColor = reds[sh] * (sh >= 11 && sh <= 15 ? 1.0 : face);
   // (the debris: chips and splinters bigger than a drop, a spark a little)
-  float big = aShade > 8.5 ? 2.2 : aShade > 7.5 ? 1.4 : aShade > 4.5 ? 2.6 : 1.0;
+  float big = aShade > 13.5 ? 3.2 : aShade > 10.5 ? 1.6 : aShade > 8.5 ? 2.2 : aShade > 7.5 ? 1.4 : aShade > 4.5 ? 2.6 : 1.0;
   vWorld = aPos + aCorner * uSize * big;
   gl_Position = uViewProj * vec4(vWorld, 1.0);
 }`;
@@ -3997,8 +4002,8 @@ void main() {
       gl.bindVertexArray(p.vao);
       gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, n);
     }
-    const rb = frame.ribbons;
-    if (r.ribbon && rb && rb.count > 0) {
+    const drawRibbons = (rb, glow) => {
+      if (!(r.ribbon && rb && rb.count > 0)) return;
       const p = r.ribbon;
       gl.useProgram(p.prog);
       setMurk(gl, p, blind);
@@ -4011,14 +4016,17 @@ void main() {
       gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
       gl.bufferData(gl.ARRAY_BUFFER, rb.data.subarray(0, rb.count * RIBBON_FLOATS), gl.DYNAMIC_DRAW);
       gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      if (glow) gl.blendFunc(gl.SRC_ALPHA, gl.ONE); // (modern guns: plasma adds light, it does not cover)
+      else gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       gl.disable(gl.CULL_FACE);
       gl.depthMask(false);
       gl.drawArrays(gl.TRIANGLES, 0, rb.count);
       gl.depthMask(true);
       gl.enable(gl.CULL_FACE);
       gl.disable(gl.BLEND);
-    }
+    };
+    drawRibbons(frame.ribbons, false);
+    drawRibbons(frame.glows, true); // (`frame.glows`, optional: ribbons added as light)
     const fr = frame.fire;
     if (r.fire && fr && ((fr.flames && fr.flames.count > 0) || (fr.smoke && fr.smoke.count > 0))) {
       // (hazards, slice 3) the flames added, then the smoke blended over
