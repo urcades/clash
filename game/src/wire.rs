@@ -88,12 +88,72 @@ pub fn item_voxels(item: ItemId, voxels: &[ItemVoxel]) -> Vec<u8> {
     out.extend(item.to_le_bytes());
     out.extend((voxels.len() as u32).to_le_bytes());
     for v in voxels {
-        for c in [v.x, v.y, v.z] {
-            out.extend(c.to_le_bytes());
+        push_item(&mut out, v);
+    }
+    out
+}
+
+fn push_item(out: &mut Vec<u8>, v: &ItemVoxel) {
+    for c in [v.x, v.y, v.z] {
+        out.extend(c.to_le_bytes());
+    }
+    out.extend([v.material, v.purpose, v.zone, v.state, v.mark]);
+    out.extend(v.rgb);
+    out.push(v.part);
+}
+
+// Negotiated by /ws?dm=...&vox=1. Group like bytes before the existing
+// WebSocket compressor. Tiny frames keep their original representation.
+pub(crate) fn columnar(bytes: Vec<u8>) -> Vec<u8> {
+    if bytes.len() < kit::ws::SQUEEZE {
+        return bytes;
+    }
+    let stride = match bytes[0] {
+        1 | 2 => VOXEL_RECORD,
+        5 => ITEM_RECORD,
+        _ => return bytes,
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..9]);
+    out[0] |= 0x80;
+    columns(&mut out, &bytes[9..], stride);
+    out
+}
+
+fn columns(out: &mut Vec<u8>, rows: &[u8], stride: usize) {
+    debug_assert_eq!(rows.len() % stride, 0);
+    for i in 0..stride {
+        out.extend(rows.iter().skip(i).step_by(stride).copied());
+    }
+}
+
+/// Stored armour snapshot. Keep Fold3's actual key through deletions.
+/// The final two columns are key minus row number, usually all zero.
+pub(crate) fn armour_snapshot(item: ItemId, epoch: u64, keys: &[u16], voxels: &[ItemVoxel]) -> Vec<u8> {
+    debug_assert_eq!(keys.len(), voxels.len());
+    let mut out = header(0x88, item, voxels.len());
+    out.reserve(8 + (ITEM_RECORD + 2) * voxels.len());
+    out.extend(epoch.to_le_bytes());
+    let rows = item_voxels(item, voxels);
+    columns(&mut out, &rows[9..], ITEM_RECORD);
+    for shift in [0, 8] {
+        out.extend(keys.iter().enumerate().map(|(i, &key)| ((key - i as u16) >> shift) as u8));
+    }
+    out
+}
+
+/// Sparse replacements and removals, addressed relative to one exact
+/// snapshot. Never depend on dense positions after a deleted cell.
+pub(crate) fn armour_patch(item: ItemId, before: u64, epoch: u64, rows: &std::collections::BTreeMap<u16, Option<ItemVoxel>>) -> Vec<u8> {
+    let mut out = header(9, item, rows.len());
+    out.extend(before.to_le_bytes());
+    out.extend(epoch.to_le_bytes());
+    for (&key, row) in rows {
+        out.extend(key.to_le_bytes());
+        out.push(u8::from(row.is_some()));
+        if let Some(v) = row {
+            push_item(&mut out, v);
         }
-        out.extend([v.material, v.purpose, v.zone, v.state, v.mark]);
-        out.extend(v.rgb);
-        out.push(v.part);
     }
     out
 }
@@ -2565,7 +2625,20 @@ mod tests {
             matter: vec![],
             part: 9,
         };
-        let b = item_voxels(7, &[v.clone(), v]);
+        let b = item_voxels(7, &[v.clone(), v.clone()]);
+        let keyed = armour_snapshot(7, u64::MAX, &[0, 514], &[v.clone(), v.clone()]);
+        assert_eq!(keyed[0], 136);
+        assert_eq!(&keyed[1..9], &b[1..9]);
+        assert_eq!(&keyed[9..17], &u64::MAX.to_le_bytes());
+        assert_eq!(&keyed[17..47], &b[9..24].iter().flat_map(|x| [*x, *x]).collect::<Vec<_>>());
+        assert_eq!(&keyed[47..], &[0, 1, 0, 2]);
+        let delta = armour_patch(7, 42, 43, &[(0, None), (514, Some(v))].into());
+        assert_eq!(delta[0], 9);
+        assert_eq!(&delta[1..9], &b[1..9]);
+        assert_eq!(&delta[9..17], &42u64.to_le_bytes());
+        assert_eq!(&delta[17..25], &43u64.to_le_bytes());
+        assert_eq!(&delta[25..31], &[0, 0, 0, 2, 2, 1]);
+        assert_eq!(&delta[31..], &b[9..24]);
         assert_eq!(b.len(), 9 + 2 * ITEM_RECORD);
         assert_eq!(b[0], 5);
         assert_eq!(&b[1..5], &7u32.to_le_bytes());
