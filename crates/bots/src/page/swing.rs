@@ -169,30 +169,67 @@ impl World {
             hold_clock(s, prev, now);
         }
         if self.npcs[i].f.locked {
-            let sent = self.swing_sent(i);
-            let f = &mut self.npcs[i].f;
-            f.order = None;
-            // lockSwing: unsent, it is dropped with its cut; done, it
-            // ends; a sent strike's swing runs to its end (Mortal.dropsSwing)
-            f.early = None;
-            if let Some(s) = f.swing.as_ref() {
-                let done = attack::phase(&s.s, now).stage == Stage::Done;
-                if done {
-                    f.swing = None;
-                } else if !sent {
-                    let dropped = f.swing.take().map(|s| s.id);
-                    if f.cut.as_ref().is_some_and(|c| Some(c.swing.id) == dropped) {
-                        f.cut = None;
-                    }
-                }
-            }
+            self.npcs[i].f.order = None;
+            self.lock_swing(i, now);
         } else if self.motion.is_some() {
-            // TODO(6e): loseSwing (Bout.swingLost)
+            self.lose_swing(i, now);
             self.step_swing(i, now);
         }
         let f = &mut self.npcs[i].f;
         if f.order.as_ref().is_some_and(|o| o.pressed && now >= o.hold_until) {
             f.order = None; // (taken and let go)
+        }
+    }
+
+    /// lockSwing: unsent, it is dropped with its cut; done, it ends; a
+    /// sent strike's swing runs to its end (Mortal.dropsSwing).
+    pub fn lock_swing(&mut self, i: usize, now: f64) {
+        let sent = self.swing_sent(i);
+        let f = &mut self.npcs[i].f;
+        f.early = None;
+        let Some(s) = f.swing.as_ref() else { return };
+        if attack::phase(&s.s, now).stage == Stage::Done {
+            f.swing = None;
+        } else if !sent {
+            let dropped = f.swing.take().map(|s| s.id);
+            if f.cut.as_ref().is_some_and(|c| Some(c.swing.id) == dropped) {
+                self.finish_cut(i, now);
+            }
+        }
+    }
+
+    /// loseSwing: the running swing ends unstruck when what it needs is
+    /// gone without the lock (Bout.swingLost by what the server last said
+    /// is held and grasps; Mortal.losesSwing), its cut with it.
+    fn lose_swing(&mut self, i: usize, now: f64) {
+        let Some(sw) = self.npcs[i].f.swing.as_ref() else { return };
+        let Some(arms) = self.arms.as_ref() else { return };
+        let id = self.npcs[i].id;
+        let sent = self.swing_sent(i);
+        let stage = attack::phase(&sw.s, now).stage;
+        let heard = self.held.holds_waiting.as_ref().unwrap_or(&self.holds);
+        let worn = super::weapons::held(heard, id).is_some_and(|h| {
+            let row = arms.weapons.get(h.weapon.as_str());
+            row.truthy() && attack::style(Some(&attack::Row::from_val(&row)), None) == Style::Fists
+        });
+        let held = super::weapons::swing_for(arms, &self.weps, heard, id, &sw.kind, if worn { None } else { Some(sw.s.left) }, None);
+        let grasp = match self.held.caps.get(&id) {
+            Some(e) => (e.caps & 1 == 1, (e.caps >> 1) & 1 == 1),
+            None => self.npcs[i].f.grasp,
+        };
+        let same = held.as_ref().is_some_and(|h| h.weapon == sw.weapon);
+        let stomp = sw.s.style == Some(Style::Fists) && sw.s.variant == "stomp";
+        let can = stomp || if sw.s.style == Some(Style::Fists) {
+            if sw.s.left { grasp.0 } else { grasp.1 }
+        } else {
+            can_swing(&attack::Row::from_val(&sw.row), grasp, sw.s.left, sw.grip, &sw.kind)
+        };
+        let loses = !sent && stage != Stage::Done && !(held.is_some() && same && can);
+        if loses {
+            let dropped = self.npcs[i].f.swing.take().map(|s| s.id);
+            if self.npcs[i].f.cut.as_ref().is_some_and(|c| Some(c.swing.id) == dropped) {
+                self.finish_cut(i, now);
+            }
         }
     }
 
@@ -258,7 +295,7 @@ impl World {
         self.npcs[i].f.early = early;
         if begun {
             // beginCut: its number, its cut
-            self.begin_cut(i);
+            self.begin_cut(i, now);
         }
         let f = &mut self.npcs[i].f;
         if begun {

@@ -124,6 +124,8 @@ impl Host {
         self.world.walker_pushes(dt);
         // (bowFly: the rounds the bots fired, after every body is placed)
         self.world.bow_fly(now, dt);
+        // (staleWhole: whole-arena frames held too long by overlapping cuts)
+        self.world.stale_whole(now);
         // (Bout.place: every fighter as the frame left it)
         let frame_s = self.world.frame_ms / 1000.0;
         self.world.fighters_placed(frame_s);
@@ -136,6 +138,12 @@ impl Host {
         // (the live weapons' walls: liveFrame)
         if self.world.rig.is_some() {
             self.world.live_frame(now, dt);
+        }
+        // (a surge's crash: its wind to nothing)
+        for id in self.world.pain.crashes(now) {
+            if let Some(n) = self.world.npcs.iter_mut().find(|n| n.id == id) {
+                n.wind.wind = 0.0;
+            }
         }
         // (galeFrame, rainFrame: late in the page's frame, once it draws)
         if self.world.rig.is_some() {

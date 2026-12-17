@@ -74,6 +74,9 @@ pub struct Cut {
     pub met: Option<usize>,
     pub contact: &'static str,
     pub felt: bool,
+    /// `other`: the body it was begun at; `q`: the voxel changes it holds (Cut.pending)
+    pub other: Option<i64>,
+    pub q: Vec<(i64, Vec<(crate::net::Voxel, bool)>)>,
 }
 
 /// A strike's tag (Bout.tag): its owner and its swing's number.
@@ -487,8 +490,10 @@ impl World {
     }
 
     /// beginCut(f, s): its number, its cut (any running one finished).
-    pub fn begin_cut(&mut self, i: usize) {
+    pub fn begin_cut(&mut self, i: usize, now: f64) {
+        self.finish_cut(i, now);
         let f = &mut self.npcs[i].f;
+        let other = (f.other > 0).then_some(f.other);
         f.seq += 1;
         let Some(s) = f.swing.as_mut() else { return };
         s.id = f.seq;
@@ -514,6 +519,8 @@ impl World {
             met: None,
             contact: "edge",
             felt: false,
+            other,
+            q: vec![],
         });
     }
 
@@ -656,7 +663,10 @@ impl World {
             }
         }
         let done = now >= finish_at(&c);
-        self.npcs[i].f.cut = if done { None } else { Some(c) };
+        self.npcs[i].f.cut = Some(c);
+        if done {
+            self.finish_cut(i, now);
+        }
     }
 
     fn glance_pm(&self) -> f64 {

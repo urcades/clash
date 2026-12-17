@@ -215,6 +215,8 @@ pub struct World {
     pub live_sent: std::collections::VecDeque<super::blows::Blow>,
     /// trackHeld's: each bot's held solids followed (Bout.track)
     pub held_tracks: HashMap<i64, super::clash::Track>,
+    /// `waiting`: what struck bodies' frames wait for (Bout.held)
+    pub held: super::held::Held,
     /// the strikes awaiting their reply, oldest first: (owner, swing number)
     pub strike_replies: std::collections::VecDeque<(i64, i64)>,
 }
@@ -261,33 +263,7 @@ impl World {
                     }
                 }
             }
-            Msg::Caps(bodies) => {
-                // TODO(6c): Bout.holding (held with a running cut), lungs (Wind.setLungs), showCaps
-                for (body, entry) in bodies {
-                    self.lungs.insert(body, entry.lungs_pm as f64);
-                    if let Some(n) = self.npc_mut(body) {
-                        // Mortal.showCaps: its limp parts, stands, dead, down
-                        let (parts, caps) = (entry.parts, entry.caps);
-                        let has = |bit: i64| caps & (1 << bit) != 0;
-                        let limp = !parts & 0xffff;
-                        for k in 0..16 {
-                            if (limp >> k) & 1 == 1 && (n.pose.limp as i64 >> k) & 1 == 0 {
-                                n.limp_at[k] = now;
-                            }
-                        }
-                        n.pose.limp = limp as f64;
-                        n.pose.stand = [has(2), has(3)];
-                        n.pose.dead = !has(5);
-                        let aware = has(4) && !n.pose.dead;
-                        let down = (!n.pose.stand[0] && !n.pose.stand[1]) || !aware;
-                        if down && !n.pose.down {
-                            n.down_at = now;
-                        }
-                        n.pose.down = down;
-                        n.caps = Some(entry);
-                    }
-                }
-            }
+            Msg::Caps(bodies) => self.caps_heard(bodies, now),
             Msg::Death(deaths) => self.deaths = deaths,
             Msg::Pain(rows) => {
                 // each body's pain: a flinch puts a rise back down (painFlinch;
@@ -295,9 +271,7 @@ impl World {
                 // goes to its clone's guard, not a bot's: none here.)
                 self.pain.take(&rows, now);
                 for id in self.pain.flinches() {
-                    if let Some(n) = self.npc_mut(id) {
-                        n.down_hit = now;
-                    }
+                    self.pain_flinch(id, now);
                 }
                 // TODO(6e): setLungsOf (Wind.setLungs, Cold.shrink)
             }
@@ -306,19 +280,8 @@ impl World {
             Msg::Organs(rows) => {
                 self.organs = rows.iter().map(|(&b, r)| (b, (if r.every_ms > 0 { Some(now - r.retch_ago_ms as f64) } else { None }, r.every_ms as f64))).collect();
             }
-            // TODO(6e): Bout.holdWhole while a cut runs (melee)
-            Msg::Wounds(list) => {
-                let key = |w: &crate::net::Wound| (w.body, w.seq);
-                self.wounds.retain(|(k, _)| list.iter().any(|w| key(w) == *k));
-                for w in list {
-                    match self.wounds.iter_mut().find(|(k, _)| *k == key(&w)) {
-                        Some(e) => e.1 = w,
-                        None => self.wounds.push((key(&w), w)),
-                    }
-                }
-            }
-            // TODO(6e): Bout.holdWhole while a cut runs (melee)
-            Msg::Breaks(b) => self.breaks = b,
+            Msg::Wounds(list) => self.wounds_heard(list, now),
+            Msg::Breaks(b) => self.breaks_heard(b, now),
             Msg::ItemVoxels { item, voxels } => {
                 if voxels.is_empty() {
                     self.cells.remove(&(item as i64));
@@ -341,7 +304,7 @@ impl World {
                         self.item_weapon.insert(v.item, w.clone());
                     }
                 }
-                self.holds = holds;
+                self.holds_arrive(holds);
                 self.held_rest = h;
                 // (the swaps it answers: the newest whose body now holds its item, and every older one)
                 let last = self.swaps.iter().rposition(|&(owner, item, _)| self.holds.iter().any(|(&(b, _), v)| b == owner && v.item == item));
@@ -420,7 +383,7 @@ impl World {
                 }
             }
             Msg::Changes { body, changes } => {
-                // (applyChanges: no cut runs on the host; the voxels are not kept)
+                // (applyChanges, or held by the running cut that strikes it)
                 let body = i64::from(body);
                 if !self.sets.contains(&body) {
                     if !(body > CLONE && body <= MAX_FIGHTERS) {
@@ -428,12 +391,7 @@ impl World {
                     }
                     self.sets.insert(body);
                 }
-                self.vox_changes(body, &changes);
-                if !changes.is_empty() {
-                    if let Some(n) = self.npc_mut(body) {
-                        n.hit_at = now; // (a blow ends its wrap; Target.hurt)
-                    }
-                }
+                self.changes_heard(body, changes, now);
             }
             Msg::Poses(rows) => {
                 for b in rows {
@@ -498,7 +456,7 @@ impl World {
                     }
                 }
             }
-            Msg::DmRespawn(Some((body, pos, yaw))) => self.bot_anew(body, pos, yaw),
+            Msg::DmRespawn(Some((body, pos, yaw))) => self.bot_anew(body, pos, yaw, now),
             Msg::DmBots(ids) => {
                 self.dm_bots = ids.into_iter().collect();
                 for n in self.npcs.iter_mut() {
@@ -723,12 +681,36 @@ impl World {
         self.sets.remove(&id);
     }
 
+    /// painFlinch(id, now): a rise put back down; its swing still unsent
+    /// ends unstruck (lockSwing); and (page quirk, kept for like-for-like:
+    /// outside drive() `cb` is npc 0 and `player` the ghost) npc 0's guard
+    /// pushed back from the ghost's place.
+    fn pain_flinch(&mut self, id: i64, now: f64) {
+        const FLINCH_BACK_MM: f64 = 120.0;
+        const FLINCH_BACK_MS: f64 = 220.0;
+        let Some(i) = self.npcs.iter().position(|n| n.id == id) else { return };
+        self.npcs[i].down_hit = now;
+        if self.npcs[i].f.swing.is_some() && !self.swing_sent(i) {
+            self.lock_swing(i, now);
+        }
+        let other = clone::home(self.place.as_ref());
+        if let Some(n0) = self.npcs.first_mut() {
+            let me = n0.state.pos;
+            super::guard::parried(&mut n0.guard, FLINCH_BACK_MM, 0.0, Some([me[0] - other[0], 0.0, me[2] - other[2]]), now, None, FLINCH_BACK_MS);
+        }
+    }
+
     /// botAnew(id, pos, yaw): a bot made anew (cloneReborn: to port).
-    fn bot_anew(&mut self, id: i64, pos: [f64; 3], yaw: f64) {
-        let Some(n) = self.npc_mut(id) else {
+    fn bot_anew(&mut self, id: i64, pos: [f64; 3], yaw: f64, now: f64) {
+        if self.npc_mut(id).is_none() {
             self.bots_due.insert(id, (pos, yaw));
             return;
-        };
+        }
+        // (what its last cut held is shown first: cloneReborn)
+        if let Some(i) = self.npcs.iter().position(|n| n.id == id) {
+            self.finish_cut(i, now);
+        }
+        let n = self.npc_mut(id).unwrap();
         // TODO(6c): cloneReborn({ pos, yaw }) whole
         n.state.pos = pos;
         n.state.yaw = yaw;
