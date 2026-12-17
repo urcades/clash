@@ -163,5 +163,8 @@ No rule, no knob, nothing on the wire changed.
   box the holds were about three times as long; not measured there.
 - **Known and left:** a respawn and a reset still hold the store's writer
   for as long (slice 5), so a blow's transaction waits behind them; the
-  reset's 5 seconds on an aged store (where it goes was not looked into:
-  the clearing ahead took 25 ms of it).
+  reset's 5 seconds on an aged store. The server now says where they go
+  (`dm: the reset written in … ms`, `dm: N bodies made in … ms`): 4.1 s in
+  the reset's own transaction (`fresh_in`, the tables cleared) and 0.5 s to
+  make one body straight after it, against 25 ms and under 1 ms on a fresh
+  store.
