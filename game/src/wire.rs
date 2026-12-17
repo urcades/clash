@@ -1529,6 +1529,10 @@ pub enum ClientMsg {
     Grab(BodyId, u8, BodyId, crate::schema::PartIx),
     LetGo(BodyId, u8),
     Struggle(BodyId),
+    /// (Slice 2) `wrestle <body> <hand> <0|1> <x> <z>`: the hold of that
+    /// hand worked: 0 the held part's own move (squeeze, strip, wrench), 1
+    /// a throw down along (x, z) (any length; the server sets the speed).
+    Wrestle(BodyId, u8, bool, [i32; 2]),
     /// The bow (ranged, slice 1): a body nocks and begins to draw
     /// (`nock <body>`), or lets its draw down (`letdown <body>`).
     Nock(BodyId),
@@ -2502,7 +2506,17 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         )),
         ["letgo", body, hand] => Ok(ClientMsg::LetGo(fighter(body)?, parse_hand(hand)?)),
         ["struggle", body] => Ok(ClientMsg::Struggle(fighter(body)?)),
-        ["grab" | "letgo" | "struggle", ..] => Err("a grab line is `grab <body> <hand> <target> <part>`, `letgo <body> <hand>` or `struggle <body>`".into()),
+        ["wrestle", body, hand, throw, x, z] => Ok(ClientMsg::Wrestle(
+            fighter(body)?,
+            parse_hand(hand)?,
+            match *throw {
+                "0" => false,
+                "1" => true,
+                _ => return Err("a wrestle line is `wrestle <body> <hand> <0|1> <x> <z>`".into()),
+            },
+            [x.parse().map_err(|_| "a wrestle line is `wrestle <body> <hand> <0|1> <x> <z>`")?, z.parse().map_err(|_| "a wrestle line is `wrestle <body> <hand> <0|1> <x> <z>`")?],
+        )),
+        ["grab" | "letgo" | "struggle" | "wrestle", ..] => Err("a grab line is `grab <body> <hand> <target> <part>`, `letgo <body> <hand>` or `struggle <body>`".into()),
         // (solid bodies, slice 4) `poise <body> <0..=1000> <0..=15>`
         ["poise", body, grip, flags] => {
             const USAGE: &str = "a poise line is `poise <body> <0..=1000> <0..=15>`";

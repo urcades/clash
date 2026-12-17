@@ -134,7 +134,7 @@ window.Doll = (() => {
     // (fix-ups, call 5: the chest's are ribs, the head's the skull)
     const ribs = (view.breaks || []).filter((b) => b.part === part && part === 2).length;
     if (ribs) out.push(ribs > 1 ? `${["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"][ribs - 2] || "many"} ribs broken` : "a rib broken");
-    for (const b of view.breaks || []) if (b.part === part && part !== 2) out.push(`${part === 0 ? "skull " : part === 12 || part === 14 ? (b.segment === 1 ? "shin " : "thigh ") : ""}${b.level === 3 ? "jammed" : b.level >= 2 ? (part === 0 ? "crushed" : "broken") : "cracked"}`);
+    for (const b of view.breaks || []) if (b.part === part && part !== 2) out.push(`${part === 0 ? "skull " : part === 12 || part === 14 ? (b.segment === 1 ? "shin " : "thigh ") : ""}${b.level === 3 ? (part === 0 ? "jammed" : "out of joint")  : b.level >= 2 ? (part === 0 ? "crushed" : "broken") : "cracked"}`);
     for (const a of view.arrows || []) if (a.part === part) out.push("an arrow in it");
     if (Number.isInteger(view.parts) && !((view.parts >> part) & 1)) out.push(wontWords(part));
     if (part === 0 && Number.isInteger(view.caps)) {

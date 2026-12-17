@@ -444,6 +444,11 @@ window.Readout = (() => {
     const by = w ? ` by the ${w}` : "";
     const has = (t) => ((h.reached >>> T[t]) & 1) === 1;
     const what = [];
+    if (h.cause === "grapple") {
+      // (grappling, slice 2: a wrench that put a joint out, a squeeze, a throw)
+      const level = h.broke & 0xf, segment = h.broke >> 4;
+      if (level) what.push(`put the ${segmentWord(h.part, segment).replace(/^(left|right) /, "")} out of joint`);
+    }
     if (h.cause === "blow" || h.cause === "fall" || h.cause === "spikes") {
       // how deep it went
       if (has("brain")) what.push(into(T.brain, "into the brain"));
@@ -466,7 +471,7 @@ window.Readout = (() => {
       // the skull cracked or crushed
       if (level && h.part === TORSO) what.push(segment > 1 ? `broke ${count(segment)} ribs` : "broke a rib");
       else if (level && h.part === HEAD) what.push(level >= 2 ? "crushed the skull" : "cracked the skull");
-      else if (level) what.push(`${level >= 3 && kind && kind.oil ? "jammed" : level >= 2 ? "broke" : "cracked"} the ${segmentWord(h.part, segment).replace(/^(left|right) /, "")}`);
+      else if (level) what.push(`${level >= 3 && kind && kind.oil ? "jammed" : level >= 3 ? "dislocated" : level >= 2 ? "broke" : "cracked"} the ${segmentWord(h.part, segment).replace(/^(left|right) /, "")}`);
       if (h.severed) {
         // the highest part it freed
         const order = [HEAD, NECK, TORSO, HIPS, 4, 8, 12, 14, 5, 9, 13, 15, 6, 10, 7, 11];
@@ -498,6 +503,11 @@ window.Readout = (() => {
     } else if (h.cause === "fire") {
       head = () => "Burned";
       tail = where ? ` on the ${where}` : "";
+    } else if (h.cause === "grapple") {
+      // (grappling, slice 2)
+      const how = h.part === NECK ? "Throttled" : (h.broke & 0xf) ? "Wrenched" : "Thrown down";
+      head = (n) => (n > 1 ? `${how} ${n === 2 ? "twice" : `${count(n)} times`}` : how);
+      tail = "";
     } else if (h.cause === "water") {
       head = (n) => (n > 1 ? `Went under the water ${n === 2 ? "twice" : `${count(n)} times`}` : "Went under the water");
       tail = "";

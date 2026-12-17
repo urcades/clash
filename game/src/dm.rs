@@ -187,7 +187,7 @@ pub fn acting(msg: &ClientMsg) -> Option<BodyId> {
         M::Reload(b, _) | M::Pull(b, _, _) | M::PullFrom(b, _, _) | M::WrapAt(b, _, _) | M::PullAt(b, _, _, _) | M::Strap(b, _, _, _) => *b,
         M::Belt(b, _) | M::Hone(b, _) | M::Mend(b, _) | M::Unbelt(b, _, _) | M::Hang(b, _, _) | M::Unhang(b, _, _) | M::Gear(b, _) => *b,
         M::Pack(b, _) | M::Unpack(b, _, _) | M::Look(b, _) | M::Outfit(b, _) | M::GiveIn(b) => *b,
-        M::Grab(b, _, _, _) | M::LetGo(b, _) | M::Struggle(b) => *b,
+        M::Grab(b, _, _, _) | M::LetGo(b, _) | M::Struggle(b) | M::Wrestle(b, _, _, _) => *b,
         M::Loose(l) => l.body,
         M::Fire(f) => f.body,
         M::Throw(t) => t.body,
@@ -239,6 +239,7 @@ pub fn credit(dead: BodyId, death: &Death, harms: &[Harm], credit_ms: u64) -> Op
     match death.cause {
         Cause::Bled if other(death.attacker) => Some(death.attacker),
         Cause::Bled => last(false),
+        Cause::Suffocated if death.how == crate::harms::HOW_STRANGLED && other(death.attacker) => Some(death.attacker),
         Cause::Suffocated if matches!(death.how, crate::harms::HOW_LUNGS | crate::harms::HOW_CORD) => last(false),
         _ => None,
     }

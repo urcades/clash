@@ -623,6 +623,10 @@ window.Net = (() => {
       }
       return { type: "grabs", grabs };
     }
+    if (kind === "wrestled") {
+      const w = rest.trim().split(/\s+/), n = ints(`${w[0]} ${w[1]} ${w[3]} ${w[4]}`);
+      if (n && w.length === 5) return { type: "wrestled", body: n[0], hand: n[1], kind: w[2], a: n[2], b: n[3] };
+    }
     if (kind === "struggled") {
       const n = ints(rest);
       if (n && n.length === 3) return { type: "struggled", body: n[0], freed: n[1], of: n[2] };
