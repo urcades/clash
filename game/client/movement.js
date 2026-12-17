@@ -447,7 +447,7 @@ window.Move = (() => {
   // it; then forward climbs (down when looking well down), back climbs down, the side keys edge along it,
   // and no gravity pulls. Jump lets go (pushed off it, not taken again for
   // CLIMB_LET_GO); reaching the ground climbing down lets go too; over its
-  // top the climb's speed and the lean toward it carry the body onto the
+  // top the climb's speed and the lean the way it faces carry the body onto the
   // ledge. A ladder's rungs are `soft` (walked through), so the hull moves
   // against the place as ever. Whether it took the tick.
   const CLIMB_SPEED = 2.4, CLIMB_SIDE = 1.0, CLIMB_LEAN = 0.6, CLIMB_LET_GO = 350, CLIMB_OFF = 3, CLIMB_HOP = 2.5, CLIMB_CATCH = 0.4, CLIMB_LOOK = 0.45; // m/s, m/s, m/s, ms, m/s, m/s, m, rad
@@ -480,7 +480,7 @@ window.Move = (() => {
     const down = Number(input.pitch) < -CLIMB_LOOK;
     const up = input.fwd > 0 ? (down ? -1 : 1) : input.fwd < 0 ? -1 : 0, side = Math.max(-1, Math.min(1, input.side || 0));
     const r = [Math.cos(y), -Math.sin(y)], lean = input.fwd > 0 ? CLIMB_LEAN : 0;
-    s.v = [r[0] * side * CLIMB_SIDE + tx * lean, up * CLIMB_SPEED * scale(input.speedScale), r[1] * side * CLIMB_SIDE + tz * lean];
+    s.v = [r[0] * side * CLIMB_SIDE + f[0] * lean, up * CLIMB_SPEED * scale(input.speedScale), r[1] * side * CLIMB_SIDE + f[1] * lean];
     s.ground = false;
     tryMove(s, dt, env);
     // (going up, no ground pulls it back down; still or down, it may stand)
