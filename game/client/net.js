@@ -613,6 +613,20 @@ window.Net = (() => {
       }
       return { type: "eyes", eyes };
     }
+    if (kind === "grabs") {
+      // (grappling, slice 1) one `<holder> <holding part> <target> <part>
+      // <ms held> <act> <ms in act> <work>` line per hold that stands
+      const grabs = [];
+      for (const line of rest.split("\n")) {
+        const n = ints(line);
+        if (n && n.length === 8) grabs.push({ holder: n[0], by: n[1], target: n[2], part: n[3], heldMs: n[4], act: n[5], actMs: n[6], work: n[7] });
+      }
+      return { type: "grabs", grabs };
+    }
+    if (kind === "struggled") {
+      const n = ints(rest);
+      if (n && n.length === 3) return { type: "struggled", body: n[0], freed: n[1], of: n[2] };
+    }
     if (kind === "organs") {
       // (blood, slice 4) one `<body> <retch_ago_ms> <retch_every_ms>
       // <breathless_ms>` line per body
