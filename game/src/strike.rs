@@ -2604,7 +2604,7 @@ pub fn apply_winded(
     now_ms: u64,
     roll_pm: i32,
 ) -> Result<Struck, String> {
-    apply_as(db, req, winds, now_ms, roll_pm, false, None, None, None)
+    apply_as(db, req, winds, now_ms, roll_pm, false, None, None, None, false)
 }
 
 /// A live contact (the force model, slice 1; see [`crate::live`]): the
@@ -2644,7 +2644,7 @@ pub fn apply_live(db: &Db<Arena>, req: &Request, winds: &Winds, now_ms: u64) -> 
     if req.charge_pm != 0 {
         return Err("a live contact has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, true, None, None, None)
+    apply_as(db, req, winds, now_ms, 1000, true, None, None, None, false)
 }
 
 /// (The flail, slice 3) A flail line's claim beside the head's path: the
@@ -2705,7 +2705,7 @@ pub fn apply_flail(
     }
     let mut head = req.clone();
     head.path = crate::flail::head_path(claim);
-    apply_as(db, &head, winds, now_ms, 1000, true, None, None, Some(FlailBlow { haft: &req.path, claim }))
+    apply_as(db, &head, winds, now_ms, 1000, true, None, None, Some(FlailBlow { haft: &req.path, claim }), false)
 }
 
 /// The bow (ranged, part 1, slice 1): the arrow `arrow`, loosed by
@@ -2754,7 +2754,7 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
         if req.charge_pm != 0 {
             return Err("a throw has no charge".into());
         }
-        return apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None);
+        return apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false);
     }
     if req.attack != crate::shot::ATTACK || req.variant != crate::shot::VARIANT {
         return Err(format!("a shot's attack is {:?}, its variant {:?}", crate::shot::ATTACK, crate::shot::VARIANT));
@@ -2762,7 +2762,15 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
     if req.charge_pm != 0 {
         return Err("a shot has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None)
+    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false)
+}
+
+/// (Crippling) A body gives in (`crate::givein`): its own round (`shot`)
+/// or its own held weapon turned on itself, the body its one target. As a
+/// shot it is quiet, and none of a striker's own checks are made (a
+/// flinched, retching or knocked-open body may still give in).
+pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms: u64) -> Result<Struck, String> {
+    apply_as(db, req, &Winds::full(), now_ms, 1000, false, shot, None, None, true)
 }
 
 /// The arena, slice 2: the word a landing's `strikes` row (and a death
@@ -2828,7 +2836,7 @@ pub fn apply_landing_at(
         weapons: Vec::new(),
         hand: None,
     };
-    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None)
+    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false)
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
@@ -2844,16 +2852,18 @@ fn apply_as(
     shot: Option<ItemId>,
     fall: Option<&Ground>,
     flail: Option<FlailBlow<'_>>,
+    give_in: bool,
 ) -> Result<Struck, String> {
     // (the flail, slice 3: a head may come back at its own wielder)
-    check(req, fall.is_some() || flail.is_some())?;
+    // (crippling: and a body giving in strikes itself)
+    check(req, fall.is_some() || flail.is_some() || give_in)?;
     // (a live contact, a shot or a landing: no roll, no cadence, no guard
     // lowered)
-    let quiet = live || shot.is_some() || fall.is_some();
+    let quiet = live || shot.is_some() || fall.is_some() || give_in;
     // (the striker's own checks: a swing's and a live contact's; an arrow
     // in flight flies on, and a landing is the place's blow, not the
     // body's)
-    let own = shot.is_none() && fall.is_none();
+    let own = shot.is_none() && fall.is_none() && !give_in;
     // (throwing, slice 1: a shot whose item is a thrown thing, not an
     // arrow; and whether a point leads it)
     // (firearms, slice 1: a round is neither: a shot of its own, its point

@@ -1306,7 +1306,7 @@ const duelMain = (DM) => {
   }
   function openMenu(down) {
     if (menu.open) return;
-    Menu.setOpen(menu, true, menuItems(down), DM ? "In the match the dead come back by themselves." : "R reloads a gun. E takes, puts and uses.");
+    Menu.setOpen(menu, true, menuItems(down), DM ? "In the match the dead come back by themselves. Hold K to give in: turn what you hold on yourself." : "R reloads a gun. E takes, puts and uses.");
     Input.setMenu(input, true);
     Sound.ui("open");
     if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
@@ -1853,7 +1853,9 @@ const duelMain = (DM) => {
     const bodies = [];
     for (const n of npcs.values()) {
       if (!sets.has(n.id) || !n.state.known) continue;
-      bodies.push({ id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !deaths.has(n.id) && !n.f.locked, target: n.puppet ? undefined : n.foe });
+      // (crippling: down, crawling or dragging itself: weak, sought out)
+      const weak = n.state.posture !== Clone.STANDING || !!(n.pose && n.pose.posture && n.pose.posture.to !== Clone.STANDING);
+      bodies.push({ id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !deaths.has(n.id) && !n.f.locked, target: n.puppet ? undefined : n.foe, weak });
     }
     for (const n of npcs.values()) {
       if (n.puppet) continue;
@@ -2050,7 +2052,43 @@ const duelMain = (DM) => {
   const pulling = (sample) => (pullState.since === null ? sample : Belt.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.knobs(tuningValues).walkPm));
   // (slice 6b) planted for a step back, the forward key gives nothing
   const planting = (sample) => (stepPlanted(fp) && sample.fwd > 0 ? { ...sample, fwd: 0 } : sample);
-  const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, Lodged.legs(arrowsBy, PLAYER), Lodged.knobs(tuningValues).legPm);
+  // (crippling, felt wounds: a leg with a wound in it this life limps as a
+  // leg with an arrow in it does)
+  const limping = (sample) => Lodged.moveInput(sample, Move.C.sv_maxspeed * Move.C.WALK, woundedLimbs(PLAYER).legs.size, Lodged.knobs(tuningValues).legPm);
+  // (crippling, the owner: wounds you feel before the limb fails) The legs
+  // (0 left, 1 right) and the arms (hand and fingers too) of body `body`
+  // a wound or a lodged arrow is in, this life.
+  function woundedLimbs(body) {
+    const legs = new Set(), arms = new Set();
+    for (const w of woundList()) {
+      if (w.body !== body) continue;
+      const l = Lodged.legOf(w.part), a = Lodged.sideOf(w.part);
+      if (l !== null) legs.add(l);
+      if (a !== null) arms.add(a);
+    }
+    for (const a of Lodged.inBody(arrowsBy, body)) { const l = Lodged.legOf(a.part), s = Lodged.sideOf(a.part); if (l !== null) legs.add(l); if (s !== null) arms.add(s); }
+    return { legs, arms };
+  }
+  // (felt wounds) A gun held in a wounded arm wanders: the look drifts by
+  // SWAY_RAD for each wounded arm on it (the gun's hand's counts twice), a
+  // slow sum of sines, moved by its change each frame so the aim fights it.
+  const SWAY_RAD = 0.012;
+  const sway = { yaw: 0, pitch: 0 };
+  function woundSway(now) {
+    const gun = Gun.held(holds, arms, PLAYER);
+    let amp = 0;
+    if (gun && !fp.locked) {
+      const hurt = woundedLimbs(PLAYER).arms, hand = gun.hand ? 1 : 0;
+      amp = SWAY_RAD * ((hurt.has(hand) ? 2 : 0) + (hurt.has(1 - hand) && gunHands(PLAYER, gun) > 1 ? 1 : 0));
+    }
+    const t = now / 1000;
+    const yaw = amp * (Math.sin(1.3 * t) + 0.6 * Math.sin(2.9 * t + 1.1)), pitch = amp * 0.7 * (Math.sin(1.7 * t + 0.4) + 0.5 * Math.sin(3.7 * t));
+    input.yaw += yaw - sway.yaw;
+    input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + pitch - sway.pitch));
+    sway.yaw = yaw; sway.pitch = pitch;
+  }
+  // (felt wounds) A reload with a wounded arm takes RELOAD_HURT longer for each.
+  const RELOAD_HURT = 0.4;
   // (blood, slice 3) body `id` flinched: its swing still in its windup ends
   // unstruck, and it is pushed back from the other as a parried body is
   // (Guard.parried with no open time: not the parry's opened state).
@@ -2997,6 +3035,9 @@ const duelMain = (DM) => {
     if (f.round) { roundsShot.set(arrow, f); if (roundsShot.size > 16) roundsShot.delete(roundsShot.keys().next().value); } // (the floor frame can drop the flight before the reply)
     if (net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy))) missileAwait(arrow, f.by || PLAYER, hit.v.id, p0, what, f.weapon || "arrow", "point", heldMet, now, { samples, v: hit.v, row: arms.weapons[f.weapon || "arrow"] || arms.weapons.arrow, round: f.round ? { arrow, f, speed: sp, kg: f.kg || 0.008, d } : null });
   }
+  // (crippling) K held in a match: since when, and whether `give-in` went
+  const GIVE_IN_MS = 1200;
+  const giveIn = { since: null, sent: false };
   const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
   // Where an arrow lodged in a body is: { p (its tip), d } (world), or
   // null when that body is not drawn.
@@ -3316,6 +3357,20 @@ const duelMain = (DM) => {
   const GUN_EASE_MS = 140;
   // How many hands hold body `body`'s gun.
   let gunAuto = false; // (slice 3: a held button fires on, from its press until let go or empty)
+  // (crippling, the owner: "a last-ditch effort") Lying down or crawling, a
+  // gun still fires; crippled (a leg that does not stand, a hand that does
+  // not grasp) a two-handed gun fires in one hand; lying, a leg gone or
+  // a two-handed gun in one hand, the player is desperate and every round
+  // goes wild (its cone × DESPERATE, plus
+  // DESPERATE_RAD; its kick × DESPERATE_KICK).
+  const DESPERATE = 3, DESPERATE_RAD = 0.06, DESPERATE_KICK = 2;
+  const gunPosture = () => { const p = downOf(PLAYER).state; return Down.allows(p, "throw") || p === Down.DOWN || p === Down.CRAWLING; };
+  const crippled = () => { const c = playerCaps; return c !== null && c !== undefined && [0, 1, 2, 3].some((bit) => !(c & (1 << bit))); }; // (the server's gun::crippled)
+  function desperate(gun) {
+    const p = downOf(PLAYER).state, c = playerCaps;
+    const legless = c !== null && c !== undefined && (!(c & (1 << 2)) || !(c & (1 << 3)));
+    return legless || p === Down.DOWN || p === Down.CRAWLING || (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2);
+  }
   const gunHands = (body, g) => { const o = holds.get(`${body}:${1 - g.hand}`); return o && o.item === g.item ? 2 : 1; };
   // Where a round leaves from: the muzzle, in front of the eye along the aim
   // (the pose holds the gun there).
@@ -3333,7 +3388,7 @@ const duelMain = (DM) => {
     const charged = !!(opts && opts.charged), roundRow = charged ? "overcharge" : row.round;
     const ready = loaded.filter((q) => !flying.has(q.round)).slice(0, n);
     if (!ready.length) return false;
-    const cone = Gun.cone(st, row, vel, gunHands(body, gun), aimed, now);
+    const cone = Gun.cone(st, row, vel, gunHands(body, gun), aimed, now) * (opts && opts.wild > 1 ? opts.wild : 1) + (opts && opts.wild > 1 ? DESPERATE_RAD : 0);
     const mm = (a) => a.map((c) => Math.round(c * 1000)).join(" ");
     const k = bowKnobs(), kg = Gun.roundKg(arms, roundRow);
     let any = false;
@@ -3375,9 +3430,9 @@ const duelMain = (DM) => {
       // keeps the rounds in by then; the next press fires)
       if (gunReload.since !== null) { gunReloadStop(now); gunAuto = false; return; }
     }
-    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
+    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !gunPosture() || Lodged.armHindered(arrowsBy, PLAYER)) return;
     // (modern guns: one that takes both hands clicks dry in one)
-    if (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2) { gunTrigger.burstLeft = 0; if (press) noiseAt("shot", gunFrom(bowAim(standEye || player.p)), 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
+    if (Gun.twoHand(gun.row) && gunHands(PLAYER, gun) < 2 && !crippled()) { gunTrigger.burstLeft = 0; if (press) noiseAt("shot", gunFrom(bowAim(standEye || player.p)), 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
     // (modern guns: the gatling turns before its first round, held)
     const spin = Gun.spinMs(gun.row);
     if (spin > 0) {
@@ -3393,8 +3448,10 @@ const duelMain = (DM) => {
     const r = gunRounds(PLAYER, gun), next = r.loaded.find((q) => !flying.has(q.round));
     const dir = bowAim(standEye || player.p, true, press ? inp.pressLook : null), from = gunFrom(dir);
     if (!next) { gunAuto = false; gunTrigger.burstLeft = 0; if (press) noiseAt("shot", from, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
-    if (!gunVolley(PLAYER, gun, gunRecoil, r.loaded, from, dir, player.v, aimUp, now, (line) => net && net.send(line))) return;
+    const wild = desperate(gun) ? DESPERATE : 1; // (crippling: down or crippled, the aim is wild)
+    if (!gunVolley(PLAYER, gun, gunRecoil, r.loaded, from, dir, player.v, aimUp, now, (line) => net && net.send(line), wild > 1 ? { wild } : null)) return;
     const d = Gun.shot(gunRecoil, gun.row, muscleOf(PLAYER), gunHands(PLAYER, gun), now);
+    if (wild > 1) { d.up *= DESPERATE_KICK; d.aside *= DESPERATE_KICK; }
     input.pitch = Math.max(-1.5, Math.min(1.5, input.pitch + d.up));
     input.yaw += d.aside;
     noiseAt("shot", from, undefined, PLAYER, 1, gunShotFacts(gun)); // (the sound pass, slice 2: the gun's own)
@@ -3416,7 +3473,7 @@ const duelMain = (DM) => {
     if (tr.chargeSince === null || anyHeld) return;
     const held = now - tr.chargeSince;
     tr.chargeSince = null;
-    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !Down.allows(downOf(PLAYER).state, "throw") || Lodged.armHindered(arrowsBy, PLAYER)) return;
+    if (gunReload.since !== null || now < gunReadyAt || fp.swing || !gunPosture() || Lodged.armHindered(arrowsBy, PLAYER)) return;
     const dir = bowAim(standEye || player.p, true), from = gunFrom(dir);
     const r = gunRounds(PLAYER, gun), free = r.loaded.filter((q) => !flying.has(q.round));
     if (Gun.venting(tr, now) || !free.length) { noiseAt("shot", from, 1, PLAYER, 1, { weapon: gun.weapon, empty: true }); return; }
@@ -3499,7 +3556,7 @@ const duelMain = (DM) => {
     const r = gunRounds(PLAYER, gun);
     if (!Gun.canReload(r, gun.row.mag)) return null;
     if (pressed && !fp.locked) {
-      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs, !r.spare.some((x) => x.slot < gun.row.mag + 1000) && r.mags.some((m) => m.n > 0)); lineSound("reload 1 0", now); }
+      if (net && net.send("reload 1 0")) { gunReload.since = now; gunReload.ms = Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs, !r.spare.some((x) => x.slot < gun.row.mag + 1000) && r.mags.some((m) => m.n > 0)) * (1 + RELOAD_HURT * woundedLimbs(PLAYER).arms.size); lineSound("reload 1 0", now); }
       return null;
     }
     const per = Math.max(1, Number(gun.row.pellets) || 1), sh = (n) => Math.ceil(n / per), fed = r.mags.filter((m) => m.n > 0);
@@ -8853,7 +8910,8 @@ const duelMain = (DM) => {
     // (blood, slice 1: woozy, the view darkens and closes from the edges)
     const vignette = Stage.vignette(woozyOf(PLAYER));
     // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
-    const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
+    const wrap = (giveIn.since !== null && !giveIn.sent ? Math.min(1, (now - giveIn.since) / GIVE_IN_MS) : null) // (crippling: K held, the ring fills to giving in)
+      ?? Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
       ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs) // (the bow, slice 3: the same ring for a pull)
       ?? Lodged.progress(gunReload, now, gunReload.ms || gunKnobs().reloadMs); // (firearms, slice 1: and for a reload; slice 3: the revolver's by its rounds)
     // (ranged aiming: the crosshair, red on the clone, a hit's tick, opened by the kick)
@@ -12397,7 +12455,20 @@ const duelMain = (DM) => {
     const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
     if (eyeAsked && !fp.locked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
     const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
-    if ((testAsked === "light" || testAsked === "heavy") && !fp.locked) cloneOrder(testAsked, now);
+    if ((testAsked === "light" || testAsked === "heavy") && !fp.locked && !DM) cloneOrder(testAsked, now);
+    // (crippling: in a match, K held GIVE_IN_MS turns what the player holds
+    // on itself, in any state but dead: `give-in`, the server's blow)
+    if (DM) {
+      const k = input.held.has("KeyK") && !input.panel && !input.menuOpen && playerState !== "dead";
+      if (!k) { giveIn.since = null; giveIn.sent = false; }
+      else if (!giveIn.sent) {
+        if (giveIn.since === null) giveIn.since = now;
+        if (now - giveIn.since >= GIVE_IN_MS) {
+          giveIn.sent = true;
+          if (!(net && net.send(`give-in ${PLAYER}`))) Panel.error(panel, "not connected: could not give in");
+        }
+      }
+    }
     else if (testAsked === "hand" && !fp.locked) testStrike(now);
     const cloneDashAsked = Input.takeCloneDash(input) && !fp.locked; // (a testing aid: the clone's dash, below)
     // (a hand's button while E is held: a take or a put-down, read every
@@ -12506,6 +12577,7 @@ const duelMain = (DM) => {
       }
       throwInput(inp, now); // (throwing, slice 1: Y and a button wind up, the button let go throws)
       bowInput(inp, now); // (the bow, ranged slice 1: its buttons draw and loose)
+      woundSway(now); // (crippling: a wounded arm's aim wanders)
       gunInput(inp, now); // (firearms, slice 1: the gun hand's button fires)
       playerPressed = !!inp.pressed && swingLowers(PLAYER, pressedHand(fp, inp.pressed));
       stepSwing(fp, now, inp, (press) => makeSwing(fp, press, now)); // a press let go within the frame is a click

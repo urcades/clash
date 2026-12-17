@@ -1,6 +1,6 @@
 use super::*;
 use crate::pose::Pose;
-use crate::schema::{Tissue, VoxelKey, VoxelRow};
+use crate::schema::{Death, Tissue, VoxelKey, VoxelRow};
 use crate::strike::{Placement, Request, Sample, Target, Winds};
 use std::collections::BTreeMap;
 
@@ -696,6 +696,164 @@ fn beam_profile() {
             let t = std::time::Instant::now();
             let s = crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0 + shot * 50);
             println!("{weapon} {shot}: {:?} {} us", s.as_ref().map(|s| s.momentum), t.elapsed().as_micros());
+        }
+    }
+}
+
+/// (Crippling) What Shellshock's rounds do to a fighter, hit at random over
+/// the front of the body: killed at once, knocked out, a hand or a leg
+/// stopped, bleeding (and how long to faint and to die, unbandaged), or
+/// nothing. Run with `--ignored --nocapture`; `SURVEY_N` shots each (40),
+/// `SURVEY_SUITS` (power,tactical,swat,bare), `SURVEY_GUNS`
+/// (pistol,rifle,pellet,carbine).
+#[test]
+#[ignore]
+fn cripple_survey() {
+    use crate::caps::{CONSCIOUS, GRASP_LEFT, GRASP_RIGHT, STAND_LEFT, STAND_RIGHT};
+    let n: usize = std::env::var("SURVEY_N").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+    let suits = std::env::var("SURVEY_SUITS").unwrap_or_else(|_| "power,tactical,swat,bare".into());
+    let guns = std::env::var("SURVEY_GUNS").unwrap_or_else(|_| "pistol,rifle,pellet,carbine".into());
+    // the clone's front silhouette, as posed
+    let placed: Vec<crate::pose::Placed> = arena().read(|r| crate::pose::place(r, CLONE, &clone_pose())).unwrap();
+    let mut cols: BTreeMap<(i32, i32), (f32, u8)> = BTreeMap::new();
+    for p in &placed {
+        let k = ((p.world_mm[0] / 20.0).floor() as i32, (p.world_mm[1] / 20.0).floor() as i32);
+        let e = cols.entry(k).or_insert((f32::INFINITY, p.key.part));
+        if p.world_mm[2] < e.0 {
+            *e = (p.world_mm[2], p.key.part);
+        }
+    }
+    let cols: Vec<((i32, i32), (f32, u8))> = cols.into_iter().collect();
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut rand = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let aims: Vec<([f64; 3], u8)> = (0..n)
+        .map(|_| {
+            let ((cx, cy), (z, part)) = cols[(rand() % cols.len() as u64) as usize];
+            let jx = (rand() % 20) as f64;
+            let jy = (rand() % 20) as f64;
+            ([f64::from(cx) * 20.0 + jx, f64::from(cy) * 20.0 + jy, f64::from(z) - 150.0], part)
+        })
+        .collect();
+    let knobs: Vec<(String, i64)> = std::env::var("PROBE_KNOBS")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|kv| !kv.is_empty())
+        .map(|kv| {
+            let (k, v) = kv.split_once('=').unwrap();
+            (k.to_string(), v.parse().unwrap())
+        })
+        .collect();
+    for suit in suits.split(',') {
+        for gun in guns.split(',') {
+            let (weapon, speed) = match gun {
+                "pistol" => (ROUND, AT_10),
+                "rifle" => (RIFLE_ROUND, 830_000),
+                "pellet" => (PELLET, 390_000),
+                "carbine" => (CARBINE_ROUND, 730_000),
+                "heavy" => (HEAVY_ROUND, 430_000),
+                "sniper" => (SNIPER_ROUND, 860_000),
+                other => panic!("no gun {other}"),
+            };
+            let mut tally: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut bleed_s: Vec<f64> = Vec::new();
+            let mut lines = Vec::new();
+            for (aim, part) in &aims {
+                let db = arena();
+                match suit {
+                    "power" => crate::armour::choose(&db, CLONE, crate::armour::POWER).unwrap(),
+                    "tactical" => crate::outfits::dress(&db, CLONE, "tactical").unwrap(),
+                    "swat" => crate::outfits::dress(&db, CLONE, "response-swat").unwrap(),
+                    "bare" => {}
+                    other => panic!("no suit {other}"),
+                }
+                for (k, v) in &knobs {
+                    crate::tuning::set(&db, k, *v).unwrap();
+                }
+                db.write(|tx| {
+                    let row = tx.items.get(&(FIRST + 2))?.unwrap();
+                    tx.items.upsert(FIRST + 2, ItemRow { weapon: weapon.into(), ..row })
+                })
+                .unwrap();
+                let from = [0, 1, 2].map(|k| aim[k] - FORE[k] * 10_000.0);
+                let round = fired(&db, from, FORE, speed, 40);
+                let req = Request { weapon: weapon.into(), span_ms: (1000.0 * 1000.0 / speed as f64).ceil() as i32 + 1, ..shot_req(*aim, FORE, speed, 100.0, 900.0) };
+                crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0).unwrap();
+                let read = |db: &Db<Arena>| {
+                    db.read(|r| -> fold3::Result<(u8, Option<Death>, u64)> {
+                        let (_, caps) = crate::caps::read(r, CLONE)?;
+                        let drain = r.wounds.iter().filter_map(Result::ok).filter(|(k, _)| k.0 == CLONE).map(|(_, w)| crate::bandage::open_drain(&w)).sum();
+                        Ok((caps, r.deaths.get(&CLONE)?, drain))
+                    })
+                    .unwrap()
+                };
+                let (caps, death, drain) = read(&db);
+                let has = |b: u8| caps & (1 << b) != 0;
+                let what = if let Some(d) = &death {
+                    format!("killed ({:?})", d.cause)
+                } else if !has(CONSCIOUS) {
+                    "knocked out".into()
+                } else {
+                    let mut w = Vec::new();
+                    if !has(GRASP_LEFT) || !has(GRASP_RIGHT) {
+                        w.push("hand stopped");
+                    }
+                    if !has(STAND_LEFT) || !has(STAND_RIGHT) {
+                        w.push("leg stopped");
+                    }
+                    if drain > 0 {
+                        w.push("bleeding");
+                    }
+                    if w.is_empty() { "nothing".into() } else { w.join(" + ") }
+                };
+                // unbandaged: when it faints, when it dies
+                let mut faint = None;
+                let mut died = None;
+                if death.is_none() && drain > 0 {
+                    let mut t = T0;
+                    while t < T0 + 240_000 && died.is_none() {
+                        t += 500;
+                        crate::blood::pulse(&db, &[CLONE], t).unwrap();
+                        let (caps, d, _) = read(&db);
+                        if faint.is_none() && caps & (1 << CONSCIOUS) == 0 {
+                            faint = Some((t - T0) as f64 / 1000.0);
+                        }
+                        if d.is_some() {
+                            died = Some((t - T0) as f64 / 1000.0);
+                        }
+                    }
+                    if let Some(s) = died {
+                        bleed_s.push(s);
+                    }
+                }
+                let key: &'static str = Box::leak(what.clone().into_boxed_str());
+                *tally.entry(key).or_default() += 1;
+                lines.push(format!(
+                    "    {:>14} {:<34} drain {:>6} µl/s faint {:>6} dies {:>6}",
+                    crate::anatomy::PARTS[usize::from(*part)].id,
+                    what,
+                    drain,
+                    faint.map_or("-".into(), |s| format!("{s:.1}s")),
+                    died.map_or("-".into(), |s| format!("{s:.1}s"))
+                ));
+            }
+            bleed_s.sort_by(f64::total_cmp);
+            println!("== {suit} / {gun}: {n} shots");
+            for (k, v) in &tally {
+                println!("  {v:>3} {k}");
+            }
+            if !bleed_s.is_empty() {
+                println!("  bled to death (unbandaged): {} of them, median {:.1}s, min {:.1}s", bleed_s.len(), bleed_s[bleed_s.len() / 2], bleed_s[0]);
+            }
+            if std::env::var("SURVEY_LINES").is_ok() {
+                for l in &lines {
+                    println!("{l}");
+                }
+            }
         }
     }
 }
