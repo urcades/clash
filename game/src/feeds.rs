@@ -31,6 +31,9 @@ use crate::wire;
 /// How often a feed's thread looks up from its subscription (to stop).
 const POLL: Duration = Duration::from_millis(200);
 
+/// The least time between two reads of the `float` frame (`run_paced`).
+const FLOAT_PACE: Duration = Duration::from_millis(500);
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -189,8 +192,22 @@ impl<S: Send + Sync + 'static> Feed<S> {
 
     /// The thread that reads this feed's frame once per wake-up of `sub`.
     fn run(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        self.run_paced(sub, db, stop, Duration::ZERO);
+    }
+
+    /// As `run`, and the frame read no sooner than `pace` after the last
+    /// time: the commits that come meanwhile are taken together, and the
+    /// frame read once for them all. For a frame that is costly to read,
+    /// follows a table written many times a second, and that no page needs
+    /// at once (the budget's order: blows and bodies first, then what is
+    /// seen of the place, then what is not seen).
+    fn run_paced(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>, pace: Duration) {
         crate::place::spawn(move || {
+            let mut read_at: Option<std::time::Instant> = None;
             while !stop.load(Ordering::Relaxed) {
+                if let Some(wait) = read_at.and_then(|t| pace.checked_sub(t.elapsed())) {
+                    std::thread::sleep(wait);
+                }
                 let epoch = match sub.wait() {
                     Ok(Some(e)) => e,
                     Ok(None) => continue,
@@ -199,6 +216,7 @@ impl<S: Send + Sync + 'static> Feed<S> {
                 let Some(db) = db.upgrade() else { break };
                 let built = db.read(self.read);
                 drop(db);
+                read_at = Some(std::time::Instant::now());
                 self.publish(epoch, built);
             }
         });
@@ -897,7 +915,11 @@ impl Hub {
             t(Text::Rack).run(r.items.subscribe(), w.clone(), st.clone());
             t(Text::Blocks).run(r.place_changes.subscribe(), w.clone(), st.clone());
             t(Text::Water).run((r.water.subscribe(), r.sluice.subscribe()), w.clone(), st.clone());
-            t(Text::Float).run((r.items.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
+            // (the budget: a body's density reads every item it wears, voxel
+            // by voxel, and `items` is written at every shot, hole and
+            // landing: a tenth of a core in a firefight for a figure that
+            // only says how a body floats. Twice a second is plenty.)
+            t(Text::Float).run_paced((r.items.subscribe(), r.intact.subscribe()), w.clone(), st.clone(), FLOAT_PACE);
             t(Text::Weather).run(r.run_weather.subscribe(), w.clone(), st.clone());
             t(Text::Mech).run(r.mechs.subscribe(), w.clone(), st.clone());
             t(Text::Breaks).run(r.breaks.subscribe(), w.clone(), st.clone());

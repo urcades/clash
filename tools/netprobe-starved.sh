@@ -21,4 +21,4 @@ trap 'kill $pid 2>/dev/null; sleep 1; rmdir "$cg" 2>/dev/null' EXIT
 sleep 2; echo $pid > "$cg/cgroup.procs"
 node "$root/tools/netprobe.mjs" $port "$mode" "$secs"
 echo; echo "== the server's own lines =="
-grep -E "^shots:|^stats: relay" "$dir/server.log" | sed -E 's/ · warmth.*//' | tail -8
+grep -E "^shots:|^stats: relay" "$dir/server.log" | sed -E 's/ · warmth.*//' | tail -8; grep "^lines:" "$dir/server.log" | tail -2 | tr "·" "\n"

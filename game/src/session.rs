@@ -1041,6 +1041,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
         }
         let Some((came, msg)) = waiting.pop_front() else { break };
         let Message::Text(line) = msg else { continue };
+        let began = Instant::now();
         let at_ms = now_ms().saturating_sub(u64::try_from(came.elapsed().as_millis()).unwrap_or(0));
         // (deathmatch, slice 3) its body's pose, and its round trip
         if let Some(seat) = &seat {
@@ -2125,6 +2126,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             for b in anew {
                 placed_anew(&db, &motion, &falls, b, at_ms);
             }
+        }
+        if crate::benchstat::on() {
+            let turn = came.elapsed().saturating_sub(began.saturating_duration_since(came));
+            crate::benchstat::line(line.split_whitespace().next().unwrap_or(""), began.saturating_duration_since(came), turn);
         }
         match (result, label) {
             (Err(e), Some(label)) => error(&out, &format!("{label}: {e}")),

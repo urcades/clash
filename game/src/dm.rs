@@ -93,6 +93,9 @@ pub const FULL: &str = "dm full: six already fight in the match; try again later
 /// (Slice 4) What a page is told while a bot makes room for it.
 pub const WAIT: &str = "dm wait: a bot is leaving its place for you";
 
+/// (The hot lane) What a page is told while a new match's arena is made.
+pub const RESET_WAIT: &str = "dm wait: a new match is starting";
+
 /// The binary frame kind of every body's pose.
 pub const POSES_KIND: u8 = 7;
 
@@ -484,6 +487,9 @@ struct Inner {
     /// helper's socket (by its connection) is.
     bot_host: BTreeMap<BodyId, u8>,
     host_conns: BTreeMap<u64, u8>,
+    /// (The hot lane) A new match's arena is being written, with the match
+    /// not held ([`Match::fresh`]): no page joins until it is.
+    resetting: bool,
 }
 
 /// The one deathmatch: its store and its pages.
@@ -685,6 +691,9 @@ impl Match {
         let k = crate::kits::KITS[usize::from(kit)];
         let _here = self.here();
         let mut inner = self.lock();
+        if inner.resetting {
+            return Err(RESET_WAIT.into());
+        }
         let had = inner.slots.iter().find(|(_, s)| s.who == who).map(|(id, _)| *id);
         let id = match had {
             Some(id) => id,
@@ -968,13 +977,16 @@ impl Match {
     /// Every pose and the pings out, the leavers laid down, for as long as
     /// the server runs: on a thread of its own, in the match's place.
     pub fn keep(self: &Arc<Self>) {
-        let m = self.clone();
         let _here = self.here();
+        // (the hot lane) the relay on a thread of its own: the poses and
+        // the pings go out on their beat whatever the referee is at (a
+        // respawn's or a new match's writes took the beats with them)
+        let m = self.clone();
         crate::place::spawn(move || {
-            let (mut pinged, mut worked) = (Instant::now(), Instant::now());
+            let mut pinged = Instant::now();
             let mut next = Instant::now();
             loop {
-                // (on a fixed schedule: the work below doesn't stretch it)
+                // (on a fixed schedule: the work doesn't stretch it)
                 next += POSE_BEAT;
                 let now = Instant::now();
                 match next.checked_duration_since(now) {
@@ -986,11 +998,34 @@ impl Match {
                 if second {
                     pinged = Instant::now();
                 }
-                if worked.elapsed() + Duration::from_millis(2) >= BEAT || second {
-                    worked = Instant::now();
+            }
+        });
+        let m = self.clone();
+        crate::place::spawn(move || {
+            let mut told = Instant::now();
+            let mut next = Instant::now();
+            loop {
+                next += BEAT;
+                let now = Instant::now();
+                match next.checked_duration_since(now) {
+                    Some(wait) => std::thread::sleep(wait),
+                    None => next = now,
+                }
+                let second = told.elapsed() >= PING_EVERY;
+                if second {
+                    told = Instant::now();
+                }
+                {
+                    let t0 = Instant::now();
                     m.sweep();
+                    let t1 = Instant::now();
                     m.referee(second);
+                    let t2 = Instant::now();
                     m.bots();
+                    // (the hot lane) a slow beat of the referee, said
+                    if crate::benchstat::on() && t0.elapsed() >= Duration::from_millis(20) {
+                        println!("stats: the match's beat took {} ms (sweep {}, referee {}, bots {})", t0.elapsed().as_millis(), (t1 - t0).as_millis(), (t2 - t1).as_millis(), t2.elapsed().as_millis());
+                    }
                 }
             }
         });
@@ -1138,13 +1173,20 @@ impl Match {
                     changed = true;
                 } else {
                     let due: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.back_ms.is_some_and(|t| t <= now)).map(|(id, _)| *id).collect();
-                    for id in due {
-                        self.respawn(&mut inner, id, now);
+                    // (the hot lane) each made with the match not held
+                    if !due.is_empty() {
+                        drop(inner);
+                        for id in due {
+                            self.respawn(id, now);
+                        }
+                        inner = self.lock();
                     }
                 }
             }
             Some(at) if now.saturating_sub(at) >= end_ms => {
-                self.fresh(&mut inner, now);
+                drop(inner);
+                self.fresh(now);
+                inner = self.lock();
                 row = self.match_row();
                 changed = true;
             }
@@ -1272,7 +1314,16 @@ impl Match {
     /// (Slice 5) Body `id` back: its corpse laid where it lies, a fresh body
     /// in the body and kit it chose, under its name, at the safest spawn;
     /// its page told (`dm-respawn`: it loads again, and finds it).
-    fn respawn(&self, inner: &mut Inner, id: BodyId, now: u64) {
+    ///
+    /// (The hot lane) In three parts: what the body is to be, read with
+    /// the match held; its corpse laid and its new body written with the
+    /// match not held (a few thousand rows, 20 to 100 ms and more on a
+    /// small box, through which every pose report, blow check and relay
+    /// used to wait); then the slot and the pages told, held again. Only
+    /// the referee's thread respawns, so no body is made twice.
+    fn respawn(&self, id: BodyId, now: u64) {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
         let at = self.safest(inner, id);
         let Some(slot) = inner.slots.get(&id) else { return };
         let (Some(b), Some(k)) = (crate::build::named(&slot.build), crate::kits::KITS.get(usize::from(slot.kit)).copied()) else { return };
@@ -1297,7 +1348,14 @@ impl Match {
         };
         let Some(slot) = inner.slots.get(&id) else { return };
         let seat = DmSeat { life_ms: now, dead_ms: None, back_ms: None, ..slot.seat() };
+        drop(guard);
+        let began = Instant::now();
         let r = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit);
+        if crate::benchstat::on() {
+            println!("stats: respawn of body {id} written in {} ms (the match not held)", began.elapsed().as_millis());
+        }
+        let mut guard = self.lock();
+        let inner = &mut *guard;
         let conn = inner.next_conn;
         let Some(slot) = inner.slots.get_mut(&id) else { return };
         match r {
@@ -1516,7 +1574,14 @@ impl Match {
     /// corpses, pieces, blood, marks and lying items gone, the racks
     /// refilled, the weather and hour drawn again), every seat's body made
     /// anew at a safe spawn, every tally at zero; every page told.
-    fn fresh(&self, inner: &mut Inner, now: u64) {
+    ///
+    /// (The hot lane) As [`Match::respawn`], in three parts: the reset's
+    /// writes (seconds, on a store a match has filled) are made with the
+    /// match not held, and no page joins meanwhile (`resetting`).
+    fn fresh(&self, now: u64) {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        inner.resetting = true;
         let mut made: Vec<(BodyId, String, crate::build::Build, crate::kits::Kit, [i32; 4], Outfit)> = Vec::new();
         let mut placed: Vec<[i32; 3]> = Vec::new();
         // (rules as data, slice 6: the old match's heat goes with its deaths)
@@ -1546,6 +1611,7 @@ impl Match {
         }
         let seats: Vec<(BodyId, DmSeat)> = inner.slots.iter().map(|(id, s)| (*id, s.seat())).collect();
         let clock = self.match_row().clock_ms;
+        drop(guard);
         // (the bodies made in a transaction after the reset's: in one, a new
         // body's views kept the old one's harm; see [`lay_and_seat`])
         // (the reset's biggest writes, the corpses and the marks on the
@@ -1579,6 +1645,9 @@ impl Match {
             eprintln!("dm: could not make the arena fresh: {e}");
             Vec::new()
         });
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        inner.resetting = false;
         for (id, s) in &stances {
             self.anew(*id, Some(s), now);
         }

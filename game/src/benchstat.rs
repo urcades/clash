@@ -172,3 +172,45 @@ pub fn shot_judged(took: Duration) {
     drop(s);
     println!("{line}");
 }
+
+/// (The hot lane) One line of a page's, by its first word: how long it
+/// waited from arriving until its turn, and how long its turn took (its
+/// checks, its transaction, its reply). Every ten seconds a line a kind,
+/// the costliest first: `lines: shot n=… wait p50=… max=… took p50=… max=…
+/// sum=…ms`. Says which lines hold a connection's thread, and so which a
+/// shot waits behind.
+pub fn line(kind: &str, waited: Duration, took: Duration) {
+    if !on() {
+        return;
+    }
+    struct Kind {
+        wait: Vec<u64>,
+        took: Vec<u64>,
+    }
+    static T: OnceLock<Mutex<(HashMap<String, Kind>, Instant)>> = OnceLock::new();
+    let mut t = T.get_or_init(|| Mutex::new((HashMap::new(), Instant::now()))).lock().unwrap_or_else(|e| e.into_inner());
+    let k = match t.0.get_mut(kind) {
+        Some(k) => k,
+        None => t.0.entry(kind.to_string()).or_insert(Kind { wait: Vec::new(), took: Vec::new() }),
+    };
+    k.wait.push(us(waited));
+    k.took.push(us(took));
+    if t.1.elapsed() < EVERY {
+        return;
+    }
+    t.1 = Instant::now();
+    let mut kinds: Vec<(String, Kind)> = t.0.drain().collect();
+    drop(t);
+    kinds.sort_by_key(|(_, k)| std::cmp::Reverse(k.took.iter().sum::<u64>()));
+    let mid = |v: &mut Vec<u64>| {
+        v.sort_unstable();
+        (v[v.len() / 2], v[v.len() - 1])
+    };
+    let mut out = String::from("lines:");
+    for (name, mut k) in kinds.into_iter().take(12) {
+        let sum = k.took.iter().sum::<u64>() / 1000;
+        let ((w50, wmax), (t50, tmax)) = (mid(&mut k.wait), mid(&mut k.took));
+        out.push_str(&format!(" · {name} n={} wait p50={w50}µs max={wmax} took p50={t50}µs max={tmax} sum={sum}ms", k.took.len()));
+    }
+    println!("{out}");
+}
