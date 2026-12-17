@@ -14,6 +14,8 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The GUID every handshake appends to the client's key.
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -330,7 +332,73 @@ impl<R: Read> Reader<R> {
 /// Cloning it is cheap; the socket closes once every clone and the
 /// reading half are gone.
 #[derive(Clone)]
-pub struct Outbox(Sender<Vec<u8>>, bool);
+pub struct Outbox(Tx, bool);
+
+/// Where an outbox's frames go: a live socket's writer, each frame
+/// stamped with when it was queued (for [`waited`]), or a test's channel.
+#[derive(Clone)]
+enum Tx {
+    Live(Sender<(Instant, Vec<u8>)>),
+    Test(Sender<Vec<u8>>),
+}
+
+impl Tx {
+    fn send(&self, bytes: Vec<u8>) -> Result<(), ()> {
+        match self {
+            Tx::Live(tx) => tx.send((Instant::now(), bytes)).map_err(|_| ()),
+            Tx::Test(tx) => tx.send(bytes).map_err(|_| ()),
+        }
+    }
+}
+
+/// (Measuring the send queue) Every socket writer's batches over the last
+/// minute: how long the oldest frame in each batch waited from being
+/// queued to its write starting, how long the write took, and its size.
+struct Waits {
+    wait_us: Vec<u64>,
+    most_write_us: u64,
+    most_bytes: usize,
+    since: Instant,
+}
+
+fn waits() -> std::sync::MutexGuard<'static, Waits> {
+    static W: OnceLock<Mutex<Waits>> = OnceLock::new();
+    W.get_or_init(|| Mutex::new(Waits { wait_us: Vec::new(), most_write_us: 0, most_bytes: 0, since: Instant::now() }))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// A writer's batch of `bytes` waited `wait` (its oldest frame) and took
+/// `write`. Once a minute, one line on the server's output:
+/// `ws: N batches · oldest frame waited p50 … p95 … p99 … max … ms (K over 50 ms) · slowest write … ms · biggest batch … KB`.
+fn waited(wait: Duration, write: Duration, bytes: usize) {
+    let mut w = waits();
+    w.wait_us.push(u64::try_from(wait.as_micros()).unwrap_or(u64::MAX));
+    w.most_write_us = w.most_write_us.max(u64::try_from(write.as_micros()).unwrap_or(u64::MAX));
+    w.most_bytes = w.most_bytes.max(bytes);
+    if w.since.elapsed() < Duration::from_secs(60) {
+        return;
+    }
+    let mut v = std::mem::take(&mut w.wait_us);
+    v.sort_unstable();
+    let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
+    let line = format!(
+        "ws: {} batches · oldest frame waited p50 {:.2} p95 {:.2} p99 {:.1} max {:.1} ms ({} over 50 ms) · slowest write {:.1} ms · biggest batch {} KB",
+        v.len(),
+        at(0.5),
+        at(0.95),
+        at(0.99),
+        at(1.0),
+        v.iter().filter(|&&us| us > 50_000).count(),
+        w.most_write_us as f64 / 1000.0,
+        w.most_bytes / 1024
+    );
+    w.most_write_us = 0;
+    w.most_bytes = 0;
+    w.since = Instant::now();
+    drop(w);
+    println!("{line}");
+}
 
 /// A text message made ready once for many sockets: as it is, and
 /// compressed if it's long enough to be worth it.
@@ -394,13 +462,13 @@ impl Outbox {
 
     /// An outbox whose frames go to `tx`, encoded: for apps' tests.
     pub fn test(tx: Sender<Vec<u8>>) -> Self {
-        Outbox(tx, false)
+        Outbox(Tx::Test(tx), false)
     }
 
     /// The same, for a socket that agreed to compression.
     #[cfg(test)]
     pub fn test_deflating(tx: Sender<Vec<u8>>) -> Self {
-        Outbox(tx, true)
+        Outbox(Tx::Test(tx), true)
     }
 }
 
@@ -428,26 +496,28 @@ impl Socket {
         stream.write_all(handshake_for(offer).as_bytes())?;
         stream.set_nodelay(true)?;
         let mut writer = stream.try_clone()?;
-        let (tx, rx) = channel::<Vec<u8>>();
+        let (tx, rx) = channel::<(Instant, Vec<u8>)>();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            while let Ok(bytes) = rx.recv() {
+            while let Ok((oldest, bytes)) = rx.recv() {
                 buf.clear();
                 buf.extend_from_slice(&bytes);
                 // and whatever else is waiting, up to a quarter megabyte
                 while buf.len() < 256 * 1024
-                    && let Ok(more) = rx.try_recv()
+                    && let Ok((_, more)) = rx.try_recv()
                 {
                     buf.extend_from_slice(&more);
                 }
+                let start = Instant::now();
                 if writer.write_all(&buf).is_err() {
                     break;
                 }
+                waited(start - oldest, start.elapsed(), buf.len());
             }
             let _ = writer.shutdown(Shutdown::Both);
         });
         let reader = if offer.deflate { Reader::deflating(stream) } else { Reader::new(stream) };
-        Ok(Socket { reader, out: Outbox(tx, offer.deflate) })
+        Ok(Socket { reader, out: Outbox(Tx::Live(tx), offer.deflate) })
     }
 
     pub fn outbox(&self) -> Outbox {
