@@ -270,9 +270,9 @@ window.Gun = (() => {
   // shoulder) and fore-end (in the other palm); by weapon row
   const GRIPS = { pistol: [0.5, -1, 0], revolver: [1, -3, 0], rifle: [0.5, -3, 0], shotgun: [0.5, -3, 0], carbine: [0.5, -3, 0],
     // (modern guns, slice 1)
-    sniper: [0.5, -3, 0], gatling: [0.5, -3, 0], "hand-cannon": [1, -3, 0], "burst-rifle": [0.5, -3, 0], lmg: [0.5, -3, 0], "slug-gun": [0.5, -3, 0], smg: [0.5, -1, 0], "charge-pistol": [0.5, -1, 0], beam: [0.5, -3, 0] };
+    sniper: [0.5, -3, 0], gatling: [0.5, -3, 0], "hand-cannon": [1, -3, 0], "burst-rifle": [0.5, -3, 0], lmg: [0.5, -3, 0], "slug-gun": [0.5, -3, 0], smg: [0.5, -1, 0], "charge-pistol": [0.5, -1, 0], beam: [0.5, -3, 0], "grenade-launcher": [0.5, -3, 0] };
   const BUTTS = { rifle: [0.5, -16, 0], shotgun: [0.5, -16, 0], carbine: [0.5, -14, 0],
-    sniper: [0.5, -18, 0], gatling: [0.5, -10, 0], "burst-rifle": [0.5, -14, 0], lmg: [0.5, -16, 0], "slug-gun": [0.5, -16, 0], beam: [0.5, -14, 0] };
+    sniper: [0.5, -18, 0], gatling: [0.5, -10, 0], "burst-rifle": [0.5, -14, 0], lmg: [0.5, -16, 0], "slug-gun": [0.5, -16, 0], beam: [0.5, -14, 0], "grenade-launcher": [0.5, -12, 0] };
   const GRIP_OF = (weapon) => GRIPS[weapon] || GRIPS.pistol;
   // the hands' weights on the way they lie (armOnto's opts)
   const HOLD = { alongW: 0.12, pointW: 0.08, steps: 24, starts: [[90, -20, 0, 30, 0, 0], [70, 0, 40, 60, 0, 0], [100, -30, -30, 20, 0, 0]] };
@@ -425,6 +425,18 @@ window.Gun = (() => {
   // long that fades over BEAM_MS, so pulses BEAM_MS apart read as a
   // steady beam. A pulse flies BEAM_RANGE_MS at most.
   const BEAM_PULSE = "beam-pulse", BEAM_M = 200, BEAM_MS = 90, BEAM_RANGE_MS = 160, BEAM_RGB = [255, 236, 200], BEAM_WIDTH = 5;
+  // ---- (slice 3) the grenade: it bursts where it lands ----
+  // Its burst knocks out the blocks within BLAST_CUT (m) and cracks those
+  // within BLAST_RADIUS (the server's blast::CUT_MM, RADIUS_MM); its flash
+  // lasts BLAST_FLASH_MS.
+  const GRENADE = "grenade", BLAST_CUT = 1.4, BLAST_RADIUS = 3.5, BLAST_FLASH_MS = 220;
+  const bursts = (weapon) => weapon === GRENADE;
+  // How near point `p` is to box lo..hi (m).
+  function toBox(p, lo, hi) {
+    let d2 = 0;
+    for (let a = 0; a < 3; a++) { const v = p[a] < lo[a] ? lo[a] - p[a] : p[a] > hi[a] ? p[a] - hi[a] : 0; d2 += v * v; }
+    return Math.sqrt(d2);
+  }
   // Where a ray from `p` along unit `d` leaves box lo..hi (m), a hair past.
   function boxExit(p, d, lo, hi) {
     let t = Infinity;
@@ -504,6 +516,7 @@ window.Gun = (() => {
   }
 
   return {
+    GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_FLASH_MS, bursts, toBox,
     BEAM_PULSE, BEAM_M, BEAM_MS, BEAM_RANGE_MS, BEAM_RGB, BEAM_WIDTH, boxExit,
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, magOf, canReload, roundKg, dragPerM, leaving,

@@ -100,3 +100,16 @@ minimal (the existing count pins move with the new rows).
   edges), and severs what it cuts through as gibs.
 - Not yet: glowing ember edges on the blocks round a cut, and glowing gibs.
 
+## Slice 3 as built: the grenade launcher
+
+- Kit 19, "bombardier": two-handed, six grenades a load (12 spare), lobbed at
+  75 m/s so they arc; a 3.6 s reload.
+- A grenade bursts where it lands, on the place or a body (`burst <grenade>
+  <x y z>`, `blast::burst`): blocks within 1.4 m are knocked out (a ground
+  column only cratered), blocks within 3.5 m cracked two levels, what they
+  held falls, and what burns there catches. Each fighter within 3.5 m is
+  struck by a wide blunt face on the side facing the burst, 220 N·s at the
+  point, falling to none at the edge.
+- The page knocks out the near blocks at once (the server's whole list
+  follows), with a long flash, sparks, stone and earth thrown, and a scorch.
+

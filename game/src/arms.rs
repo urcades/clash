@@ -179,7 +179,7 @@ const fn attack(base_momentum: i32, windup_ms: i32, active_ms: i32, recover_ms: 
 
 /// The broadsword's rows are the calibrated ones; the others are starting
 /// points.
-const ATTACKS: [(&str, &str, Attack); 106] = [
+const ATTACKS: [(&str, &str, Attack); 108] = [
     ("broadsword", "light", attack(88, 180, 160, 260)),
     ("broadsword", "heavy", attack(500, 420, 200, 480)),
     // (slice 2b: the obsidian blade, the broadsword's rows; the force
@@ -310,6 +310,8 @@ const ATTACKS: [(&str, &str, Attack); 106] = [
     (crate::gun::LMG, "heavy", attack(800, 600, 260, 860)),
     (crate::gun::BEAM, "light", attack(200, 300, 190, 460)),
     (crate::gun::BEAM, "heavy", attack(700, 560, 250, 800)),
+    (crate::gun::GRENADE_LAUNCHER, "light", attack(200, 300, 190, 460)),
+    (crate::gun::GRENADE_LAUNCHER, "heavy", attack(700, 560, 250, 800)),
     (crate::gun::SLUG_GUN, "light", attack(200, 260, 180, 420)),
     (crate::gun::SLUG_GUN, "heavy", attack(700, 520, 240, 760)),
     (crate::gun::SMG, "light", attack(80, 170, 140, 250)),
@@ -364,7 +366,7 @@ pub const BOWS: [(&str, crate::schema::BowRow); 3] = [
 /// over end (the blades and the hafted heads; slice 3: the bow) or flat
 /// (the shields). The gloves, the fist and the arrow have none: they are
 /// not thrown.
-pub const THROWS: [(&str, u8); 44] = {
+pub const THROWS: [(&str, u8); 45] = {
     use crate::throw::{FLAT, POINT, TUMBLE};
     [
         ("dagger", POINT),
@@ -415,6 +417,7 @@ pub const THROWS: [(&str, u8); 44] = {
         (crate::gun::SMG, TUMBLE),
         (crate::gun::CHARGE_PISTOL, TUMBLE),
         (crate::gun::BEAM, TUMBLE),
+        (crate::gun::GRENADE_LAUNCHER, TUMBLE),
     ]
 };
 
@@ -561,7 +564,7 @@ fn part(
 /// outline's extent along and its parts and its one zone are measured
 /// from that base like any row's; a part's width is the outline's area
 /// over its length (the rectangle of the same area).
-fn weapons() -> [(&'static str, Weapon); 59] {
+fn weapons() -> [(&'static str, Weapon); 61] {
     use Contact::{Blunt, Edged, Piercing};
     let weapon = |grip_mm, length_mm, hands, speed_pm, zones| Weapon {
         grip_mm,
@@ -1214,6 +1217,24 @@ fn weapons() -> [(&'static str, Weapon); 59] {
             ),
         ),
         (
+            // (modern guns, slice 3) the grenade launcher: a stock, a fat
+            // cylinder, a short wide barrel. About 5 kg
+            crate::gun::GRENADE_LAUNCHER,
+            parts(
+                weapon(200, 420, 2, 300, vec![zone(0, 420, Blunt, 22, 1600)]),
+                vec![part("stock", -300, 0, 40, 46, "wood"), part("cylinder", 0, 180, 120, 120, "steel"), part("barrel", 180, 420, 48, 48, "steel")],
+            ),
+        ),
+        (
+            // (slice 3) a 40 mm grenade: about half a kilo, blunt-nosed. It
+            // bursts where it lands (`blast`); a direct hit is its burst
+            crate::gun::GRENADE,
+            parts(
+                weapon(0, 40, 1, 0, vec![zone(0, 40, Blunt, 20, 1200)]),
+                vec![part("shell", 0, 40, 40, 40, "steel")],
+            ),
+        ),
+        (
             // (hazards, slice 3) a torch: a short wooden club, its head a
             // pitch-soaked rag (cloth) that burns; a weak club. 342 g.
             // Lit, it lights what it touches (`fire`)
@@ -1787,6 +1808,8 @@ mod tests {
                     "gatling",
                     "glaive",
                     "gloves",
+                    "grenade",
+                    "grenade-launcher",
                     "hand-cannon",
                     "heavy-round",
                     "ice-pick",
@@ -1856,6 +1879,7 @@ mod tests {
                         | "lmg"
                         | "slug-gun"
                         | "beam"
+                        | "grenade-launcher"
                 ) {
                     2
                 } else {
@@ -2812,7 +2836,7 @@ mod tests {
         // hazards, slice 3: the torch's two and the oil pot's two;
         // weapons, batch 2: five weapons' two; firearms, slice 1: the pistol's two;
         // slice 3: the revolver's and the rifle's two; the longbow's two)
-        assert_eq!(a.len(), 106); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
+        assert_eq!(a.len(), 108); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
         assert!(a.iter().all(|(k, _)| !k.starts_with("spear-1h/")));
     }
 
@@ -3112,7 +3136,7 @@ mod tests {
             // the oil pot; weapons, batch 2: five more; firearms, slice 1:
             // the pistol and the round; slice 3: the revolver, the rifle and
             // their rounds; ranged part 3, slice 5: the longbow)
-            assert_eq!(rows.len(), 59); // (Shellshock: the shotgun, the carbine and their rounds) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
+            assert_eq!(rows.len(), 61); // (Shellshock: the shotgun, the carbine and their rounds) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
             for (id, w) in rows {
                 let want = if id == "buckler" { 400 } else { 0 };
                 assert_eq!(w.parry_ms, want, "{id}");
@@ -3215,7 +3239,7 @@ mod tests {
             // hazards, slice 3: the torch's two, the oil pot's two;
             // weapons, batch 2: five weapons' two; firearms, slice 1: the
             // pistol's two; slice 3: the revolver's and the rifle's two; the longbow's two)
-            assert_eq!(r.attacks.len().unwrap(), 106); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
+            assert_eq!(r.attacks.len().unwrap(), 108); // (Shellshock: the shotgun's and the carbine's two) // (modern guns: seven guns, three rounds; the hand cannon's and the smg's two-handed grips)
         });
     }
 }

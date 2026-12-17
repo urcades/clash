@@ -1972,6 +1972,14 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                 })
             }
             Ok(ClientMsg::Land(arrow, at)) => crate::throw::land(&db, arrow, at, false, now_ms()),
+            // (modern guns, slice 3: a grenade bursts; counted with the meetings)
+            Ok(ClientMsg::Burst(item, at)) => {
+                if meets_rate.allow(came) {
+                    crate::blast::burst(&db, item, at, now_ms()).map(|_| ())
+                } else {
+                    Err("slow down".into())
+                }
+            }
             // (throwing, slice 1: a thrown thing at rest in the room; the
             // wind-up; the throw, answered with the item and the speed it
             // left at: `thrown <item> <mm/s>`)

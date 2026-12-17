@@ -456,6 +456,16 @@ window.Weapons = (() => {
       d.span(d.n - 1, -20, 45, BEAM_GLOW);
       d.run(1, 5, () => [-60, -25], POLYMER);
     },
+    // (modern guns, slice 3) the grenade launcher: a stock, a fat
+    // revolving cylinder, a short wide barrel
+    "grenade-launcher": (d) => {
+      const butt = Math.round(300 / d.v), cyl = Math.round(180 / d.v);
+      d.run(-butt, -1, (t) => [-80 + 50 * t, 40], POLYMER);
+      d.run(0, cyl, () => [-60, 60], GUNMETAL, 2);
+      d.run(cyl + 1, d.n - 1, () => [-24, 24], DRAB);
+      d.run(d.n - 2, d.n - 1, () => [-28, 28], IRON);
+      d.run(1, 4, () => [-80, -55], POLYMER);
+    },
     // (ranged part 3, slice 6) a throwing knife: a wrapped steel handle,
     // a flat leaf blade to a keen point
     "throwing-knife": (d) => {

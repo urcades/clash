@@ -71,6 +71,10 @@ pub const OVERCHARGE: &str = "overcharge";
 /// meets, bodies and the place alike, and sears the edges.
 pub const BEAM: &str = "beam";
 pub const BEAM_PULSE: &str = "beam-pulse";
+/// (Modern guns, slice 3) the grenade launcher and its grenade: a slow,
+/// arcing round that bursts where it lands (`blast::burst`).
+pub const GRENADE_LAUNCHER: &str = "grenade-launcher";
+pub const GRENADE: &str = "grenade";
 /// The first id a gun or a round takes: the guns, then their rounds.
 pub const FIRST: ItemId = 1 << 23;
 /// The rack places of the guns, by [`GUNS`] row, the player's then the
@@ -182,7 +186,7 @@ const PLAIN: GunRow = GunRow {
 /// rounds at 360 m/s, a shot a press); (slice 3) the revolver (one hand,
 /// six 10 g rounds at 440 m/s, loaded a round at a time); the rifle (two
 /// hands, thirty 11 g rounds at 850 m/s, held for 12 a second).
-pub const GUNS: [(&str, GunRow); 14] = [
+pub const GUNS: [(&str, GunRow); 15] = [
     (
         PISTOL,
         GunRow {
@@ -459,6 +463,27 @@ pub const GUNS: [(&str, GunRow); 14] = [
             reload_ms: 2200,
             two_hand: true,
             battery: true,
+            ..PLAIN
+        },
+    ),
+    (
+        // (Modern guns, slice 3) a grenade launcher in both hands: six
+        // grenades in its cylinder, lobbed slow (75 m/s) so they arc; each
+        // bursts where it lands, knocking out the place round it and
+        // striking the bodies near it (`blast`)
+        GRENADE_LAUNCHER,
+        GunRow {
+            round: GRENADE,
+            speed_mm_s: 75_000,
+            mag: 6,
+            spare: 12,
+            cycle_ms: 650,
+            kick_mrad: 70,
+            spread_mrad: 6,
+            bloom_mrad: 6,
+            bloom_most_mrad: 30,
+            reload_ms: 3600,
+            two_hand: true,
             ..PLAIN
         },
     ),
