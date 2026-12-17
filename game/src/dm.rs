@@ -93,6 +93,9 @@ pub const FULL: &str = "dm full: six already fight in the match; try again later
 /// (Slice 4) What a page is told while a bot makes room for it.
 pub const WAIT: &str = "dm wait: a bot is leaving its place for you";
 
+/// (The hot lane) What a page is told while a new match's arena is made.
+pub const RESET_WAIT: &str = "dm wait: a new match is starting";
+
 /// The binary frame kind of every body's pose.
 pub const POSES_KIND: u8 = 7;
 
@@ -342,6 +345,8 @@ fn splitmix(s: &mut u64) -> u64 {
 
 /// (Slice 4) The most bots in a match: "Bot 1" to "Bot 5".
 pub const BOTS: u8 = 5;
+pub(crate) const DEFAULT_BOTS: i64 = 3;
+const BOT_REFILL_DELAY: Duration = Duration::from_secs(3);
 
 /// (Slice 4) The host's body id in the outboxes: the bots' helper's socket,
 /// which plays every bot body.
@@ -474,6 +479,8 @@ struct Inner {
     /// (Slice 4) Humans who asked for a seat while bots held them all (their
     /// `who`, when): a bot makes room for each.
     waiting: BTreeMap<String, Instant>,
+    /// After a human leaves, give the next human first use of the free seat.
+    refill_after: Option<Instant>,
     /// (Slice 4) The bots' helper processes, and the bots last told to
     /// them. (Bots over both cores: [`crate::bots::hosts`] helpers, each
     /// playing its share of the bots on a socket of its own.)
@@ -484,6 +491,49 @@ struct Inner {
     /// helper's socket (by its connection) is.
     bot_host: BTreeMap<BodyId, u8>,
     host_conns: BTreeMap<u64, u8>,
+    /// (The hot lane) A new match's arena is being written, with the match
+    /// not held ([`Match::fresh`]): no page joins until it is.
+    resetting: bool,
+    /// (The hot lane) Seats whose body is being written with the match not
+    /// held (whose it is to be; a bot's, empty): a join, a respawn, a bot
+    /// made or taken away, a page gone. No other hand takes such a seat or
+    /// makes its body until the write is done.
+    busy: BTreeMap<BodyId, String>,
+    /// (The hot lane) Bodies to make and to take away, noted with the match
+    /// held and written by the referee's thread with it not held
+    /// ([`Match::chores`]).
+    chores: Vec<Chore>,
+}
+
+/// (The hot lane) A write the match owes and does not wait on: see
+/// [`Match::chores`].
+enum Chore {
+    /// The seat's slot is gone already; its body is laid down (a human's,
+    /// or a dead bot's) or unmade (a living bot's), and its seat's row
+    /// taken away.
+    Leave { id: BodyId, last: Option<Pose>, name: String, human: bool },
+    /// A bot's body made, and then its slot.
+    Add { id: BodyId, n: u8, form: u8, kit: u8, outfit: Outfit, at: Option<[i32; 4]> },
+}
+
+/// (The hot lane) The items of a leaving bot unmade in one transaction.
+const UNMAKE_PART: usize = 2;
+
+/// Refused while a seat's body is being written: the page asks again.
+pub const BUSY_WAIT: &str = "dm wait: your seat is being made";
+
+impl Inner {
+    fn wanted_bots(&self, humans: usize, limit: i64, current: usize, now: Instant) -> usize {
+        let cap = limit.clamp(0, i64::from(BOTS)) as usize;
+        let wanted = (MAX_FIGHTERS as usize).saturating_sub(humans + self.waiting.len()).min(cap);
+        // Only delay additions. Even during the grace period, a waiting
+        // human or a lower live cap should still retire a bot immediately.
+        if self.refill_after.is_some_and(|until| now < until) {
+            wanted.min(current)
+        } else {
+            wanted
+        }
+    }
 }
 
 /// The one deathmatch: its store and its pages.
@@ -685,11 +735,21 @@ impl Match {
         let k = crate::kits::KITS[usize::from(kit)];
         let _here = self.here();
         let mut inner = self.lock();
+        if inner.resetting {
+            return Err(RESET_WAIT.into());
+        }
         let had = inner.slots.iter().find(|(_, s)| s.who == who).map(|(id, _)| *id);
+        // (the hot lane: its body is being written by another hand, a
+        // respawn or its own page's earlier join)
+        if inner.busy.values().any(|w| w == who) || had.is_some_and(|id| inner.busy.contains_key(&id)) {
+            return Err(BUSY_WAIT.into());
+        }
         let id = match had {
             Some(id) => id,
-            None => match (1..=MAX_FIGHTERS).find(|id| !inner.slots.contains_key(id)) {
+            None => match (1..=MAX_FIGHTERS).find(|id| !inner.slots.contains_key(id) && !inner.busy.contains_key(id)) {
                 Some(id) => id,
+                // (the hot lane: a seat is being emptied right now)
+                None if inner.slots.len() < MAX_FIGHTERS as usize => return Err(WAIT.into()),
                 // (slice 4: a bot makes room: at once when it is out of
                 // the fight, else at its next death; the page asks again)
                 None if inner.slots.values().any(|s| s.bot.is_some()) => {
@@ -729,7 +789,18 @@ impl Match {
                 let died = if last.is_none() { self.db.read(|r| died_pose(r, id)).ok().flatten() } else { None };
                 let corpse = last.or(died).unwrap_or_else(|| stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
                 let seat = DmSeat { who: who.to_string(), name: name.clone(), build: build.to_string(), form, kit, bot: 0, life_ms: now, dead_ms: None, back_ms: None };
-                let s = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit).map_err(|e| format!("could not make your body: {e}"))?;
+                // (the hot lane: the body written with the match not held,
+                // its seat kept for it meanwhile)
+                inner.busy.insert(id, who.to_string());
+                drop(inner);
+                let began = Instant::now();
+                let r = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit);
+                if crate::benchstat::on() {
+                    println!("stats: join of body {id} written in {} ms (the match not held)", began.elapsed().as_millis());
+                }
+                inner = self.lock();
+                inner.busy.remove(&id);
+                let s = r.map_err(|e| format!("could not make your body: {e}"))?;
                 self.anew(id, Some(&s), now);
                 (s, true)
             }
@@ -838,9 +909,11 @@ impl Match {
     /// the place it is pulled back to.
     pub fn report(&self, body: BodyId, pose: Pose, t: u64) -> Result<(), [i32; 3]> {
         let _here = self.here();
-        let fastest = self.knob("dm.move_mm_s", 14_000);
-        let slack = self.knob("dm.slack_mm", 1_500);
-        let (rise, rise_s) = (self.knob("place.rise_mm", 1_300), self.knob("place.rise_mm_s", 6_000));
+        // All four limits from the same snapshot, once per incoming pose.
+        let (fastest, slack, rise, rise_s) = self.db.read(|r| {
+            let k = |key, default| crate::tuning::value_in(r, key).map_or(default, |v| v / 1000);
+            (k("dm.move_mm_s", 14_000), k("dm.slack_mm", 1_500), k("place.rise_mm", 1_300), k("place.rise_mm_s", 6_000))
+        });
         let mut inner = self.lock();
         let Some(slot) = inner.slots.get_mut(&body) else { return Ok(()) };
         let was = slot.seen.back().map(|(t0, p)| (*t0, p.pos_mm));
@@ -968,13 +1041,16 @@ impl Match {
     /// Every pose and the pings out, the leavers laid down, for as long as
     /// the server runs: on a thread of its own, in the match's place.
     pub fn keep(self: &Arc<Self>) {
-        let m = self.clone();
         let _here = self.here();
+        // (the hot lane) the relay on a thread of its own: the poses and
+        // the pings go out on their beat whatever the referee is at (a
+        // respawn's or a new match's writes took the beats with them)
+        let m = self.clone();
         crate::place::spawn(move || {
-            let (mut pinged, mut worked) = (Instant::now(), Instant::now());
+            let mut pinged = Instant::now();
             let mut next = Instant::now();
             loop {
-                // (on a fixed schedule: the work below doesn't stretch it)
+                // (on a fixed schedule: the work doesn't stretch it)
                 next += POSE_BEAT;
                 let now = Instant::now();
                 match next.checked_duration_since(now) {
@@ -986,11 +1062,34 @@ impl Match {
                 if second {
                     pinged = Instant::now();
                 }
-                if worked.elapsed() + Duration::from_millis(2) >= BEAT || second {
-                    worked = Instant::now();
+            }
+        });
+        let m = self.clone();
+        crate::place::spawn(move || {
+            let mut told = Instant::now();
+            let mut next = Instant::now();
+            loop {
+                next += BEAT;
+                let now = Instant::now();
+                match next.checked_duration_since(now) {
+                    Some(wait) => std::thread::sleep(wait),
+                    None => next = now,
+                }
+                let second = told.elapsed() >= PING_EVERY;
+                if second {
+                    told = Instant::now();
+                }
+                {
+                    let t0 = Instant::now();
                     m.sweep();
+                    let t1 = Instant::now();
                     m.referee(second);
+                    let t2 = Instant::now();
                     m.bots();
+                    // (the hot lane) a slow beat of the referee, said
+                    if crate::benchstat::on() && t0.elapsed() >= Duration::from_millis(20) {
+                        println!("stats: the match's beat took {} ms (sweep {}, referee {}, bots {})", t0.elapsed().as_millis(), (t1 - t0).as_millis(), (t2 - t1).as_millis(), t2.elapsed().as_millis());
+                    }
                 }
             }
         });
@@ -1018,7 +1117,9 @@ impl Match {
         if !poses.is_empty() {
             // (compressed once for every page: about a fifth the size)
             let frame = kit::ws::Prepared::binary(&poses_frame(&poses));
-            inner.outs.retain(|(_, _, out)| out.prepared(&frame));
+            // Keep all partial pose frames in order. Let action replies
+            // pass them while they are still waiting to be written.
+            inner.outs.retain(|(_, _, out)| out.bulk_prepared(&frame));
             crate::benchstat::relayed();
         }
         if ping {
@@ -1036,32 +1137,19 @@ impl Match {
         if gone.is_empty() {
             return;
         }
-        let now = now_ms();
         for id in gone {
             println!("dm: body {id}'s page left; laid down");
-            let last = inner.slots.get(&id).and_then(|s| s.seen.back().map(|(_, p)| *p));
-            let r = self.db.write(|tx| {
-                tx.dm_seats.remove(&id)?;
-                let r = tx.read();
-                if !r.bodies.contains(&id)? {
-                    return Ok(());
-                }
-                let stance = r.stance.get(&id)?;
-                // (rules as data, slice 5: never seen since a restart: where
-                // it died, if dead)
-                let died = if last.is_none() && r.deaths.get(&id)?.is_some() { died_pose(&r, id)? } else { None };
-                drop(r);
-                let at = last.or(died).unwrap_or_else(|| stance.map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
-                crate::fighters::lay_in(tx, id, &at, now)
-            });
-            if let Err(e) = r {
-                eprintln!("could not lay body {id} down: {e}");
-            }
-            self.anew(id, None, now);
-            inner.slots.remove(&id);
+            // (the hot lane: its slot gone now, its body laid down by
+            // [`Match::chores`] with the match not held)
+            let Some(slot) = inner.slots.remove(&id) else { continue };
+            inner.busy.insert(id, String::new());
+            inner.chores.push(Chore::Leave { id, last: slot.seen.back().map(|(_, p)| *p), name: slot.name, human: true });
         }
+        inner.refill_after = inner.slots.values().any(|s| s.bot.is_none()).then(|| Instant::now() + BOT_REFILL_DELAY);
         let roster = roster_frame(&inner);
         send_all(&mut inner, &roster);
+        drop(inner);
+        self.chores();
     }
 
     /// (Slice 5) The spawn anchor safest for `body` now (see
@@ -1137,14 +1225,21 @@ impl Match {
                     send_all(&mut inner, &format!("dm-log\n{}", end_line(&scores)));
                     changed = true;
                 } else {
-                    let due: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.back_ms.is_some_and(|t| t <= now)).map(|(id, _)| *id).collect();
-                    for id in due {
-                        self.respawn(&mut inner, id, now);
+                    let due: Vec<BodyId> = inner.slots.iter().filter(|(id, s)| s.back_ms.is_some_and(|t| t <= now) && !inner.busy.contains_key(id)).map(|(id, _)| *id).collect();
+                    // (the hot lane) each made with the match not held
+                    if !due.is_empty() {
+                        drop(inner);
+                        for id in due {
+                            self.respawn(id, now);
+                        }
+                        inner = self.lock();
                     }
                 }
             }
             Some(at) if now.saturating_sub(at) >= end_ms => {
-                self.fresh(&mut inner, now);
+                drop(inner);
+                self.fresh(now);
+                inner = self.lock();
                 row = self.match_row();
                 changed = true;
             }
@@ -1289,7 +1384,16 @@ impl Match {
     /// (Slice 5) Body `id` back: its corpse laid where it lies, a fresh body
     /// in the body and kit it chose, under its name, at the safest spawn;
     /// its page told (`dm-respawn`: it loads again, and finds it).
-    fn respawn(&self, inner: &mut Inner, id: BodyId, now: u64) {
+    ///
+    /// (The hot lane) In three parts: what the body is to be, read with
+    /// the match held; its corpse laid and its new body written with the
+    /// match not held (a few thousand rows, 20 to 100 ms and more on a
+    /// small box, through which every pose report, blow check and relay
+    /// used to wait); then the slot and the pages told, held again. Only
+    /// the referee's thread respawns, so no body is made twice.
+    fn respawn(&self, id: BodyId, now: u64) {
+        let mut guard = self.lock();
+        let inner = &mut *guard;
         let at = self.safest(inner, id);
         let Some(slot) = inner.slots.get(&id) else { return };
         let (Some(b), Some(k)) = (crate::build::named(&slot.build), crate::kits::KITS.get(usize::from(slot.kit)).copied()) else { return };
@@ -1314,7 +1418,19 @@ impl Match {
         };
         let Some(slot) = inner.slots.get(&id) else { return };
         let seat = DmSeat { life_ms: now, dead_ms: None, back_ms: None, ..slot.seat() };
+        if inner.busy.contains_key(&id) {
+            return;
+        }
+        inner.busy.insert(id, slot.who.clone());
+        drop(guard);
+        let began = Instant::now();
         let r = lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit);
+        if crate::benchstat::on() {
+            println!("stats: respawn of body {id} written in {} ms (the match not held)", began.elapsed().as_millis());
+        }
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        inner.busy.remove(&id);
         let conn = inner.next_conn;
         let Some(slot) = inner.slots.get_mut(&id) else { return };
         match r {
@@ -1347,6 +1463,129 @@ impl Match {
     fn bots(&self) {
         let mut inner = self.lock();
         self.bots_in(&mut inner);
+        drop(inner);
+        self.chores();
+    }
+
+    /// (The hot lane) The bodies the match owes ([`Chore`]) written, with
+    /// the match not held: a bot's body made or unmade, a gone page's laid
+    /// down. Each took the match 40 to 450 ms and more while a fourth
+    /// player came in or a page left, and every pose, shot and relay
+    /// waited; now only the seat waits (`busy`). Run by the referee's
+    /// thread at the end of its sweep and of its bots' turn.
+    fn chores(&self) {
+        loop {
+            let mut inner = self.lock();
+            if inner.chores.is_empty() {
+                return;
+            }
+            let chore = inner.chores.remove(0);
+            drop(inner);
+            let began = Instant::now();
+            let now = now_ms();
+            match chore {
+                Chore::Leave { id, last, name, human } => {
+                    // (a living bot's body unmade a few items to a
+                    // transaction: shots are written in between)
+                    let mut parts = Vec::new();
+                    let r = loop {
+                        let t = Instant::now();
+                        let r = self.db.write(|tx| {
+                            tx.dm_seats.remove(&id)?;
+                            let r = tx.read();
+                            if !r.bodies.contains(&id)? {
+                                return Ok(true);
+                            }
+                            let dead = r.deaths.get(&id)?.is_some();
+                            let stance = r.stance.get(&id)?;
+                            // (rules as data, slice 5: never seen since a
+                            // restart: where it died, if dead)
+                            let died = if human && last.is_none() && dead { died_pose(&r, id)? } else { None };
+                            drop(r);
+                            if human || dead {
+                                let at = last.or(died).unwrap_or_else(|| stance.map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
+                                crate::fighters::lay_in(tx, id, &at, now).map(|()| true)
+                            } else {
+                                crate::fighters::unmake_some(tx, id, UNMAKE_PART)
+                            }
+                        });
+                        parts.push(t.elapsed().as_millis());
+                        match r {
+                            Ok(false) => std::thread::yield_now(),
+                            r => break r,
+                        }
+                    };
+                    if crate::benchstat::on() {
+                        println!("stats: body {id} taken away in parts of {parts:?} ms");
+                    }
+                    if let Err(e) = r {
+                        eprintln!("dm: could not take {name} (body {id}) away: {e}");
+                    }
+                    self.anew(id, None, now);
+                    if crate::benchstat::on() {
+                        println!("stats: body {id} ({name}) taken away in {} ms (the match not held)", began.elapsed().as_millis());
+                    }
+                    self.lock().busy.remove(&id);
+                }
+                Chore::Add { id, n, form, kit, outfit, at } => {
+                    let name = format!("Bot {n}");
+                    let who = bot_who(n);
+                    let made = crate::build::named(BOT_BUILD).ok_or_else(|| "no such build".to_string()).and_then(|b| {
+                        let b = b.in_form(form);
+                        let k = crate::kits::KITS[usize::from(kit)];
+                        let seed = now ^ (u64::from(id) << 32);
+                        let stance = self.db.read(|r| r.stance.get(&id)).ok().flatten();
+                        let corpse = stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad));
+                        let seat = DmSeat { who: who.clone(), name: name.clone(), build: BOT_BUILD.into(), form, kit, bot: n, life_ms: now, dead_ms: None, back_ms: None };
+                        lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit).map_err(|e| e.to_string())
+                    });
+                    if crate::benchstat::on() {
+                        println!("stats: {name} (body {id}) made in {} ms (the match not held)", began.elapsed().as_millis());
+                    }
+                    let mut guard = self.lock();
+                    let inner = &mut *guard;
+                    inner.busy.remove(&id);
+                    let s = match made {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("dm: could not make {name}: {e}");
+                            continue;
+                        }
+                    };
+                    self.anew(id, Some(&s), now);
+                    let mut seen = VecDeque::new();
+                    seen.push_back((now, Pose::rest(s.pos_mm, s.yaw_mrad)));
+                    inner.slots.insert(
+                        id,
+                        Slot {
+                            who,
+                            name: name.clone(),
+                            socks: 0,
+                            left: None,
+                            seen,
+                            rtt: None,
+                            came: true,
+                            build: BOT_BUILD.into(),
+                            form,
+                            kit,
+                            life_ms: now,
+                            dead: None,
+                            back_ms: None,
+                            made_conn: 0,
+                            shoved: None,
+                            poise: crate::push::Poise::default(),
+                            bot: Some(n),
+                            leaving: false,
+                            outfit: None,
+                        },
+                    );
+                    println!("dm: {name} plays body {id}");
+                    let roster = roster_frame(inner);
+                    send_all(inner, &roster);
+                    send_to(inner, id, &respawn_line(id, &s));
+                }
+            }
+        }
     }
 
     fn bots_in(&self, inner: &mut Inner) {
@@ -1368,18 +1607,22 @@ impl Match {
             for (part, h) in inner.helpers.iter_mut().enumerate() {
                 h.ensure(&self.dir, port, &self.key, self.guns, part as u8);
             }
-            // (faster networking: `dm.bots`, the most bots a match fills with: each
-            // costs the bots' helper about a fifth of its time)
-            let most = usize::try_from(self.knob("dm.bots", i64::from(BOTS)).clamp(0, i64::from(BOTS))).unwrap_or(0);
-            let want = (MAX_FIGHTERS as usize).saturating_sub(humans + inner.waiting.len()).min(most);
+            let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
+            let want = inner.wanted_bots(humans, self.knob("dm.bots", DEFAULT_BOTS), staying.len(), Instant::now());
+            self.go_sooner(inner, now);
             let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
             if staying.len() > want {
-                self.let_go(inner, &staying, staying.len() - want, now);
+                self.let_go(inner, &staying, now);
             } else if staying.len() < want && self.match_row().ending_ms.is_none() {
-                for _ in staying.len()..want {
-                    if !self.add_bot(inner, now) {
-                        break;
-                    }
+                // Building five dressed bodies in one critical section
+                // stalls every socket and pose broadcast. Let players act
+                // between spawns and recheck demand on the next beat.
+                if let Some(bot) = inner.slots.values_mut().find(|s| s.leaving) {
+                    // A seat freed up before this fighter died. Keep the
+                    // existing body instead of building a replacement.
+                    bot.leaving = false;
+                } else if !inner.chores.iter().any(|c| matches!(c, Chore::Add { .. })) {
+                    self.add_bot(inner, now);
                 }
             }
         }
@@ -1401,37 +1644,32 @@ impl Match {
         }
     }
 
-    /// (Slice 4) `count` of the bots `staying` let go: the dead and those out
-    /// of the fight (none of their blows, nor any blow on them, within
-    /// `dm.credit_s`) at once, else the rest at their next death.
-    fn let_go(&self, inner: &mut Inner, staying: &[BodyId], mut count: usize, now: u64) {
+    /// Retire at most one bot per pass while players are present. Each
+    /// retirement deletes a body's worth of voxels under the match lock.
+    /// Prefer dead bots, then idle ones. Fighters leave at their next death.
+    /// How ready a bot is to go: 0 dead, 1 out of the fight, 2 fighting.
+    fn readiness(&self, inner: &Inner, id: BodyId, now: u64) -> u8 {
+        if inner.slots.get(&id).is_some_and(|s| s.dead.is_some()) {
+            return 0;
+        }
         let credit_ms = u64::try_from(self.knob("dm.credit_s", 5).max(0)).unwrap_or(0) * 1000;
-        let fighting = |id: BodyId| -> bool {
-            self.db
-                .read(|r| -> fold3::Result<bool> {
-                    for row in r.harms.iter() {
-                        let ((body, _), h) = row?;
-                        if (body == id || h.by == id) && now.saturating_sub(h.at_ms) <= credit_ms {
-                            return Ok(true);
-                        }
+        let fighting = self
+            .db
+            .read(|r| -> fold3::Result<bool> {
+                for row in r.harms.iter() {
+                    let ((body, _), h) = row?;
+                    if (body == id || h.by == id) && now.saturating_sub(h.at_ms) <= credit_ms {
+                        return Ok(true);
                     }
-                    Ok(false)
-                })
-                .unwrap_or(true)
-        };
-        let mut order: Vec<(u8, BodyId)> = staying
-            .iter()
-            .map(|id| {
-                let dead = inner.slots.get(id).is_some_and(|s| s.dead.is_some());
-                (if dead { 0 } else if !fighting(*id) { 1 } else { 2 }, *id)
+                }
+                Ok(false)
             })
-            .collect();
-        order.sort();
-        for (rank, id) in order {
-            if count == 0 {
-                break;
-            }
-            count -= 1;
+            .unwrap_or(true);
+        if fighting { 2 } else { 1 }
+    }
+    fn let_go(&self, inner: &mut Inner, staying: &[BodyId], now: u64) {
+        let candidate = staying.iter().map(|id| (self.readiness(inner, *id, now), *id)).min();
+        if let Some((rank, id)) = candidate {
             if rank < 2 {
                 self.drop_bot(inner, id, now);
             } else if let Some(s) = inner.slots.get_mut(&id) {
@@ -1440,92 +1678,45 @@ impl Match {
             }
         }
     }
-
-    /// (Slice 4) Bot body `id` gone and its seat free: a dead one laid
-    /// down where it lies, a living one taken away whole.
-    fn drop_bot(&self, inner: &mut Inner, id: BodyId, now: u64) {
-        let Some(slot) = inner.slots.remove(&id) else { return };
-        let last = slot.seen.back().map(|(_, p)| *p);
-        let r = self.db.write(|tx| {
-            tx.dm_seats.remove(&id)?;
-            let r = tx.read();
-            if !r.bodies.contains(&id)? {
-                return Ok(());
-            }
-            let dead = r.deaths.get(&id)?.is_some();
-            let stance = r.stance.get(&id)?;
-            drop(r);
-            if dead {
-                let at = last.unwrap_or_else(|| stance.map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
-                crate::fighters::lay_in(tx, id, &at, now)
-            } else {
-                crate::fighters::unmake(tx, id)
-            }
-        });
-        if let Err(e) = r {
-            eprintln!("dm: could not take {} away: {e}", slot.name);
+    /// A bot is leaving at its next death and a human waits on it: any bot
+    /// dead or out of the fight by now goes in its place, at once. (The
+    /// one that was fighting could live on for the fifteen seconds the page
+    /// keeps asking, with another bot lying dead beside it.)
+    fn go_sooner(&self, inner: &mut Inner, now: u64) {
+        if inner.waiting.is_empty() || !inner.slots.values().any(|s| s.leaving) {
+            return;
         }
-        self.anew(id, None, now);
+        let bots: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| *id).collect();
+        let Some((rank, id)) = bots.iter().map(|id| (self.readiness(inner, *id, now), *id)).min() else { return };
+        if rank < 2 {
+            if let Some(s) = inner.slots.values_mut().find(|s| s.leaving) {
+                s.leaving = false;
+            }
+            self.drop_bot(inner, id, now);
+        }
+    }
+    fn drop_bot(&self, inner: &mut Inner, id: BodyId, _now: u64) {
+        let Some(slot) = inner.slots.remove(&id) else { return };
+        // (the hot lane: its body unmade or laid by [`Match::chores`])
+        inner.busy.insert(id, String::new());
+        inner.chores.push(Chore::Leave { id, last: slot.seen.back().map(|(_, p)| *p), name: slot.name.clone(), human: false });
         println!("dm: {} left the match", slot.name);
         let roster = roster_frame(inner);
         send_all(inner, &roster);
     }
-
-    /// (Slice 4) A bot seated in a free seat (the lowest free number's
-    /// name, the slight body in a form and kit drawn, at the safest spawn);
-    /// false when no seat or number is free or its body could not be made.
-    fn add_bot(&self, inner: &mut Inner, now: u64) -> bool {
-        let Some(id) = (1..=MAX_FIGHTERS).rev().find(|id| !inner.slots.contains_key(id)) else { return false };
-        let Some(n) = (1..=BOTS).find(|n| !inner.slots.values().any(|s| s.bot == Some(*n))) else { return false };
+    /// A bot for a free seat: what it is to be drawn now, its body made by
+    /// [`Match::chores`] (one at a time).
+    fn add_bot(&self, inner: &mut Inner, _now: u64) -> bool {
+        let pending = |n: u8| inner.chores.iter().any(|c| matches!(c, Chore::Add { n: m, .. } if *m == n));
+        let Some(id) = (1..=MAX_FIGHTERS).rev().find(|id| !inner.slots.contains_key(id) && !inner.busy.contains_key(id)) else { return false };
+        let Some(n) = (1..=BOTS).find(|n| !inner.slots.values().any(|s| s.bot == Some(*n)) && !pending(*n)) else { return false };
+        if crate::build::named(BOT_BUILD).is_none() {
+            return false;
+        }
         let (form, kit, outfit) = draw_bot(&mut inner.roll, self.guns);
-        let Some(b) = crate::build::named(BOT_BUILD) else { return false };
-        let b = b.in_form(form);
-        let k = crate::kits::KITS[usize::from(kit)];
-        let name = format!("Bot {n}");
         let at = self.safest(inner, id);
-        let seed = now ^ (u64::from(id) << 32);
-        let stance = self.db.read(|r| r.stance.get(&id)).ok().flatten();
-        let corpse = stance.as_ref().map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad));
-        let who = bot_who(n);
-        let seat = DmSeat { who: who.clone(), name: name.clone(), build: BOT_BUILD.into(), form, kit, bot: n, life_ms: now, dead_ms: None, back_ms: None };
-        let s = match lay_and_seat(&self.db, id, &corpse, now, &seat, &b, &k, seed, at, outfit) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("dm: could not make {name}: {e}");
-                return false;
-            }
-        };
-        self.anew(id, Some(&s), now);
-        let mut seen = VecDeque::new();
-        seen.push_back((now, Pose::rest(s.pos_mm, s.yaw_mrad)));
-        inner.slots.insert(
-            id,
-            Slot {
-                who: who.clone(),
-                name: name.clone(),
-                socks: 0,
-                left: None,
-                seen,
-                rtt: None,
-                came: true,
-                build: BOT_BUILD.into(),
-                form,
-                kit,
-                life_ms: now,
-                dead: None,
-                back_ms: None,
-                made_conn: 0,
-                shoved: None,
-                poise: crate::push::Poise::default(),
-                bot: Some(n),
-                leaving: false,
-                outfit: None,
-            },
-        );
-        println!("dm: {name} plays body {id}");
-        let roster = roster_frame(inner);
-        send_all(inner, &roster);
-        send_to(inner, id, &respawn_line(id, &s));
+        inner.busy.insert(id, String::new());
+        inner.chores.push(Chore::Add { id, n, form, kit, outfit, at });
         true
     }
 
@@ -1533,7 +1724,21 @@ impl Match {
     /// corpses, pieces, blood, marks and lying items gone, the racks
     /// refilled, the weather and hour drawn again), every seat's body made
     /// anew at a safe spawn, every tally at zero; every page told.
-    fn fresh(&self, inner: &mut Inner, now: u64) {
+    ///
+    /// (The hot lane) As [`Match::respawn`], in three parts: the reset's
+    /// writes (seconds, on a store a match has filled) are made with the
+    /// match not held, and no page joins meanwhile (`resetting`).
+    fn fresh(&self, now: u64) {
+        let mut guard = self.lock();
+        guard.resetting = true;
+        // (a join's body being written is waited for: no new one begins)
+        while !guard.busy.is_empty() {
+            drop(guard);
+            std::thread::sleep(Duration::from_millis(5));
+            self.chores();
+            guard = self.lock();
+        }
+        let inner = &mut *guard;
         let mut made: Vec<(BodyId, String, crate::build::Build, crate::kits::Kit, [i32; 4], Outfit)> = Vec::new();
         let mut placed: Vec<[i32; 3]> = Vec::new();
         // (rules as data, slice 6: the old match's heat goes with its deaths)
@@ -1563,6 +1768,7 @@ impl Match {
         }
         let seats: Vec<(BodyId, DmSeat)> = inner.slots.iter().map(|(id, s)| (*id, s.seat())).collect();
         let clock = self.match_row().clock_ms;
+        drop(guard);
         // (the bodies made in a transaction after the reset's: in one, a new
         // body's views kept the old one's harm; see [`lay_and_seat`])
         // (the reset's biggest writes, the corpses and the marks on the
@@ -1573,6 +1779,7 @@ impl Match {
             Ok(n) => println!("dm: {n} corpses and pieces cleared ahead of the reset in {} ms", t.elapsed().as_millis()),
             Err(e) => eprintln!("dm: could not clear ahead of the reset: {e}"),
         }
+        let t = std::time::Instant::now();
         let r = self
             .db
             .write(|tx| {
@@ -1584,18 +1791,25 @@ impl Match {
                 tx.dm_match.upsert(0, DmMatch { clock_ms: clock, began_ms: now, ending_ms: None })
             })
             .and_then(|()| {
-                self.db.write(|tx| {
+                println!("dm: the reset written in {} ms", t.elapsed().as_millis());
+                let t = std::time::Instant::now();
+                let r = self.db.write(|tx| {
                     let mut out = Vec::new();
                     for (id, name, b, k, at, outfit) in &made {
                         out.push((*id, make_dressed(tx, *id, name, b, k, now ^ (u64::from(*id) << 32), Some(*at), *outfit)?));
                     }
                     Ok(out)
-                })
+                });
+                println!("dm: {} bodies made in {} ms", made.len(), t.elapsed().as_millis());
+                r
             });
         let stances = r.unwrap_or_else(|e| {
             eprintln!("dm: could not make the arena fresh: {e}");
             Vec::new()
         });
+        let mut guard = self.lock();
+        let inner = &mut *guard;
+        inner.resetting = false;
         for (id, s) in &stances {
             self.anew(*id, Some(s), now);
         }
@@ -1988,7 +2202,7 @@ impl Match {
     pub fn fired(&self, conn: u64, body: BodyId, round: ItemId, from: [i32; 3], vel: [i32; 3]) {
         let line = format!("dm-fire\n{body} {round} {} {} {} {} {} {}", from[0], from[1], from[2], vel[0], vel[1], vel[2]);
         let mut inner = self.lock();
-        inner.outs.retain(|(c, _, out)| *c == conn || out.text(&line));
+        inner.outs.retain(|(c, _, out)| *c == conn || out.combat(&line));
     }
 }
 
@@ -1998,7 +2212,7 @@ impl Match {
     /// the bots' helpers (sparks and sound are for eyes and ears).
     pub fn glanced(&self, conn: u64, line: &str) {
         let mut inner = self.lock();
-        inner.outs.retain(|(c, b, out)| *c == conn || *b == HOST || out.text(line));
+        inner.outs.retain(|(c, b, out)| *c == conn || *b == HOST || out.combat(line));
     }
 }
 
@@ -2009,6 +2223,26 @@ fn send_all(inner: &mut Inner, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bots_leave_room_for_humans_before_refilling() {
+        let db = crate::schema::memory();
+        let limit = || db.read(|r| crate::tuning::value_in(r, "dm.bots")).unwrap() / 1000;
+        let mut inner = Inner::default();
+        let now = Instant::now();
+        assert_eq!(limit(), DEFAULT_BOTS);
+        assert_eq!(inner.wanted_bots(1, limit(), 0, now), 3);
+        crate::tuning::set(&db, "dm.bots", 5000).unwrap();
+        assert_eq!(inner.wanted_bots(1, limit(), 0, now), 5);
+        assert_eq!(inner.wanted_bots(6, limit(), 0, now), 0);
+        inner.refill_after = Some(now + BOT_REFILL_DELAY);
+        assert_eq!(inner.wanted_bots(3, limit(), 2, now), 2);
+        assert_eq!(inner.wanted_bots(3, limit(), 2, now + BOT_REFILL_DELAY), 3);
+        inner.waiting.insert("next".into(), now);
+        assert_eq!(inner.wanted_bots(4, limit(), 2, now), 1);
+        crate::tuning::set(&db, "dm.bots", 0).unwrap();
+        assert_eq!(inner.wanted_bots(1, limit(), 2, now), 0);
+    }
 
     /// (Shellshock) A bot made in a drawn outfit wears it in place of its
     /// kit's suit, and dies in it: made again, its corpse still wears the

@@ -524,7 +524,32 @@ window.Gun = (() => {
     return nz([0, 1, 2].map((i) => dir[i] + s[i] * x + u[i] * y));
   }
 
+  // Ordered after the socket's full floor. A spent round can disappear
+  // before any frame shows it flying (a hit in the same simulation tick).
+  function applyAmmo(arrows, flying, msg) {
+    for (const id of msg.removed) {
+      arrows.delete(id);
+      flying.delete(id);
+    }
+    for (const [id, a] of msg.arrows) {
+      arrows.set(id, a);
+      const f = flying.get(id);
+      if (!f) continue;
+      if (a.kind === "flying") f.confirmed = true;
+      else if (f.confirmed || a.kind !== "quiver") flying.delete(id);
+    }
+  }
+
+  // A refused trigger must not cancel other shots in the same burst.
+  function refused(flying, message) {
+    const match = /^fire: body \d+: round (\d+):/.exec(message);
+    if (!match) return;
+    const id = Number(match[1]), f = flying.get(id);
+    if (f && f.round && !f.confirmed && !f.ghost) flying.delete(id);
+  }
+
   return {
+    applyAmmo, refused,
     NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_FLASH_MS, bursts, toBox,
     BEAM_PULSE, BEAM_M, BEAM_MS, BEAM_RANGE_MS, BEAM_RGB, BEAM_WIDTH, boxExit,
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,

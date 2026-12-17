@@ -2366,7 +2366,7 @@ const duelMain = (DM) => {
     if (message.startsWith("loose: ")) { for (const [id, f] of flying) if (!f.confirmed) flying.delete(id); return true; }
     if (message.startsWith("nock: ")) { bowDraw = null; return true; }
     // (firearms, slice 1: a refused shot is not flown here; a refused reload ends it here)
-    if (message.startsWith("fire: ")) { for (const [id, f] of flying) if (f.round && !f.confirmed) flying.delete(id); return true; }
+    if (message.startsWith("fire: ")) { Gun.refused(flying, message); return true; }
     if (message.startsWith("reload: ")) { gunReload.since = null; heldSound(`loading:${PLAYER}`, "loading", null, null); return true; }
     // (slice 3: a refused pull ends it here; a refused pull from the fallen is harmless)
     if (/^pull(-done)?: /.test(message)) { pullState.since = null; console.warn(message); return true; }
@@ -4560,6 +4560,11 @@ const duelMain = (DM) => {
   const tabStorage = { getItem: (k) => window.sessionStorage.getItem(k), setItem: (k, v) => window.sessionStorage.setItem(k, v) };
   const arenaId = Room.id(tabStorage, (n) => crypto.getRandomValues(new Uint8Array(n)));
   let fullNote = null;
+  // Don't draw an empty hall between hundreds of initial socket events.
+  // The first floor frame follows the item snapshot.
+  let loadingMatch = !!DM && !HEADLESS;
+  const budget = { level: 0, slow: 0, fast: 0 };
+  if (loadingMatch) showFull("Loading match…");
   function showFull(text) {
     if (!fullNote) {
       fullNote = document.createElement("div");
@@ -4910,6 +4915,26 @@ const duelMain = (DM) => {
       }
     }
   }
+  let resyncItems = false;
+
+  function itemCell(v) {
+    return { part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material, state: v.state, mark: v.mark };
+  }
+
+  // Full inventory and sparse damage share sound, shell and mesh updates.
+  // Only newly arrived cells need the wear tint.
+  function storeItem(item, next) {
+    const before = itemCells.get(item), cells = next.cells;
+    shellHide.delete(item);
+    if (before && cells.length && cells.length < before.cells.length) lastBroke = { item, at: performance.now() };
+    if (before) itemChanged(item, before.cells, cells);
+    if (cells.length) itemCells.set(item, { ...next, ver: ++itemVer });
+    else itemCells.delete(item);
+    const wearer = wearerOf(item), ws = wearer !== null ? sets.get(wearer) : null;
+    if (ws) ws.dirty = true;
+    for (const k of itemModels.keys()) if (k.startsWith(`${item}:`)) itemModels.delete(k);
+  }
+
   const handlers = {
     place(msg) {
       let b;
@@ -4929,7 +4954,7 @@ const duelMain = (DM) => {
       placeChanged(msg.changes, performance.now(), true);
     },
     scale(msg) {
-      if (fullNote) { fullNote.remove(); fullNote = null; }
+      if (fullNote && !loadingMatch) { fullNote.remove(); fullNote = null; }
       Render.setVoxelSize(renderer, msg.mm / 1000);
       voxelMm = msg.mm;
       modelsDirty = true;
@@ -5250,24 +5275,25 @@ const duelMain = (DM) => {
     worn(msg) {
       Weapons.setWorn(msg.item, msg.worn);
     },
-    // (items as matter, slice 1) an item's voxels, whole; none: it is gone
     itemVoxels(msg) {
-      // (weapon damage, slice 3: the item that last lost voxels, where its
-      // debris starts)
-      const before = itemCells.get(msg.item);
-      shellHide.delete(msg.item); // (bullet hits at once: the server's shell now, not the guess)
-      if (before && msg.voxels.length && msg.voxels.length < before.cells.length) lastBroke = { item: msg.item, at: performance.now() };
-      if (before) itemChanged(msg.item, before.cells, msg.voxels); // (the sound pass, slice 3: armour met, a weapon damaged)
-      // (slice 2a: a marked or pushed-in voxel drawn darker: Weapons.wornRgb)
-      // (slice 3a-1: an armour voxel keeps the body part it sits on; its
-      // wearer is dressed anew)
-      if (msg.voxels.length) itemCells.set(msg.item, { cells: msg.voxels.map((v) => ({ part: v.part || 0, x: v.x, y: v.y, z: v.z, rgb: Weapons.wornRgb(v.rgb, v.state, v.mark), material: v.material, state: v.state, mark: v.mark })), ver: ++itemVer });
-      else itemCells.delete(msg.item);
-      const wearer = wearerOf(msg.item), ws = wearer !== null ? sets.get(wearer) : null;
-      if (ws) ws.dirty = true;
-      for (const k of Array.from(itemModels.keys())) if (k.startsWith(`${msg.item}:`)) itemModels.delete(k);
+      storeItem(msg.item, { cells: msg.voxels.map(itemCell), keys: msg.keys, epoch: msg.epoch });
+    },
+    itemPatch(msg) {
+      const next = Net.applyItemPatch(itemCells.get(msg.item), msg, itemCell);
+      if (next) storeItem(msg.item, next);
+      // Never apply an edit to the wrong life or index. An explicit
+      // inventory request always sends fresh baselines before its floor.
+      else if (!resyncItems && net) resyncItems = net.send("items");
+    },
+    ammo(msg) {
+      Gun.applyAmmo(arrowsBy, flying, msg);
     },
     floor(msg) {
+      resyncItems = false;
+      if (loadingMatch) {
+        loadingMatch = false;
+        if (fullNote) { fullNote.remove(); fullNote = null; }
+      }
       floorItem = msg.items;
       bowFloor(msg.arrows || new Map()); // (the bow, ranged slice 1: where each arrow is)
       throwFloor(msg.arrows || new Map()); // (throwing, slice 1: and each thrown thing)
@@ -5740,7 +5766,10 @@ const duelMain = (DM) => {
       // (the weapon lab, slice 1: the ` menu's lab weapons)
       Panel.setLab(panel, Object.entries(msg.weapons).filter(([, w]) => w && w.lab).map(([id]) => id).sort());
       // (items as matter, slice 1: each item's voxels, sent on every connect)
-      if (net) net.send("items");
+      if (net) {
+        if (DM) net.send("arrows~");
+        net.send("items");
+      }
     },
     error(msg) {
       // (deathmatch, slice 3: its seat gone, its page too long away: join again)
@@ -5851,7 +5880,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) : Room.wsUrl(location, arenaId, RANGE), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's
@@ -11836,7 +11865,8 @@ const duelMain = (DM) => {
   let frameErrAt = -Infinity;
   function frame(now) {
     try {
-      frameOnce(now);
+      if (loadingMatch) last = now;
+      else frameOnce(now);
     } catch (e) {
       if (now - frameErrAt > 1000) { frameErrAt = now; console.error("frame:", e); }
     }
@@ -13171,7 +13201,7 @@ const duelMain = (DM) => {
             if (cv.placed) cb.top = cv.top - cb.pose.pos[1];
           }
           const gloves = wears(cb.id);
-          bodies.push({ id: cb.id, bones: cb.bones, rest: cb.rec.rest || rest, hide: hideOf(false, gloves) });
+          bodies.push({ id: cb.id, bones: cb.bones, rest: cb.rec.rest || rest, hide: hideOf(false, gloves), bound: DM && cv && cv.placed ? { centre: cv.centre, radius: cv.radius + 0.5 } : null });
           if (gloves) drawGloves(bodies, cb.draw.gloves, cb.bones, cb.gloveBones, cb.rec);
           // its weapon in the hand that holds it, drawn while the server says
           // it holds it (where the one it held last would be, in the hand it
@@ -13410,7 +13440,7 @@ const duelMain = (DM) => {
     // (perf 1) headless, of what the drawing asks for only what more than
     // the drawing reads: the grid's frame (waterFrame's), the flames' light
     // (fireFrame's: warmth and sight read it), the air (sight reads it)
-    if (HEADLESS) {
+    if (HEADLESS || (DM && Render.drawing(renderer))) {
       if (water) gridFrame(now, eye);
       fireFrame(bodies, eye, now, daylight);
       airFrame(eye);
@@ -13419,7 +13449,12 @@ const duelMain = (DM) => {
       readoutFrame(now);
       return;
     }
+    if (DM) {
+      Dm.frameBudget(budget, budget.last === undefined ? frameMs : now - budget.last);
+      budget.last = now;
+    }
     Render.draw(renderer, {
+      match: !!DM, budget: budget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
       highlight: anyShown() ? { glow: GLOW + GLOW_PULSE * Math.sin(2 * Math.PI * GLOW_HZ * (now / 1000)) } : null,
       clear: firstPerson ? Camera.clear(cam) : null,

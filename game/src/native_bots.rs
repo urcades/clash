@@ -134,6 +134,7 @@ fn play(stream: TcpStream, guns: bool, stop: &AtomicBool) -> std::io::Result<()>
     })?;
     let mut out = stream;
     let mut mask = seed() as u32;
+    send(&mut out, &Frame::Text("arrows~".into()), &mut mask)?;
     let t0 = Instant::now();
     let now = |t: Instant| t.duration_since(t0).as_secs_f64() * 1000.0;
     let mut host = Host::new(guns, Box::new(rng::Live::new(seed())));

@@ -4,8 +4,8 @@
 //! thread per frame kind per store builds it once and hands the same bytes
 //! to every page that needs them.
 //!
-//! What a page is sent is unchanged. Nothing sent depends on which body a
-//! page plays; what differs per page is only what it was last sent (its
+//! Each negotiated format is encoded once per shared baseline. Nothing
+//! depends on which body a page plays. Remember what it was last sent (its
 //! connect snapshot, then each frame), so each listener keeps its own `last`
 //! and a frame goes to a page only when it differs from that page's last,
 //! as before. A page is joined to every feed before its connect snapshot is
@@ -28,8 +28,14 @@ use crate::schema::{Arena, ArenaRead, BodyId, ItemId, ItemVoxel, VoxelKey, Voxel
 use crate::session::{self as s, FreshSent};
 use crate::wire;
 
-/// How often a feed's thread looks up from its subscription (to stop).
+// Multi-source feeds block on only one subscription. Bound the time
+// a change on a secondary source can sit unseen (e.g. wounds → organs).
+const FRAME: Duration = Duration::from_millis(16);
+/// How often a single-source feed checks for shutdown.
 const POLL: Duration = Duration::from_millis(200);
+
+/// The least time between two reads of the `float` frame (`run_paced`).
+const FLOAT_PACE: Duration = Duration::from_millis(500);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -55,52 +61,55 @@ pub(crate) trait Wake: Send + 'static {
 
 impl<T: Send + 'static> Wake for Subscription<T> {
     fn wait(&self) -> Result<Option<u64>, ()> {
-        match self.recv_timeout(POLL) {
-            Ok(Some(c)) => {
-                let mut e = c.epoch;
-                while let Ok(Some(c)) = self.try_recv() {
-                    e = e.max(c.epoch);
-                }
-                Ok(Some(e))
-            }
-            Ok(None) => Ok(None),
-            Err(_) => Err(()),
-        }
+        collect(self, POLL, |_| true)
     }
 }
 
-/// Wakes on either: waits on the first, and at each wake-up also takes
-/// what the second has queued, so a commit to the second alone is seen
-/// within `POLL`.
+fn collect<T: 'static>(sub: &Subscription<T>, timeout: Duration, relevant: impl Fn(&T) -> bool) -> Result<Option<u64>, ()> {
+    let mut latest = None;
+    let mut next = sub.recv_timeout(timeout).map_err(|_| ())?;
+    while let Some(c) = next {
+        if c.changes.iter().any(&relevant) {
+            latest = Some(c.epoch);
+        }
+        next = sub.try_recv().map_err(|_| ())?;
+    }
+    Ok(latest)
+}
+
 impl<A: Send + 'static, B: Send + 'static> Wake for (Subscription<A>, Subscription<B>) {
     fn wait(&self) -> Result<Option<u64>, ()> {
-        let mut woke = self.0.wait()?;
-        loop {
-            match self.1.try_recv() {
-                Ok(Some(c)) => woke = Some(woke.unwrap_or(0).max(c.epoch)),
-                Ok(None) => break,
-                Err(_) => return Err(()),
-            }
-        }
-        Ok(woke)
+        let a = collect(&self.0, FRAME, |_| true)?;
+        Ok(a.max(collect(&self.1, Duration::ZERO, |_| true)?))
     }
 }
 
 impl<A: Send + 'static, B: Send + 'static, C: Send + 'static> Wake for (Subscription<A>, Subscription<B>, Subscription<C>) {
     fn wait(&self) -> Result<Option<u64>, ()> {
-        let mut woke = self.0.wait()?;
-        loop {
-            match (self.1.try_recv(), self.2.try_recv()) {
-                (Ok(None), Ok(None)) => break,
-                (Ok(a), Ok(b)) => {
-                    for c in [a.map(|c| c.epoch), b.map(|c| c.epoch)].into_iter().flatten() {
-                        woke = Some(woke.unwrap_or(0).max(c));
-                    }
-                }
-                _ => return Err(()),
-            }
-        }
-        Ok(woke)
+        let a = collect(&self.0, FRAME, |_| true)?;
+        let b = collect(&self.1, Duration::ZERO, |_| true)?;
+        Ok(a.max(b).max(collect(&self.2, Duration::ZERO, |_| true)?))
+    }
+}
+
+type ItemChange = (ItemId, Change<crate::schema::ItemRow>);
+
+// Firing a round doesn't touch the rack or the carried/worn item
+// projection. In particular, don't weigh every armour voxel per pellet.
+struct RackWake(Subscription<ItemChange>);
+impl Wake for RackWake {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        collect(&self.0, POLL, |(_, c)| {
+            c.before().into_iter().chain(c.after()).any(|r| matches!(r.at, crate::schema::Place::Rack(_)))
+        })
+    }
+}
+
+struct EquipmentWake<T>(Subscription<T>, Subscription<ItemChange>);
+impl<T: Send + 'static> Wake for EquipmentWake<T> {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        let first = collect(&self.0, FRAME, |_| true)?;
+        Ok(first.max(collect(&self.1, Duration::ZERO, |(_, c)| !ammo_only(c))?))
     }
 }
 
@@ -189,8 +198,22 @@ impl<S: Send + Sync + 'static> Feed<S> {
 
     /// The thread that reads this feed's frame once per wake-up of `sub`.
     fn run(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        self.run_paced(sub, db, stop, Duration::ZERO);
+    }
+
+    /// As `run`, and the frame read no sooner than `pace` after the last
+    /// time: the commits that come meanwhile are taken together, and the
+    /// frame read once for them all. For a frame that is costly to read,
+    /// follows a table written many times a second, and that no page needs
+    /// at once (the budget's order: blows and bodies first, then what is
+    /// seen of the place, then what is not seen).
+    fn run_paced(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>, pace: Duration) {
         crate::place::spawn(move || {
+            let mut read_at: Option<std::time::Instant> = None;
             while !stop.load(Ordering::Relaxed) {
+                if let Some(wait) = read_at.and_then(|t| pace.checked_sub(t.elapsed())) {
+                    std::thread::sleep(wait);
+                }
                 let epoch = match sub.wait() {
                     Ok(Some(e)) => e,
                     Ok(None) => continue,
@@ -199,6 +222,7 @@ impl<S: Send + Sync + 'static> Feed<S> {
                 let Some(db) = db.upgrade() else { break };
                 let built = db.read(self.read);
                 drop(db);
+                read_at = Some(std::time::Instant::now());
                 self.publish(epoch, built);
             }
         });
@@ -242,7 +266,7 @@ impl<S: Send + Sync + 'static> Feed<S> {
                     }
                 };
                 *last = now.clone();
-                msg.is_none_or(|p| l.out.prepared(&p))
+                msg.is_none_or(|p| l.out.bulk_prepared(&p))
             }
         });
     }
@@ -251,8 +275,26 @@ impl<S: Send + Sync + 'static> Feed<S> {
 // ---------------------------------------------------------------------------
 // The voxels: each commit's changes, by body, as they come.
 
+// Keep the original records while a listener is still joining. Encode
+// at most once per negotiated format, including mixed-version matches.
+struct BodyFrame {
+    bytes: Vec<u8>,
+    original: OnceLock<Prepared>,
+    packed: OnceLock<Prepared>,
+}
+
+impl BodyFrame {
+    fn get(&self, packed: bool) -> &Prepared {
+        if packed && self.bytes.len() >= kit::ws::SQUEEZE {
+            self.packed.get_or_init(|| Prepared::binary(&wire::columnar(self.bytes.clone())))
+        } else {
+            self.original.get_or_init(|| Prepared::binary(&self.bytes))
+        }
+    }
+}
+
 enum CPhase {
-    Pending(Vec<(u64, Arc<Vec<Prepared>>)>),
+    Pending(Vec<(u64, Arc<Vec<BodyFrame>>)>),
     Live(u64),
 }
 
@@ -260,6 +302,7 @@ struct CListener {
     id: u64,
     out: Outbox,
     phase: CPhase,
+    packed: bool,
 }
 
 pub(crate) struct Commits {
@@ -268,7 +311,7 @@ pub(crate) struct Commits {
 
 impl Commits {
     fn pend(&self, id: u64, out: &Outbox) {
-        lock(&self.listeners).push(CListener { id, out: out.clone(), phase: CPhase::Pending(Vec::new()) });
+        lock(&self.listeners).push(CListener { id, packed: false, out: out.clone(), phase: CPhase::Pending(Vec::new()) });
     }
 
     fn start(&self, id: u64, since: u64) {
@@ -279,7 +322,7 @@ impl Commits {
             for (e, frames) in waiting {
                 if e > since {
                     for f in frames.iter() {
-                        if !l.out.prepared(f) {
+                        if !l.out.prepared(f.get(l.packed)) {
                             g.remove(at);
                             return;
                         }
@@ -310,9 +353,23 @@ impl Commits {
                     by_body.entry(key.body).or_default().push((key, after));
                 }
                 // (compressed once, for every page that agreed to it)
-                let frames: Arc<Vec<Prepared>> = Arc::new(
-                    by_body.into_iter().map(|(body, changes)| Prepared::binary(&wire::changes(body, &changes))).collect(),
+                let frames: Arc<Vec<BodyFrame>> = Arc::new(
+                    by_body.into_iter().map(|(body, changes)| BodyFrame {
+                        bytes: wire::changes(body, &changes),
+                        original: OnceLock::new(),
+                        packed: OnceLock::new(),
+                    }).collect(),
                 );
+                // Compress large changes outside the listener lock.
+                // A new listener can still lazily request another format.
+                let (legacy, packed) = {
+                    let g = lock(&self.listeners);
+                    (g.iter().any(|l| !l.packed), g.iter().any(|l| l.packed))
+                };
+                for f in frames.iter() {
+                    if legacy { f.get(false); }
+                    if packed { f.get(true); }
+                }
                 let mut g = lock(&self.listeners);
                 g.retain_mut(|l| match &mut l.phase {
                     CPhase::Pending(w) => {
@@ -320,7 +377,7 @@ impl Commits {
                         true
                     }
                     CPhase::Live(since) if *since >= commit.epoch => true,
-                    CPhase::Live(_) => frames.iter().all(|f| l.out.prepared(f)),
+                    CPhase::Live(_) => frames.iter().all(|f| l.out.bulk_prepared(f.get(l.packed))),
                 });
             }
         });
@@ -342,6 +399,11 @@ struct IListener {
     want: Arc<AtomicBool>,
     all: Arc<AtomicBool>,
     phase: IPhase,
+    deltas: bool,
+    floor_epoch: u64,
+    packed: bool,
+    // Last keyed snapshot or patch per armour piece, and surviving cells.
+    baselines: HashMap<ItemId, (u64, usize)>,
 }
 
 pub(crate) struct Items {
@@ -359,7 +421,10 @@ pub(crate) struct ItemsMemo {
     builds: HashMap<BodyId, crate::build::Build>,
     floor: Option<Arc<String>>,
     worn: HashMap<ItemId, Option<Arc<Prepared>>>,
-    encoded: HashMap<(ItemId, usize), (Arc<Vec<ItemVoxel>>, Arc<Prepared>)>,
+    keys: HashMap<ItemId, Vec<u16>>,
+    armour: BTreeSet<ItemId>,
+    edits: HashMap<ItemId, ArmourEdits>,
+    encoded: HashMap<(ItemId, usize, bool), (Arc<Vec<ItemVoxel>>, Arc<Prepared>)>,
 }
 
 impl ItemsMemo {
@@ -367,14 +432,43 @@ impl ItemsMemo {
         if let Some(v) = self.stored.get(&item) {
             return Ok(v.clone());
         }
-        let v = Arc::new(crate::items::voxels_of(r, item)?);
+        let mut keys = Vec::new();
+        let mut cells = Vec::new();
+        for row in r.item_voxels.range((item, 0)..=(item, u16::MAX)) {
+            let ((_, key), v) = row?;
+            keys.push(key);
+            cells.push(v);
+        }
+        self.keys.insert(item, keys);
+        let v = Arc::new(cells);
         self.stored.insert(item, v.clone());
         Ok(v)
     }
 
     fn all(&mut self, r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Arc<Vec<ItemVoxel>>)>> {
         if self.all.is_none() {
-            self.all = Some(crate::items::all(r)?.into_iter().map(|(i, v)| (i, Arc::new(v))).collect());
+            let mut all = Vec::new();
+            let mut current = None;
+            let mut cells = Vec::new();
+            let mut keys = Vec::new();
+            for row in r.item_voxels.iter() {
+                let ((item, key), v) = row?;
+                if current != Some(item) {
+                    if let Some(id) = current {
+                        all.push((id, Arc::new(std::mem::take(&mut cells))));
+                        self.keys.insert(id, std::mem::take(&mut keys));
+                    }
+                    current = Some(item);
+                }
+                cells.push(v);
+                keys.push(key);
+            }
+            if let Some(id) = current {
+                all.push((id, Arc::new(cells)));
+                self.keys.insert(id, keys);
+            }
+            self.stored.extend(all.iter().cloned());
+            self.all = Some(all);
         }
         Ok(self.all.clone().unwrap_or_default())
     }
@@ -412,9 +506,22 @@ impl ItemsMemo {
 
     fn floor(&mut self, r: &ArenaRead<'_>) -> fold3::Result<Arc<String>> {
         if self.floor.is_none() {
-            self.floor = Some(Arc::new(s::floor_frame(r)?));
+            let (frame, armour) = s::floor_with_armour(r)?;
+            self.floor = Some(Arc::new(frame));
+            self.armour = armour;
         }
         Ok(self.floor.clone().unwrap_or_default())
+    }
+
+    fn armour(&mut self, r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<bool> {
+        // The head and a weapon can both use part zero. Only a worn
+        // piece backed by table rows can receive sparse updates.
+        if self.floor.is_some() || self.armour.contains(&item) {
+            return Ok(self.armour.contains(&item));
+        }
+        let armour = r.items.get(&item)?.is_some_and(|row| matches!(row.at, crate::schema::Place::Armour { .. }));
+        if armour { self.armour.insert(item); }
+        Ok(armour)
     }
 
     fn worn(&mut self, r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Option<Arc<Prepared>>> {
@@ -426,26 +533,117 @@ impl ItemsMemo {
         Ok(w)
     }
 
-    fn encoded(&mut self, item: ItemId, voxels: &Arc<Vec<ItemVoxel>>) -> Arc<Prepared> {
-        let key = (item, Arc::as_ptr(voxels) as usize);
+    fn encoded(&mut self, packed: bool, baselines: &mut HashMap<ItemId, (u64, usize)>, epoch: u64, item: ItemId, voxels: &Arc<Vec<ItemVoxel>>) -> Arc<Prepared> {
+        // A stand can display generated armour at the same ID. It has
+        // no stable table keys and must never be the base for a patch.
+        let keyed = packed && !voxels.is_empty() && self.armour.contains(&item)
+            && self.stored.get(&item).is_some_and(|stored| Arc::ptr_eq(stored, voxels));
+        if keyed {
+            baselines.insert(item, (epoch, voxels.len()));
+        } else {
+            baselines.remove(&item);
+        }
+        let key = (item, Arc::as_ptr(voxels) as usize, packed);
         if let Some((_, e)) = self.encoded.get(&key) {
             return e.clone();
         }
-        let e = Arc::new(Prepared::binary(&wire::item_voxels(item, voxels)));
+        let bytes = if keyed {
+            wire::armour_snapshot(item, epoch, &self.keys[&item], voxels)
+        } else {
+            let bytes = wire::item_voxels(item, voxels);
+            if packed { wire::columnar(bytes) } else { bytes }
+        };
+        let e = Arc::new(Prepared::binary(&bytes));
         self.encoded.insert(key, (voxels.clone(), e.clone()));
         e
     }
 }
 
+// Fold3 publishes keyed voxel changes in commit order. Collapse repeated
+// hits on a cell within this drain, retaining at most 128 rows per piece.
+// Any insert (including reuse of an ID) forces a new keyed baseline.
+#[derive(Default)]
+struct ArmourEdits {
+    first: Option<u64>,
+    last: u64,
+    full: bool,
+    rows: BTreeMap<u16, Option<ItemVoxel>>,
+    frames: HashMap<u64, Arc<Prepared>>,
+}
+
+impl ArmourEdits {
+    fn record(&mut self, epoch: u64, key: u16, change: Change<ItemVoxel>) {
+        if self.full { return; }
+        self.first.get_or_insert(epoch);
+        self.last = epoch;
+        let after = match change {
+            Change::Replace(_, v) if self.rows.len() < 128 => Some(v),
+            Change::Delete(_) if self.rows.len() < 128 => None,
+            _ => {
+                self.full = true;
+                self.rows.clear();
+                return;
+            }
+        };
+        self.rows.insert(key, after);
+    }
+
+    fn patch(&mut self, item: ItemId, base: &mut (u64, usize)) -> Option<Arc<Prepared>> {
+        // A full read can be ahead of the subscription. Never replay an
+        // overlapping batch over that snapshot, even on a new connection.
+        if self.full || base.0 >= self.first? || self.rows.len() * 4 >= base.1 {
+            return None;
+        }
+        let frame = self.frames.entry(base.0).or_insert_with(|| {
+            Arc::new(Prepared::binary(&wire::armour_patch(item, base.0, self.last, &self.rows)))
+        });
+        base.0 = self.last;
+        base.1 -= self.rows.values().filter(|v| v.is_none()).count();
+        Some(frame.clone())
+    }
+}
+
 /// What one round sends a page.
 enum ItemOut {
+    Bulk(Arc<Prepared>),
     Bytes(Arc<Prepared>),
     Text(Arc<Prepared>),
 }
 
+// A Fold3 commit containing only ammunition transitions cannot change
+// armour, stands, shed pieces or floor bodies. Project those keys directly.
+// Unknown transitions and mixed commits always use the complete snapshot.
+fn ammo_only(change: &Change<crate::schema::ItemRow>) -> bool {
+    use crate::schema::Place;
+    change.before().into_iter().chain(change.after()).all(|row| {
+        crate::gun::is_round(&row.weapon)
+            && matches!(row.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. })
+    })
+}
+
+fn ammo_delta(changes: &[ItemChange]) -> Option<String> {
+    use crate::schema::Place;
+    let mut rows = Vec::new();
+    let mut removed = String::new();
+    for (id, change) in changes {
+        if !ammo_only(change) {
+            return None;
+        }
+        // Spent bullets (unlike arrows) disappear from shot::arrows.
+        match change.after() {
+            Some(row) if !matches!(row.at, Place::Stuck { .. }) => rows.push((*id, row.at.clone())),
+            _ => removed.push_str(&format!("-1 {id}\n")),
+        }
+    }
+    Some(format!("arrows~\n{}{removed}", wire::arrows(&rows)))
+}
+
 impl Items {
     fn pend(&self, id: u64, out: &Outbox, want: Arc<AtomicBool>, all: Arc<AtomicBool>) {
-        lock(&self.listeners).push(IListener { id, out: out.clone(), want, all, phase: IPhase::Pending(Vec::new()) });
+        lock(&self.listeners).push(IListener {
+            id, out: out.clone(), want, all, phase: IPhase::Pending(Vec::new()),
+            deltas: false, floor_epoch: 0, packed: false, baselines: HashMap::new(),
+        });
     }
 
     fn start(&self, id: u64, since: u64) {
@@ -478,47 +676,82 @@ impl Items {
         crate::place::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let mut seen: Vec<(u64, Vec<ItemId>, bool)> = Vec::new();
-                match voxels_sub.recv_timeout(POLL) {
-                    Ok(Some(c)) => seen.push((c.epoch, c.changes.into_iter().map(|(k, _)| k.0).collect(), false)),
-                    Ok(None) => {}
+                // Wait on item moves (fire, reload, pickup). Bound the delay
+                // for voxel-only damage and initial requests to one frame.
+                let first = match items_sub.recv_timeout(FRAME) {
+                    Ok(c) => c,
                     Err(_) => break,
-                }
+                };
+                let mut edits = HashMap::<ItemId, ArmourEdits>::new();
                 loop {
                     match voxels_sub.try_recv() {
-                        Ok(Some(c)) => seen.push((c.epoch, c.changes.into_iter().map(|(k, _)| k.0).collect(), false)),
+                        Ok(Some(c)) => {
+                            let mut ids = BTreeSet::new();
+                            for ((item, key), change) in c.changes {
+                                ids.insert(item);
+                                edits.entry(item).or_default().record(c.epoch, key, change);
+                            }
+                            seen.push((c.epoch, ids.into_iter().collect(), false));
+                        }
                         Ok(None) => break,
                         Err(_) => return,
                     }
                 }
-                loop {
-                    match items_sub.try_recv() {
-                        Ok(Some(c)) => seen.push((c.epoch, Vec::new(), true)),
-                        Ok(None) => break,
-                        Err(_) => return,
+                let mut ammo = Vec::new();
+                let mut next = first;
+                while let Some(c) = next {
+                    if let Some(line) = ammo_delta(&c.changes) {
+                        ammo.push((c.epoch, Prepared::text(&line)));
+                    } else {
+                        seen.push((c.epoch, Vec::new(), true));
                     }
+                    next = match items_sub.try_recv() {
+                        Ok(c) => c,
+                        Err(_) => return,
+                    };
                 }
                 let Some(db) = db.upgrade() else { break };
-                self.round(&db, seen);
+                self.round(&db, seen, &ammo, edits);
             }
         });
     }
 
     /// One round, as each page's own thread did it: what came in since
     /// the last, then, for each page that wants items, what it is sent.
-    fn round(&self, db: &Db<Arena>, seen: Vec<(u64, Vec<ItemId>, bool)>) {
+    fn round(&self, db: &Db<Arena>, seen: Vec<(u64, Vec<ItemId>, bool)>, ammo: &[(u64, Prepared)], edits: HashMap<ItemId, ArmourEdits>) {
         let mut g = lock(&self.listeners);
         let mut any = false;
         for l in g.iter_mut() {
             match &mut l.phase {
                 IPhase::Pending(w) => w.extend(seen.iter().cloned()),
-                IPhase::Live { since, touched, moved, .. } => {
+                IPhase::Live { since, touched, moved, last_floor, .. } => {
                     for (e, items, m) in &seen {
                         if *e > *since {
                             touched.extend(items.iter().copied());
                             *moved |= *m;
                         }
                     }
-                    any |= l.want.load(Ordering::Acquire);
+                    if !l.want.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    // A snapshot may already include later commits still
+                    // queued in the subscription. Never replay them over it.
+                    let all = l.all.load(Ordering::Acquire);
+                    for (epoch, frame) in ammo {
+                        if *epoch <= l.floor_epoch {
+                            continue;
+                        }
+                        if !l.deltas || *moved || all || last_floor.is_none() {
+                            *moved = true;
+                            break;
+                        }
+                        l.out.bulk_prepared(frame);
+                        l.floor_epoch = *epoch;
+                        // Invalidate equality with the previous full frame:
+                        // a reload may restore exactly that inventory.
+                        *last_floor = Some(Arc::new(String::new()));
+                    }
+                    any |= all || *moved || !touched.is_empty() || last_floor.is_none();
                 }
             }
         }
@@ -531,16 +764,19 @@ impl Items {
             }
             return;
         }
-        let outs = db.read(|r| -> Vec<Result<Vec<ItemOut>, String>> {
-            let mut memo = ItemsMemo::default();
-            g.iter_mut().map(|l| Self::page(r, &mut memo, l)).collect()
-        });
+        let snap = db.snapshot();
+        let outs = {
+            let r = db.at(&snap);
+            let mut memo = ItemsMemo { edits, ..Default::default() };
+            g.iter_mut().map(|l| Self::page(&r, &mut memo, l, snap.epoch())).collect::<Vec<_>>()
+        };
         let mut i = 0;
         g.retain_mut(|l| {
             let o = &outs[i];
             i += 1;
             match o {
                 Ok(list) => list.iter().all(|m| match m {
+                    ItemOut::Bulk(p) => l.out.bulk_prepared(p),
                     ItemOut::Bytes(p) | ItemOut::Text(p) => l.out.prepared(p),
                 }),
                 Err(e) => {
@@ -553,7 +789,7 @@ impl Items {
 
     /// One page's round (the old per-page thread's body, its reads kept
     /// in `memo`).
-    fn page(r: &ArenaRead<'_>, memo: &mut ItemsMemo, l: &mut IListener) -> Result<Vec<ItemOut>, String> {
+    fn page(r: &ArenaRead<'_>, memo: &mut ItemsMemo, l: &mut IListener, epoch: u64) -> Result<Vec<ItemOut>, String> {
         let IPhase::Live { touched, moved, last_floor, fresh_sent, .. } = &mut l.phase else {
             return Ok(Vec::new());
         };
@@ -563,12 +799,22 @@ impl Items {
             return Ok(Vec::new());
         }
         let everything = l.all.swap(false, Ordering::AcqRel);
+        let mut out = Vec::new();
         let read = (|| -> fold3::Result<_> {
             let mut sends = if everything {
+                l.baselines.clear();
                 memo.all(r)?
             } else {
                 let mut v = Vec::new();
                 for item in &touched {
+                    if let Some(base) = l.baselines.get_mut(item)
+                        && memo.armour(r, *item)?
+                        && let Some(edits) = memo.edits.get_mut(item)
+                        && let Some(frame) = edits.patch(*item, base)
+                    {
+                        out.push(ItemOut::Bulk(frame));
+                        continue;
+                    }
                     v.push((*item, memo.stored(r, *item)?));
                 }
                 v
@@ -580,8 +826,21 @@ impl Items {
                 s::fresh_sends_in(r, &mut sends, fresh_sent, &touched, memo)?;
             }
             let floor = if everything || moved || last_floor.is_none() { Some(memo.floor(r)?) } else { None };
+            // A full resync can race the commit removing the last row.
+            // An empty worn piece has no group in item_voxels.iter().
+            if everything && l.packed {
+                for &item in &memo.armour {
+                    if memo.stored.get(&item).is_none_or(|cells| cells.is_empty()) {
+                        sends.push((item, Arc::new(Vec::new())));
+                    }
+                }
+            }
             let mut worn = Vec::new();
             for (item, _) in &sends {
+                if l.packed && memo.armour(r, *item)? {
+                    // Armour has no weapon reach or weight frame.
+                    continue;
+                }
                 if let Some(f) = memo.worn(r, *item)? {
                     worn.push(f);
                 }
@@ -589,13 +848,14 @@ impl Items {
             Ok((sends, floor, worn))
         })();
         let (sends, floor, worn) = read.map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
         for (item, voxels) in &sends {
-            out.push(ItemOut::Bytes(memo.encoded(*item, voxels)));
+            let frame = memo.encoded(l.packed, &mut l.baselines, epoch, *item, voxels);
+            out.push(if everything { ItemOut::Bytes(frame) } else { ItemOut::Bulk(frame) });
         }
         for w in worn {
             out.push(ItemOut::Text(w));
         }
+        if floor.is_some() { l.floor_epoch = epoch; }
         if let Some(f) = floor
             && (everything || last_floor.as_deref() != Some(&*f))
         {
@@ -654,7 +914,7 @@ impl Fire {
                             }
                             let p = made.get_or_insert_with(|| Arc::new(Prepared::text(&frame))).clone();
                             l.last = frame.clone();
-                            l.out.prepared(&p)
+                            l.out.bulk_prepared(&p)
                         });
                     }
                     Err(_) => g.clear(),
@@ -694,7 +954,7 @@ impl Warm {
                             }
                             let p = made.get_or_insert_with(|| Arc::new(Prepared::text(&frame))).clone();
                             l.last = frame.clone();
-                            l.out.prepared(&p)
+                            l.out.bulk_prepared(&p)
                         });
                     }
                     Ok(None) => {}
@@ -896,11 +1156,16 @@ impl Hub {
             hub.voxels.clone().run(r.voxels.subscribe(), st.clone());
             hub.pieces.clone().run(r.pieces.subscribe(), w.clone(), st.clone());
             // `holds` names each item's weapon, so it follows `items` too
-            t(Text::Holds).run((r.holds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
-            t(Text::Rack).run(r.items.subscribe(), w.clone(), st.clone());
+            t(Text::Holds).run(EquipmentWake(r.holds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
+            t(Text::Rack).run(RackWake(r.items.subscribe()), w.clone(), st.clone());
             t(Text::Blocks).run(r.place_changes.subscribe(), w.clone(), st.clone());
             t(Text::Water).run((r.water.subscribe(), r.sluice.subscribe()), w.clone(), st.clone());
-            t(Text::Float).run((r.items.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
+            // (the budget: a body's density reads every item it wears, voxel
+            // by voxel, and `items` is written at every shot, hole and
+            // landing: a tenth of a core in a firefight for a figure that
+            // only says how a body floats. Twice a second is plenty, and a
+            // change of ammunition alone is none of its business.)
+            t(Text::Float).run_paced(EquipmentWake(r.intact.subscribe(), r.items.subscribe()), w.clone(), st.clone(), FLOAT_PACE);
             t(Text::Weather).run(r.run_weather.subscribe(), w.clone(), st.clone());
             t(Text::Mech).run(r.mechs.subscribe(), w.clone(), st.clone());
             t(Text::Breaks).run(r.breaks.subscribe(), w.clone(), st.clone());
@@ -984,6 +1249,15 @@ pub(crate) fn join(db: &Arc<Db<Arena>>, out: &Outbox, want: Arc<AtomicBool>, all
 }
 
 impl Conn {
+    pub(crate) fn enable_packed_voxels(&self) {
+        if let Some(l) = lock(&self.hub.voxels.listeners).iter_mut().find(|l| l.id == self.id) {
+            l.packed = true;
+        }
+        if let Some(l) = lock(&self.hub.items.listeners).iter_mut().find(|l| l.id == self.id) {
+            l.packed = true;
+        }
+    }
+
     pub(crate) fn start_voxels(&self, since: u64) {
         self.hub.voxels.start(self.id, since);
     }
@@ -995,6 +1269,12 @@ impl Conn {
 
     pub(crate) fn start_text(&self, kind: Text, since: u64, first: String) {
         self.hub.texts[kind as usize].start(self.id, since, first);
+    }
+
+    pub(crate) fn enable_ammo_deltas(&self) {
+        if let Some(l) = lock(&self.hub.items.listeners).iter_mut().find(|l| l.id == self.id) {
+            l.deltas = true;
+        }
     }
 
     pub(crate) fn start_items(&self, since: u64) {
@@ -1051,6 +1331,67 @@ mod tests {
     use super::*;
     use kit::ws::{Frame, encode};
     use std::sync::mpsc::{Receiver, channel};
+
+    #[test]
+    fn resync_clears_even_an_empty_worn_piece_seen_by_another_listener() {
+        use crate::schema::{ItemRow, Place};
+        let db = crate::schema::memory();
+        let item = 100;
+        db.write(|tx| tx.items.upsert(item, ItemRow {
+            weapon: "mail".into(), home: -1, at: Place::Armour { body: 1, piece: crate::armour::HELMET },
+        })).unwrap();
+        let items = Items { listeners: Mutex::new(Vec::new()) };
+        let flag = |v| Arc::new(AtomicBool::new(v));
+        let (one, _sink) = channel();
+        let (two, rx) = channel();
+        items.pend(1, &Outbox::test(one), flag(true), flag(false));
+        items.pend(2, &Outbox::test(two), flag(true), flag(true));
+        lock(&items.listeners)[1].packed = true;
+        items.start(1, 0);
+        items.start(2, 0);
+        items.round(&db, vec![(1, vec![item], false)], &[], HashMap::new());
+        assert_eq!(rx.try_recv().unwrap(), encode(&Frame::Binary(wire::item_voxels(item, &[]))));
+    }
+
+    #[test]
+    fn sparse_armour_keeps_the_last_change_per_key_and_falls_back_on_reuse() {
+        let cell = |mark| ItemVoxel {
+            x: 0, y: 1, z: 2, material: 3, purpose: 0, zone: 0, state: 0,
+            mark, rgb: [0; 3], part: crate::anatomy::HEAD, matter: Vec::new(),
+        };
+        let mut edits = ArmourEdits::default();
+        edits.record(21, 16, Change::Replace(cell(0), cell(3)));
+        edits.record(22, 16, Change::Replace(cell(3), cell(5)));
+        edits.record(22, 3, Change::Delete(cell(0)));
+        let mut base = (19, 20);
+        let patch = edits.patch(7, &mut base).unwrap();
+        assert_eq!(base, (22, 19));
+        assert!(Arc::ptr_eq(&patch, &edits.patch(7, &mut (19, 20)).unwrap()));
+        assert_eq!(edits.rows[&16].as_ref().unwrap().mark, 5);
+        assert!(edits.rows[&3].is_none());
+        assert!(edits.patch(7, &mut base).is_none());
+        assert!(edits.patch(7, &mut (21, 20)).is_none()); // overlapping snapshot
+        assert!(edits.patch(7, &mut (19, 8)).is_none()); // too dense
+        edits.record(23, 3, Change::Insert(cell(0)));
+        assert!(edits.patch(7, &mut (19, 20)).is_none());
+    }
+
+    #[test]
+    fn ammo_commits_match_the_floor_projection() {
+        use crate::schema::{ItemRow, Place};
+        let row = |at| ItemRow { weapon: crate::gun::RIFLE_ROUND.into(), home: 0, at };
+        let loaded = row(Place::Quiver { bow: 9, slot: 0 });
+        let fired = row(Place::Flying { by: 1 });
+        let spent = row(Place::Stuck { at: [0; 7] });
+        let fire = (71, Change::Replace(loaded.clone(), fired.clone()));
+        let land = (72, Change::Replace(fired, spent));
+        let line = ammo_delta(&[fire.clone(), land]).unwrap();
+        assert_eq!(line, "arrows~\narrows\n1 71 1\n-1 72\n");
+        let Some(clash_bots::net::Msg::Ammo(rows, removed)) = clash_bots::net::decode_text(&line) else { panic!("bot rejected delta") };
+        assert_eq!(removed, [72]);
+        assert!(matches!(rows[&71], clash_bots::net::Arrow::Flying { by: 1 }));
+        assert!(ammo_delta(&[fire, (73, Change::Replace(loaded, row(Place::Floor(7))))]).is_none());
+    }
 
     /// The frames `rx` is given within `ms`.
     fn given(rx: &Receiver<Vec<u8>>, ms: u64) -> Vec<Vec<u8>> {
