@@ -1450,7 +1450,11 @@ mod tests {
         assert_eq!(b.standing_top(34000, 34000, 9000), 8000, "a tower's roof");
         assert_eq!(b.standing_top(0, 20000, 9000), 8000, "a spoke");
         assert_eq!(b.standing_top(20000, 34000, 9000), 8000, "the high ring");
-        assert_eq!(b.standing_top(4000, 4000, 9000), 8000, "the keep's roof");
+        assert_eq!(b.standing_top(7000, 1500, 3000), 8000, "the keep's roof, round its first storey");
+        assert_eq!(b.standing_top(5200, 0, 2000), 12000, "the keep's first terrace");
+        assert_eq!(b.standing_top(4000, 4000, 2000), 16000, "its second");
+        assert_eq!(b.standing_top(0, 0, 2000), 20000, "its third, inside the spire");
+        assert_eq!(b.ground_at(0, 0, 11000), Some(8000), "inside its first storey");
         assert_eq!(b.ground_at(4000, 4000, 6000), Some(4000), "the keep's floor");
     }
 
