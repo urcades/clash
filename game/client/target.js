@@ -14,13 +14,14 @@
 //     living, within FIGHT_M of it, and choosing it (`target`) or, when
 //     their choice is not known, facing it (within FIGHT_DEG)
 //   Target.choose(t, me, bodies, now, k, sees) → the id it fights, or null
-//     `me` { id, pos }; `bodies` [{ id, pos, yaw, alive, target? }] (every
+//     `me` { id, pos }; `bodies` [{ id, pos, yaw, alive, target?, weak? }] (every
 //     other body, `target` its choice when known); `sees(o)` whether it can
 //     see body `o` now
 //   Target.crowded(t) → whether its foe was crowded when last chosen
 window.Target = (() => {
   const FIGHT_M = 3; // m: a body this near another and on it fights it
   const FIGHT_DEG = 60; // and facing it this nearly
+  const WEAK_PULL = 0.4; // (crippling) a body down counts this share of its distance
   const create = () => ({ id: null, since: -Infinity, hurtBy: null, hurtAt: -Infinity, crowd: 0, switches: 0 });
   function knobs(values = {}) {
     const v = (key, d) => (Number.isFinite(Number(values[key])) ? Number(values[key]) / 1000 : d);
@@ -60,11 +61,13 @@ window.Target = (() => {
     if (!alive.length) { t.id = null; t.crowd = 0; return null; }
     // the nearest it sees and few enough others fight; else the nearest it
     // sees; else the nearest of all (it goes looking)
-    const near = alive.map((b) => ({ b, d: flat(b.pos, me.pos) })).sort((a, b) => a.d - b.d);
+    // (crippling, the owner: bots seek out the vulnerable: a body down,
+    // crawling or dragging itself counts WEAK_PULL as far)
+    const near = alive.map((b) => ({ b, d: flat(b.pos, me.pos) * (b.weak ? WEAK_PULL : 1) })).sort((a, b) => a.d - b.d);
     const seen = near.filter((e) => sees(e.b));
     const open = seen.find((e) => fighting(e.b, bodies, me.id) < k.crowd);
     return pick((open || seen[0] || near[0]).b.id);
   }
   const crowded = (t, k) => t.crowd >= k.crowd;
-  return { create, knobs, hurt, fighting, choose, crowded, FIGHT_M, FIGHT_DEG };
+  return { create, knobs, hurt, fighting, choose, crowded, FIGHT_M, FIGHT_DEG, WEAK_PULL };
 })();

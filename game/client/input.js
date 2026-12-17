@@ -173,7 +173,7 @@ window.Input = (() => {
       }
     }
     else if (EYE_KEYS[code]) { if (!i.panel && !modified) i.eye = EYE_KEYS[code]; }
-    else if (TEST_KEYS[code]) { if (!i.panel && !modified) i.test = TEST_KEYS[code]; }
+    else if (TEST_KEYS[code]) { if (!i.panel && !modified) { i.test = TEST_KEYS[code]; if (code === "KeyK") i.held.add(code); } } // (crippling: K is also held, to give in in a match)
     else if (code === "KeyT") { if (!i.panel && !modified) i.cloneDash = true; }
     else if (code === "KeyN") { if (!i.panel && !modified) i.loadout = true; }
     else if (code === "Backquote") {

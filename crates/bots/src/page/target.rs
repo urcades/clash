@@ -6,6 +6,8 @@ use std::f64::consts::PI;
 
 pub const FIGHT_M: f64 = 3.0;
 pub const FIGHT_DEG: f64 = 60.0;
+/// (Crippling) A body down counts this share of its distance.
+pub const WEAK_PULL: f64 = 0.4;
 
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -48,6 +50,8 @@ pub struct Body {
     pub yaw: f64,
     pub alive: bool,
     pub target: Option<Option<i64>>,
+    /// (Crippling) Down, crawling or dragging itself: sought out.
+    pub weak: bool,
 }
 
 fn flat(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -107,7 +111,7 @@ pub fn choose(t: &mut Target, me_id: i64, me_pos: [f64; 3], bodies: &[Body], now
         t.crowd = 0;
         return None;
     }
-    let mut near: Vec<(&Body, f64)> = alive.iter().map(|b| (*b, flat(b.pos, me_pos))).collect();
+    let mut near: Vec<(&Body, f64)> = alive.iter().map(|b| (*b, flat(b.pos, me_pos) * if b.weak { WEAK_PULL } else { 1.0 })).collect();
     near.sort_by(|a, b| jsx::compare(a.1 - b.1));
     let seen: Vec<&(&Body, f64)> = near.iter().filter(|e| sees(e.0)).collect();
     let open = seen.iter().find(|e| (fighting(e.0.id, e.0.pos, bodies, me_id) as f64) < k.crowd);

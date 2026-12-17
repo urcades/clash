@@ -598,7 +598,11 @@ impl World {
             .npcs
             .iter()
             .filter(|n| self.sets.contains(&n.id) && n.state.known)
-            .map(|n| target::Body { id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !self.deaths.contains_key(&n.id) && !n.f.locked, target: if n.puppet { None } else { Some(n.foe) } })
+            .map(|n| {
+                // (crippling: down, crawling or dragging itself: weak, sought out)
+                let weak = n.state.posture != clone::STANDING || n.pose.posture.as_ref().is_some_and(|p| p.to != clone::STANDING);
+                target::Body { id: n.id, pos: n.state.pos, yaw: n.state.yaw, alive: !self.deaths.contains_key(&n.id) && !n.f.locked, target: if n.puppet { None } else { Some(n.foe) }, weak }
+            })
             .collect();
         let place = self.place.as_ref();
         for n in self.npcs.iter_mut() {

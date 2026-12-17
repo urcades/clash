@@ -1185,7 +1185,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 | "draw" | "grip" | "eye" | "guard" | "spawn" | "fighter" | "fighter-off" | "corpse" | "choose" | "figures" | "look" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "kit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
-                | "pull-stop" | "pull-from" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
+                | "pull-stop" | "pull-from" | "give-in" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
                 | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend" | "yield" | "spared" | "grab" | "letgo" | "struggle" | "wrestle"),
             ) => Some(word),
@@ -1938,6 +1938,11 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                     Err("slow down".into())
                 }
             }
+            // (crippling: the body turns what it holds on itself; a match's only)
+            Ok(ClientMsg::GiveIn(body)) => match &seat {
+                Some(seat) => seat.m.give_in(body, now_ms()),
+                None => Err("give-in: only in a match".into()),
+            },
             Ok(ClientMsg::CloneBloodTo(pm)) => crate::blood::set_left(&db, bodies::CLONE, pm, now_ms()),
             Ok(ClientMsg::BloodTo(pm)) => crate::blood::set_left(&db, bodies::PLAYER, pm, now_ms()),
             Ok(ClientMsg::Undead(body, on)) => crate::blood::set_undead(&db, body, on),

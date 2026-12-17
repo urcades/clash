@@ -1486,6 +1486,9 @@ pub enum ClientMsg {
     /// Blood, slice 1: settle both bodies' blood now (`blood::pulse`),
     /// sent by the browser while a body bleeds.
     Pulse,
+    /// (Crippling) `give-in <body>`: the body turns what it holds on itself
+    /// (`givein`); in a match only.
+    GiveIn(BodyId),
     /// Blood, slice 1, a test aid (the ` menu): set the player's blood to
     /// this many thousandths of full.
     BloodTo(i64),
@@ -2346,6 +2349,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["grow", ..] => Err("a grow line is `grow <body> <wind> <full_ms> <run_mm> <dashes>`".into()),
         ["figures", ..] => Err("a figures line is `figures <body> <frame> <muscle> <fat> <endurance> <speed>`".into()),
         ["pulse"] => Ok(ClientMsg::Pulse),
+        ["give-in", body] => Ok(ClientMsg::GiveIn(body.parse().map_err(|_| format!("{body:?} is not a body"))?)),
         // (the ladder, slice 2: the opponent's too, a test aid that ends a bout)
         ["bleed-to", pm, "2"] => pm
             .parse()
