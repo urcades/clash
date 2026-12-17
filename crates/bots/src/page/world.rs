@@ -176,6 +176,8 @@ pub struct World {
     pub wounds: Vec<((i64, i64), crate::net::Wound)>,
     /// `organsState`: each body's retching (since, every).
     pub organs: HashMap<i64, (Option<f64>, f64)>,
+    /// (grappling) the `grabs` frame's rows
+    pub grabs: Vec<[i64; 8]>,
     /// Hazard.make(place)'s zones (for Brink), made with the place.
     pub zones: Option<Val>,
     /// The rig's posing (Motion), made with the rig, and the reaches
@@ -285,6 +287,7 @@ impl World {
                 self.blood = b;
                 self.lungs_all(now);
             }
+            Msg::Grabs(rows) => self.grabs = rows,
             Msg::Organs(rows) => {
                 self.organs = rows.iter().map(|(&b, r)| (b, (if r.every_ms > 0 { Some(now - r.retch_ago_ms as f64) } else { None }, r.every_ms as f64))).collect();
             }

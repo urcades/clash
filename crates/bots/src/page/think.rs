@@ -1474,6 +1474,10 @@ impl World {
         for l in take_lines {
             self.send(&l);
         }
+        // (grappling, slice 3: it grapples too, Grapple.mind)
+        if let Some(l) = self.grapple_line(i, now) {
+            self.send(&l);
+        }
         if let Some(l) = gline {
             if self.send(&l) {
                 super::guard::sent(&mut self.npcs[i].guard);
@@ -1513,6 +1517,49 @@ impl World {
     /// Bout.takeLine and its hip (a one-handed weapon in the hand the take
     /// would empty hung on the right hip first): the lines to send, and the
     /// take and swap kept.
+    /// main.js's Grapple.mind call: what it asks about holds this frame.
+    fn grapple_line(&mut self, i: usize, now: f64) -> Option<String> {
+        use super::grapple::{Foe, Mine, View};
+        let n = &self.npcs[i];
+        if n.puppet {
+            return None;
+        }
+        let id = n.id;
+        let arms = self.arms.as_ref();
+        let part_of = |hand: u8| if hand == 0 { 6 } else { 10 };
+        let mine: Vec<Mine> = self.grabs.iter().filter(|g| g[0] == id).map(|g| Mine { by: g[1], target: g[2], part: g[3], act: g[5] }).collect();
+        let grasp = [n.f.grasp.0, n.f.grasp.1];
+        let free: Vec<u8> = [0u8, 1].into_iter().filter(|&h| grasp[h as usize] && super::weapons::held_in(&self.holds, id, h == 0, arms).is_none() && !mine.iter().any(|g| g.by == part_of(h))).collect();
+        let foe = n.foe.and_then(|fid| {
+            let other = self.npcs.iter().find(|o| o.id == fid)?;
+            let (a, b) = (other.state.pos, n.state.pos);
+            Some(Foe {
+                id: fid,
+                dist: (a[0] - b[0]).hypot(a[2] - b[2]),
+                down: other.down.state >= super::down::LIMP,
+                alive: !self.deaths.contains_key(&fid),
+                armed: [0u8, 1].into_iter().filter(|&h| super::weapons::held_in(&self.holds, fid, h == 0, arms).is_some()).collect(),
+            })
+        });
+        let v = View {
+            id,
+            yaw: n.state.yaw,
+            awake: !n.f.locked && !n.f.crumpled && !self.deaths.contains_key(&id),
+            swinging: n.f.swing.is_some(),
+            fighting: true,
+            held: self.grabs.iter().any(|g| g[2] == id),
+            mine,
+            free,
+            foe,
+        };
+        let mut grip = self.npcs[i].grip;
+        let rng = self.rng.as_mut().expect("the world's rng");
+        let mut draw = || rng.next("grapple");
+        let line = super::grapple::mind(&mut grip, &v, now, &mut draw);
+        self.npcs[i].grip = grip;
+        line
+    }
+
     fn take_ask(&mut self, i: usize, decision: &Val, now: f64) -> Vec<String> {
         let id = self.npcs[i].id;
         let take = decision.get("take");

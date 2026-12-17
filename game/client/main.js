@@ -9730,7 +9730,10 @@ const duelMain = (DM) => {
     const mine = Grapple.holdsBy(grapple, PLAYER);
     if (!take) {
       if (mine.length && !swapOffer) grabHint = `holding the ${mine.map((g) => `${grabWord(g.target)} ${Grapple.name(g.part)}`).join(" and ")} · ${Grapple.moveWord(mine[0].part, mine[0].act)} · X + click: throw · E + click: let go`;
-      else if (!swapOffer) grabHint = grabOffer();
+      else if (!swapOffer && Grapple.holdsOn(grapple, PLAYER).length) {
+        const on = Grapple.holdsOn(grapple, PLAYER);
+        grabHint = `the ${on.map((g) => `${grabWord(g.holder).replace("'s", "")} has your ${Grapple.name(g.part)}`).join(", the ")} · dash or jump: pull free`;
+      } else if (!swapOffer) grabHint = grabOffer();
       else grabHint = null;
       return false;
     }
@@ -13020,6 +13023,18 @@ const duelMain = (DM) => {
       if (takeAsk && downOf(cb.id).state < Down.LIMP && net && net.send(takeAsk)) {
         cb.take = { id: decision.take, at: now };
         Rack.swapSent(swaps, cb.id, decision.takeItem ?? decision.take, now);
+      }
+      // (grappling, slice 3: it grapples too, Grapple.mind; PLAYER is its foe here)
+      if (net && !cb.puppet) {
+        if (!cb.grip) cb.grip = {};
+        const foeAt = player && player.p, me = cb.state.pos;
+        const gLine = Grapple.mind(cb.grip, {
+          id: cb.id, yaw: cb.state.yaw, awake: !cb.f.locked && !cb.f.crumpled && !deaths.has(cb.id), swinging: !!cb.f.swing, fighting,
+          held: Grapple.holdsOn(grapple, cb.id).length > 0, mine: Grapple.holdsBy(grapple, cb.id),
+          free: ["left", "right"].filter((hd) => !!(cb.f.grasp && cb.f.grasp[hd]) && !Weapons.heldIn(holds, cb.id, hd, arms) && !Grapple.holding(grapple, cb.id, hd)),
+          foe: foeAt && me ? { id: PLAYER, dist: Math.hypot(foeAt[0] - me[0], foeAt[2] - me[2]), down: downOf(PLAYER).state >= Down.LIMP, alive: !deaths.has(PLAYER), armed: ["left", "right"].filter((hd) => !!Weapons.heldIn(holds, PLAYER, hd, arms)) } : null,
+        }, now, Math.random);
+        if (gLine) net.send(gLine);
       }
       if (cb.f.swing) holdClock(cb.f.swing, prev, now);
       if (cb.f.locked) {
