@@ -360,6 +360,8 @@ fn splitmix(s: &mut u64) -> u64 {
 
 /// (Slice 4) The most bots in a match: "Bot 1" to "Bot 5".
 pub const BOTS: u8 = 5;
+pub(crate) const DEFAULT_BOTS: i64 = 3;
+const BOT_REFILL_DELAY: Duration = Duration::from_secs(3);
 
 /// (Slice 4) The host's body id in the outboxes: the bots' helper's socket,
 /// which plays every bot body.
@@ -492,6 +494,8 @@ struct Inner {
     /// (Slice 4) Humans who asked for a seat while bots held them all (their
     /// `who`, when): a bot makes room for each.
     waiting: BTreeMap<String, Instant>,
+    /// After a human leaves, give the next human first use of the free seat.
+    refill_after: Option<Instant>,
     /// (Slice 4) The bots' helper processes, and the bots last told to
     /// them. (Bots over both cores: [`crate::bots::hosts`] helpers, each
     /// playing its share of the bots on a socket of its own.)
@@ -502,6 +506,20 @@ struct Inner {
     /// helper's socket (by its connection) is.
     bot_host: BTreeMap<BodyId, u8>,
     host_conns: BTreeMap<u64, u8>,
+}
+
+impl Inner {
+    fn wanted_bots(&self, humans: usize, limit: i64, current: usize, now: Instant) -> usize {
+        let cap = limit.clamp(0, i64::from(BOTS)) as usize;
+        let wanted = (MAX_FIGHTERS as usize).saturating_sub(humans + self.waiting.len()).min(cap);
+        // Only delay additions. Even during the grace period, a waiting
+        // human or a lower live cap should still retire a bot immediately.
+        if self.refill_after.is_some_and(|until| now < until) {
+            wanted.min(current)
+        } else {
+            wanted
+        }
+    }
 }
 
 /// The one deathmatch: its store and its pages.
@@ -1078,6 +1096,7 @@ impl Match {
             self.anew(id, None, now);
             inner.slots.remove(&id);
         }
+        inner.refill_after = inner.slots.values().any(|s| s.bot.is_none()).then(|| Instant::now() + BOT_REFILL_DELAY);
         let roster = roster_frame(&inner);
         send_all(&mut inner, &roster);
     }
@@ -1390,18 +1409,20 @@ impl Match {
             for (part, h) in inner.helpers.iter_mut().enumerate() {
                 h.ensure(&self.dir, port, &self.key, self.guns, part as u8);
             }
-            // (faster networking: `dm.bots`, the most bots a match fills with: each
-            // costs the bots' helper about a fifth of its time)
-            let most = usize::try_from(self.knob("dm.bots", i64::from(BOTS)).clamp(0, i64::from(BOTS))).unwrap_or(0);
-            let want = (MAX_FIGHTERS as usize).saturating_sub(humans + inner.waiting.len()).min(most);
             let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
+            let want = inner.wanted_bots(humans, self.knob("dm.bots", DEFAULT_BOTS), staying.len(), Instant::now());
             if staying.len() > want {
-                self.let_go(inner, &staying, staying.len() - want, now);
+                self.let_go(inner, &staying, now);
             } else if staying.len() < want && self.match_row().ending_ms.is_none() {
-                for _ in staying.len()..want {
-                    if !self.add_bot(inner, now) {
-                        break;
-                    }
+                // Building five dressed bodies in one critical section
+                // stalls every socket and pose broadcast. Let players act
+                // between spawns and recheck demand on the next beat.
+                if let Some(bot) = inner.slots.values_mut().find(|s| s.leaving) {
+                    // A seat freed up before this fighter died. Keep the
+                    // existing body instead of building a replacement.
+                    bot.leaving = false;
+                } else {
+                    self.add_bot(inner, now);
                 }
             }
         }
@@ -1423,10 +1444,10 @@ impl Match {
         }
     }
 
-    /// (Slice 4) `count` of the bots `staying` let go: the dead and those out
-    /// of the fight (none of their blows, nor any blow on them, within
-    /// `dm.credit_s`) at once, else the rest at their next death.
-    fn let_go(&self, inner: &mut Inner, staying: &[BodyId], mut count: usize, now: u64) {
+    /// Retire at most one bot per pass while players are present. Each
+    /// retirement deletes a body's worth of voxels under the match lock.
+    /// Prefer dead bots, then idle ones. Fighters leave at their next death.
+    fn let_go(&self, inner: &mut Inner, staying: &[BodyId], now: u64) {
         let credit_ms = u64::try_from(self.knob("dm.credit_s", 5).max(0)).unwrap_or(0) * 1000;
         let fighting = |id: BodyId| -> bool {
             self.db
@@ -1441,19 +1462,14 @@ impl Match {
                 })
                 .unwrap_or(true)
         };
-        let mut order: Vec<(u8, BodyId)> = staying
+        let candidate = staying
             .iter()
             .map(|id| {
                 let dead = inner.slots.get(id).is_some_and(|s| s.dead.is_some());
                 (if dead { 0 } else if !fighting(*id) { 1 } else { 2 }, *id)
             })
-            .collect();
-        order.sort();
-        for (rank, id) in order {
-            if count == 0 {
-                break;
-            }
-            count -= 1;
+            .min();
+        if let Some((rank, id)) = candidate {
             if rank < 2 {
                 self.drop_bot(inner, id, now);
             } else if let Some(s) = inner.slots.get_mut(&id) {
@@ -2031,6 +2047,26 @@ fn send_all(inner: &mut Inner, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bots_leave_room_for_humans_before_refilling() {
+        let db = crate::schema::memory();
+        let limit = || db.read(|r| crate::tuning::value_in(r, "dm.bots")).unwrap() / 1000;
+        let mut inner = Inner::default();
+        let now = Instant::now();
+        assert_eq!(limit(), DEFAULT_BOTS);
+        assert_eq!(inner.wanted_bots(1, limit(), 0, now), 3);
+        crate::tuning::set(&db, "dm.bots", 5000).unwrap();
+        assert_eq!(inner.wanted_bots(1, limit(), 0, now), 5);
+        assert_eq!(inner.wanted_bots(6, limit(), 0, now), 0);
+        inner.refill_after = Some(now + BOT_REFILL_DELAY);
+        assert_eq!(inner.wanted_bots(3, limit(), 2, now), 2);
+        assert_eq!(inner.wanted_bots(3, limit(), 2, now + BOT_REFILL_DELAY), 3);
+        inner.waiting.insert("next".into(), now);
+        assert_eq!(inner.wanted_bots(4, limit(), 2, now), 1);
+        crate::tuning::set(&db, "dm.bots", 0).unwrap();
+        assert_eq!(inner.wanted_bots(1, limit(), 2, now), 0);
+    }
 
     /// (Shellshock) A bot made in a drawn outfit wears it in place of its
     /// kit's suit, and dies in it: made again, its corpse still wears the
