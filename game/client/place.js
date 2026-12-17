@@ -96,7 +96,7 @@ window.Place = (() => {
 
   // ---- the plan ----
   function parse(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], catches: [], burn: [], rooms: [], lit: [], mechs: [], uses: [], holds: [], plates: [] };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], climbs: [], catches: [], burn: [], rooms: [], lit: [], soft: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
     String(text).split("\n").forEach((raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
@@ -172,6 +172,15 @@ window.Place = (() => {
           plan.grates.push({ name: w[1], at: [x0, z0, x1, z1] });
           break;
         }
+        case "climb": {
+          // (the yard's ladders) a volume a body climbs (Move's climbing;
+          // climbAt): not a block (the digest does not see it)
+          if (w.length !== 8) bad("climb <name> <x0> <y0> <z0> <x1> <y1> <z1>");
+          const v = ints(2, 6);
+          if (!(v[3] > v[0] && v[4] > v[1] && v[5] > v[2])) bad("a climb's box");
+          plan.climbs.push({ name: w[1], at: v });
+          break;
+        }
         case "catch": {
           // (weather fix-ups, fix 9) where the rain falling in a footprint
           // runs to (a stepped floor's lowest point): not a block (the
@@ -228,6 +237,13 @@ window.Place = (() => {
         case "lit": {
           if (w.length !== 2) bad("lit <part>");
           plan.lit.push(w[1]);
+          break;
+        }
+        // (the yard's weeds) a material drawn but not in the way: its
+        // blocks are left out of the column index (bodies and shots pass)
+        case "soft": {
+          if (w.length !== 2) bad("soft <material>");
+          plan.soft.push(mat(w[1]));
           break;
         }
         // (hazards, slice 4) the mechanisms (the server's: game/src/mech.rs);
@@ -364,10 +380,11 @@ window.Place = (() => {
       const c0 = floorDiv(blocks[7 * b + 2], COL) - cz0, c1 = floorDiv(blocks[7 * b + 5] - 1, COL) - cz0;
       for (let c = c0; c <= c1; c++) for (let a = a0; a <= a1; a++) f(c * cw + a);
     };
-    for (let b = groundCount; b < count; b++) each(b, (k) => fill[k + 1]++);
+    const soft = new Set(plan.soft), hard = (b) => !soft.has(blocks[7 * b + 6]);
+    for (let b = groundCount; b < count; b++) if (hard(b)) each(b, (k) => fill[k + 1]++);
     for (let k = 1; k <= cw * cd; k++) fill[k] += fill[k - 1];
     const at = fill.slice(), ids = new Int32Array(fill[cw * cd]), colTop = new Float64Array(cw * cd).fill(-Infinity);
-    for (let b = groundCount; b < count; b++) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
+    for (let b = groundCount; b < count; b++) if (hard(b)) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
     const groundTop = Float64Array.from(heights, (h) => (h === null ? -Infinity : h));
     const anchors = new Map([...plan.anchors].map(([k, v]) => [k, v.slice()]));
     // (hazards, slice 4) each part's blocks by name; each block's mechanism
@@ -568,6 +585,18 @@ window.Place = (() => {
   // (Hazards, slice 1) The name of the material feet at p stand on: the
   // block topped within 50 mm under them, under the hull's middle if one
   // is there, else any under the hull (r); null standing on nothing.
+  // (The yard's ladders) The `climb` volume a hull of `r` with its feet at
+  // `p` (m) is in (its feet from just under its foot to its top), or null:
+  // { name, at: [x0, y0, z0, x1, y1, z1] in m }. game/src/place.rs's
+  // in_climb is the server's.
+  function climbAt(b, p, r = 0.4) {
+    for (const c of (b && b.plan.climbs) || []) {
+      const a = c.at;
+      if (p[0] + r > a[0] / 1000 && p[0] - r < a[3] / 1000 && p[2] + r > a[2] / 1000 && p[2] - r < a[5] / 1000 && p[1] >= a[1] / 1000 - 0.1 && p[1] <= a[4] / 1000)
+        return { name: c.name, at: a.map((v) => v / 1000) };
+    }
+    return null;
+  }
   function footing(b, p, r = 0.4) {
     let mid = null, any = null, midTop = -Infinity, anyTop = -Infinity;
     const test = (id) => {
@@ -1003,7 +1032,7 @@ window.Place = (() => {
   return {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
-    near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
+    near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, climbAt, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
     apply, chunkKey, touching, redraw,
   };
 })();
