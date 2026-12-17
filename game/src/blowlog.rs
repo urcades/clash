@@ -16,7 +16,8 @@ use crate::strike::{ArmourHit, Effect, Knobs, Outcome, Request, Worn};
 
 /// What set a clicked blow's force, each per mille (1000: no change): the
 /// attacker's wind (its strength at that wind), pain, an opened target, its
-/// build's drive, an arrow lodged in its arm, a blow from the ground.
+/// build's drive, an arrow lodged in its arm, a blow from the ground, a
+/// blow on a body down on the floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Force {
     pub wind: i64,
@@ -25,11 +26,12 @@ pub struct Force {
     pub build: i64,
     pub lodged: i64,
     pub ground: i64,
+    pub downed: i64,
 }
 
 impl Default for Force {
     fn default() -> Force {
-        Force { wind: 1000, pain: 1000, opened: 1000, build: 1000, lodged: 1000, ground: 1000 }
+        Force { wind: 1000, pain: 1000, opened: 1000, build: 1000, lodged: 1000, ground: 1000, downed: 1000 }
     }
 }
 
@@ -261,6 +263,7 @@ impl Blow<'_> {
                 ("build", w.build),
                 ("arrow in arm", w.lodged),
                 ("from the ground", w.ground),
+                ("target down", w.downed),
             ]
             .iter()
             .filter(|(_, pm)| *pm != 1000)
