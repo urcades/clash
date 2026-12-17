@@ -138,33 +138,57 @@ fn summary(v: &mut [u64]) -> String {
 /// its blow check took (where its targets were) and how long it took to
 /// judge (`strike::apply_shot`, its transaction). One line every ten
 /// seconds while rounds hit: `shots: waited … · checked … · judged …`.
-struct Shots {
+/// (Native bots 6e) Melee blows (`strike`, `live`, `flail`) the same way,
+/// on their own `blows:` line, to line up with stutters in a melee match.
+struct Timings {
+    name: &'static str,
     waited_us: Vec<u64>,
     checked_us: Vec<u64>,
     judged_us: Vec<u64>,
     since: Instant,
 }
 
-fn shots() -> std::sync::MutexGuard<'static, Shots> {
-    static S: OnceLock<Mutex<Shots>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(Shots { waited_us: Vec::new(), checked_us: Vec::new(), judged_us: Vec::new(), since: Instant::now() })).lock().unwrap_or_else(|e| e.into_inner())
+fn timings(melee: bool) -> std::sync::MutexGuard<'static, Timings> {
+    static S: OnceLock<Mutex<Timings>> = OnceLock::new();
+    static B: OnceLock<Mutex<Timings>> = OnceLock::new();
+    let (cell, name) = if melee { (&B, "blows") } else { (&S, "shots") };
+    cell.get_or_init(|| Mutex::new(Timings { name, waited_us: Vec::new(), checked_us: Vec::new(), judged_us: Vec::new(), since: Instant::now() })).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A `shot` line waited `waited` in its queue and was checked in `checked`.
 pub fn shot_checked(waited: Duration, checked: Duration) {
-    let mut s = shots();
-    s.waited_us.push(us(waited));
-    s.checked_us.push(us(checked));
+    checked_in(false, waited, checked);
 }
 
 /// A `shot` line was judged in `took`.
 pub fn shot_judged(took: Duration) {
-    let mut s = shots();
+    judged_in(false, took);
+}
+
+/// A melee blow line waited `waited` in its queue and was checked in `checked`.
+pub fn blow_checked(waited: Duration, checked: Duration) {
+    checked_in(true, waited, checked);
+}
+
+/// A melee blow line was judged in `took`.
+pub fn blow_judged(took: Duration) {
+    judged_in(true, took);
+}
+
+fn checked_in(melee: bool, waited: Duration, checked: Duration) {
+    let mut s = timings(melee);
+    s.waited_us.push(us(waited));
+    s.checked_us.push(us(checked));
+}
+
+fn judged_in(melee: bool, took: Duration) {
+    let mut s = timings(melee);
     s.judged_us.push(us(took));
     if s.since.elapsed() < EVERY {
         return;
     }
-    let line = format!("shots: waited {} · checked {} · judged {}", summary(&mut s.waited_us), summary(&mut s.checked_us), summary(&mut s.judged_us));
+    let name = s.name;
+    let line = format!("{name}: waited {} · checked {} · judged {}", summary(&mut s.waited_us), summary(&mut s.checked_us), summary(&mut s.judged_us));
     s.waited_us.clear();
     s.checked_us.clear();
     s.judged_us.clear();

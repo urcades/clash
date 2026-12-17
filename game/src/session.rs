@@ -1178,6 +1178,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
                             crate::benchstat::blow(start.elapsed());
                             if matches!(m, ClientMsg::Shot(..)) {
                                 crate::benchstat::shot_checked(start.saturating_duration_since(came), start.elapsed());
+                            } else {
+                                crate::benchstat::blow_checked(start.saturating_duration_since(came), start.elapsed());
                             }
                             checked.map(|()| m)
                         }
@@ -1403,7 +1405,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             Ok(ClientMsg::Set(key, value)) => tuning::set(&db, &key, value),
             Ok(ClientMsg::ResetTuning) => tuning::reset(&db).map_err(|e| e.to_string()),
             Ok(ClientMsg::Strike(req, winds)) => {
-                strike::apply_winded(&db, &req, &winds, now_ms(), rolls.next_pm()).map(|s| {
+                let start = std::time::Instant::now();
+                let judged = strike::apply_winded(&db, &req, &winds, now_ms(), rolls.next_pm());
+                crate::benchstat::blow_judged(start.elapsed());
+                judged.map(|s| {
                     // the clash first: the browser halts and gives before
                     // it reads what the blade did
                     if let Some(c) = &s.clash {
@@ -1416,7 +1421,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             }
             // (the force model, slice 1: a live contact; its own reply)
             Ok(ClientMsg::Live(req, winds)) => {
-                strike::apply_live(&db, &req, &winds, now_ms()).map(|s| {
+                let start = std::time::Instant::now();
+                let judged = strike::apply_live(&db, &req, &winds, now_ms());
+                crate::benchstat::blow_judged(start.elapsed());
+                judged.map(|s| {
                     // (slice 3: a meeting of weapons first)
                     if let Some(c) = &s.clash {
                         out.text(&wire::met(c));
@@ -1428,7 +1436,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, dm: Option<(Arc<
             }
             // (the flail, slice 3: a head's blow; its own reply)
             Ok(ClientMsg::Flail(req, winds, claim)) => {
-                strike::apply_flail(&db, &req, &claim, &winds, now_ms()).map(|s| {
+                let start = std::time::Instant::now();
+                let judged = strike::apply_flail(&db, &req, &claim, &winds, now_ms());
+                crate::benchstat::blow_judged(start.elapsed());
+                judged.map(|s| {
                     if let Some(c) = &s.clash {
                         out.text(&wire::met(c));
                     }
