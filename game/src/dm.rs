@@ -186,7 +186,7 @@ pub fn acting(msg: &ClientMsg) -> Option<BodyId> {
         M::Surge(b) | M::Grit(b, _) | M::Retch(b) | M::Suffocate(b) | M::Nock(b) | M::LetDown(b) | M::WindUp(b, _) | M::Fetch(b, _) => *b,
         M::Reload(b, _) | M::Pull(b, _, _) | M::PullFrom(b, _, _) | M::WrapAt(b, _, _) | M::PullAt(b, _, _, _) | M::Strap(b, _, _, _) => *b,
         M::Belt(b, _) | M::Hone(b, _) | M::Mend(b, _) | M::Unbelt(b, _, _) | M::Hang(b, _, _) | M::Unhang(b, _, _) | M::Gear(b, _) => *b,
-        M::Pack(b, _) | M::Unpack(b, _, _) | M::Look(b, _) | M::Outfit(b, _) => *b,
+        M::Pack(b, _) | M::Unpack(b, _, _) | M::Look(b, _) | M::Outfit(b, _) | M::GiveIn(b) => *b,
         M::Loose(l) => l.body,
         M::Fire(f) => f.body,
         M::Throw(t) => t.body,
@@ -223,6 +223,11 @@ pub fn credit(dead: BodyId, death: &Death, harms: &[Harm], credit_ms: u64) -> Op
             .max_by_key(|h| h.at_ms)
             .map(|h| h.by)
     };
+    // (crippling: a body that turned its weapon on itself is the kill of
+    // whoever last hurt it, however long ago)
+    if death.attacker == dead {
+        return last(false);
+    }
     // (the killing blow itself, should the life's harms be full)
     if matches!(death.cause, Cause::Head | Cause::Brain | Cause::Heart | Cause::Halved) && other(death.attacker) {
         return Some(death.attacker);
@@ -236,6 +241,11 @@ pub fn credit(dead: BodyId, death: &Death, harms: &[Harm], credit_ms: u64) -> Op
         Cause::Suffocated if matches!(death.how, crate::harms::HOW_LUNGS | crate::harms::HOW_CORD) => last(false),
         _ => None,
     }
+}
+
+/// (Crippling) Whoever else last hurt `dead` in its life, however long ago.
+pub fn last_hurt(dead: BodyId, harms: &[Harm]) -> Option<BodyId> {
+    harms.iter().filter(|h| h.by != dead && crate::bodies::is_fighter(h.by)).max_by_key(|h| h.at_ms).map(|h| h.by)
 }
 
 /// (Slice 5) The log's line for a death: `dead`'s name, the killer's
@@ -442,6 +452,9 @@ struct Slot {
     /// human wants its seat).
     bot: Option<u8>,
     leaving: bool,
+    /// (Crippling) Whether its body gave in this life (`give_in`): its
+    /// death is the kill of whoever last hurt it, and says so.
+    gave_in: bool,
     /// (Shellshock) The armour a human chose at its join, worn each life
     /// in place of its kit's suit (not kept over a restart).
     outfit: Outfit,
@@ -469,6 +482,7 @@ impl Slot {
             poise: crate::push::Poise::default(),
             bot: (seat.bot != 0).then_some(seat.bot),
             leaving: false,
+            gave_in: false,
             outfit: None,
         }
     }
@@ -687,6 +701,35 @@ impl Match {
 
     /// (Bots over both cores) Whether body `b` is a bot that helper `part`
     /// plays.
+    /// (Crippling) Body `b` turns what it holds on itself (`givein`), at
+    /// its newest pose: its death, seen next tick, is the kill of whoever
+    /// last hurt it.
+    pub fn give_in(&self, b: BodyId, now_ms: u64) -> Result<(), String> {
+        let pose = {
+            let mut inner = self.lock();
+            let Some(slot) = inner.slots.get_mut(&b) else { return Err(format!("body {b} is not in the match")) };
+            if slot.dead.is_some() {
+                return Err(format!("body {b} is dead"));
+            }
+            slot.gave_in = true;
+            slot.seen.back().map(|(_, p)| *p)
+        };
+        let pose = pose.or_else(|| self.db.read(|r| r.stance.get(&b)).ok().flatten().map(|s| Pose::rest(s.pos_mm, s.yaw_mrad)));
+        let Some(pose) = pose else { return Err(format!("body {b} has not been seen")) };
+        match crate::givein::give_in(&self.db, b, pose, now_ms) {
+            Ok(how) => {
+                println!("dm: body {b} gave in ({how})");
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(slot) = self.lock().slots.get_mut(&b) {
+                    slot.gave_in = false;
+                }
+                Err(e)
+            }
+        }
+    }
+
     pub fn plays_bot(&self, b: BodyId, part: u8) -> bool {
         let inner = self.lock();
         inner.slots.get(&b).is_some_and(|s| s.bot.is_some()) && host_of(&inner, b) == part
@@ -823,6 +866,7 @@ impl Match {
             poise: crate::push::Poise::default(),
             bot: None,
             leaving: false,
+            gave_in: false,
             outfit,
         });
         slot.name = name.clone();
@@ -1305,7 +1349,8 @@ impl Match {
     /// row, in one transaction.
     #[allow(clippy::too_many_arguments)]
     fn died(&self, inner: &mut Inner, id: BodyId, death: &Death, harms: &[Harm], grown: i64, credit_ms: u64, back_ms: u64, now: u64, ending: bool) {
-        let killer = credit(id, death, harms, credit_ms);
+        let gave_in = inner.slots.get_mut(&id).is_some_and(|s| std::mem::take(&mut s.gave_in));
+        let killer = if gave_in { last_hurt(id, harms) } else { credit(id, death, harms, credit_ms) };
         let killer_slot = killer.and_then(|k| inner.slots.get(&k)).map(|s| (s.who.clone(), s.name.clone()));
         let Some(slot) = inner.slots.get_mut(&id) else { return };
         slot.dead = Some(death.at_ms);
@@ -1315,7 +1360,14 @@ impl Match {
         let seat = slot.seat();
         let pose = slot.seen.back().map(|(_, p)| *p);
         let last = harms.iter().max_by_key(|h| h.at_ms).map(|h| h.cause);
-        let line = death_line(&name, killer_slot.as_ref().map(|(_, n)| n.as_str()), death, last);
+        let line = if gave_in {
+            match &killer_slot {
+                Some((_, k)) => format!("{name} gave in to {k}"),
+                None => format!("{name} gave in"),
+            }
+        } else {
+            death_line(&name, killer_slot.as_ref().map(|(_, n)| n.as_str()), death, last)
+        };
         let row = DmDeath {
             who,
             name,
@@ -1593,6 +1645,7 @@ impl Match {
                 poise: crate::push::Poise::default(),
                 bot: Some(n),
                 leaving: false,
+                gave_in: false,
                 outfit: None,
             },
         );

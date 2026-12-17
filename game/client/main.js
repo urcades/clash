@@ -1304,7 +1304,7 @@ const duelMain = (DM) => {
   }
   function openMenu(down) {
     if (menu.open) return;
-    Menu.setOpen(menu, true, menuItems(down), DM ? "In the match the dead come back by themselves." : "R reloads a gun. E takes, puts and uses.");
+    Menu.setOpen(menu, true, menuItems(down), DM ? "In the match the dead come back by themselves. Hold K to give in: turn what you hold on yourself." : "R reloads a gun. E takes, puts and uses.");
     Input.setMenu(input, true);
     Sound.ui("open");
     if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
@@ -2865,6 +2865,9 @@ const duelMain = (DM) => {
     if (f.round) { roundsShot.set(arrow, f); if (roundsShot.size > 16) roundsShot.delete(roundsShot.keys().next().value); } // (the floor frame can drop the flight before the reply)
     if (net.send(Respawn.tail(`shot ${arrow}${line.slice("strike".length)}`, enemy))) missileAwait(arrow, f.by || PLAYER, hit.v.id, p0, what, f.weapon || "arrow", "point", heldMet, now, { samples, v: hit.v, row: arms.weapons[f.weapon || "arrow"] || arms.weapons.arrow, round: f.round ? { arrow, f, speed: sp, kg: f.kg || 0.008, d } : null });
   }
+  // (crippling) K held in a match: since when, and whether `give-in` went
+  const GIVE_IN_MS = 1200;
+  const giveIn = { since: null, sent: false };
   const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
   // Where an arrow lodged in a body is: { p (its tip), d } (world), or
   // null when that body is not drawn.
@@ -8697,7 +8700,8 @@ const duelMain = (DM) => {
     // (blood, slice 1: woozy, the view darkens and closes from the edges)
     const vignette = Stage.vignette(woozyOf(PLAYER));
     // (blood, slice 2, the owner: a ring like the charge's shows how long the wrap has left)
-    const wrap = Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
+    const wrap = (giveIn.since !== null && !giveIn.sent ? Math.min(1, (now - giveIn.since) / GIVE_IN_MS) : null) // (crippling: K held, the ring fills to giving in)
+      ?? Belt.progress(wrapState, now, Belt.wrapMs(tuningValues, (fp.grasp.left ? 1 : 0) + (fp.grasp.right ? 1 : 0)))
       ?? Lodged.progress(pullState, now, Lodged.knobs(tuningValues).pullMs) // (the bow, slice 3: the same ring for a pull)
       ?? Lodged.progress(gunReload, now, gunReload.ms || gunKnobs().reloadMs); // (firearms, slice 1: and for a reload; slice 3: the revolver's by its rounds)
     // (ranged aiming: the crosshair, red on the clone, a hit's tick, opened by the kick)
@@ -12152,7 +12156,20 @@ const duelMain = (DM) => {
     const eyeAsked = Input.takeEye(input); // (a testing aid: the server moves the eye on)
     if (eyeAsked && !fp.locked && !(net && net.send(`eye ${eyeAsked}`))) Panel.error(panel, `not connected: the ${eyeAsked} eye was not changed`);
     const testAsked = Input.takeTest(input); // (a testing aid: the clone's weapon strikes the player)
-    if ((testAsked === "light" || testAsked === "heavy") && !fp.locked) cloneOrder(testAsked, now);
+    if ((testAsked === "light" || testAsked === "heavy") && !fp.locked && !DM) cloneOrder(testAsked, now);
+    // (crippling: in a match, K held GIVE_IN_MS turns what the player holds
+    // on itself, in any state but dead: `give-in`, the server's blow)
+    if (DM) {
+      const k = input.held.has("KeyK") && !input.panel && !input.menuOpen && playerState !== "dead";
+      if (!k) { giveIn.since = null; giveIn.sent = false; }
+      else if (!giveIn.sent) {
+        if (giveIn.since === null) giveIn.since = now;
+        if (now - giveIn.since >= GIVE_IN_MS) {
+          giveIn.sent = true;
+          if (!(net && net.send(`give-in ${PLAYER}`))) Panel.error(panel, "not connected: could not give in");
+        }
+      }
+    }
     else if (testAsked === "hand" && !fp.locked) testStrike(now);
     const cloneDashAsked = Input.takeCloneDash(input) && !fp.locked; // (a testing aid: the clone's dash, below)
     // (a hand's button while E is held: a take or a put-down, read every
