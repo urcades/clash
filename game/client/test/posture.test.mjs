@@ -123,7 +123,10 @@ test("the_stumble_is_continuous", () => {
     const r = stumble(from, to, lame, rigid, { fall: "back" });
     const what = `${from} → ${to} (side ${lame})`;
     assert.ok(r.joint <= 25, `${what}: a joint moved ${r.joint.toFixed(1)}° in a frame`);
-    assert.ok(r.rootMove <= 0.06, `${what}: the root moved ${(r.rootMove * 1000).toFixed(0)} mm in a frame`);
+    // (prone and rising: legs giving way from standing, it falls forward
+    // off its knees onto its hands, quicker)
+    const most = from === 0 && to === 3 ? 0.09 : 0.06;
+    assert.ok(r.rootMove <= most, `${what}: the root moved ${(r.rootMove * 1000).toFixed(0)} mm in a frame`);
     assert.ok(r.tilt <= 25, `${what}: the root tilted ${r.tilt.toFixed(1)}° in a frame`);
     assert.equal(r.s.posture.u, 1, `${what}: the blend is done after a second`);
   }
@@ -367,12 +370,14 @@ test("a_blow_does_not_sink_a_body_in_any_posture", () => {
 });
 
 test("a_lying_body_that_loses_a_part_settles_over_a_moment", () => {
-  // crumpled forward on its head; the head is cut off and it comes down
-  const s = state(4, 0, WHOLE, { fall: "forward", dead: true });
+  // crumpled on its left side, on that arm; the arm is cut off and it
+  // comes down (face down it lies on its chest, prone and rising)
+  const s = state(4, 0, WHOLE, { fall: "left", dead: true });
   let a = Rig.zero(rig);
   for (let i = 0; i < 5; i++) { Motion.posture(rig, s, 4, 1 / 60, a); a = Motion.angles(rig, s, Rig.zero(rig)); }
   const before = a.lift;
-  const headless = body((v) => v.part === ids.indexOf("head"));
+  const arm = ["upper-left-arm", "lower-left-arm", "left-hand", "left-fingers"].map((id) => ids.indexOf(id));
+  const headless = body((v) => arm.includes(v.part));
   s.hull = Motion.hull(rig, headless, HALF);
   const lifts = [];
   for (let i = 0; i < 30; i++) {
