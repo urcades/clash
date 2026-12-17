@@ -2600,7 +2600,10 @@ const duelMain = (DM) => {
         const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
         if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; }
         if (f.weapon === Gun.NAPALM) { fuelLands(null, f, at, 0, now, false); return; } // (modern guns, slice 3: seen to burst here too)
-        if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
+        if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) {
+          ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
+          ghostOnArmour(f, seg.hit.v, at, seg.to.v, row, reach, now); // (hits that show: sparks off armour on every page)
+        }
         if (Gun.sears(f.weapon)) { // (modern guns: it glows where it seared, and what it tore flies off glowing)
           const onBody = seg.hit && seg.hit.u === u;
           searAt(at, onBody ? 4 : 2);
@@ -2613,6 +2616,64 @@ const duelMain = (DM) => {
       f.s = seg.to;
       if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, trailM(f) + 0.1);
     }
+  }
+  // ---- rounds on armour, shown (hits that show, Ed 2026-12-17) ----
+  // Ed, playing Shellshock: kills took longer than he expected, and hits on
+  // power armour did not show themselves. A round that meets worn armour
+  // now shows it at once, on every page: sparks burst off the face, a
+  // short flash lights it, and on pages other than the shooter's (which
+  // hears the shot's reply) the armour rings. Where it shatters power
+  // armour's ceramic the chips burst off too (shellShatters, own page; the
+  // ceramic's here); one that goes on into flesh sprays blood as well
+  // (gunExit, ghostTorn), so a round stopped and one through read apart.
+  // armourShotAt: body → when its last flash and ring were shown (a
+  // shotgun's pellets together are one).
+  const armourShotAt = new Map(), ARMOUR_SHOT_SAME_MS = 60, CERAMIC_MATERIAL = 9;
+  function roundOnArmour(body, at, d, much, now, heard, by, ceramic = false) {
+    if (HEADLESS) return;
+    const place = Place.current(), g = place ? Place.groundAt(place, at[0], at[2], at[1], 0) : null;
+    const floor = g === null || g === undefined ? -Infinity : g + 0.01;
+    const o = [-d[0], 0.35 - d[1], -d[2]], ol = Math.hypot(o[0], o[1], o[2]) || 1, out = o.map((x) => x / ol);
+    at = at.map((c, i) => c - d[i] * 0.07); // (met.at is the body voxel under the shell: out on its face)
+    Gun.throwDebris(debris, "spark", at, out, Math.round(16 + 20 * much), 5 + 4 * much, 0.75, floor);
+    Gun.throwDebris(debris, "spark", at, out, Math.round(4 + 6 * much), 11 + 5 * much, 0.25, floor); // (a few fast streaks)
+    if (ceramic) Gun.throwDebris(debris, "ceramic", at, out, 12, 3.4, 0.7, floor);
+    if (now - (armourShotAt.get(body) ?? -Infinity) < ARMOUR_SHOT_SAME_MS) return;
+    armourShotAt.set(body, now);
+    if (armourShotAt.size > 64) armourShotAt.delete(armourShotAt.keys().next().value);
+    flashes.push({ p: at.map((c, i) => c - d[i] * 0.04), much: 0.25 + 0.35 * much, born: now, shown: false, key: `a${++flashSeq}` });
+    if (!heard) return;
+    try {
+      Sound.play(SoundEvents.describe("blow", at, 0, now, {
+        by, contact: "point", missile: "round", momentum: 150 + 450 * much, tissue: { armor: 1 },
+        armour: armourKind(body) || "plate", own: body === PLAYER || by === PLAYER,
+      }), listenerView);
+    } catch (e) {
+      logOnce("armour shot sound", e);
+    }
+  }
+  // Another page's round (`f`, a tracer) met placed body `v` at `at` going
+  // `vel`: what it met first there (Hits.first, as its own page does), and
+  // when that is worn armour, shown so.
+  function ghostOnArmour(f, v, at, vel, row, reach, now) {
+    if (HEADLESS || !v || !v.rigid) return;
+    const sp = Math.hypot(vel[0], vel[1], vel[2]) || 1, d = vel.map((x) => x / sp), samples = [];
+    for (let i = 0; i < 9; i++) {
+      const t = -0.1 + (0.9 * i) / 8;
+      samples.push(Bow.blade(at.map((c, k) => c + d[k] * t), vel, f.len));
+    }
+    let met = null;
+    try {
+      met = Hits.first(samples, [v], reach, [], row, armourOver, 4);
+    } catch (e) {
+      logOnce("ghost armour", e);
+      return;
+    }
+    if (!met || met.kind !== "armour") return;
+    const cover = coverOf(met.body), mv = met.voxel;
+    let ceramic = false;
+    if (cover && mv) for (let dx = -2; dx <= 2 && !ceramic; dx++) for (let dy = -2; dy <= 2 && !ceramic; dy++) for (let dz = -2; dz <= 2 && !ceramic; dz++) ceramic = cover.hard.get(Voxels.key(mv.part, mv.x + dx, mv.y + dy, mv.z + dz)) === CERAMIC_MATERIAL;
+    roundOnArmour(met.body, met.at, d, Math.min(1, ((f.kg || 0.008) * sp) / 4), now, true, f.by, ceramic);
   }
   // (Blood on every page) Another page's round sprays here too: its own
   // page sprays from its shot's reply (gunExit, roundBores), this one when
@@ -2640,10 +2701,8 @@ const duelMain = (DM) => {
   }
   function ghostSpray(body, at, d, torn) {
     if (body < Pieces.FIRST_LOOSE && fluidOf(body) !== "blood") return;
-    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS), back = d.map((x) => -x);
-    Blood.spray(blood, at, back, Math.min(240, 40 + 2 * torn), 3, 0.6, cap);
     const depth = Math.min(0.5, (torn * (voxelMm || 25)) / 1000);
-    Blood.spray(blood, at.map((c, k) => c + d[k] * depth), d, Math.min(480, 80 + 4 * torn), 6, 0.45, cap);
+    roundBlood(at, d, torn, at.map((c, k) => c + d[k] * depth));
   }
   // (Firearms, slice 2) Round `arrow` (flight `f`) met the place (`m`, Bow.meets)
   // in `seg`: the block takes it (`meets`, once a block), a hole is left
@@ -3413,14 +3472,25 @@ const duelMain = (DM) => {
     if (!f || !f.round || !f.s || !(msg.removed + msg.crushed > 0) || f.sprayed || f.energy) return; // (modern guns: a bolt sears, no blood) // (bullet hits at once: sprayed at contact already)
     const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp), back = d.map((x) => -x);
     const torn = msg.removed + msg.crushed, through = msg.momentum - msg.absorbed > 0 && msg.stoppedPm < 0;
-    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
-    Blood.spray(blood, f.s.p, back, Math.min(240, 40 + 2 * torn), 3, 0.6, cap);
-    if (!through) return;
     const depth = Math.min(0.5, (msg.removed * (voxelMm || 25)) / 1000);
-    const at = f.s.p.map((c, k) => c + d[k] * depth);
-    Blood.spray(blood, at, d, Math.min(480, 80 + 4 * torn), 6, 0.45, cap);
+    roundBlood(f.s.p, d, torn, through ? f.s.p.map((c, k) => c + d[k] * depth) : null);
   }
-  const GUN_DROPS = 1500; // (the most drops a shot's spray may keep in the air)
+  const GUN_DROPS = 3000; // (the most drops a shot's spray may keep in the air) (hits that show: twice as many, for the bigger sprays)
+  // (Hits that show, Ed 2026-12-17: "blood spatter/sprays a little more
+  // dramatic without modifying the bleed-out timing") A round's blood at
+  // contact, from unit way `d`, `torn` voxels taken: a burst back out of
+  // the entry at `at` toward the shooter with a fine mist hanging round
+  // it, and, out of `exit` (null: it stayed in), a heavier cone along the
+  // way on with its own mist. Drops in the air only: the wounds' bleeding
+  // (the server's) is untouched.
+  function roundBlood(at, d, torn, exit) {
+    const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS), back = d.map((x) => -x), lift = [back[0], back[1] + 0.4, back[2]];
+    Blood.spray(blood, at, back, Math.min(420, 90 + 4 * torn), 4.2, 0.65, cap);
+    Blood.spray(blood, at, lift, Math.min(160, 50 + 2 * torn), 1.6, 1.1, cap); // (the mist)
+    if (!exit) return;
+    Blood.spray(blood, exit, d, Math.min(900, 180 + 8 * torn), 7.5, 0.5, cap);
+    Blood.spray(blood, exit, d, Math.min(220, 60 + 3 * torn), 2.4, 1.2, cap);
+  }
 
   // ---- throwing (ranged, part 2, slice 1; throw.js) ----
   // A body's wind-up (body → { hand (0 left, 1 right), since (ms), item,
@@ -9824,7 +9894,10 @@ const duelMain = (DM) => {
     if (npcs.has(body)) { const n = npcs.get(body); n.flinch = fl(n.pose.yaw) || n.flinch; }
     else if (body === PLAYER) playerFlinch = fl(playerPose.yaw) || playerFlinch;
     try {
-      if (met.kind === "armour") shellShatters(body, r, met, vm, now);
+      if (met.kind === "armour") {
+        roundOnArmour(body, met.at, r.d, Math.min(1, (r.kg * r.speed) / 4), now, false, h.by); // (hits that show: sparks and a flash, every armour; heard from the reply)
+        shellShatters(body, r, met, vm, now);
+      }
       else if (met.kind === "flesh") roundBores(c, h, met, vm, fast, now);
     } catch (e) {
       logOnce("round felt", e);
@@ -9864,12 +9937,8 @@ const duelMain = (DM) => {
       searedGibs(met.at, r.d, take.length, r.f);
       return;
     }
-    const back = r.d.map((x) => -x), cap = Math.max(bloodKnobs.max_drops, GUN_DROPS);
-    Blood.spray(blood, met.at, back, Math.min(240, 40 + 2 * take.length), 3, 0.6, cap);
-    if (through && last !== null) {
-      const w = met.rigid.world, out = [w[3 * last], w[3 * last + 1], w[3 * last + 2]];
-      Blood.spray(blood, out, r.d, Math.min(480, 80 + 4 * take.length), 6, 0.45, cap);
-    }
+    const w = met.rigid.world;
+    roundBlood(met.at, r.d, take.length, through && last !== null ? [w[3 * last], w[3 * last + 1], w[3 * last + 2]] : null);
     r.f.sprayed = true; // (the reply's spray not again: gunExit)
   }
   // Power armour's ceramic met: the disc the server shatters round the
@@ -9912,8 +9981,8 @@ const duelMain = (DM) => {
     if (set) set.dirty = true;
     const place = Place.current(), g = place ? Place.groundAt(place, best.p[0], best.p[2], best.p[1], 0) : null;
     const floor = g === null || g === undefined ? -Infinity : g + 0.01, up = [-r.d[0], 0.5 - r.d[1], -r.d[2]];
-    Gun.throwDebris(debris, "ceramic", best.p, up, 10, 3.2, 0.6, floor);
-    Gun.throwDebris(debris, "spark", best.p, up, 6, 6, 0.5, floor);
+    Gun.throwDebris(debris, "ceramic", best.p, up, 18, 3.6, 0.7, floor); // (hits that show: more of them; the sparks are roundOnArmour's)
+    Gun.throwDebris(debris, "fibre", best.p, up, 4, 1.5, 0.8, floor); // (the gold backing frayed where it broke)
   }
   // Item `item`'s cells as drawn (`known`, itemCells'): less a shattered
   // disc not yet confirmed (the same object while that does not change).
