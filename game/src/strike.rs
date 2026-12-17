@@ -13183,7 +13183,7 @@ mod apply_tests {
             ("lift -2001", with(&|r| pose_of(r).lift_mm = -2001), later),
             (
                 "pose far away",
-                with(&|r| pose_of(r).pos_mm[0] = 200_000),
+                with(&|r| pose_of(r).pos_mm[0] = 6_000_000),
                 later,
             ),
             ("too soon", miss(), T0 + 300),

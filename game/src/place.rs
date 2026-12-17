@@ -64,10 +64,16 @@ const YARD: &str = concat!(
 pub const MEADOW_FILE: &str = "game/models/meadow.txt";
 const MEADOW: &str = include_str!("../models/meadow.txt");
 
+/// (The tower greybox) the tower (`game/models/tower.txt`, written by
+/// tools/tower-plan.py): the town and the tower's drum up to the cloud
+/// deck's top, to walk; its own arenas (`{data}/arenas-tower`).
+pub const TOWER_FILE: &str = "game/models/tower.txt";
+const TOWER: &str = include_str!("../models/tower.txt");
+
 /// The plans by name: the field (the arena, project 10), the ring, the
-/// hall, (the gun range) the range, (Shellshock) the yard and (beasts)
-/// the meadow.
-pub const PLACES: [&str; 6] = ["field", "ring", "hall", "range", "yard", "meadow"];
+/// hall, (the gun range) the range, (Shellshock) the yard, (beasts) the
+/// meadow and (the tower greybox) the tower.
+pub const PLACES: [&str; 7] = ["field", "ring", "hall", "range", "yard", "meadow", "tower"];
 static CHOSEN: OnceLock<usize> = OnceLock::new(); // an index into PLACES
 
 /// Chooses the plan the server builds, by name ([`PLACES`]), before the
@@ -140,6 +146,11 @@ pub fn is_meadow() -> bool {
     current() == 5
 }
 
+/// (The tower greybox) Whether this thread plays in the tower.
+pub fn is_tower() -> bool {
+    current() == 6
+}
+
 /// (The gun range) The ring's square's inner faces, mm: x then z (the
 /// plan's `square` anchor; the ring's 12 m square without one).
 pub fn square_mm() -> [i32; 2] {
@@ -164,6 +175,7 @@ fn plan_of(i: usize) -> (&'static str, &'static str) {
         3 => (RANGE, RANGE_FILE),
         4 => (YARD, YARD_FILE),
         5 => (MEADOW, MEADOW_FILE),
+        6 => (TOWER, TOWER_FILE),
         _ => (PLAN, PLAN_FILE),
     }
 }

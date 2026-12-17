@@ -158,13 +158,14 @@ pub fn arenas_app_modes(arenas: Arc<arenas::Arenas>, dm: Option<Arc<dm::Match>>,
 /// those, in the range's plan (`place::Here`, held on the socket's thread
 /// for its setup and its session).
 pub fn arenas_app_ranged(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::Arenas>>, dm: Option<Arc<dm::Match>>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
-    arenas_app_places(arenas, range, None, dm, guns)
+    arenas_app_places(arenas, range, Vec::new(), dm, guns)
 }
 
-/// As `arenas_app_ranged`, and (beasts, slice 1) the meadow's own arenas,
-/// when given: `/ws?arena=<id>&mode=meadow` plays in arena `id` of those,
-/// in the meadow's plan.
-pub fn arenas_app_places(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::Arenas>>, meadow: Option<Arc<arenas::Arenas>>, dm: Option<Arc<dm::Match>>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
+/// As `arenas_app_ranged`, and the walks' own arenas by place name
+/// ((beasts, slice 1) the meadow; (the tower greybox) the tower), each
+/// when given: `/ws?arena=<id>&mode=<name>` plays in arena `id` of that
+/// place's, in its plan.
+pub fn arenas_app_places(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::Arenas>>, walks: Vec<(&'static str, Arc<arenas::Arenas>)>, dm: Option<Arc<dm::Match>>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
     let export_arenas = arenas.clone();
     let (join_dm, join_guns) = (dm.clone(), guns.clone());
     let route: Route = Box::new(move |req, _| {
@@ -221,16 +222,17 @@ pub fn arenas_app_places(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
         }
         // (the gun range: its own arenas, played in its plan)
         let ranged = req.param("mode") == Some("range");
-        // (beasts, slice 1: the meadow's, played in its plan)
-        let meadowed = req.param("mode") == Some("meadow");
-        let _here = match (&range, ranged, &meadow, meadowed) {
-            (Some(_), true, _, _) => crate::place::index_of("range").map(crate::place::Here::set),
-            (_, _, Some(_), true) => crate::place::index_of("meadow").map(crate::place::Here::set),
+        // (beasts, slice 1: the meadow's, played in its plan; the tower
+        // greybox: the tower's)
+        let walk = req.param("mode").and_then(|m| walks.iter().find(|(name, _)| *name == m));
+        let _here = match (&range, ranged, walk) {
+            (Some(_), true, _) => crate::place::index_of("range").map(crate::place::Here::set),
+            (_, _, Some((name, _))) => crate::place::index_of(name).map(crate::place::Here::set),
             _ => None,
         };
-        let which = match (&range, ranged, &meadow, meadowed) {
-            (Some(r), true, _, _) => r,
-            (_, _, Some(m), true) => m,
+        let which = match (&range, ranged, walk) {
+            (Some(r), true, _) => r,
+            (_, _, Some((_, w))) => w,
             _ => &arenas,
         };
         match which.enter(req.param("arena").unwrap_or("")) {

@@ -97,26 +97,25 @@ fn main() {
         }
     };
     // (beasts, slice 1: the meadow's own arenas, in its plan whatever the
-    // place above)
-    let meadow_dir = format!("{data}/arenas-meadow");
-    let meadow = if place == "meadow" {
-        None
-    } else {
-        match arenas::Arenas::new(&meadow_dir) {
+    // place above; the tower greybox: the tower's, so)
+    let mut walks = Vec::new();
+    for name in ["meadow", "tower"] {
+        if place == name {
+            continue;
+        }
+        let dir = format!("{data}/arenas-{name}");
+        match arenas::Arenas::new(&dir) {
             Ok(a) => {
-                let _here = duel::place::index_of("meadow").map(duel::place::Here::set);
+                let _here = duel::place::index_of(name).map(duel::place::Here::set);
                 for id in a.delete_stale() {
-                    println!("deleted meadow arena {id}: unused for a day");
+                    println!("deleted {name} arena {id}: unused for a day");
                 }
                 a.keep();
-                Some(a)
+                walks.push((name, a));
             }
-            Err(e) => {
-                eprintln!("the meadow is off: could not make {meadow_dir}: {e}.");
-                None
-            }
+            Err(e) => eprintln!("the {name} is off: could not make {dir}: {e}."),
         }
-    };
-    let (route, sockets) = duel::arenas_app_places(arenas, range, meadow, dm, guns);
+    }
+    let (route, sockets) = duel::arenas_app_places(arenas, range, walks, dm, guns);
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }

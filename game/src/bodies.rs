@@ -2403,7 +2403,7 @@ mod tests {
         assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap().unwrap().frozen, folded.clamped().ints());
 
         let before = db.read(|r| r.pieces.get(&id)).unwrap();
-        let far = Pose { pos_mm: [200_000, 0, 0], ..folded };
+        let far = Pose { pos_mm: [6_000_000, 0, 0], ..folded };
         assert!(set_rest_posed(&db, id, here, Some(&far)).is_err());
         assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap(), before);
         let item = moving_piece(&db, Kind::Item);

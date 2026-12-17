@@ -792,7 +792,7 @@ window.Place = (() => {
     return out;
   }
   // The chunk a block is drawn in (by its low corner: a fall keeps it).
-  const chunkKey = (b, id) => `${Math.floor(b.blocks[7 * id] / CHUNK)},${Math.floor(b.blocks[7 * id + 2] / CHUNK)}`;
+  const chunkKey = (b, id) => `${Math.floor(b.blocks[7 * id] / chunkMm(b))},${Math.floor(b.blocks[7 * id + 2] / chunkMm(b))}`;
   // The blocks still there that touch or overlap the box `bx` (mm: x0 y0
   // z0 x1 y1 z1), other than `not`.
   function touching(b, bx, not = -1) {
@@ -859,12 +859,16 @@ window.Place = (() => {
   // out) }. (Hazards, slice 4: a mechanism's blocks are not in the chunks
   // unless it has come loose: they are drawn moving, by themselves.)
   const CHUNK = 8000;
+  // (the tower greybox) a field over 256 m across is drawn in 64 m chunks:
+  // the town and tower's 1.3 km in 400 of them, not 26 000
+  const chunkMm = (b) => (b.plan.field[3] - b.plan.field[0] > 256000 || b.plan.field[5] - b.plan.field[2] > 256000 ? 64000 : CHUNK);
   // (weather, slice 1) a grate's bars: their width and pitch along it, how
   // far they stand proud of the floor, how high a floor is looked for (mm, m)
   const GRATE_BAR = 24, GRATE_PITCH = 70, GRATE_UP = 6, GRATE_REACH = 2;
   function mesh(b, opts = {}) {
     const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
     const { keys = null, skip = null, only = null, whole = false } = opts;
+    const CH = chunkMm(b);
     // (the blocks a gone or fallen block touched, as the plan built them)
     const open = new Set();
     for (const id of b.changedIds || []) {
@@ -925,8 +929,8 @@ window.Place = (() => {
       for (const key of keys) {
         const [cx, cz] = key.split(",").map(Number);
         // (a cell or so either side; each column is checked by its own key)
-        const i0 = Math.max(0, Math.floor((cx * CHUNK - g.x0) / g.cell) - 1), i1 = Math.min(g.w - 1, Math.floor(((cx + 1) * CHUNK - g.x0) / g.cell) + 1);
-        const j0 = Math.max(0, Math.floor((cz * CHUNK - g.z0) / g.cell) - 1), j1 = Math.min(g.d - 1, Math.floor(((cz + 1) * CHUNK - g.z0) / g.cell) + 1);
+        const i0 = Math.max(0, Math.floor((cx * CH - g.x0) / g.cell) - 1), i1 = Math.min(g.w - 1, Math.floor(((cx + 1) * CH - g.x0) / g.cell) + 1);
+        const j0 = Math.max(0, Math.floor((cz * CH - g.z0) / g.cell) - 1), j1 = Math.min(g.d - 1, Math.floor(((cz + 1) * CH - g.z0) / g.cell) + 1);
         for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (chunkKey(b, g.index[j * g.w + i]) === key) column(i, j);
       }
     }
@@ -966,7 +970,7 @@ window.Place = (() => {
           if (top === null) continue;
           box[1] = Math.round(top * 1000) - GRATE_UP;
           box[4] = Math.round(top * 1000) + GRATE_UP;
-          const key = `${Math.floor(box[0] / CHUNK)},${Math.floor(box[2] / CHUNK)}`;
+          const key = `${Math.floor(box[0] / CH)},${Math.floor(box[2] / CH)}`;
           if (keys && !keys.has(key)) continue;
           let c = chunks.get(key);
           if (!c) chunks.set(key, (c = { key, pos: [], uv: [], info: [], block: [], faces: 0 }));
