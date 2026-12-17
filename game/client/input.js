@@ -380,7 +380,7 @@ window.Input = (() => {
     const axis = (pos, neg) => (i.held.has(pos) ? 1 : 0) - (i.held.has(neg) ? 1 : 0);
     const boost = i.boost;
     i.boost = null;
-    return { yaw: Number.isFinite(moveYaw) ? moveYaw : i.yaw, fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), jump: i.held.has("Space"), boost, walk: !(i.held.has("ShiftLeft") || i.held.has("ShiftRight")) };
+    return { yaw: Number.isFinite(moveYaw) ? moveYaw : i.yaw, pitch: i.pitch, fwd: axis("KeyW", "KeyS"), side: axis("KeyD", "KeyA"), jump: i.held.has("Space"), boost, walk: !(i.held.has("ShiftLeft") || i.held.has("ShiftRight")) };
   }
 
   function attach(i, canvas, getSensitivity = () => SENSITIVITY) {

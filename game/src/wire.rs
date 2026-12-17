@@ -696,6 +696,17 @@ pub fn organs(rows: &[(BodyId, u64, u64, u64)]) -> String {
     out
 }
 
+/// The `grabs` text frame (grappling, slice 1): one `<holder>
+/// <holding part> <target> <part> <ms held> <act> <ms in act> <work>` line
+/// per hold that stands (`grapple::frame_rows`).
+pub fn grabs(rows: &[[u64; 8]]) -> String {
+    let mut out = String::from("grabs\n");
+    for r in rows {
+        out.push_str(&format!("{} {} {} {} {} {} {} {}\n", r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]));
+    }
+    out
+}
+
 /// The `holds` text frame: one `<body> <hand> <item> <weapon>` line per
 /// held item (hand 0 left, 1 right; `weapon` the item's weapon id). With
 /// none it is just `holds\n`; it is always sent on connect, after `paint`.
@@ -1512,6 +1523,12 @@ pub enum ClientMsg {
     /// stops breathing now.
     Retch(BodyId),
     Suffocate(BodyId),
+    /// Grappling, slice 1: `grab <body> <hand> <target> <part>`: an empty
+    /// hand takes hold of a part of another body; `letgo <body> <hand>`;
+    /// `struggle <body>`: the body held pulls against what holds it.
+    Grab(BodyId, u8, BodyId, crate::schema::PartIx),
+    LetGo(BodyId, u8),
+    Struggle(BodyId),
     /// The bow (ranged, slice 1): a body nocks and begins to draw
     /// (`nock <body>`), or lets its draw down (`letdown <body>`).
     Nock(BodyId),
@@ -2476,6 +2493,16 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["surge", body] => Ok(ClientMsg::Surge(fighter(body)?)),
         ["retch", body] => Ok(ClientMsg::Retch(fighter(body)?)),
         ["suffocate", body] => Ok(ClientMsg::Suffocate(fighter(body)?)),
+        // (grappling, slice 1)
+        ["grab", body, hand, target, part] => Ok(ClientMsg::Grab(
+            fighter(body)?,
+            parse_hand(hand)?,
+            target.parse().map_err(|_| format!("{target:?} is not a body id"))?,
+            part.parse().ok().filter(|p: &crate::schema::PartIx| usize::from(*p) < crate::anatomy::PARTS.len()).ok_or("a part is 0 to 15")?,
+        )),
+        ["letgo", body, hand] => Ok(ClientMsg::LetGo(fighter(body)?, parse_hand(hand)?)),
+        ["struggle", body] => Ok(ClientMsg::Struggle(fighter(body)?)),
+        ["grab" | "letgo" | "struggle", ..] => Err("a grab line is `grab <body> <hand> <target> <part>`, `letgo <body> <hand>` or `struggle <body>`".into()),
         // (solid bodies, slice 4) `poise <body> <0..=1000> <0..=15>`
         ["poise", body, grip, flags] => {
             const USAGE: &str = "a poise line is `poise <body> <0..=1000> <0..=15>`";
