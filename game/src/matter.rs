@@ -299,6 +299,29 @@ pub fn beam_cut(tx: &mut ArenaWrite<'_>, id: u32, now_ms: u64) -> fold3::Result<
     Ok(hit)
 }
 
+/// (Modern guns, slice 3) A grenade's blast reached block `id` `near`ly
+/// (within its cutting reach: knocked out, a ground column only cratered)
+/// or further off (two levels: stone cracked, timber split); what its going
+/// lets fall, falls, and what burns round it is kindled (its edges sear).
+pub fn blast_block(tx: &mut ArenaWrite<'_>, id: u32, near: bool, now_ms: u64) -> fold3::Result<Hit> {
+    let b = crate::place::get();
+    if b.block(id).is_none() {
+        return Ok(Hit::default());
+    }
+    let ch = read(&tx.read())?;
+    let cur = ch.get(&id).copied().unwrap_or_default();
+    if cur.level >= BlockState::GONE {
+        return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
+    }
+    let most = if (id as usize) < b.ground_count { BlockState::GONE - 1 } else { BlockState::GONE };
+    let add = if near { BlockState::GONE } else { 2 };
+    let hit = raise(tx, b, ch, id, cur, add, most, now_ms)?;
+    if hit.now < BlockState::GONE {
+        crate::fire::kindle(tx, id, now_ms)?;
+    }
+    Ok(hit)
+}
+
 /// The block `gone` (its box `bx`, now gone) let go of what it held: each
 /// block that touched it followed to the ground; what reaches none falls
 /// (see the module), lowest first, each piece written in `tx`.

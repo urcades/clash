@@ -842,10 +842,11 @@ const duelMain = (DM) => {
     }
     for (let i = flashes.length - 1; i >= 0; i--) {
       const f = flashes[i], age = now - f.born;
-      if (f.shown && age > Gun.FLASH_MS || age > 1000) { flashes.splice(i, 1); continue; }
+      const ms = f.ms || Gun.FLASH_MS; // (modern guns, slice 3: a burst's flash is long and wide)
+      if (f.shown && age > ms || age > 1000 + ms) { flashes.splice(i, 1); continue; }
       f.shown = true;
-      const fade = Math.max(0.4, 1 - Math.max(0, age) / Gun.FLASH_MS);
-      fireExtra.push({ p: f.p, size: 0.05 + 0.07 * f.much * fade, light: "muzzle", much: f.much * fade, key: f.key });
+      const fade = Math.max(0.4, 1 - Math.max(0, age) / ms);
+      fireExtra.push({ p: f.p, size: (f.ms ? 0.5 : 0.05) + 0.07 * f.much * fade, light: "muzzle", much: f.much * fade, key: f.key });
     }
     const b = Place.current();
     // (weather and light, slice L2) the place's lamps (the ring's torches in
@@ -2495,6 +2496,18 @@ const duelMain = (DM) => {
         const fv = foe && bodies.find((v) => v.id === foe.id);
         if (w && fv && (!hit || w.u < hit.u)) hit = { u: w.u, v: fv, w };
         const m = Bow.meets(seg.from.p, seg.to.p);
+        if (f.weapon === Gun.NAPALM && (hit || m)) { // (modern guns, slice 4: fuel spills and burns where it lands)
+          const onBody = hit && (!m || hit.u <= m.u), u = onBody ? hit.u : m.u, at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
+          // (on a wall it runs down to the floor under it, and burns there)
+          if (!onBody && Math.abs(m.normal[1]) < 0.5) { const out = at.map((c, i) => c + m.normal[i] * 0.05), g = Place.groundAt(Place.current(), out[0], out[2], out[1], 0); if (g !== null && g !== undefined) { at[0] = out[0]; at[2] = out[2]; at[1] = g + 0.01; } }
+          fuelLands(arrow, f, at, onBody ? hit.v.id : 0, now, true);
+          break;
+        }
+        if (f.weapon === Gun.GRENADE && (hit || m)) { // (modern guns, slice 3: a grenade bursts where it lands, a body or the place)
+          const u = hit && (!m || hit.u <= m.u) ? hit.u : m.u, at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
+          grenadeBurst(arrow, f, at, hit && (!m || hit.u <= m.u) ? null : m, now, true);
+          break;
+        }
         if (hit && (!m || hit.u <= m.u)) { bowShot(arrow, f, seg, hit, now); f.doneAt = now; break; }
         if (m && f.beam) { beamMeets(arrow, f, seg, m, now); f.again = !f.done; break; } // (slice 2b: a beam cuts on through)
         if (m && f.round) {
@@ -2541,6 +2554,8 @@ const duelMain = (DM) => {
       if (m && m.u < u) u = m.u;
       if (u <= 1) {
         const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
+        if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; }
+        if (f.weapon === Gun.NAPALM) { fuelLands(null, f, at, 0, now, false); return; } // (modern guns, slice 3: seen to burst here too)
         if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
         if (f.trail) Bow.trailPush(f.trail, at, trailM(f) + 0.1);
         f.done = true; f.doneAt = now; f.at = at;
@@ -2587,6 +2602,50 @@ const duelMain = (DM) => {
   // face, and by Gun.meetBlock it ricochets (sparks) or goes on through
   // (true: it flies on from there) or stops in it (false: it lands there).
   const debris = Gun.debrisNew(), debrisOut = {};
+  // (Modern guns, slice 4) Glob of fuel `arrow` (flight `f`) lands at `at`
+  // (m), on body `body` (0: the place): its own page says so (`douse`); the
+  // fire it starts comes back in the fire frame. Every page sees it splash.
+  function fuelLands(arrow, f, at, body, now, own) {
+    f.done = true; f.doneAt = now; f.at = at;
+    if (f.trail) Bow.trailPush(f.trail, at.slice(), trailM(f) + 0.1);
+    if (own && net) net.send(`douse ${arrow} ${at.map((c) => Math.round(c * 1000)).join(" ")} ${body | 0}`);
+    if (Math.random() < 0.35) Gun.throwDebris(debris, "spark", at, [0, 1, 0], 4, 2, 1.2);
+  }
+  // (Modern guns, slice 3) Grenade `arrow` (flight `f`) bursts at `at` (m),
+  // on the place's `m` (Bow.meets) or a body (null). Its own page says so
+  // (`burst`, `own`) and knocks out the blocks the server will (its whole
+  // list follows); every page sees the flash, the debris, the scorch.
+  function grenadeBurst(arrow, f, at, m, now, own) {
+    f.done = true; f.doneAt = now; f.at = at;
+    if (f.trail) Bow.trailPush(f.trail, at.slice(), trailM(f) + 0.1);
+    if (own && net) net.send(`burst ${arrow} ${at.map((c) => Math.round(c * 1000)).join(" ")}`);
+    flashes.push({ p: at.slice(), much: 1, born: now, shown: false, key: `b${++flashSeq}`, ms: Gun.BLAST_FLASH_MS });
+    const place = Place.current(), ground = Place.groundAt(place, at[0], at[2], at[1] + 0.2, 0), floor = ground === null || ground === undefined ? -Infinity : ground + 0.01;
+    const out = m ? at.map((c, i) => c + m.normal[i] * 0.05) : at;
+    for (const d of [[0, 1, 0], [1, 0.4, 0], [-1, 0.4, 0], [0, 0.4, 1], [0, 0.4, -1]]) {
+      Gun.throwDebris(debris, "spark", out, d, 14, 12, 0.9, floor);
+      Gun.throwDebris(debris, "stone", out, d, 10, 8, 0.9, floor);
+    }
+    Gun.throwDebris(debris, "earth", out, [0, 1, 0], 30, 6, 1.2, floor);
+    if (m && m.block !== null && m.block !== undefined && m.block >= 0) {
+      const ax = Math.abs(m.normal[0]) > 0.5 ? 0 : Math.abs(m.normal[1]) > 0.5 ? 1 : 2;
+      Paint.hole(paint, m.block, 2 * ax + (m.normal[ax] < 0 ? 1 : 0), m.at, 2); // (a scorch where it burst)
+    }
+    noiseAt("blow", at, Noise.blowReach(0, true) * 3, 0, 1, { weapon: f.weapon, material: "stone", charge: 1, ricochet: false }, true);
+    if (!own || place !== serverPlace) return;
+    // (the blocks it knocks out, at once; the server cracks the rest)
+    const B = place.blocks, cut = [], r = Gun.BLAST_RADIUS;
+    for (let id = place.groundCount || 0; id < place.count; id++) {
+      if (place.level[id] >= Place.GONE) continue;
+      const lo = [B[7 * id] / 1000, B[7 * id + 1] / 1000, B[7 * id + 2] / 1000], hi = [B[7 * id + 3] / 1000, B[7 * id + 4] / 1000, B[7 * id + 5] / 1000];
+      if (lo[0] > at[0] + r || hi[0] < at[0] - r || lo[2] > at[2] + r || hi[2] < at[2] - r) continue;
+      if (Gun.toBox(at, lo, hi) <= Gun.BLAST_CUT) cut.push(id);
+    }
+    if (!cut.length) return;
+    const list = [...(place.changedIds || [])].map((k) => [k, place.level[k], place.drop[k]]).filter((c) => !cut.includes(c[0]));
+    for (const id of cut) list.push([id, Place.GONE, place.drop[id] | 0]);
+    placeChanged(list, now, false);
+  }
   // (Modern guns, slice 2b, after Blocks' Beam) Beam pulse `arrow` met the
   // place (`m`) in `seg`: the block is cut out (`meets`, once a block: the
   // server takes it to gone and kindles what is round it); embers fly off
@@ -2937,7 +2996,7 @@ const duelMain = (DM) => {
         ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, mid, f.s.p, Bow.FLIGHT_M, px, shaft);
       }
       if (fade >= 1) continue;
-      const rgb = f.energy || Gun.sears(f.weapon) ? (f.over || f.weapon === "overcharge" ? Gun.OVER_RGB : Gun.BOLT_RGB) : f.round ? Gun.TRACER_RGB : Bow.STREAK_RGB; // (modern guns: a bolt glows)
+      const rgb = f.weapon === Gun.NAPALM ? Gun.FLAME_RGB : f.energy || Gun.sears(f.weapon) ? (f.over || f.weapon === "overcharge" ? Gun.OVER_RGB : Gun.BOLT_RGB) : f.round ? Gun.TRACER_RGB : Bow.STREAK_RGB; // (modern guns: a bolt glows) (slice 4: fuel burns)
       if (f.beam) { // (slice 2b: a beam's line is hot and even along its length)
         for (const g of Bow.streak(tail, f.trail, len)) ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, g.a, g.b, Bow.STREAK_M * Gun.BEAM_WIDTH, px * 2, Bow.rgba(Gun.BEAM_RGB, Bow.streakAlpha(0, fade)), Bow.rgba(Gun.BEAM_RGB, Bow.streakAlpha(0, fade)));
         continue;

@@ -1463,6 +1463,12 @@ pub enum ClientMsg {
     /// The bow: an arrow in flight came to rest in the room at this
     /// transform (its tip mm, a quaternion × 10000), not yet checked.
     Land(ItemId, [i32; 7]),
+    /// (Modern guns, slice 3) a grenade in flight bursts at this point (mm):
+    /// `burst <grenade> <x y z>` (`blast::burst`), not yet checked.
+    Burst(ItemId, [i32; 3]),
+    /// (Slice 4) a glob of fuel lands at this point (mm), on a body (0: the
+    /// place): `douse <glob> <x y z> <body>` (`blast::douse`).
+    Douse(ItemId, [i32; 3], BodyId),
     /// Throwing (slice 1): a thing in flight came to rest in the room, a
     /// `land` line with a tenth word (1: a point stuck there), not yet
     /// checked.
@@ -1571,6 +1577,33 @@ fn parse_fire(line: &str) -> Result<ClientMsg, String> {
 
 /// `land <arrow> <x y z mm> <qx qy qz qw × 10000>` (throwing, slice 1:
 /// then, for a thrown thing, `<stuck 0|1>`).
+fn parse_douse(line: &str) -> Result<ClientMsg, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.len() != 6 {
+        return Err("a douse line is `douse <glob> <x y z> <body>`".into());
+    }
+    let item: ItemId = words[1].parse().map_err(|_| format!("{:?} is not an item", clip(words[1])))?;
+    let mut at = [0i32; 3];
+    for (i, w) in words[2..5].iter().enumerate() {
+        at[i] = w.parse().map_err(|_| format!("{:?} is not an integer", clip(w)))?;
+    }
+    let body: BodyId = words[5].parse().map_err(|_| format!("{:?} is not a body", clip(words[5])))?;
+    Ok(ClientMsg::Douse(item, at, body))
+}
+
+fn parse_burst(line: &str) -> Result<ClientMsg, String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.len() != 5 {
+        return Err("a burst line is `burst <grenade> <x y z>`".into());
+    }
+    let item: ItemId = words[1].parse().map_err(|_| format!("{:?} is not an item", clip(words[1])))?;
+    let mut at = [0i32; 3];
+    for (i, w) in words[2..].iter().enumerate() {
+        at[i] = w.parse().map_err(|_| format!("{:?} is not an integer", clip(w)))?;
+    }
+    Ok(ClientMsg::Burst(item, at))
+}
+
 fn parse_land(line: &str) -> Result<ClientMsg, String> {
     let words: Vec<&str> = line.split_whitespace().take(11).collect();
     if words.len() == 10 {
@@ -2060,6 +2093,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             },
         )),
         ["land", ..] => parse_land(line),
+        ["burst", ..] => parse_burst(line),
+        ["douse", ..] => parse_douse(line),
         // (throwing, slice 1)
         ["throw", ..] => parse_throw(line),
         ["windup", body, hand] => Ok(ClientMsg::WindUp(
