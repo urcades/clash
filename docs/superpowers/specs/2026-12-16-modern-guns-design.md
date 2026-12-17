@@ -85,3 +85,18 @@ they meet, players and the place alike.
 
 Each slice is playable on its own and is judged by Ed's live play; tests stay
 minimal (the existing count pins move with the new rows).
+
+## Slice 2b as built: the beam
+
+- Kit 18, "lancer": the beam gun in both hands, a battery of 60 cells (60
+  spare). Held, it fires 20 pulses a second (3 s of beam), each a 30 mm bore
+  flown at 1.5 km/s, drawn as one hot white line.
+- A pulse goes on through every block it crosses: each is cut out
+  (`matter::beam_cut`: gone whatever it is made of; a ground column only cut
+  into, and it stops the pulse with a scorch), what it held falls, and the
+  blocks round the cut that burn are kindled. The page cuts the block at once
+  and the server's list follows.
+- In a body it bores straight through, seared (no bleeding wound, charred
+  edges), and severs what it cuts through as gibs.
+- Not yet: glowing ember edges on the blocks round a cut, and glowing gibs.
+

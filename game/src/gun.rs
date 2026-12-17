@@ -66,6 +66,11 @@ pub const SMG: &str = "smg";
 pub const CHARGE_PISTOL: &str = "charge-pistol";
 pub const CELL: &str = "cell";
 pub const OVERCHARGE: &str = "overcharge";
+/// (Modern guns, slice 2b) the beam gun and its pulse: a held stream of
+/// cells, each flown as a fast, heavy pulse that bores through whatever it
+/// meets, bodies and the place alike, and sears the edges.
+pub const BEAM: &str = "beam";
+pub const BEAM_PULSE: &str = "beam-pulse";
 /// The first id a gun or a round takes: the guns, then their rounds.
 pub const FIRST: ItemId = 1 << 23;
 /// The rack places of the guns, by [`GUNS`] row, the player's then the
@@ -177,7 +182,7 @@ const PLAIN: GunRow = GunRow {
 /// rounds at 360 m/s, a shot a press); (slice 3) the revolver (one hand,
 /// six 10 g rounds at 440 m/s, loaded a round at a time); the rifle (two
 /// hands, thirty 11 g rounds at 850 m/s, held for 12 a second).
-pub const GUNS: [(&str, GunRow); 13] = [
+pub const GUNS: [(&str, GunRow); 14] = [
     (
         PISTOL,
         GunRow {
@@ -434,6 +439,29 @@ pub const GUNS: [(&str, GunRow); 13] = [
             ..PLAIN
         },
     ),
+    (
+        // (Modern guns, slice 2b) the beam: held, a stream of twenty pulses
+        // a second off a battery of sixty cells (three seconds of beam).
+        // Each pulse is fast and heavy enough to bore straight through a
+        // body and cut out each block it crosses (`matter::beam_cut`)
+        BEAM,
+        GunRow {
+            round: BEAM_PULSE,
+            speed_mm_s: 1_500_000,
+            mag: 60,
+            spare: 60,
+            cycle_ms: 50,
+            kick_mrad: 2,
+            spread_mrad: 1,
+            bloom_mrad: 0,
+            bloom_most_mrad: 0,
+            auto: true,
+            reload_ms: 2200,
+            two_hand: true,
+            battery: true,
+            ..PLAIN
+        },
+    ),
 ];
 
 /// (Slice 3) Whether round `weapon` opens up in flesh (a hollow point:
@@ -461,7 +489,7 @@ pub fn is_round(weapon: &str) -> bool {
 /// it meets (Blocks' Beam): its wound is burnt, not cut, so it does not
 /// bleed, and what it crushes round its track is charred.
 pub fn sears(weapon: &str) -> bool {
-    weapon == CELL || weapon == OVERCHARGE
+    weapon == CELL || weapon == OVERCHARGE || weapon == BEAM_PULSE
 }
 
 /// The `gun.*` knobs the server reads.
@@ -1159,7 +1187,8 @@ pub fn recharge(db: &Db<Arena>, now_ms: u64) -> fold3::Result<()> {
                 .filter_map(|row| row.ok())
                 .find(|(_, i)| i.home == home && sears(&i.weapon) && !matches!(i.at, Place::Quiver { .. } | Place::Flying { .. }));
             if let Some((id, row)) = spent {
-                tx.items.upsert(id, ItemRow { weapon: CELL.into(), at: Place::Quiver { bow: gun, slot }, ..row })?;
+                // (slice 2b: back as its own gun's cell, a beam's pulse too)
+                tx.items.upsert(id, ItemRow { weapon: g.round.into(), at: Place::Quiver { bow: gun, slot }, ..row })?;
                 if tx.read().loosed.get(&id)?.is_some() {
                     tx.loosed.remove(&id)?;
                 }

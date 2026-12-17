@@ -270,9 +270,9 @@ window.Gun = (() => {
   // shoulder) and fore-end (in the other palm); by weapon row
   const GRIPS = { pistol: [0.5, -1, 0], revolver: [1, -3, 0], rifle: [0.5, -3, 0], shotgun: [0.5, -3, 0], carbine: [0.5, -3, 0],
     // (modern guns, slice 1)
-    sniper: [0.5, -3, 0], gatling: [0.5, -3, 0], "hand-cannon": [1, -3, 0], "burst-rifle": [0.5, -3, 0], lmg: [0.5, -3, 0], "slug-gun": [0.5, -3, 0], smg: [0.5, -1, 0], "charge-pistol": [0.5, -1, 0] };
+    sniper: [0.5, -3, 0], gatling: [0.5, -3, 0], "hand-cannon": [1, -3, 0], "burst-rifle": [0.5, -3, 0], lmg: [0.5, -3, 0], "slug-gun": [0.5, -3, 0], smg: [0.5, -1, 0], "charge-pistol": [0.5, -1, 0], beam: [0.5, -3, 0] };
   const BUTTS = { rifle: [0.5, -16, 0], shotgun: [0.5, -16, 0], carbine: [0.5, -14, 0],
-    sniper: [0.5, -18, 0], gatling: [0.5, -10, 0], "burst-rifle": [0.5, -14, 0], lmg: [0.5, -16, 0], "slug-gun": [0.5, -16, 0] };
+    sniper: [0.5, -18, 0], gatling: [0.5, -10, 0], "burst-rifle": [0.5, -14, 0], lmg: [0.5, -16, 0], "slug-gun": [0.5, -16, 0], beam: [0.5, -14, 0] };
   const GRIP_OF = (weapon) => GRIPS[weapon] || GRIPS.pistol;
   // the hands' weights on the way they lie (armOnto's opts)
   const HOLD = { alongW: 0.12, pointW: 0.08, steps: 24, starts: [[90, -20, 0, 30, 0, 0], [70, 0, 40, 60, 0, 0], [100, -30, -30, 20, 0, 0]] };
@@ -414,7 +414,24 @@ window.Gun = (() => {
   const battery = (row) => !!(row && row.battery);
   const chargeMs = (row) => Math.max(0, num(row && row.charge_ms, 0));
   const chargeCells = (row) => Math.max(1, num(row && row.charge_cells, 1));
-  const sears = (weapon) => weapon === "cell" || weapon === "overcharge";
+  const sears = (weapon) => weapon === "cell" || weapon === "overcharge" || weapon === BEAM_PULSE;
+  // ---- (slice 2b) the beam: a held stream of pulses ----
+  // Each pulse flies on through every block it crosses (the server cuts
+  // it out), stopping at a body or the ground; drawn as one hot line BEAM_M
+  // long that fades over BEAM_MS, so pulses BEAM_MS apart read as a
+  // steady beam. A pulse flies BEAM_RANGE_MS at most.
+  const BEAM_PULSE = "beam-pulse", BEAM_M = 200, BEAM_MS = 90, BEAM_RANGE_MS = 160, BEAM_RGB = [255, 236, 200], BEAM_WIDTH = 5;
+  // Where a ray from `p` along unit `d` leaves box lo..hi (m), a hair past.
+  function boxExit(p, d, lo, hi) {
+    let t = Infinity;
+    for (let a = 0; a < 3; a++) {
+      if (Math.abs(d[a]) < 1e-9) continue;
+      const u = ((d[a] > 0 ? hi[a] : lo[a]) - p[a]) / d[a];
+      if (u >= 0 && u < t) t = u;
+    }
+    if (!Number.isFinite(t)) t = 0;
+    return p.map((c, a) => c + d[a] * (t + 0.005));
+  }
   // How charged a pull held since `since` is now (0..1).
   const chargeOf = (row, since, now) => (since === null || !(chargeMs(row) > 0) ? 0 : Math.max(0, Math.min(1, (now - since) / chargeMs(row))));
   // Whether it is venting now.
@@ -483,6 +500,7 @@ window.Gun = (() => {
   }
 
   return {
+    BEAM_PULSE, BEAM_M, BEAM_MS, BEAM_RANGE_MS, BEAM_RGB, BEAM_WIDTH, boxExit,
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, magOf, canReload, roundKg, dragPerM, leaving,
     recoilNew, settleMs, shot, settle, kickAt, pose, kindOf, GRIP_OF, GUN_CURL,

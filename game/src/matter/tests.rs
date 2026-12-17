@@ -337,3 +337,17 @@ fn a_rounds_cost_a_millimetre_is_by_class_and_density() {
     assert_eq!(round_levels(518_400, 48_000, 300, 0), 1);
     assert_eq!(round_levels(518_400, 48_000, 300, 1), 0);
 }
+
+#[test]
+fn a_beam_pulse_cuts_a_cobble_out_where_a_round_only_chips_it() {
+    let db = arena();
+    let cobble = block_at(COBBLE);
+    db.write(|tx| {
+        let row = tx.items.get(&3)?.unwrap();
+        tx.items.upsert(3, crate::schema::ItemRow { weapon: crate::gun::BEAM_PULSE.into(), at: Place::Flying { by: PLAYER }, ..row })?;
+        tx.loosed.upsert(3, crate::schema::Loosed { by: PLAYER, at_ms: T0, speed_mm_s: 1_500_000, from: [0, 1500, -5000], vel: [0, 0, -1_500_000] })
+    })
+    .unwrap();
+    assert_eq!(thing_meets(&db, 3, cobble, 4, "point", T0).unwrap().now, BlockState::GONE);
+    assert_eq!(state(&db, cobble).level, BlockState::GONE);
+}

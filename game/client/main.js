@@ -2452,6 +2452,9 @@ const duelMain = (DM) => {
   // the bodies the player fights and their held weapons (a meeting sends
   // `shot <arrow>` and a strike line along its flight on through them) and
   // against the room (`land <arrow>` where it rests).
+  // How long a flight's streak is drawn (m): (slice 2b) a beam's whole
+  // line, a round's tracer, an arrow's streak.
+  const trailM = (f, k) => (f.beam ? Gun.BEAM_M : f.round || !k ? Gun.TRACER_M : k.streakM);
   function bowFly(now, dt) {
     if (!flying.size || !arms || !arms.weapons.arrow) return;
     const k = bowKnobs(), arrowC = Bow.dragPerM(k, Bow.massKg(arms)), arrowRow = arms.weapons.arrow;
@@ -2469,6 +2472,7 @@ const duelMain = (DM) => {
       const { F, bodies, solids } = of(f.by || PLAYER);
       const by = f.by || PLAYER, what = f.round ? "round" : f.bolt ? "bolt" : "arrow"; // (the sound pass, slice 2)
       if (now - f.born > 15000) { f.done = true; continue; }
+      if (f.beam && now - f.born > Gun.BEAM_RANGE_MS) { f.done = true; f.doneAt = now; continue; } // (slice 2b: a beam reaches so far)
       // (firearms, slice 1: a round flies by its own row, drag and length)
       const row = f.weapon ? arms.weapons[f.weapon] || arrowRow : arrowRow, reach = f.weapon ? Cut.reach(row, voxelMm || 25, true) : arrowReach;
       const c = f.c !== undefined ? f.c : arrowC;
@@ -2476,6 +2480,10 @@ const duelMain = (DM) => {
       if (f.home !== undefined && f.home !== null) { const hv = placedAll().find((v) => v.id === f.home), hm = boltMiddle(hv); if (hm) f.s = { ...f.s, v: Gun.steer(f.s.v, f.s.p, hm, dt) }; }
       // (hazards, slice 2: into the water it keeps little of its speed and slows fast)
       // (Rust core, slice 4: each step's first touch on the bodies with it, Bow.flyTouching)
+      // (slice 2b: a beam goes on through block after block within the frame)
+      for (let pass = 0; pass < (f.beam ? 16 : 1); pass++) {
+      if (pass && !f.again) break;
+      f.again = false;
       for (const seg of Bow.flyTouching(f.s, dt, c, wet, waterKnobs.arrow, windAt(f.s.p), f.len, bodies, reach)) { // (weather, slice 4: carried by the wind)
         missilePasses(f, seg, by, what === "round"); // (the sound pass, slice 2: a hiss passing near, a splash)
         missileWet(f, seg, wet, by, what);
@@ -2486,6 +2494,7 @@ const duelMain = (DM) => {
         if (w && fv && (!hit || w.u < hit.u)) hit = { u: w.u, v: fv, w };
         const m = Bow.meets(seg.from.p, seg.to.p);
         if (hit && (!m || hit.u <= m.u)) { bowShot(arrow, f, seg, hit, now); f.doneAt = now; break; }
+        if (m && f.beam) { beamMeets(arrow, f, seg, m, now); f.again = !f.done; break; } // (slice 2b: a beam cuts on through)
         if (m && f.round) {
           // (firearms, slice 2) a round meets the place's matter: a hole, chips, and on
           if (roundMeets(arrow, f, seg, m, now)) break;
@@ -2494,7 +2503,7 @@ const duelMain = (DM) => {
           f.done = true;
           f.doneAt = now;
           f.at = L.at;
-          if (f.trail) Bow.trailPush(f.trail, m.at.slice(), Gun.TRACER_M + 0.1);
+          if (f.trail) Bow.trailPush(f.trail, m.at.slice(), trailM(f) + 0.1);
           break;
         }
         if (m) {
@@ -2507,11 +2516,12 @@ const duelMain = (DM) => {
           f.done = true;
           f.doneAt = now;
           f.at = L.at;
-          if (f.trail) Bow.trailPush(f.trail, Bow.blade(m.at, seg.to.v, f.len).base, (f.round ? Gun.TRACER_M : k.streakM) + 0.1);
+          if (f.trail) Bow.trailPush(f.trail, Bow.blade(m.at, seg.to.v, f.len).base, trailM(f, k) + 0.1);
           break;
         }
         f.s = seg.to;
-        if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, (f.round ? Gun.TRACER_M : k.streakM) + 0.1); // (slice 1b: where its tail has really been)
+        if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, trailM(f, k) + 0.1); // (slice 1b: where its tail has really been)
+      }
       }
     }
   }
@@ -2530,12 +2540,12 @@ const duelMain = (DM) => {
       if (u <= 1) {
         const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
         if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
-        if (f.trail) Bow.trailPush(f.trail, at, Gun.TRACER_M + 0.1);
+        if (f.trail) Bow.trailPush(f.trail, at, trailM(f) + 0.1);
         f.done = true; f.doneAt = now; f.at = at;
         return;
       }
       f.s = seg.to;
-      if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, Gun.TRACER_M + 0.1);
+      if (f.trail) Bow.trailPush(f.trail, Bow.blade(seg.to.p, seg.to.v, f.len).base, trailM(f) + 0.1);
     }
   }
   // (Blood on every page) Another page's round sprays here too: its own
@@ -2575,6 +2585,44 @@ const duelMain = (DM) => {
   // face, and by Gun.meetBlock it ricochets (sparks) or goes on through
   // (true: it flies on from there) or stops in it (false: it lands there).
   const debris = Gun.debrisNew(), debrisOut = {};
+  // (Modern guns, slice 2b, after Blocks' Beam) Beam pulse `arrow` met the
+  // place (`m`) in `seg`: the block is cut out (`meets`, once a block: the
+  // server takes it to gone and kindles what is round it); embers fly off
+  // both faces and it flies on out the far side (true: the flight goes on
+  // from there). The ground, which never goes, stops it with a scorch
+  // (false: it ends).
+  function beamMeets(arrow, f, seg, m, now) {
+    const place = Place.current(), id = m.block, B = place.blocks;
+    const v = seg.to.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((c) => c / sp);
+    f.met = f.met || new Set();
+    const mb = blockNamed(id);
+    if (net && mb !== null && !f.met.has(mb)) { f.met.add(mb); net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`); }
+    const back = m.normal, out = m.at.map((c, i) => c + back[i] * 0.01);
+    const ground = Place.groundAt(place, out[0], out[2], out[1], 0), floor = ground === null || ground === undefined ? -Infinity : ground + 0.01;
+    Gun.throwDebris(debris, "spark", out, back, 10, 5, 0.6, floor);
+    const own = id === null || id === undefined || id < 0 || id < (place.groundCount || 0);
+    if (own) {
+      const ax = Math.abs(m.normal[0]) > 0.5 ? 0 : Math.abs(m.normal[1]) > 0.5 ? 1 : 2;
+      Paint.hole(paint, id, 2 * ax + (m.normal[ax] < 0 ? 1 : 0), m.at, 2); // (a scorch where it stopped)
+      noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: "stone", charge: 1 }, true);
+      f.done = true; f.doneAt = now; f.at = m.at;
+      if (f.trail) Bow.trailPush(f.trail, m.at.slice(), trailM(f) + 0.1);
+      return true;
+    }
+    const lo = [0, 1, 2].map((a) => B[7 * id + a] / 1000), hi = [0, 1, 2].map((a) => B[7 * id + 3 + a] / 1000);
+    const past = Gun.boxExit(m.at, d, lo, hi);
+    // (cut out here at once, as the server will: its whole list follows)
+    if (mb !== null && place === serverPlace && place.level[id] < Place.GONE) {
+      const list = [...(place.changedIds || [])].map((k) => [k, place.level[k], place.drop[k]]).filter((c) => c[0] !== id);
+      list.push([id, Place.GONE, place.drop[id] | 0]);
+      placeChanged(list, now, false);
+    }
+    Gun.throwDebris(debris, "spark", past, d, 8, 6, 0.5, floor);
+    if (!f.cutSound) { f.cutSound = true; noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: "stone", charge: 1, through: true }, true); }
+    f.s = { p: past, v };
+    if (f.trail) Bow.trailPush(f.trail, past.slice(), trailM(f) + 0.1);
+    return true;
+  }
   function roundMeets(arrow, f, seg, m, now) {
     const place = Place.current(), id = m.block, B = place.blocks;
     const v = seg.to.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((c) => c / sp);
@@ -2595,7 +2643,7 @@ const duelMain = (DM) => {
       Paint.hole(paint, id, r.face, m.at, 1);
       noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: "stone", ricochet: true, charge: much }, true);
       f.s = { p: out, v: r.v };
-      if (f.trail) Bow.trailPush(f.trail, m.at.slice(), Gun.TRACER_M + 0.1);
+      if (f.trail) Bow.trailPush(f.trail, m.at.slice(), trailM(f) + 0.1);
       return true;
     }
     Paint.hole(paint, id, r.face, m.at, kind === "stone" ? 2 : 1);
@@ -2610,7 +2658,7 @@ const duelMain = (DM) => {
     const past = r.exit.map((c, i) => c + d[i] * 0.01);
     Gun.throwDebris(debris, kind, past, d, Math.round(n * 0.8), 6, 0.45, floor);
     f.s = { p: past, v: r.v };
-    if (f.trail) Bow.trailPush(f.trail, past.slice(), Gun.TRACER_M + 0.1);
+    if (f.trail) Bow.trailPush(f.trail, past.slice(), trailM(f) + 0.1);
     return true;
   }
   // A shot: the arrow met body `hit.v` at `hit.u` of `seg`: the line runs
@@ -2878,7 +2926,7 @@ const duelMain = (DM) => {
     for (const f of flying.values()) {
       if (!f.trail) continue;
       // (firearms, slice 1: a round's tracer: its own length, colour and fade)
-      const fadeMs = f.round ? Gun.TRACER_MS : k.streakMs, len = f.round ? Gun.TRACER_M : k.streakM;
+      const fadeMs = f.beam ? Gun.BEAM_MS : f.round ? Gun.TRACER_MS : k.streakMs, len = trailM(f, k);
       const fade = f.done ? (fadeMs > 0 ? (now - (f.doneAt || now)) / fadeMs : 1) : 0;
       const tail = f.done ? f.trail[f.trail.length - 1] : Bow.blade(f.s.p, f.s.v, f.len).base;
       if (!f.done && !f.round) {
@@ -2888,6 +2936,10 @@ const duelMain = (DM) => {
       }
       if (fade >= 1) continue;
       const rgb = f.energy || Gun.sears(f.weapon) ? (f.over || f.weapon === "overcharge" ? Gun.OVER_RGB : Gun.BOLT_RGB) : f.round ? Gun.TRACER_RGB : Bow.STREAK_RGB; // (modern guns: a bolt glows)
+      if (f.beam) { // (slice 2b: a beam's line is hot and even along its length)
+        for (const g of Bow.streak(tail, f.trail, len)) ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, g.a, g.b, Bow.STREAK_M * Gun.BEAM_WIDTH, px * 2, Bow.rgba(Gun.BEAM_RGB, Bow.streakAlpha(0, fade)), Bow.rgba(Gun.BEAM_RGB, Bow.streakAlpha(0, fade)));
+        continue;
+      }
       for (const g of Bow.streak(tail, f.trail, len)) {
         ribbons.count = Bow.ribbon(ribbons.data, ribbons.count, g.a, g.b, Bow.STREAK_M, px, Bow.rgba(rgb, Bow.streakAlpha(g.ua, fade)), Bow.rgba(rgb, Bow.streakAlpha(g.ub, fade)));
       }
@@ -2944,7 +2996,7 @@ const duelMain = (DM) => {
       any = true;
       const v = Gun.leaving(d, row.speed_mm_s / 1000, vel);
       muzzleFlash(from, v, kg, now, body === PLAYER);
-      flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: roundRow, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }), ...(Gun.sears(roundRow) ? { energy: true, over: charged, home: opts && opts.home } : {}) });
+      flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: roundRow, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }), ...(Gun.sears(roundRow) ? { energy: true, over: charged, home: opts && opts.home, beam: roundRow === Gun.BEAM_PULSE } : {}) });
     }
     if (any) Gun.heat(st, row, now);
     return any;
@@ -5154,7 +5206,7 @@ const duelMain = (DM) => {
       const gun = arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
       const weapon = gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
       muzzleFlash(msg.from, msg.v, kg, performance.now());
-      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body });
+      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body, beam: weapon === Gun.BEAM_PULSE });
       const t = performance.now(), last = ghostShotAt.get(msg.body) || -Infinity;
       ghostShotAt.set(msg.body, t);
       if (gun && t - last > 30) noiseAt("shot", msg.from, undefined, msg.body, 1, gunShotFacts({ weapon: gun[0], row: gun[1] })); // (a shell's pellets one bang)

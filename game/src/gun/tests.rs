@@ -555,3 +555,30 @@ fn a_bolt_sears_without_a_bleeding_wound() {
     assert!(charred > 0, "it chars round its track");
     assert_eq!(wounds, 0, "no bleeding wound");
 }
+
+/// (Modern guns, slice 2b) A beam's pulse bores a wider hole than a bolt,
+/// straight through the chest, and seals it as it goes: no bleeding wound.
+#[test]
+fn a_beam_pulse_bores_through_without_a_bleeding_wound() {
+    let bore = |weapon: &str, speed: i64| {
+        let db = arena();
+        db.write(|tx| {
+            let row = tx.items.get(&(FIRST + 2))?.unwrap();
+            tx.items.upsert(FIRST + 2, ItemRow { weapon: weapon.into(), ..row })
+        })
+        .unwrap();
+        let axis = [0.0, 0.0, -1.0];
+        let from = [0, 1, 2].map(|k| CHEST[k] - axis[k] * 10_000.0);
+        let round = fired(&db, from, axis, speed, 40);
+        let before = voxels(&db);
+        let req = Request { weapon: weapon.into(), ..shot_req(CHEST, axis, speed, 100.0, 700.0) };
+        crate::strike::apply_shot(&db, round, &req, &Winds::full(), T0).unwrap();
+        let after = voxels(&db);
+        let wounds = db.read(|r| -> fold3::Result<usize> { Ok(r.wounds.iter().filter(|w| matches!(w, Ok((k, _)) if k.0 == CLONE)).count()) }).unwrap();
+        (before.keys().filter(|k| !after.contains_key(*k)).count(), wounds)
+    };
+    let (bolt, _) = bore(CELL, 70_000);
+    let (beam, wounds) = bore(BEAM_PULSE, 1_500_000);
+    assert!(beam > bolt, "the beam bores more ({beam}) than a bolt ({bolt})");
+    assert_eq!(wounds, 0, "no bleeding wound");
+}
