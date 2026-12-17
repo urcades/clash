@@ -902,9 +902,11 @@ const duelMain = (DM) => {
     // their sconces), lit by the hour: drawn as a carried torch is, and heard
     const lamps = FireLight.lamps(b), share = FireLight.lampShare(light);
     if (share > 0) for (const l of lamps) {
+      if (l.kind !== "lamp") continue;
       fireExtra.push({ p: [l.p[0], l.p[1] - 0.1, l.p[2]], size: 0.22 * share });
       if (share > 0.5) litDrawn.push({ id: l.name, p: l.p, lit: true });
     }
+    for (const w of FireLight.wicks(b)) fireExtra.push({ p: w.p, size: 0.022 }); // (yard light: each votive's own small flame; its bank's light is FireLight's)
     flameLights = FireLight.gather(fire, b, now / 1000, fireExtra, lamps, share, Math.min(1, gale.speed / 16)); // (weather, slice 4: guttering in the wind)
     if (HEADLESS) return null; // (perf 1: the flames' light only; their shapes and smoke are seen)
     firePoints = Fire.points(fire, b, now / 1000, fireExtra, firePoints, gale.speed > 0.3 ? (p) => Gale.flameLean(gale, Gale.keep(gale, skyMap, p)) : null); // (slice 4: leaning downwind, less in shelter)
@@ -4678,7 +4680,7 @@ const duelMain = (DM) => {
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, false, Sky.phase(lightState.hour));
     }
     lightState.at = now;
-    const sky = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)) }); // (weather, slice 2: cloud under the rain; slice 3: and the snow)
+    const sky = Sky.at(lightState.hour, { overcast: Math.max(Rain.overcast(rain), Snow.overcast(snow)), moon: sight.moon_pm }); // (yard light: the moon as bright as the knob) // (weather, slice 2: cloud under the rain; slice 3: and the snow)
     return (lastDaylight = stormFrame(now, sky));
   }
   // (lightning and thunder) Storm: the strikes from the shared clock and

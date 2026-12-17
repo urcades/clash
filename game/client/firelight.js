@@ -5,10 +5,15 @@
 // shadows.
 //
 //   FireLight.lamps(b) → the place's lamps: [{ name, p (m), out ([x, z],
-//     the way the wall faces) }], from its `lamp-*` anchors (the anchor's
-//     height is the flame's, not the ground's). The ring's torches in
-//     sconces (game/models/ring.txt); the browser lights them at dusk and
-//     puts them out by day (the server knows nothing of the hour).
+//     the way the wall faces), kind ("lamp" | "candle") }], from its
+//     `lamp-*` anchors (the anchor's height is the flame's, not the
+//     ground's). The ring's torches in sconces (game/models/ring.txt); the
+//     browser lights them at dusk and puts them out by day (the server
+//     knows nothing of the hour). (yard light) And its `candle-*` anchors:
+//     a votive bank's one light (game/models/yard-candles.txt), small,
+//     warm and low, burning day and night (CANDLE.day by day).
+//   FireLight.wicks(b) → the candles' own flames, drawn only (no light of
+//     their own: their bank's is it): [{ name, p (m) }] from `wick-*`.
 //   FireLight.lampShare(light) → 0..1: how lit the lamps are, from the
 //     sun's height (Sky.at's light): 0 by day, 1 from dusk to dawn.
 //   FireLight.gather(F, b, t, extra, lamps, share) → the lights: [{ p (m),
@@ -33,6 +38,11 @@ window.FireLight = (() => {
   const TORCH = { power: 2.6, reach: 10 };
   const LAMP = { power: 3.0, reach: 11, off: 0.2 }; // (off, m: its light stands this far out from the wall, over the flame)
   const HOT_METAL = { power: 0.35, reach: 2.5 };
+  // (yard light) a bank of votive candles: one light for the bank, deeper
+  // and redder than a torch, short-reaching (a pool of light on the stone
+  // round it, the dark kept beyond); lit by day at `day` of its strength
+  const CANDLE_RGB = [1.0, 0.54, 0.24];
+  const CANDLE = { power: 1.3, reach: 7, day: 0.35 };
   // (Shellshock) a gun's muzzle flash: a white-yellow burst, no flicker,
   // its strength × the shot's own (0..1: Main's muzzleFlash, by the round's
   // energy and the flash's fade)
@@ -49,7 +59,7 @@ window.FireLight = (() => {
   const GROUP = 0.01; // m: a light's key is its place to this
   // (fix 2, 2026-12-09) each kind's flame as a ball (radius, m): its
   // shadows' penumbra (the renderer's soft flame shadows)
-  const SIZE = { muzzle: 0.05, torch: 0.08, lamp: 0.08, hot: 0.03, body: 0.25, block: 0.15, blockMost: 0.4 };
+  const SIZE = { muzzle: 0.05, torch: 0.08, lamp: 0.08, candle: 0.05, hot: 0.03, body: 0.25, block: 0.15, blockMost: 0.4 };
 
   const lampCache = new WeakMap();
   function lamps(b) {
@@ -57,11 +67,21 @@ window.FireLight = (() => {
     if (lampCache.has(b)) return lampCache.get(b);
     const out = [];
     for (const [name, a] of b.anchors) {
-      if (!name.startsWith("lamp-")) continue;
+      const kind = name.startsWith("lamp-") ? "lamp" : name.startsWith("candle-") ? "candle" : null;
+      if (!kind) continue;
       const yaw = a[3] / 1000;
-      out.push({ name, p: [a[0] / 1000, a[1] / 1000, a[2] / 1000], out: [Math.sin(yaw), Math.cos(yaw)] });
+      out.push({ name, p: [a[0] / 1000, a[1] / 1000, a[2] / 1000], out: kind === "lamp" ? [Math.sin(yaw), Math.cos(yaw)] : [0, 0], kind });
     }
     lampCache.set(b, out);
+    return out;
+  }
+  const wickCache = new WeakMap();
+  function wicks(b) {
+    if (!b || !b.anchors) return [];
+    if (wickCache.has(b)) return wickCache.get(b);
+    const out = [];
+    for (const [name, a] of b.anchors) if (name.startsWith("wick-")) out.push({ name, p: [a[0] / 1000, a[1] / 1000, a[2] / 1000] });
+    wickCache.set(b, out);
     return out;
   }
   function lampShare(light) {
@@ -123,13 +143,15 @@ window.FireLight = (() => {
       const p = [q.p[0] / q.n, q.p[1] / q.n, q.p[2] / q.n];
       out.push(light(p, FLAME, BODY.power + BODY.per * q.n, BODY.reach, t, `a${by}`, q.skip, "body"));
     }
-    // the place's lamps, by the hour
-    if (share > 0) for (const l of lampList || []) {
-      out.push(light([l.p[0] + l.out[0] * LAMP.off, l.p[1], l.p[2] + l.out[1] * LAMP.off], FLAME, LAMP.power * share, LAMP.reach, t, l.name, null, "lamp"));
+    // the place's lamps, by the hour (the candles day and night)
+    for (const l of lampList || []) {
+      if (l.kind === "candle") out.push(light(l.p, CANDLE_RGB, CANDLE.power * Math.max(CANDLE.day, share), CANDLE.reach, t, l.name, null, "candle"));
+      else if (share > 0) out.push(light([l.p[0] + l.out[0] * LAMP.off, l.p[1], l.p[2] + l.out[1] * LAMP.off], FLAME, LAMP.power * share, LAMP.reach, t, l.name, null, "lamp"));
+      else continue;
       out[out.length - 1].key = l.name; // (a lamp never moves: its shadows kept whatever its flicker)
     }
     return out.length > MOST ? out.slice(0, MOST) : out;
   }
 
-  return { lamps, lampShare, gather, flicker, SIZE, FLAME, HOT, TORCH, LAMP, HOT_METAL, MUZZLE, MUZZLE_RGB, BODY, BLOCK, LAMP_LIT };
+  return { lamps, wicks, lampShare, gather, flicker, SIZE, FLAME, HOT, TORCH, LAMP, HOT_METAL, MUZZLE, MUZZLE_RGB, BODY, BLOCK, LAMP_LIT, CANDLE, CANDLE_RGB };
 })();

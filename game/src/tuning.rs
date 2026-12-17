@@ -269,11 +269,13 @@ pub const KNOBS: &[Knob] = &[
     // measure (Sight.seen): the share of a thing an eye must get through
     // the dark and the air to see it (per mille; 50: as the air's "seen
     // through to"), how much a viewer's own light (a lit torch in hand, or
-    // aflame) dims what it sees lit (per mille), and how much moonlight
-    // and starlight count (per mille; 1000: as drawn)
+    // aflame) dims what it sees lit (per mille), and (yard light,
+    // 2026-12-17) how bright the moon is: its light, and by night the
+    // sky's ambient, × this per mille, drawn and seen alike (1000: as it
+    // was; 2000: Ed's dark yard made readable)
     knob("sight.seen_pm", 50, 0, 1000),
     knob("sight.dazzle_pm", 300, 0, 1000),
-    knob("sight.moon_pm", 1000, 0, 3000),
+    knob("sight.moon_pm", 2000, 0, 6000),
     // weapons clash: what a gram of a merely carried weapon brings
     // (thousandths of momentum), what two hands on it multiply that by,
     // the share it keeps at its tip (falling linearly from its base), how

@@ -17,7 +17,10 @@
 //     `weather` (optional; the weather slices' hook): { overcast (0..1:
 //     the sky greyed, the sun's light spread into the ambient, its disc
 //     and the stars hidden), haze ([r, g, b, amount]: the sky and the
-//     ambient mixed toward a colour, fog's white) }.
+//     ambient mixed toward a colour, fog's white), moon (the moon's
+//     brightness, × its own: the `sight.moon_pm` knob; 1 as it was. Its
+//     light and, by night, the sky's and the ground's ambient and the
+//     sky's colours) }.
 //   Sky.phase(hour) → the phase's name.
 //   Sky.DEFAULT_HOUR: the hour the page starts at (a day, the sun to one
 //     side so its shadows show).
@@ -81,12 +84,20 @@ window.Sky = (() => {
       return mix(NIGHT[key], TWILIGHT[key], smooth(-0.3, -0.12, e));
     };
     let zenith = pick("zenith"), horizon = pick("horizon"), sky = pick("sky"), ground = pick("ground");
+    // (yard light) the moon's brightness: by night the ambient and the
+    // sky's colours brighten with it (the moon's light off the clouds and
+    // the stone), its own light by all of it
+    const moonMul = Number.isFinite(weather.moon) ? Math.max(0, weather.moon) : 1;
+    if (moonMul !== 1) {
+      const night = 1 - smooth(-0.2, 0.0, e), amb = 1 + (moonMul - 1) * night, tint = 1 + (Math.sqrt(moonMul) - 1) * night;
+      sky = scale(sky, amb); ground = scale(ground, amb); zenith = scale(zenith, tint); horizon = scale(horizon, tint);
+    }
     // the direct light: the sun while it is up, the moon after it
     const sunUp = smooth(0.0, 0.16, e), moonUp = smooth(0.0, 0.2, moon[1]) * (1 - smooth(-0.1, 0.0, e));
     const sunTone = e >= 0.35 ? DAY.sun : mix(LOW_SUN.sun, DAY.sun, smooth(0.04, 0.35, e));
     const sunStrength = DAY.strength + (LOW_SUN.strength - DAY.strength) * (1 - smooth(0.04, 0.35, e));
     const isSun = e > 0;
-    let color = isSun ? scale(sunTone, sunStrength * sunUp) : scale(MOON.light, MOON.strength * moonUp);
+    let color = isSun ? scale(sunTone, sunStrength * sunUp) : scale(MOON.light, MOON.strength * moonUp * moonMul);
     const key = isSun ? sun : moon;
     let sunColor = scale(sunTone, smooth(-0.05, 0.02, e) * 3);
     let moonColor = scale(MOON.disc, smooth(-0.05, 0.05, moon[1]) * (1 - 0.8 * sunUp));
