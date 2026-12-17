@@ -214,6 +214,24 @@ pub struct Npc {
     pub gun_show: super::arms::Show,
     /// a puppet's poses (n.track)
     pub track: super::dm::Track,
+    /// Its state on the ground (downs), its fall tracker (fallState), a bad
+    /// landing this frame (downFell), when a flinch or landing last struck
+    /// it (downHit), the ragdoll's throw (downThrow), a limp ended (downLay).
+    pub down: super::down::Down,
+    pub fall: super::down::Fall,
+    pub down_fell: bool,
+    pub down_hit: f64,
+    pub down_throw: Option<[f64; 6]>,
+    pub down_lay: bool,
+    /// rec.limpAt (each part's, ms), rec.downAt
+    pub limp_at: [f64; 16],
+    pub down_at: f64,
+    /// rec.legs (Clone.legs of its voxels) and the voxels' build it was counted from
+    pub legs_left: Option<[clone::Leg; 2]>,
+    pub legs_of: u64,
+    /// its ragdoll while limp (limps), where it was last frame (walkerWas)
+    pub rag: Option<super::pose::Limp>,
+    pub was: Option<[f64; 3]>,
 }
 
 /// cb.dashOrder.
@@ -283,6 +301,18 @@ impl Npc {
             bones: Vec::new(),
             gun_show: Default::default(),
             track: super::dm::Track::default(),
+            down: Default::default(),
+            fall: Default::default(),
+            down_fell: false,
+            down_hit: f64::NEG_INFINITY,
+            down_throw: None,
+            down_lay: false,
+            limp_at: [0.0; 16],
+            down_at: 0.0,
+            legs_left: None,
+            legs_of: u64::MAX,
+            rag: None,
+            was: None,
         }
     }
 }

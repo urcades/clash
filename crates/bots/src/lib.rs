@@ -126,6 +126,8 @@ impl Host {
         if self.world.rig.is_some() {
             self.world.weather_frame(now);
         }
+        // (the ragdolls pushed by the walkers, late in the frame)
+        self.world.walker_pushes(dt);
         // TODO(6d): corpsesFrame
     }
 }

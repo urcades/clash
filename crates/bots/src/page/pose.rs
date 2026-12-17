@@ -10,6 +10,8 @@
 //! falls judged here (the server judges falls from the poses), the arms
 //! not yet posed over Motion's (Clone.finish, gunPose: TODO).
 
+use super::down;
+use super::npc::Root;
 use super::clone;
 use super::movement;
 use super::world::World;
@@ -87,6 +89,39 @@ pub enum SpotKind {
     High,
     Cover,
 }
+/// Motion.root(s, a): where a body at `pos` facing `yaw` is drawn, its
+/// hips kept over its place under the tilt (pitch, roll).
+pub fn motion_root(pos: [f64; 3], yaw: f64, pitch: f64, roll: f64, lift: f64) -> Root {
+    const HIP_H: f64 = 0.95;
+    let (pitch, roll) = (js::or0(pitch), js::or0(roll));
+    let x = -HIP_H * js::sin(roll);
+    let y = HIP_H * js::cos(roll);
+    let sh = [-x, -(js::sin(pitch) * y)];
+    let (sy, cy) = (js::sin(yaw), js::cos(yaw));
+    Root { pos: [pos[0] - cy * sh[0] - sy * sh[1], pos[1], pos[2] + sy * sh[0] - cy * sh[1]], yaw, pitch, roll, lift: js::or0(lift) }
+}
+
+/// A limp body's ragdoll (limps): made from its voxels of build `era`,
+/// its last landing heard, the yaw it lies at.
+#[derive(Debug, Clone)]
+pub struct Limp {
+    pub rd: super::ragdoll::Ragdoll,
+    pub era: u64,
+    pub last_land: f64,
+    pub yaw: f64,
+}
+
+/// throwOf's lying down: a push toward `dir` with a tip that way (m/s, rad/s).
+const LIE_PUSH: f64 = 1.2;
+const LIE_TIP: f64 = 2.5;
+
+/// What downFrame is asked: a move (given what it is able to), a crouch, a roll's world direction.
+pub struct DownAsk {
+    pub moves: Box<dyn Fn(&down::Able) -> bool>,
+    pub crouch: bool,
+    pub dash_dir: Option<[f64; 2]>,
+}
+
 /// cb.spot: the bow's place, when it was looked for, since when it stands there.
 #[derive(Clone, Debug)]
 pub struct Spot {
@@ -514,8 +549,22 @@ impl World {
         let decision = self.npcs[i].decision.clone();
         let fighting = true;
         let locked = self.npcs[i].f.locked;
-        // TODO(6e): downFrame (rise, crawl, roll): standing always
-        let posture = if locked { clone::CRUMPLED } else { clone::STANDING };
+        // its state on the ground by the player's rule (Down): up whenever
+        // it can, a crawl when it cannot and wants to go somewhere; asked to
+        // roll, it lies down (crouch and a dash) and then rolls
+        let legs_posture = self.posture_for(i);
+        {
+            let roll_ask = fighting && !locked && decision.get("roll").truthy();
+            let g = decision.get("goal");
+            let p = self.npcs[i].state.pos;
+            let goes = fighting && g.truthy() && js::hypot(g.n(0) - p[0], g.n(1) - p[2]) > 0.3;
+            let d = self.npcs[i].down;
+            let y = self.npcs[i].state.yaw;
+            let roll_due = roll_ask && !(down::rolling(&d) || d.state == down::LIMP);
+            let ask = DownAsk { moves: Box::new(move |a: &down::Able| !locked && !roll_ask && (a.rise || goes)), crouch: roll_due && d.state < down::LIMP, dash_dir: roll_due.then(|| [y.cos(), -y.sin()]) };
+            self.down_frame(i, if locked { clone::CRUMPLED } else { legs_posture }, ask, now);
+        }
+        let posture = if locked { clone::CRUMPLED } else { self.npcs[i].down.state };
         let burden = self.burden_of(id, now);
         let walk_k = self.knobs.m("walk") * burden.step;
         let run_k = self.knobs.clone_run_speed.unwrap_or(6.0) * burden.step;
@@ -579,7 +628,8 @@ impl World {
         let moved = clone::step(&mut n.state, dt, Some(player), posture, &knobs, None, order.as_ref(), &self.move_c, place);
         // placeClone: Nav.stepBody on the core's walk
         self.place_clone(i, clone_from, dt, routed.is_some_and(|r| r.jump));
-        // TODO: landed (the server judges falls), sendWet, sendHeat
+        // its landing by the player's rule (landed); TODO: sendWet, sendHeat
+        self.landed(i, now);
         let (pos, dashing, low) = {
             let n = &self.npcs[i];
             (n.state.pos, n.state.dash.is_some(), n.crouch.1 > 0.0)
@@ -639,18 +689,307 @@ impl World {
         // its arms: the carry (Clone.finish), the gun along its look (gunPose)
         self.npc_arms(i, now);
         let n = &mut self.npcs[i];
-        // Motion.root: drawn where its posture puts it (standing: its place)
-        n.root.pos = n.state.pos;
-        n.root.yaw = n.pose.yaw;
-        n.root.pitch = 0.0;
-        n.root.roll = 0.0;
-        n.root.lift = n.angles.as_ref().map_or(0.0, |a| a.lift);
+        // Motion.root: drawn where its posture puts it
+        let (pitch, roll, lift) = n.angles.as_ref().map_or((0.0, 0.0, 0.0), |a| (a.pitch, a.roll, a.lift));
+        n.root = motion_root(n.state.pos, n.pose.yaw, pitch, roll, lift);
+        // (limp, the ragdoll's pose in its place)
+        let want = locked || down::limp(&self.npcs[i].down);
+        self.limp_frame(i, want, dt, now);
+        let n = &mut self.npcs[i];
         n.state.pitch = 0.0;
         n.state.roll = 0.0;
         if let Some(told) = clone::report(&n.state, now) {
             if self.send(&told) {
                 clone::sent(&mut self.npcs[i].state, &told, now);
             }
+        }
+    }
+
+    /// Down's knobs from the tuning.
+    pub fn down_knobs(&self) -> down::Knobs {
+        let mut k = down::Knobs::default();
+        for key in ["down.lie_ms", "down.fall_ms", "rise.ms", "rise.wind_pm", "rise.most_pm", "rise.wind", "roll.ms", "roll.mm", "crawl.speed_mm_s"] {
+            if let Some(v) = self.tuning.get(key) {
+                k.knob(key, *v);
+            }
+        }
+        k
+    }
+
+    /// postureFor(rec, entry, fallback): the posture its damage gives it
+    /// (its caps and what is left of its legs), counting its legs again
+    /// when its voxels changed.
+    fn posture_for(&mut self, i: usize) -> i64 {
+        let id = self.npcs[i].id;
+        if let Some(v) = self.vox.get(&id) {
+            if v.era != self.npcs[i].legs_of && self.rig.is_some() {
+                let splits: Vec<(i64, f64)> = self.splits().iter().map(|s| (s.0 as i64, s.2)).collect();
+                let ids: Option<Vec<String>> = self.rig.as_ref().map(|r| r.parts.iter().map(|p| p.id.clone()).collect());
+                let legs = clone::legs(v.list.iter().filter(|x| x.1 != u16::MAX).map(|x| (i64::from(x.1), i64::from(x.3))), &splits, ids.as_deref());
+                let era = v.era;
+                let n = &mut self.npcs[i];
+                n.legs_left = Some(legs);
+                n.legs_of = era;
+            }
+        }
+        let n = &mut self.npcs[i];
+        match n.caps.as_ref().map(|c| c.caps) {
+            Some(c) => {
+                n.pose.lame = clone::lame_side(Some(c), n.legs_left.as_ref());
+                clone::posture(Some(c), n.legs_left.as_ref())
+            }
+            None => n.state.posture,
+        }
+    }
+
+    /// armWorks(rec, n): none of its arm's parts limp.
+    fn arm_works(&self, i: usize, side: usize) -> bool {
+        let Some(r) = self.rig.as_ref() else { return true };
+        let s = if side == 0 { "left" } else { "right" };
+        let limp = self.npcs[i].pose.limp as i64;
+        for id in [format!("upper-{s}-arm"), format!("lower-{s}-arm"), format!("{s}-hand")] {
+            if let Some(k) = r.part_index(&id) {
+                if (limp >> k) & 1 == 1 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// towardLeft(bones, dir): whether `dir` is toward its own left, as last drawn.
+    fn toward_left(&self, i: usize, dir: [f64; 2]) -> bool {
+        let Some(r) = self.rig.as_ref() else { return false };
+        let b = &self.npcs[i].bones;
+        let (Some(l), Some(rt)) = (r.bone_index("upper-left-arm"), r.bone_index("upper-right-arm")) else { return false };
+        if b.len() < 16 * (l.max(rt) + 1) {
+            return false;
+        }
+        let g = |k: usize| f64::from(b[k]);
+        (g(16 * l + 12) - g(16 * rt + 12)) * dir[0] + (g(16 * l + 14) - g(16 * rt + 14)) * dir[1] > 0.0
+    }
+
+    /// throwOf(t, bones): the ragdoll's start for Down's throw.
+    fn throw_of(&self, i: usize, kind: down::ThrowKind, dir: [f64; 2]) -> [f64; 6] {
+        let n0 = js::hypot(dir[0], dir[1]);
+        let n0 = if n0 == 0.0 || n0.is_nan() { 1.0 } else { n0 };
+        let (dx, dz) = (dir[0] / n0, dir[1] / n0);
+        if kind == down::ThrowKind::Lie {
+            return [dx * LIE_PUSH, 0.0, dz * LIE_PUSH, dz * LIE_TIP, 0.0, -dx * LIE_TIP];
+        }
+        let (mut ax, mut az) = (0.0, 1.0);
+        if let Some(r) = self.rig.as_ref() {
+            let b = &self.npcs[i].bones;
+            if let (Some(h), Some(hd)) = (r.bone_index("hips"), r.bone_index("head")) {
+                if b.len() >= 16 * (h.max(hd) + 1) {
+                    ax = f64::from(b[16 * hd + 12]) - f64::from(b[16 * h + 12]);
+                    az = f64::from(b[16 * hd + 14]) - f64::from(b[16 * h + 14]);
+                    let l = js::hypot(ax, az);
+                    let l = if l == 0.0 || l.is_nan() { 1.0 } else { l };
+                    ax /= l;
+                    az /= l;
+                }
+            }
+        }
+        let along = dx * ax + dz * az;
+        let (mut sx, mut sz) = (dx - along * ax, dz - along * az);
+        let sl = js::hypot(sx, sz);
+        if sl < 1e-3 {
+            sx = -az;
+            sz = ax;
+        } else {
+            sx /= sl;
+            sz /= sl;
+        }
+        let k = self.down_knobs();
+        let secs = js::max(0.1, k.roll_ms / 1000.0);
+        let (v, spin) = (k.roll_m / secs, std::f64::consts::PI / secs);
+        [sx * v, 0.5, sz * v, sz * spin, 0.0, -sx * spin]
+    }
+
+    /// downFrame(id, legs, ask, rec, w, lastBones, now): its state on the
+    /// ground this frame; pays what it spends, keeps the throw and the lay.
+    fn down_frame(&mut self, i: usize, legs: i64, ask: DownAsk, now: f64) -> down::Out {
+        let arms = [self.arm_works(i, 0), self.arm_works(i, 1)];
+        let stands = self.npcs[i].pose.stand;
+        let able = down::able(legs.min(down::DRAGGING), arms, stands);
+        let dash = ask.dash_dir.map(|d0| {
+            let (mut dir, mut left) = (d0, self.toward_left(i, d0));
+            if !able.roll[if left { 0 } else { 1 }] && able.roll[if left { 1 } else { 0 }] {
+                dir = [-dir[0], -dir[1]];
+                left = !left;
+            }
+            down::Dash { dir, left }
+        });
+        let id = self.npcs[i].id;
+        let woozy = self.blood.get(&id).map_or(0.0, |b| {
+            let pm = b.pm as f64;
+            if b.undead || pm >= 600.0 { 0.0 } else { js::min(1.0, js::max(0.0, (600.0 - pm) / 350.0)) }
+        });
+        let wk = self.knobs.wind.clone();
+        let k = self.down_knobs();
+        let n = &mut self.npcs[i];
+        let gasp = super::wind::gasping(&n.wind, now) || woozy > 0.0;
+        let hit = n.down_hit > n.down.since;
+        let fell = std::mem::take(&mut n.down_fell);
+        let moves = (ask.moves)(&able);
+        let c = down::Ask { legs, fell, moves, crouch: ask.crouch, dash, able, wind_ok: n.wind.wind > 0.0 && !super::wind::gasping(&n.wind, now), hurt: 0.0 /* TODO(6e): Pain.wear */, gasp, hit };
+        let o = down::step(&mut n.down, &c, &k, now);
+        if let Some(sp) = o.spend {
+            let cost = if sp == down::Spend::Dash { super::wind::cost(super::wind::Cost::Dash(1.0), &wk) } else { k.rise_wind };
+            super::wind::spend(&mut n.wind, cost, now, &wk, false);
+        }
+        if let Some((kind, dir)) = o.throw {
+            let t = self.throw_of(i, kind, dir);
+            self.npcs[i].down_throw = Some(t);
+        }
+        if o.lay {
+            self.npcs[i].down_lay = true;
+        }
+        o
+    }
+
+    /// landed(body, s, p, grounded, pushing, stands, poseOf): its fall
+    /// tracker; a landing worth it that was bad (off
+    /// its feet, or past what its legs give) leaves it limp a while (Down).
+    fn landed(&mut self, i: usize, now: f64) {
+        let step = self.move_c.STEP;
+        let give = self.tuning.get("fall.give_mm").map(|v| v / 1e6);
+        let n = &mut self.npcs[i];
+        let y = n.state.pos[1];
+        if n.rag.is_some() {
+            down::fall_step(&mut n.fall, y, true, false);
+            return;
+        }
+        let pushing = n.guard.push.is_some();
+        let l = down::fall_step(&mut n.fall, y, !n.walker.air, pushing);
+        if !down::worth(l.as_ref(), step) || self.rig.is_none() {
+            return;
+        }
+        // (the server judges a walker's fall from its stances: no line;
+        // fall.check's `fallcheck` is a testing aid, not sent)
+        let l = l.unwrap();
+        let feet = self.npcs[i].clone_stands && !l.pushed;
+        let n = &mut self.npcs[i];
+        n.down_hit = now;
+        if !feet || give.is_some_and(|g| g.is_finite() && l.drop > g) {
+            n.down_fell = true;
+        }
+    }
+
+    /// limpFrame(id, want, p, s, angles, root, entry, lastBones, vel, dt,
+    /// now): a living body gone limp is a ragdoll of its own voxels, made
+    /// where it was last drawn, moving on with its speed; its pose then the
+    /// ragdoll's, its place moved under it, its landings `fall` lines.
+    fn limp_frame(&mut self, i: usize, want: bool, dt: f64, now: f64) -> bool {
+        let id = self.npcs[i].id;
+        if !want {
+            self.npcs[i].rag = None;
+            return false;
+        }
+        let (Some(rig), Some(mm)) = (self.rig.as_ref(), self.voxel_mm) else { return false };
+        let Some(v) = self.vox.get(&id) else { return false };
+        let n = &self.npcs[i];
+        if v.body.count == 0 || n.bones.is_empty() || v.local.len() < 3 * v.body.count {
+            return false;
+        }
+        let metres = mm / 1000.0;
+        let era = v.era;
+        let rk = self.rag_knobs();
+        let gravity = self.move_c.sv_gravity;
+        let density = self.density.get(&id).map(|d| *d as f64);
+        let vel = match (n.was, dt > 0.0) {
+            (Some(w), true) => [(n.state.pos[0] - w[0]) / dt, (n.state.pos[1] - w[1]) / dt, (n.state.pos[2] - w[2]) / dt],
+            _ => [0.0; 3],
+        };
+        let n = &mut self.npcs[i];
+        if n.rag.as_ref().is_none_or(|l| l.era != era) {
+            // (made again when its voxels change: from where it lies, moving on)
+            let mut from = n.bones.clone();
+            if let Some(l) = n.rag.as_ref() {
+                super::ragdoll::bones(&l.rd, &mut from);
+            }
+            let Some(mut rd) = super::ragdoll::make(rig, &v.body.bone, &v.local, metres / 2.0, &from, density, Some(metres)) else { return false };
+            let thrown = n.down_throw.take();
+            if std::env::var_os("BOTS_DBG").is_some() { eprintln!("rag make {} {} vel {:?} thrown {:?} x {:?} {:?} mass {} n {} b12 {:?}", self.frame_no, id, vel, thrown, rd.bodies[0].x, rd.bodies[1].x, rd.mass, rd.bodies.len(), &from[12..15]); }
+            let old = n.rag.take();
+            if old.is_some() {
+                super::ragdoll::wake(&mut rd);
+            } else {
+                super::ragdoll::start(&mut rd, thrown.unwrap_or([vel[0], vel[1], vel[2], 0.0, 0.0, 0.0]));
+            }
+            n.rag = Some(Limp { rd, era, last_land: old.as_ref().map_or(f64::NEG_INFINITY, |l| l.last_land), yaw: old.as_ref().map_or(n.pose.yaw, |l| l.yaw) });
+        } else if let Some(t) = n.down_throw.take() {
+            // (a roll begun before the last limp's ragdoll was let go)
+            super::ragdoll::start(&mut n.rag.as_mut().unwrap().rd, t);
+        }
+        let rolling = down::rolling(&n.down);
+        let Some(place) = self.place.as_ref() else { return false };
+        let n = &mut self.npcs[i];
+        let l = n.rag.as_mut().unwrap();
+        if l.rd.asleep && rolling {
+            super::ragdoll::wake(&mut l.rd);
+        }
+        let out = super::ragdoll::step(&mut l.rd, dt, gravity, place, &rk);
+        let ints = super::ragdoll::pose(&l.rd, rig, None);
+        let mut line = None;
+        if out.blow.is_some() && !(now - l.last_land < rk.land_ms) {
+            // a landing: its top the lowest point now plus how far its mass centre fell since the last
+            l.last_land = now;
+            let c = super::ragdoll::centre(&l.rd);
+            let top = super::ragdoll::lowest(&l.rd) + js::max(0.0, l.rd.top - c[1]);
+            l.rd.top = c[1];
+            let words: Vec<String> = ints.iter().map(|v| js::show(*v)).collect();
+            line = Some(format!("fall {id} {} 0 {}", js::show(js::round(top * 1000.0)), words.join(" ")));
+        }
+        // Pieces.pose(rig, ints): its angles and root
+        let root_pos = [ints[0] / 1000.0, ints[1] / 1000.0, ints[2] / 1000.0];
+        let (ryaw, rpitch, rroll) = (ints[3] / 1000.0, ints[5] / 1000.0, ints[6] / 1000.0);
+        let a = n.angles.get_or_insert_with(|| rig.zero());
+        let mut at = 7;
+        for (key, cnt) in super::cut::JOINT_ORDER {
+            if let Some(j) = rig.joint_index(key) {
+                for d in 0..cnt {
+                    if d < rig.joints[j].dofs.len() {
+                        a.v[j][d] = js::or0(ints[at + d]) / 100.0;
+                    }
+                }
+            }
+            at += cnt;
+        }
+        a.lift = 0.0;
+        a.pitch = rpitch;
+        a.roll = rroll;
+        // its feet under its hips: its place moved so its posture's root would be the ragdoll's
+        let lr = motion_root(n.state.pos, n.pose.yaw, rpitch, rroll, 0.0);
+        n.state.pos[0] += root_pos[0] - lr.pos[0];
+        n.state.pos[2] += root_pos[2] - lr.pos[2];
+        n.root = Root { pos: root_pos, yaw: ryaw, pitch: rpitch, roll: rroll, lift: 0.0 };
+        n.rag.as_mut().unwrap().yaw = ryaw;
+        if let Some(l) = line {
+            self.send(&l);
+        }
+        true
+    }
+
+    /// Ragdoll's knobs from the tuning.
+    pub fn rag_knobs(&self) -> super::ragdoll::Knobs {
+        let mut k = super::ragdoll::Knobs::default();
+        for key in ["rag.blow_speed", "rag.land_ms", "rag.push_share", "rag.blow_share", "rag.awake_max", "rag.joint_damp", "rag.iterations", "rag.step_hz", "rag.water_drag", "rag.freeze_ms"] {
+            if let Some(v) = self.tuning.get(key) {
+                k.knob(key, *v);
+            }
+        }
+        k
+    }
+
+    /// walkerPushes(dt): where each walker was (TODO: Pieces.nudge, the
+    /// ragdolls on the floor pushed out of its way).
+    pub fn walker_pushes(&mut self, _dt: f64) {
+        for i in 0..self.npcs.len() {
+            let id = self.npcs[i].id;
+            let p = self.sets.contains(&id).then(|| self.npcs[i].state.pos);
+            self.npcs[i].was = p;
         }
     }
 

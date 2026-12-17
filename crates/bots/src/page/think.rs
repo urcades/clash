@@ -304,7 +304,7 @@ impl World {
             let n = &mut self.npcs[i];
             n.f.locked = locked;
             n.f.grasp = grasp;
-            n.f.crumpled = locked; // TODO(6e): Down.limp
+            n.f.crumpled = locked || super::down::limp(&n.down);
         }
         // mindView
         let n = &self.npcs[i];
@@ -814,7 +814,7 @@ impl World {
     pub fn think_back(&mut self, i: usize, seen: &Val, now: f64) -> Back {
         let id = self.npcs[i].id;
         let caps = self.npcs[i].caps.as_ref().map(|c| c.caps);
-        let on_feet = true; // TODO(6e): downOf(id).state < Down.LIMP
+        let on_feet = self.npcs[i].down.state < super::down::LIMP;
         let retches = self.retching(id, now);
         {
             let n = &mut self.npcs[i];
@@ -855,7 +855,7 @@ impl World {
                 "wounds" => Val::Arr(self.wounds.iter().filter(|(_, w)| w.body == id).map(|(_, w)| wound_val(w)).collect()),
                 "rolls" => self.held_rest.belts.get(&id).map_or(0.0, |b| b.len() as f64),
                 "hands" => hands, "woozy" => woozy, "wrapMs" => wrap_ms, "struck" => struck, "force" => n.wrap_asked,
-                "down" => n.f.locked, // TODO(6e): Down.allows(state, "wrap")
+                "down" => n.f.locked || !super::down::allows(n.down.state, "wrap"),
                 "bandages" => true,
             };
             let tvk = |k: &str, d: f64| self.tuning.get(k).copied().filter(|v| v.is_finite()).unwrap_or(d);
@@ -1318,8 +1318,8 @@ impl World {
             _ => clash_core::cower::Mode::None,
         };
         clash_core::cower::step(&mut n.minds.cower, cmode, num0(decision.get("flinch")), frame_ms);
-        // its guard (TODO(6e): stuck, Down.allows)
-        let mind_guard = guard_wanted;
+        // its guard, as its posture allows (TODO(6e): stuck)
+        let mind_guard = guard_wanted && super::down::allows(n.down.state, "guard");
         if mind_guard {
             n.ward_aim = ward_aim.clone();
         }
@@ -1441,7 +1441,10 @@ impl World {
                 }
             }
         }
-        // (TODO(6e): off its feet, Down.LIMP and over, no take)
+        // (off its feet, Down.LIMP and over, no take)
+        if self.npcs[i].down.state >= super::down::LIMP {
+            return out;
+        }
         out.push(ask);
         self.npcs[i].take = Some((take.num() as i64, now));
         let item = decision.get("takeItem");

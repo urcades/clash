@@ -142,6 +142,8 @@ pub struct World {
     pub arms_of: Option<super::arms::ArmsOf>,
     /// each body's voxels, placed (cuttable's rigid, placeBody)
     pub vox: std::collections::HashMap<i64, super::fly::Vox>,
+    /// each body's density (kg/m³: the `float` frame, densityOf)
+    pub density: HashMap<i64, i64>,
     /// `bodyFigures`: each body's figures, as the server last said.
     pub figures: BTreeMap<i64, crate::net::Figures>,
     /// `Math.random` (the host's: keyed by the page's callers in a replay).
@@ -247,11 +249,30 @@ impl World {
                 for (body, entry) in bodies {
                     self.lungs.insert(body, entry.lungs_pm as f64);
                     if let Some(n) = self.npc_mut(body) {
+                        // Mortal.showCaps: its limp parts, stands, dead, down
+                        let (parts, caps) = (entry.parts, entry.caps);
+                        let has = |bit: i64| caps & (1 << bit) != 0;
+                        let limp = !parts & 0xffff;
+                        for k in 0..16 {
+                            if (limp >> k) & 1 == 1 && (n.pose.limp as i64 >> k) & 1 == 0 {
+                                n.limp_at[k] = now;
+                            }
+                        }
+                        n.pose.limp = limp as f64;
+                        n.pose.stand = [has(2), has(3)];
+                        n.pose.dead = !has(5);
+                        let aware = has(4) && !n.pose.dead;
+                        let down = (!n.pose.stand[0] && !n.pose.stand[1]) || !aware;
+                        if down && !n.pose.down {
+                            n.down_at = now;
+                        }
+                        n.pose.down = down;
                         n.caps = Some(entry);
                     }
                 }
             }
             Msg::Death(deaths) => self.deaths = deaths,
+            Msg::Float(f) => self.density.extend(f),
             Msg::Blood(b) => self.blood = b,
             Msg::Organs(rows) => {
                 self.organs = rows.iter().map(|(&b, r)| (b, (if r.every_ms > 0 { Some(now - r.retch_ago_ms as f64) } else { None }, r.every_ms as f64))).collect();
@@ -392,8 +413,13 @@ impl World {
                 for (body, v, down) in rows {
                     self.shoved_at.insert(body, now);
                     let Some(n) = self.npcs.iter_mut().find(|n| n.id == body && !n.puppet) else { continue };
-                    if down {
-                        // TODO(6e): Down (a bad fall's limp, its ragdoll thrown)
+                    if down && !super::down::lying(&n.down) {
+                        // a shove past its balance: a bad fall's limp, its ragdoll thrown that way
+                        let sp = js::hypot(v[0], v[1]);
+                        let sp = if sp == 0.0 || sp.is_nan() { 1.0 } else { sp };
+                        let (dx, dz) = (v[0] / sp, v[1] / sp);
+                        n.down_fell = true;
+                        n.down_throw = Some([v[0], 0.0, v[1], dz * 2.5, 0.0, -dx * 2.5]);
                         n.walker.shove = None;
                         continue;
                     }
@@ -650,6 +676,18 @@ impl World {
         n.state.sent_posture = None;
         n.foe = None;
         n.hit_seen = n.hit_at;
+        // the new one stands, its feet and fall tracker afresh
+        n.limp_at = [0.0; 16];
+        n.down_at = 0.0;
+        n.rag = None;
+        n.down = Default::default();
+        n.down_fell = false;
+        n.down_hit = f64::NEG_INFINITY;
+        n.down_throw = None;
+        n.down_lay = false;
+        n.fall = Default::default();
+        n.walker.vy = 0.0;
+        n.walker.air = false;
     }
 
     fn on_place(&mut self, blocks: i64, digest: i64, plan: &str, changes: &[[i64; 3]]) {

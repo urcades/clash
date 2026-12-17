@@ -41,6 +41,8 @@ pub struct Vox {
     pub centre: [f64; 3],
     pub radius: f64,
     pub top: f64,
+    /// bumped on every change of its voxels (the page's new cuttable entry)
+    pub era: u64,
 }
 
 fn vkey(part: u8, x: i8, y: i8, z: i8) -> i32 {
@@ -55,12 +57,14 @@ impl Vox {
             self.list.push((k, u16::from(part), x, y, z));
         }
         self.dirty = true;
+        self.era += 1;
     }
     pub fn remove(&mut self, part: u8, x: i8, y: i8, z: i8) {
         if let Some(i) = self.at.remove(&vkey(part, x, y, z)) {
             self.list[i].1 = u16::MAX;
         }
         self.dirty = true;
+        self.era += 1;
     }
     /// Cut.rigid(set, skin, voxelMetres), made again when the set changed.
     fn rigid(&mut self, splits: &[(usize, usize, f64)], m: f64) {
@@ -226,7 +230,7 @@ fn int(x: f64) -> String {
 
 impl World {
     /// The skin's splits (Rig.skin): (part, bone, below) for each knee.
-    fn splits(&self) -> Vec<(usize, usize, f64)> {
+    pub(crate) fn splits(&self) -> Vec<(usize, usize, f64)> {
         let (Some(r), Some(mm)) = (self.rig.as_ref(), self.voxel_mm) else { return vec![] };
         r.core.bones.iter().enumerate().filter_map(|(i, b)| b.knee.map(|k| (b.part, i, js::round((k[1] * 1000.0) / mm * 2.0) / 2.0))).collect()
     }

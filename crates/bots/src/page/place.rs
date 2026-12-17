@@ -804,6 +804,68 @@ impl Built {
     pub fn hits(&self, p: [f64; 3], h: f64, r: f64) -> bool {
         self.core.hits(p, h, r)
     }
+    /// covered(b, id, k, side, p): whether block `id`'s face on axis `k`
+    /// (side −1 low, +1 high) is inside its part's box or against a
+    /// neighbouring ground column as high as p.
+    pub fn covered(&self, id: usize, k: usize, side: i32, p: [f64; 3]) -> bool {
+        let o = self.owner[id];
+        if o >= 0 {
+            let bx = self.boxes[o as usize].0;
+            let face = f64::from(self.core.blocks[7 * id + if side > 0 { 3 } else { 0 } + k]);
+            return if side > 0 { face < bx[3 + k] as f64 } else { face > bx[k] as f64 };
+        }
+        if k == 1 {
+            return side < 0;
+        }
+        let g = &self.core.ground;
+        let c = self.ground_cell[id];
+        let i = (c % g.w) + if k == 0 { side } else { 0 };
+        let j = (c / g.w) + if k == 2 { side } else { 0 };
+        if i < 0 || j < 0 || i >= g.w || j >= g.d {
+            return true;
+        }
+        match self.heights[(j * g.w + i) as usize] {
+            None => true,
+            Some(h) => h as f64 / 1000.0 >= p[1],
+        }
+    }
+
+    /// penAmong(b, p, ids, n, out): the depth p is in the blocks `ids`
+    /// (0 in none), the outward normal into out[0..3), the block out[3].
+    pub fn pen_among(&self, p: [f64; 3], ids: &[usize], out: &mut [f64; 4]) -> f64 {
+        let mut best = 0.0;
+        for &id in ids {
+            if !(p[0] >= self.lo(id, 0) && p[0] < self.hi(id, 0) && p[2] >= self.lo(id, 2) && p[2] < self.hi(id, 2) && p[1] > self.lo(id, 1) && p[1] < self.hi(id, 1)) {
+                continue;
+            }
+            let (mut depth, mut axis, mut sign) = (f64::INFINITY, usize::MAX, 0.0);
+            for k in 0..3 {
+                let (dl, du) = (p[k] - self.lo(id, k), self.hi(id, k) - p[k]);
+                if dl < depth && !self.covered(id, k, -1, p) {
+                    depth = dl;
+                    axis = k;
+                    sign = -1.0;
+                }
+                if du < depth && !self.covered(id, k, 1, p) {
+                    depth = du;
+                    axis = k;
+                    sign = 1.0;
+                }
+            }
+            if axis == usize::MAX {
+                depth = self.hi(id, 1) - p[1];
+                axis = 1;
+                sign = 1.0;
+            }
+            if depth > best {
+                best = depth;
+                *out = [0.0, 0.0, 0.0, id as f64];
+                out[axis] = sign;
+            }
+        }
+        best
+    }
+
     /// `groundAt(b, x, z, y = Infinity, reach = 0)`: null → None.
     pub fn ground_at(&self, x: f64, z: f64, y: f64, reach: f64) -> Option<f64> {
         self.core.ground_at(x, z, y, reach)
