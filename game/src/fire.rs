@@ -1026,7 +1026,7 @@ pub fn char_part(tx: &mut ArenaWrite<'_>, body: BodyId, part: PartIx, n: i64) ->
         let rank = match v.tissue {
             Tissue::Skin => 0,
             Tissue::Fat => 1,
-            Tissue::Muscle | Tissue::Artery => 2,
+            Tissue::Muscle | Tissue::Artery | Tissue::Tendon | Tissue::Sense => 2,
             _ => continue,
         };
         let h = crate::place::hash(i32::from(key.x) * 131 + i32::from(key.z), i32::from(key.y), 77);

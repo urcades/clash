@@ -50,8 +50,10 @@ const MATERIALS: [(Tissue, Material); 19] = [
     // (cords) a tendon is a tough cord: harder to cut than muscle, far
     // short of bone, and it takes a bruise without parting
     (Tissue::Tendon, material(55, 80, 45, 90, 200)),
-    // the feeling nerve is the nerve's matter
-    (Tissue::Sense, material(30, 30, 45, 40, 50)),
+    // the feeling nerve runs in the muscle and is cut and crushed as the
+    // muscle it was: with the nerve's matter a heavy mace blow tore it out
+    // and freed the upper arm (`weapons_on_the_real_body`)
+    (Tissue::Sense, material(35, 60, 30, 70, 250)),
 ];
 
 /// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm,
