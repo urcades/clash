@@ -9000,9 +9000,72 @@ const duelMain = (DM) => {
   function beastFalls(id, rec) {
     if (!Creature.stance(kindOf(id))) return false;
     if (partLimp(rec, "torso") || partLimp(rec, "hips")) return true;
+    return beastLegs(rec) < 3;
+  }
+  // How many of a beast's four legs work (beastFalls').
+  function beastLegs(rec) {
     let legs = (armWorks(rec, 0) ? 1 : 0) + (armWorks(rec, 1) ? 1 : 0);
     for (const side of ["left", "right"]) if (!partLimp(rec, `${side}-leg`) && !partLimp(rec, `${side}-foot`)) legs++;
-    return legs < 3;
+    return legs;
+  }
+  // (beasts, slice 2) A dog's mind, on the page (the meadow's dog is no
+  // fighter): friendly until hurt. Hurt (a blow landed on it: its flinch
+  // changed) it runs from you for `DOG.fleeMs`, and shies from your hand
+  // while it remembers; petted (petBeast) it stays by you, glad, for
+  // `DOG.petMs`; with you within `DOG.near` m it trots up and stands a
+  // little off you (its place is its hips: its head comes nearer); else it wanders near where it was first seen, a new
+  // spot every few seconds. On three legs it hobbles at `DOG.lame` of its
+  // pace. What it wants this frame: { goal [x, z], face (yaw), walk (m/s),
+  // wiggle (0..1) }, its record on `cb.dog`.
+  const DOG = { fleeMs: 20000, petMs: 6000, near: 14, stand: 1.6, reach: 2.2, trot: 2.6, walk: 1.2, amble: 0.8, run: 4.5, roam: 6, lame: 0.4, edge: 37 };
+  function dogMind(b, now) {
+    const d = b.dog || (b.dog = { goal: null, until: 0, hurtAt: -Infinity, flinch: b.flinch, petAt: -Infinity, home: b.state.pos.slice(), wiggle: 0 });
+    if (b.flinch !== d.flinch) { d.flinch = b.flinch; if (b.flinch) { d.hurtAt = now; d.petAt = -Infinity; } }
+    const me = b.state.pos, you = player.p, dx = you[0] - me[0], dz = you[2] - me[2], dist = Math.hypot(dx, dz) || 1e-6;
+    const faceTo = (x, z) => Math.atan2(-(x - me[0]), -(z - me[2])); // (forward is [-sin yaw, -cos yaw])
+    const edge = (v) => Math.max(-DOG.edge, Math.min(DOG.edge, v));
+    const pace = beastLegs(b.rec) < 4 ? DOG.lame : 1;
+    let out;
+    if (now - d.hurtAt < DOG.fleeMs && dist < DOG.near + 6) {
+      const gx = edge(me[0] - (dx / dist) * 8), gz = edge(me[2] - (dz / dist) * 8);
+      out = { goal: [gx, gz], face: faceTo(gx, gz), walk: DOG.run * pace, wiggle: 0 };
+      d.goal = null;
+    } else if (now - d.petAt < DOG.petMs) {
+      out = { goal: null, face: faceTo(you[0], you[2]), walk: 0, wiggle: 1 };
+    } else if (dist < DOG.near && now - d.hurtAt >= DOG.fleeMs) {
+      const gx = you[0] - (dx / dist) * DOG.stand, gz = you[2] - (dz / dist) * DOG.stand;
+      out = { goal: dist > DOG.stand + 0.25 ? [gx, gz] : null, face: faceTo(you[0], you[2]), walk: (dist > 4 ? DOG.trot : DOG.walk) * pace, wiggle: dist < 3 ? 0.35 : 0 };
+      d.goal = null;
+    } else {
+      if (!d.goal || now > d.until || Math.hypot(d.goal[0] - me[0], d.goal[1] - me[2]) < 0.4) {
+        const a = Math.random() * 2 * Math.PI, r = Math.random() * DOG.roam;
+        d.goal = [edge(d.home[0] + Math.cos(a) * r), edge(d.home[2] + Math.sin(a) * r)];
+        d.until = now + 5000 + Math.random() * 6000;
+      }
+      out = { goal: d.goal, face: faceTo(d.goal[0], d.goal[1]), walk: DOG.amble * pace, wiggle: 0 };
+    }
+    d.wiggle += ((out.wiggle || 0) - d.wiggle) * 0.1;
+    return out;
+  }
+  // (beasts, slice 2) Holding E by a standing beast's head, nothing nearer
+  // to take: it is petted (dogMind). Hurt lately, it shies from the hand.
+  // Whether it had E this frame.
+  function petFrame(dt, rackTarget) {
+    const b = cb;
+    if (!b || !b.head || !Creature.stance(kindOf(b.id)) || fp.locked || b.f.locked || deaths.has(b.id)) return false;
+    if (!Down.allows(downOf(PLAYER).state, "reach") || Down.limp(downOf(b.id)) || beastFalls(b.id, b.rec)) return false;
+    const d = Math.hypot(b.head[0] - player.p[0], b.head[2] - player.p[2]);
+    if (d > DOG.reach || (rackTarget && rackTarget.d <= d)) return false;
+    const name = Creature.row(kindOf(b.id)).name;
+    swapTarget = null;
+    putOffer = null;
+    swapOffer = { text: `hold E: pet the ${name}`, take: true };
+    if (!Rack.hold(holdE, input.held.has("KeyE"), dt, true, `pet:${b.id}`, null)) return true;
+    const now = performance.now(), m = b.dog;
+    const shy = !!m && now - m.hurtAt < DOG.fleeMs;
+    if (m && !shy) m.petAt = now;
+    Readout.push(seenLog, shy ? { key: "pet shy", one: `The ${name} shies from your hand.` } : { key: "pet", one: `You pet the ${name}. Its whole hind end wags.` }, now, readoutKnobs);
+    return true;
   }
   // Whether a body's part `id` is limp (by its caps; a lost part is limp).
   function partLimp(rec, id) {
@@ -9849,6 +9912,8 @@ const duelMain = (DM) => {
     // (hazards, slice 4) by a lever, a door, the windlass or a hung thing,
     // nothing nearer to take: holding E works it
     if (mechUseFrame(dt, swapTarget)) return;
+    // (beasts, slice 2) by the dog's head, nothing nearer: holding E pets it
+    if (petFrame(dt, swapTarget)) return;
     // (weapon damage, slice 7) by the anvil, nothing nearer to take:
     // holding E beats the dents out of what a hand holds
     if (can && anvilFrame(dt, swapTarget)) return;
@@ -13573,9 +13638,13 @@ const duelMain = (DM) => {
           // unless it flees or you are below and it is losing; with a bow the
           // high ground, against yours from cover to cover: cloneGoal)
           const routed = fighting && decision.goal ? cloneGoal(decision, now) : null;
-          // (beasts, slice 1: a beast held in its stance stands where it is)
+          // (beasts, slice 1: a beast held in its stance stands where it is;
+          // slice 2: unless its mind walks it, beastWants)
           const beastStill = !!Creature.stance(kindOf(cb.id));
-          const moved = beastStill ? { yaw: cb.state.yaw, speed: 0, travel: [0, 1] } : Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
+          // (slice 2: on its feet, its own mind walks it, dogMind)
+          const beastWants = beastStill && !cb.f.locked && !Down.limp(cloneDown) && !beastFalls(cb.id, cb.rec) ? dogMind(cb, now) : null;
+          if (cb.dog) cb.dog.on = !!beastWants;
+          const moved = beastStill ? (beastWants ? Clone.step(cb.state, dt, player.p, posture, { goal: beastWants.goal, face: beastWants.face, walk: beastWants.walk, crawl: 0 }) : { yaw: cb.state.yaw, speed: 0, travel: [0, 1] }) : Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
           setWaterHow(cb.id, cb.wind, cb.f.locked, cb.pose.down, now);
           placeClone(cloneFrom, dt, routed && routed.jump);
           // (the arena, slice 2: its landing by the player's rule: landed)
@@ -13677,7 +13746,7 @@ const duelMain = (DM) => {
             if (fighting && !cb.f.swing) Cower.pose(rig, cb.angles, cb.cower, { works: cb.pose.armsWork, held: [0, 1].map((n) => !!(holds && holds.get(`${cb.id}:${n}`))), lying: lies || cb.f.locked, t });
             // (beasts, slice 1: a dog is held in its stance, the pose its
             // voxels were sculpted in; drawn, struck and cut so)
-            Creature.hold(kindOf(cb.id), cb.angles);
+            Creature.hold(kindOf(cb.id), cb.angles, cb.dog && cb.dog.on ? { stride: cb.state.stride, speed: cb.pose.speed, wiggle: cb.dog.wiggle, t: now / 1000 } : null);
           }
           // drawn (and struck, cut and bled from) where its posture puts it
           Motion.root(cb.pose, cb.angles, cb.root);
