@@ -225,6 +225,8 @@ pub struct Plan {
     pub burn: HashMap<usize, Burn>,
     pub rooms: Vec<Room>,
     pub lit: Vec<String>,
+    /// (The yard's weeds) materials drawn but not in the way (`soft`).
+    pub soft: Vec<usize>,
     pub mechs: Vec<Mech>,
     pub uses: Vec<Use>,
     pub holds: Vec<Hold>,
@@ -445,6 +447,12 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                     bad!("lit <part>");
                 }
                 plan.lit.push(w[1].into());
+            }
+            "soft" => {
+                if w.len() != 2 {
+                    bad!("soft <material>");
+                }
+                plan.soft.push(mat!(w[1]));
             }
             "mech" => {
                 if w.len() != 13 {
@@ -688,8 +696,11 @@ pub fn build(plan: Plan) -> Result<Built, String> {
             }
         }
     };
+    let hard = |b: usize| !plan.soft.contains(&(blocks[7 * b + 6] as usize));
     for b in ground_count..count {
-        each(b, &mut |k| fill[k + 1] += 1);
+        if hard(b) {
+            each(b, &mut |k| fill[k + 1] += 1);
+        }
     }
     for k in 1..=ncol {
         fill[k] += fill[k - 1];
@@ -697,7 +708,7 @@ pub fn build(plan: Plan) -> Result<Built, String> {
     let mut at = fill.clone();
     let mut ids = vec![0i32; fill[ncol] as usize];
     let mut col_top = vec![f64::NEG_INFINITY; ncol];
-    for b in ground_count..count {
+    for b in (ground_count..count).filter(|&b| hard(b)) {
         let top = f64::from(blocks[7 * b + 4]) / 1000.0;
         each(b, &mut |k| {
             ids[at[k] as usize] = b as i32;
