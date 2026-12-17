@@ -5,15 +5,17 @@
 //!
 //! A connection is two halves. Reading happens on the connection's own
 //! thread ([`Socket::recv`]); writing goes through an [`Outbox`], a
-//! channel drained by one writer thread per socket, so anyone may queue a
+//! queue drained by one writer thread per socket, so anyone may queue a
 //! message for it without blocking on the network or spawning a thread
 //! per message. Clients must mask their frames and the server never
 //! does; a fragmented message is put back together, with control frames
 //! allowed between its pieces.
 
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Sender, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
 
 /// The GUID every handshake appends to the client's key.
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -330,7 +332,141 @@ impl<R: Read> Reader<R> {
 /// Cloning it is cheap; the socket closes once every clone and the
 /// reading half are gone.
 #[derive(Clone)]
-pub struct Outbox(Sender<Vec<u8>>, bool);
+pub struct Outbox(Delivery, bool);
+
+#[derive(Clone)]
+enum Delivery {
+    Direct(Sender<Vec<u8>>),
+    Socket {
+        pending: Arc<Mutex<Pending>>,
+        wake: SyncSender<()>,
+        stream: Arc<TcpStream>,
+    },
+}
+
+// Only explicitly marked bulk may be overtaken. Ordinary sends are
+// barriers, including setup, roster, resync and WebSocket control frames.
+enum Lane {
+    Bulk,
+    Combat,
+    Ordered,
+}
+
+const WRITE_BATCH: usize = 16 * 1024;
+const COMBAT_BURST: usize = 8;
+// Do not silently lose a delta or block a match producer on a slow peer.
+// Above either limit the socket closes and the client gets a fresh baseline.
+const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PENDING_FRAMES: usize = 32 * 1024;
+
+struct Reply {
+    // Counts on the ordinary stream, including bulk. Never cross a
+    // barrier, or let newer bulk jump ahead of this reply for fairness.
+    barrier: u64,
+    queued_at: u64,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Pending {
+    ordinary: VecDeque<Vec<u8>>,
+    combat: VecDeque<Reply>,
+    sent: u64,
+    barrier: u64,
+    burst: usize,
+    bytes: usize,
+    oversized: usize,
+    closed: bool,
+}
+
+impl Pending {
+    fn empty(&self) -> bool {
+        self.ordinary.is_empty() && self.combat.is_empty()
+    }
+
+    fn push(&mut self, lane: Lane, bytes: Vec<u8>) -> bool {
+        // Whole-arena joins can exceed the ordinary backlog limit. Reserve
+        // space for one such ordered frame (10 bytes of server framing).
+        let large = bytes.len() > MAX_PENDING_BYTES;
+        let fits = if large {
+            matches!(lane, Lane::Ordered) && self.oversized == 0 && bytes.len() <= MAX_SERVER_MESSAGE + 10
+        } else {
+            self.bytes - self.oversized + bytes.len() <= MAX_PENDING_BYTES
+        };
+        if self.closed || !fits || self.ordinary.len() + self.combat.len() >= MAX_PENDING_FRAMES {
+            self.closed = true;
+            return false;
+        }
+        if large {
+            self.oversized = bytes.len();
+        }
+        self.bytes += bytes.len();
+        let queued_at = self.sent + self.ordinary.len() as u64;
+        match lane {
+            Lane::Combat => self.combat.push_back(Reply { barrier: self.barrier, queued_at, bytes }),
+            Lane::Ordered | Lane::Bulk => {
+                if matches!(lane, Lane::Ordered) {
+                    self.barrier = queued_at + 1;
+                }
+                self.ordinary.push_back(bytes);
+            }
+        }
+        true
+    }
+
+    // Reconsider priorities between writes, never mid-frame. A large
+    // indivisible frame goes alone, rather than filling a small reply's batch.
+    fn batch(&mut self, buf: &mut Vec<u8>) {
+        buf.clear();
+        while !self.empty() {
+            let urgent = self.combat.front().filter(|r| {
+                self.sent >= r.barrier && (self.burst < COMBAT_BURST || self.sent == r.queued_at)
+            });
+            let len = urgent.map_or_else(|| self.ordinary[0].len(), |r| r.bytes.len());
+            if !buf.is_empty() && buf.len() + len > WRITE_BATCH {
+                break;
+            }
+            let bytes = if let Some(r) = urgent {
+                if self.sent < r.queued_at {
+                    self.burst += 1;
+                }
+                self.combat.pop_front().unwrap().bytes
+            } else {
+                self.burst = 0;
+                self.sent += 1;
+                self.ordinary.pop_front().unwrap()
+            };
+            self.bytes -= len;
+            if len > MAX_PENDING_BYTES {
+                self.oversized = 0;
+            }
+            if len >= WRITE_BATCH {
+                *buf = bytes;
+                break;
+            }
+            buf.extend_from_slice(&bytes);
+        }
+    }
+}
+
+impl Delivery {
+    fn enqueue(&self, lane: Lane, bytes: Vec<u8>) -> bool {
+        let (pending, wake, stream) = match self {
+            Self::Direct(tx) => return tx.send(bytes).is_ok(),
+            Self::Socket { pending, wake, stream } => (pending, wake, stream),
+        };
+        let mut q = pending.lock().unwrap();
+        let notify = q.empty();
+        if !q.push(lane, bytes) {
+            drop(q);
+            let _ = stream.shutdown(Shutdown::Both);
+            return false;
+        }
+        // One token suffices for the whole queue. The last sender's
+        // drop disconnects the writer after the last batch is drained.
+        !notify || !matches!(wake.try_send(()), Err(std::sync::mpsc::TrySendError::Disconnected(_)))
+    }
+}
 
 /// A text message made ready once for many sockets: as it is, and
 /// compressed if it's long enough to be worth it.
@@ -363,44 +499,69 @@ impl Outbox {
         match frame {
             Frame::Text(s) if self.1 && s.len() >= SQUEEZE => self.prepared(&Prepared::text(s)),
             Frame::Binary(b) if self.1 && b.len() >= SQUEEZE => self.prepared(&Prepared::binary(b)),
-            _ => self.0.send(encode(frame)).is_ok(),
+            _ => self.0.enqueue(Lane::Ordered, encode(frame)),
         }
     }
 
     /// Queue a prepared message, compressed if this socket agreed to it.
     pub fn prepared(&self, p: &Prepared) -> bool {
+        self.enqueue_prepared(Lane::Ordered, p)
+    }
+
+    /// A feed update that can safely follow a later combat reply. The
+    /// relative order of all feed updates and ordinary frames is preserved.
+    pub fn bulk_prepared(&self, p: &Prepared) -> bool {
+        self.enqueue_prepared(Lane::Bulk, p)
+    }
+
+    fn enqueue_prepared(&self, lane: Lane, p: &Prepared) -> bool {
         let bytes = match (&p.squeezed, self.1) {
             (Some(z), true) => z.clone(),
             _ => p.plain.clone(),
         };
-        self.0.send(bytes).is_ok()
+        self.0.enqueue(lane, bytes)
     }
 
 
     /// Queue a frame already encoded (`encode`): one encoding for many
     /// sockets.
     pub fn raw(&self, bytes: Vec<u8>) -> bool {
-        self.0.send(bytes).is_ok()
+        self.0.enqueue(Lane::Ordered, bytes)
+    }
+
+    /// Like `bulk_prepared`, for an already encoded frame.
+    pub fn bulk_raw(&self, bytes: Vec<u8>) -> bool {
+        self.0.enqueue(Lane::Bulk, bytes)
     }
 
     /// Queue a text message, compressed if it's long and the socket
     /// agreed to it.
     pub fn text(&self, s: &str) -> bool {
+        self.enqueue_text(Lane::Ordered, s)
+    }
+
+    /// Send an action acknowledgment or refusal ahead of pending bulk,
+    /// preserving order with every other reply and ordinary frame.
+    pub fn combat(&self, s: &str) -> bool {
+        self.enqueue_text(Lane::Combat, s)
+    }
+
+    fn enqueue_text(&self, lane: Lane, s: &str) -> bool {
         if self.1 && s.len() >= SQUEEZE {
-            return self.prepared(&Prepared::text(s));
+            return self.enqueue_prepared(lane, &Prepared::text(s));
         }
-        self.0.send(encode(&Frame::Text(s.to_string()))).is_ok()
+        self.0.enqueue(lane, raw(1, s.as_bytes(), None, true))
     }
 
     /// An outbox whose frames go to `tx`, encoded: for apps' tests.
     pub fn test(tx: Sender<Vec<u8>>) -> Self {
-        Outbox(tx, false)
+        Outbox(Delivery::Direct(tx), false)
     }
 
     /// The same, for a socket that agreed to compression.
     #[cfg(test)]
     pub fn test_deflating(tx: Sender<Vec<u8>>) -> Self {
-        Outbox(tx, true)
+        Outbox(Delivery::Direct(tx), true)
     }
 }
 
@@ -422,32 +583,39 @@ pub struct Socket {
 
 impl Socket {
     /// Answer the handshake for `offer` on `stream` and start its writer.
-    /// The writer sends whatever has queued in one write: under load, many
-    /// frames a syscall.
+    /// The writer batches small frames but releases the queue before
+    /// any socket I/O. No match thread waits for a slow receiver.
     pub fn accept(mut stream: TcpStream, offer: &Offer) -> io::Result<Socket> {
         stream.write_all(handshake_for(offer).as_bytes())?;
         stream.set_nodelay(true)?;
-        let mut writer = stream.try_clone()?;
-        let (tx, rx) = channel::<Vec<u8>>();
+        let writer = Arc::new(stream.try_clone()?);
+        let (wake, rx) = sync_channel(1);
+        let pending = Arc::new(Mutex::new(Pending::default()));
+        let out = Outbox(Delivery::Socket { pending: pending.clone(), wake, stream: writer.clone() }, offer.deflate);
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            while let Ok(bytes) = rx.recv() {
-                buf.clear();
-                buf.extend_from_slice(&bytes);
-                // and whatever else is waiting, up to a quarter megabyte
-                while buf.len() < 256 * 1024
-                    && let Ok(more) = rx.try_recv()
-                {
-                    buf.extend_from_slice(&more);
-                }
-                if writer.write_all(&buf).is_err() {
-                    break;
+            'writer: while rx.recv().is_ok() {
+                loop {
+                    {
+                        let mut q = pending.lock().unwrap();
+                        if q.closed { break 'writer; }
+                        if q.empty() { break; }
+                        q.batch(&mut buf);
+                    }
+                    if (&*writer).write_all(&buf).is_err() {
+                        pending.lock().unwrap().closed = true;
+                        break 'writer;
+                    }
+                    // A large join must not pin its buffer for the whole match.
+                    if buf.capacity() > WRITE_BATCH * 2 {
+                        buf = Vec::new();
+                    }
                 }
             }
             let _ = writer.shutdown(Shutdown::Both);
         });
         let reader = if offer.deflate { Reader::deflating(stream) } else { Reader::new(stream) };
-        Ok(Socket { reader, out: Outbox(tx, offer.deflate) })
+        Ok(Socket { reader, out })
     }
 
     pub fn outbox(&self) -> Outbox {
@@ -481,6 +649,7 @@ impl Socket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::channel;
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
@@ -601,6 +770,94 @@ mod tests {
         assert_eq!(Reader::deflating(&wire[..]).next().unwrap(), Frame::Text(long));
         // and a plain frame still reads plain
         assert_eq!(Reader::deflating(&encode_with(&Frame::Text("m 1".into()), k, true)[..]).next().unwrap(), Frame::Text("m 1".into()));
+    }
+
+    #[test]
+    fn combat_only_passes_older_bulk_since_the_last_barrier() {
+        use Lane::*;
+        let mut q = Pending::default();
+        for (lane, name) in [
+            (Bulk, "old-delta"), (Ordered, "respawn"), (Ordered, "snapshot"),
+            (Ordered, "baseline"), (Bulk, "a"), (Combat, "fired"),
+            (Bulk, "b"), (Combat, "refused"), (Combat, "shot"),
+            (Ordered, "reset"), (Bulk, "c"), (Combat, "struck"),
+        ] {
+            assert!(q.push(lane, format!("{name} ").into_bytes()));
+        }
+        let mut batch = Vec::new();
+        q.batch(&mut batch);
+        assert_eq!(batch, b"old-delta respawn snapshot baseline fired refused shot a b reset struck c ");
+        assert!(q.empty());
+        assert_eq!(q.bytes, 0);
+    }
+
+    #[test]
+    fn pending_bulk_makes_progress_even_with_a_continuous_burst() {
+        let mut q = Pending::default();
+        assert!(q.push(Lane::Bulk, vec![1; WRITE_BATCH]));
+        for _ in 0..COMBAT_BURST * 2 {
+            assert!(q.push(Lane::Combat, vec![2]));
+        }
+        assert!(q.push(Lane::Bulk, vec![3]));
+        let mut batch = Vec::new();
+        q.batch(&mut batch);
+        assert_eq!(batch, vec![2; COMBAT_BURST]);
+        q.batch(&mut batch);
+        assert_eq!(batch, vec![1; WRITE_BATCH]);
+        q.batch(&mut batch);
+        assert_eq!(batch, [vec![2; COMBAT_BURST], vec![3]].concat());
+        assert!(q.empty());
+    }
+
+    #[test]
+    fn backlog_limit_requires_a_new_baseline_instead_of_skipping_a_delta() {
+        let mut q = Pending { bytes: MAX_PENDING_BYTES - 1, ..Pending::default() };
+        assert!(q.push(Lane::Bulk, vec![1]));
+        assert!(!q.push(Lane::Bulk, vec![2]));
+        assert!(!q.push(Lane::Combat, vec![3]));
+        assert!(q.closed);
+    }
+
+    #[test]
+    fn a_whole_arena_join_can_exceed_the_backlog_limit() {
+        let mut q = Pending::default();
+        let len = MAX_PENDING_BYTES + 1;
+        assert!(q.push(Lane::Ordered, vec![0; len]));
+        assert!(q.push(Lane::Combat, vec![2]));
+        let mut batch = Vec::new();
+        q.batch(&mut batch);
+        assert_eq!(batch.len(), len);
+        assert_eq!(q.oversized, 0);
+        assert_eq!(q.bytes, 1);
+        q.batch(&mut batch);
+        assert_eq!(batch, vec![2]);
+    }
+
+    #[test]
+    fn stalled_writer_backlog_before_ack() {
+        // Model the instant a blocked writer resumes, with a reply behind
+        // 128 unrelated 4 KiB frames. Count actual encoded bytes ahead of
+        // that reply. Excludes any bytes already handed to TCP.
+        let mut q = Pending::default();
+        let bulk = encode(&Frame::Binary(vec![0; 4096]));
+        for _ in 0..128 {
+            assert!(q.push(Lane::Bulk, bulk.clone()));
+        }
+        let fifo = q.bytes;
+        let ack = encode(&Frame::Text("fired\n123 850000".into()));
+        assert!(q.push(Lane::Combat, ack.clone()));
+        let mut batch = Vec::new();
+        q.batch(&mut batch);
+        let ahead = batch.windows(ack.len()).position(|b| b == ack).unwrap();
+        println!("encoded bytes ahead of fired: FIFO {fifo}, scheduled {ahead}");
+        assert_eq!(ahead, 0);
+        assert!(batch.len() <= WRITE_BATCH);
+        let mut total = batch.len();
+        while !q.empty() {
+            q.batch(&mut batch);
+            total += batch.len();
+        }
+        assert_eq!(total, fifo + ack.len());
     }
 
     #[test]

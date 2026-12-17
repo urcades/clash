@@ -39,6 +39,22 @@ window.Dm = (() => {
   const KEEP = 20; // poses kept a body
   const EXTRA_MS = 80; // the longest a late pose is carried on past the newest
 
+  // Scale GPU work only after sustained missed frames. Recover slowly
+  // to avoid repeatedly resizing render targets near a threshold.
+  function frameBudget(state, ms) {
+    if (ms <= 0 || !Number.isFinite(ms)) return state.level;
+    state.slow = ms > 24 ? state.slow + (ms > 100 ? 4 : 1) : Math.max(0, state.slow - 1);
+    state.fast = ms < 19 ? state.fast + 1 : 0;
+    if (state.slow >= 8 && state.level < 2) {
+      state.level++;
+      state.slow = 0;
+    } else if (state.fast >= 180 && state.level > 0) {
+      state.level--;
+      state.fast = 0;
+    }
+    return state.level;
+  }
+
   const wanted = (loc) => new URLSearchParams(loc.search).has("dm");
   // (shellshock) whether this page plays the guns-only match (`/?dm&guns`)
   const guns = (loc) => new URLSearchParams(loc.search).has("guns");
@@ -132,8 +148,13 @@ window.Dm = (() => {
     const lo = Math.min(floorMs, interpMs);
     let want = interpMs;
     if (tr.need.length >= 10) {
-      const sorted = tr.need.slice().sort((a, b) => b - a);
-      want = Math.max(lo, Math.min(interpMs, sorted[1] + 4));
+      // Second maximum including ties, without sorting per puppet per frame.
+      let first = -Infinity, second = -Infinity;
+      for (const n of tr.need) {
+        if (n >= first) { second = first; first = n; }
+        else if (n > second) second = n;
+      }
+      want = Math.max(lo, Math.min(interpMs, second + 4));
     }
     const dt = tr.drawnAt === null ? Infinity : Math.max(0, now - tr.drawnAt);
     tr.drawnAt = now;
@@ -248,14 +269,23 @@ window.Dm = (() => {
       }
       note.textContent = text;
     };
+    // A bot may have freed a seat in the join request itself. Poll quickly
+    // for that case, backing off if the bot still has a fight to finish.
+    let delay = 100;
+    const retry = (text) => {
+      const waiting = text.startsWith("dm wait:");
+      say(`${text.trim() || "the match did not answer"} (trying again)`);
+      setTimeout(tryJoin, waiting ? delay : 3000);
+      delay = waiting ? Math.min(1000, delay * 2) : 100;
+    };
     const tryJoin = () => {
       fetch(joinUrl(c, w, guns(loc))).then((r) => r.text().then((text) => ({ ok: r.ok, text }))).then(({ ok, text }) => {
         const j = ok ? joined(text) : null;
-        if (!j) { say(`${text.trim() || "the match did not answer"} (trying again)`); setTimeout(tryJoin, 3000); return; }
+        if (!j) return retry(text);
         if (note) note.remove();
         // (once: a game that fails to start is not started again)
         setTimeout(() => start({ ...j, who: w, name: c.name }), 0);
-      }).catch(() => { say("the match did not answer (trying again)"); setTimeout(tryJoin, 3000); });
+      }).catch(() => retry(""));
     };
     tryJoin();
   }
@@ -279,5 +309,5 @@ window.Dm = (() => {
     return out;
   }
 
-  return { wanted, guns, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, bodyOf, hostLine, hostKey, POSES, KEY };
+  return { frameBudget, wanted, guns, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, bodyOf, hostLine, hostKey, POSES, KEY };
 })();
