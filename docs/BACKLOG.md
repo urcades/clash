@@ -396,6 +396,18 @@ way (left out of the column index in place.rs, place.js and the bots' port),
 so weeds, moss and ivy don't trip bodies or stop shots. 13.6k blocks, 78k faces
 (the share in project memory yard-budget.md: 14k). To judge in play.
 
+**The yard, worn: the sunk garden** (2026-12-17, Ed's idea in the "Make the
+Shellshock yard haunting" thread: a floor under the court, opened to the light
+by a big hole, overgrown and verdant): a pillared basement 5.6 m under the deck
+under the court's west half (x -10.5..-2.5, z 12.5..23.5 m), reached by a 1.6 m
+stair down its west wall or by the 5.25 m drop through a ragged hole with a
+broken iron railing. A tree grows from its floor up through the hole; grass,
+ferns, moss and ivy (soft), a kerbed pool, a headless saint sinking at the
+stair's foot. Its own file `game/models/yard-garden.txt`, run after
+yard-columns.txt; a `catch sunk-garden` line in yard.txt sends its rain to its
+pool. 7.0k blocks, 34k faces (share 10k). The bots' map finds the stair both
+ways. Open: how the 5.25 m drop hurts and whether bots wander down; to judge in play.
+
 Nothing else is in progress. To judge in play first: rules as data (generations 62 to 69); the deathmatch, spikes and pushes (generations 40 to 54); weather and light
 (generation 37), the sound pass (generation 35) and the flail (generation 34).
 A full spin into a bare chest does little on the bench (force 586, no

@@ -47,11 +47,12 @@ pub const YARD_FILE: &str = "game/models/yard.txt";
 /// The yard's text is its files run together: the base (`yard.txt`), then
 /// each yard thread's own file (2026-12-17), so they don't collide in one:
 /// the columns' capitals, bases and weeds, which also holds the decor's
-/// shared materials (oldstone .. fern) and their `soft` rows; then the
-/// colonnade's vaults and the iron work (`yard-vaults.txt`).
+/// shared materials (oldstone .. fern) and their `soft` rows; the sunk
+/// garden under the court; the colonnade's vaults and the iron work.
 const YARD: &str = concat!(
     include_str!("../models/yard.txt"),
     include_str!("../models/yard-columns.txt"),
+    include_str!("../models/yard-garden.txt"),
     include_str!("../models/yard-vaults.txt")
 );
 
@@ -1479,6 +1480,8 @@ mod tests {
         assert_eq!(b.standing_top(0, 0, 2000), 20000, "its third, inside the spire");
         assert_eq!(b.ground_at(0, 0, 11000), Some(8000), "inside its first storey");
         assert_eq!(b.ground_at(4000, 4000, 6000), Some(4000), "the keep's floor");
+        assert_eq!(b.ground_at(-5000, 16000, -1000), Some(-5600), "the sunk garden's floor, under the hole");
+        assert_eq!(b.standing_top(-1500, 18000, 1000), -350, "the court beside the garden's hole");
     }
 
     #[test]
