@@ -499,6 +499,42 @@ impl World {
                         lag_arm(&r.core, a, left, yaw, pitch);
                     }
                 }
+                // (a clash's give: the weapon arm pushed along the knock, or
+                // knocked open, before a second hand follows it: Attack.give)
+                if !crumpled {
+                    let give_ms = self.tuning.get("clash.give_ms").map_or(250.0, |v| js::max(0.0, v / 1000.0));
+                    let give_m = self.tuning.get("clash.give_mm").map_or(super::clash::GIVE_M, |v| js::max(0.0, v / 1000.0));
+                    let n = &self.npcs[i];
+                    let open = super::clash::open_give(&n.guard, now);
+                    let amount = super::clash::giving(n.f.give.as_ref(), now, give_ms);
+                    let give = match (open, n.f.give) {
+                        (Some((dir, amount, metres)), _) => Some((dir, amount, metres, None)),
+                        (None, Some(g)) if amount > 0.0 => Some((g.dir, amount, give_m, g.hand)),
+                        _ => None,
+                    };
+                    if let Some((dir, amount, metres, hand)) = give {
+                        // (of two: knocked open, the guarding item's; a clash's, the met item's)
+                        let pair = super::weapons::pair(&self.holds, id);
+                        let hand = if !pair {
+                            None
+                        } else if open.is_some() {
+                            super::guard::hands(self.arms.as_ref(), &self.holds, id).first().copied()
+                        } else {
+                            hand
+                        };
+                        let pair_row = hand.and_then(|l| {
+                            let ar = self.arms.as_ref()?;
+                            let s = super::weapons::swing_for(ar, &self.weps, &self.holds, id, "light", Some(l), None)?;
+                            (!s.bare).then(|| clash_core::attack::Row::from_val(&s.row))
+                        });
+                        let w_left = swing.as_ref().map(|s| s.s.left).or(held.as_ref().map(|h| h.left)).unwrap_or(false);
+                        let left = hand.unwrap_or(w_left);
+                        if let Some(grow) = pair_row.as_ref().or(row.as_ref()) {
+                            let root = (self.npcs[i].pose.yaw, a.pitch, a.roll);
+                            super::clash::pose_give(m, r, a, grow, left, root, dir, amount, metres);
+                        }
+                    }
+                }
                 // (two hands: the left on the handle or the shaft, eased on and off)
                 let n = &mut self.npcs[i];
                 match (row.as_ref(), grip) {

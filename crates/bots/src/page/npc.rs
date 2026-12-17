@@ -162,6 +162,8 @@ pub struct Fighter {
     /// Bout.place's: where it stood last frame and its velocity from there
     pub position: Option<[f64; 3]>,
     pub velocity: [f64; 3],
+    /// a clash's give on its weapon arm (Bout.showClash)
+    pub give: Option<super::clash::Give>,
 }
 
 /// An order of its mind's (Bout.give): { kind, holdUntil, height, hand, move, pressed }.

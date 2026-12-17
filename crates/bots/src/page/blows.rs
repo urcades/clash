@@ -125,6 +125,7 @@ impl World {
         let n = &self.npcs[i];
         let Some(l) = n.live.as_ref() else { return };
         let row = l.row.clone();
+        if std::env::var("BOTS_DBG").is_ok() { eprintln!("rel {} {} {:?} {:?} {:?}", now, n.id, blade.base, blade.tip, other_at); }
         let rel = live::relative(&n.live_tracker, &row, &blade, other_at, dt, Some(other));
         live::keep(&mut self.npcs[i].live_tracker, Some(&blade), other_at, Some(other));
         let Some(rel) = rel else { return };
@@ -153,16 +154,45 @@ impl World {
             contact::weapon_touch(Some(&s0), &s1, &solids, &zb)
         };
         let wkey = -1 - other; // (`w${id}`: its weapon's own key)
-        let tr = &mut self.npcs[i].live_tracker;
-        if met.is_some() {
-            // TODO(6e): the meeting of weapons (the faster closer sends it,
-            // with the other's weapon's travel in the `L` tail): not sent
-            let _ = live::may(tr, wkey, true, rel.speed, now);
-            return;
-        }
-        let _ = live::may(tr, wkey, false, 0.0, now);
-        if !live::may(tr, other, touching, rel.speed, now) {
-            return;
+        // (a meeting of weapons: sent once per approach, by the one of the
+        // two that closes faster there; the other's weapon's own travel,
+        // relative to its body as this path is, goes in the `L` tail, or
+        // a swing's state as Bout.weaponState has it)
+        let mut tail: Option<WeaponTail> = None;
+        if let Some((_, along, solid)) = met {
+            let dt_ms = dt * 1000.0;
+            let body = [rel.moved[0] / dt_ms * 1e6, rel.moved[1] / dt_ms * 1e6, rel.moved[2] / dt_ms * 1e6];
+            let lt = self.live_travel(other);
+            let own = lt.as_ref().filter(|lt| lt.0 == solid).map(|lt| {
+                let (b, t) = lt.1;
+                ([b[0] - body[0], b[1] - body[1], b[2] - body[2]], [t[0] - body[0], t[1] - body[1], t[2] - body[2]])
+            });
+            let at = own.map_or([0.0; 3], |(b, t)| [b[0] + (t[0] - b[0]) * along, b[1] + (t[1] - b[1]) * along, b[2] + (t[2] - b[2]) * along]);
+            let theirs = js::hypot(js::hypot(at[0], at[1]), at[2]) / 1000.0;
+            let may = live::may(&mut self.npcs[i].live_tracker, wkey, true, rel.speed, now);
+            let mine = may && rel.speed >= theirs;
+            tail = own.and_then(|o| live_tail(lt.as_ref().unwrap().2, o));
+            match self.weapon_state(other, now) {
+                None => {}
+                Some(mut st) => {
+                    if let Some((b, t)) = st.travel.as_mut() {
+                        for k in 0..3 {
+                            b[k] = js::round(b[k] - body[k]);
+                            t[k] = js::round(t[k] - body[k]);
+                        }
+                    }
+                    tail = Some(WeaponTail::Swing(st));
+                }
+            }
+            if !mine {
+                return;
+            }
+        } else {
+            let tr = &mut self.npcs[i].live_tracker;
+            let _ = live::may(tr, wkey, false, 0.0, now);
+            if !live::may(tr, other, touching, rel.speed, now) {
+                return;
+            }
         }
         // strikeTarget: the other as drawn
         let Some(o) = self.npc(other) else { return };
@@ -209,6 +239,9 @@ impl World {
             let fig = |v: Option<f64>| v.map_or("1000".to_string(), |v| int(js::min(1000.0, js::max(0.0, v))));
             w.push(format!("b {} 1 {other} {}", fig(mine), fig(theirs)));
         }
+        if let Some(t) = tail.as_ref() {
+            w.push(format!("w 1 {other} {}", t.words()));
+        }
         if let Some(left) = hand {
             w.push(format!("h {}", if left { 0 } else { 1 }));
         }
@@ -218,6 +251,13 @@ impl World {
         }
         let n = &mut self.npcs[i];
         n.struck_at = now;
+        if met.is_some() {
+            // (the body behind it is passed too, this approach; nothing felt)
+            live::sent(&mut n.live_tracker, wkey, now);
+            live::sent(&mut n.live_tracker, other, now);
+            self.live_sent.push_back(Blow { target: other, at: live::head_at(&row, blade.base, blade.tip), travel: rel.v, by: id, felt: false });
+            return;
+        }
         live::sent(&mut n.live_tracker, other, now);
         // (felt now: the struck body flinches, as the reply's absorbed would have it)
         let (on, k_flinch, k_voxels) = hits_knobs(&self.tuning);
@@ -231,6 +271,7 @@ impl World {
         if felt && !turned && momentum > 0.0 {
             if let Some(o) = self.npc_mut(other) {
                 let yaw = o.pose.yaw;
+                if std::env::var("BOTS_DBG").is_ok() { eprintln!("flinch {} {:?} {} {} {:?}", momentum, rel.v, yaw, now, axis); }
                 o.flinch = flinch(momentum * k_flinch, rel.v, yaw, now).or(o.flinch);
             }
         }
@@ -290,6 +331,7 @@ impl World {
         let Some(c) = c else { return };
         let Some(n) = self.npc_mut(c.target) else { return };
         let leans = flinch(absorbed, c.travel, n.pose.yaw, now);
+        if std::env::var("BOTS_DBG").is_ok() { eprintln!("answered {} {} {} {:?} felt {}", now, c.target, absorbed, c.travel, c.felt); }
         if !c.felt {
             n.flinch = leans.or(n.flinch);
         }
@@ -323,4 +365,95 @@ pub fn solid_zones(row: &Val) -> Vec<contact::SZone> {
         return vec![];
     }
     zones.iter().map(|z| contact::SZone { from: z.get("from_mm").num() / len, to: z.get("to_mm").num() / len, half: js::max(0.0, js::or0(z.get("half_thickness_mm").num())) / 1000.0 }).collect()
+}
+
+/// What a met weapon does, for the line's `w` tail: moving live
+/// (Live.tail: `L`), or in a swing (Bout.weaponState: `S`, `H`, `V`).
+#[derive(Debug, Clone)]
+pub enum WeaponTail {
+    Live { left: bool, base: [f64; 3], tip: [f64; 3] },
+    Swing(WeaponState),
+}
+
+/// Bout.weaponState's record: { hand, attack, chargePm, travel }.
+#[derive(Debug, Clone)]
+pub struct WeaponState {
+    pub hand: Option<bool>,
+    pub attack: String,
+    pub charge_pm: f64,
+    pub travel: Option<([f64; 3], [f64; 3])>,
+}
+
+impl WeaponTail {
+    fn words(&self) -> String {
+        let int = |x: f64| {
+            let r = js::round(x);
+            js::show(if r == 0.0 { 0.0 } else { r })
+        };
+        let hw = |l: bool| if l { "0" } else { "1" };
+        match self {
+            WeaponTail::Live { left, base, tip } => format!("L {} {}", hw(*left), base.iter().chain(tip).map(|&x| int(x)).collect::<Vec<_>>().join(" ")),
+            WeaponTail::Swing(s) => {
+                let c = js::min(1000.0, js::max(0.0, js::round(s.charge_pm)));
+                match (&s.travel, s.hand) {
+                    (Some((b, t)), Some(h)) => format!("V {} {} {} {}", hw(h), s.attack, int(c), b.iter().chain(t).map(|&x| int(x)).collect::<Vec<_>>().join(" ")),
+                    (_, Some(h)) => format!("H {} {} {}", hw(h), s.attack, int(c)),
+                    _ => format!("S {} {}", s.attack, int(c)),
+                }
+            }
+        }
+    }
+}
+
+/// Live.tail(hand, travel): None when it does not move.
+fn live_tail(left: bool, t: ([f64; 3], [f64; 3])) -> Option<WeaponTail> {
+    let r = |v: [f64; 3]| v.map(|x| { let y = js::round(x); if y == 0.0 { 0.0 } else { y } });
+    let (base, tip) = (r(t.0), r(t.1));
+    if !base.iter().chain(&tip).any(|&x| x != 0.0) {
+        return None;
+    }
+    Some(WeaponTail::Live { left, base, tip })
+}
+
+impl World {
+    /// liveTravel(o): its live weapon among its held solids (index), its
+    /// travel this frame (mm/s) and its hand (true: left).
+    fn live_travel(&self, id: i64) -> Option<(usize, ([f64; 3], [f64; 3]), bool)> {
+        let l = self.npc(id)?.live.as_ref()?;
+        let tr = self.held_tracks.get(&id)?;
+        let i = self.wielded_rows(id).iter().position(|e| e.2 >= 2 || e.1 == l.left)?;
+        Some((i, (*tr.travels.get(i)?)?, l.left))
+    }
+
+    /// Bout.weaponState(f, now, holds, Bout.swingTravel(..)): None for "C".
+    fn weapon_state(&self, id: i64, now: f64) -> Option<WeaponState> {
+        let s = self.npc(id)?.f.swing.as_ref()?;
+        if s.s.stopped_at.is_some() {
+            return None;
+        }
+        let stage = clash_core::attack::phase(&s.s, now).stage;
+        use clash_core::attack::Stage;
+        if !matches!(stage, Stage::Windup | Stage::Hold | Stage::Active) {
+            return None;
+        }
+        let charge = if s.s.held { js::max(0.0, js::min(1.0, (now - s.s.t0 - s.s.windup) / s.s.charge_ms)) } else { s.s.charge };
+        let pm = js::round(charge * 1000.0);
+        let attack = if s.attack.is_empty() { s.kind.clone() } else { s.attack.clone() };
+        let mut st = WeaponState { hand: None, attack, charge_pm: js::min(1000.0, js::max(0.0, pm)), travel: None };
+        // Bout.swingTravel: the swung item's travel
+        let travel = self.held_tracks.get(&id).and_then(|tr| {
+            let w = self.wielded_rows(id);
+            let i = w.iter().position(|e| e.2 >= 2).or_else(|| w.iter().position(|e| e.1 == s.s.left))?;
+            *tr.travels.get(i)?
+        });
+        if stage == Stage::Active && travel.is_some() {
+            st.hand = Some(!(s.grip >= 2 || !s.s.left));
+            st.travel = travel;
+            return Some(st);
+        }
+        if super::weapons::pair(&self.holds, id) {
+            st.hand = Some(s.s.left);
+        }
+        Some(st)
+    }
 }

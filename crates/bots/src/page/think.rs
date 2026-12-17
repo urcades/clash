@@ -351,8 +351,8 @@ impl World {
                     caps: fcaps,
                     id: m.id,
                     yaw: m.pose.yaw,
-                    swinging: false, // TODO(6e): fp.swing
-                    swing: Val::Null,
+                    swinging: m.f.swing.is_some(),
+                    swing: m.f.swing.as_ref().map_or(Val::Null, |s| super::swing::seen(&s.s, now)),
                     radius: movement::BODY_RADIUS,
                     chest: None,
                     top: None,
@@ -753,7 +753,7 @@ impl World {
             "youSpeed" => self.you_seen_speed(i),
             "youReach" => if you_reach.finite() { you_reach.clone() } else { 1.0.into() },
             "sees" => self.sees(i, true),
-            "swinging" => n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => struck,
+            "swinging" => n.f.swing.is_some() || n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => struck,
             "throwBow" => throw_bow,
         };
         self.npcs[i].archer_seen_at = now;
@@ -827,7 +827,7 @@ impl World {
             "throwK" => throw_k,
             "muscle" => self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64),
             "wind" => n.wind.wind, "sees" => self.sees(i, true),
-            "swinging" => n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => n.hit_at > n.thrower_seen_at,
+            "swinging" => n.f.swing.is_some() || n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => n.hit_at > n.thrower_seen_at,
             "pulling" => n.minds.arch.get("pull").truthy(), "shield" => self.shield_held(id),
             "incoming" => false, // TODO(6e): hurled things in flight
             "bowThrow" => bow_throw,

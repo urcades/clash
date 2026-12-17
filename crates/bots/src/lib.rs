@@ -127,6 +127,10 @@ impl Host {
         // (Bout.place: every fighter as the frame left it)
         let frame_s = self.world.frame_ms / 1000.0;
         self.world.fighters_placed(frame_s);
+        // (trackHeld: each fighter's held solids followed, for a clash's knock)
+        if self.world.rig.is_some() {
+            self.world.track_held(now);
+        }
         // (the live weapons' walls: liveFrame)
         if self.world.rig.is_some() {
             self.world.live_frame(now, dt);

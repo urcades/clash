@@ -213,6 +213,8 @@ pub struct World {
     /// liveSent: the live contacts sent, oldest first, each answered in
     /// order by a `lived` frame or a `live:` refusal
     pub live_sent: std::collections::VecDeque<super::blows::Blow>,
+    /// trackHeld's: each bot's held solids followed (Bout.track)
+    pub held_tracks: HashMap<i64, super::clash::Track>,
 }
 
 impl World {
@@ -533,6 +535,7 @@ impl World {
                 let c = self.live_sent.pop_front();
                 self.blow_answered(c, st.absorbed as f64, now);
             }
+            Msg::Clash(c) => self.clash_shown(&c, now),
             Msg::Error(m) if m.starts_with("live:") => {
                 self.live_sent.pop_front();
             }
@@ -752,6 +755,7 @@ impl World {
         n.mind_swing_end = None;
         n.swing_paid = None;
         n.flinch = None;
+        n.f.give = None;
         n.live_tracker = Default::default();
     }
 

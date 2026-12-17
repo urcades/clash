@@ -120,7 +120,7 @@ impl World {
             "speed" => trip,
             "youSpeed" => self.you_seen_speed(i),
             "you" => you.as_deref().map_or(Val::Null, Val::from),
-            "swinging" => false, // TODO(6e): !!cb.f.swing (swings)
+            "swinging" => n.f.swing.is_some(),
             "pending" => n.take.is_some() || now - n.kit_line_at < KIT_LINE_MS,
             "regearMs" => self.knobs.regear_ms.unwrap_or(20000.0),
             "pushy" => n.pushy,

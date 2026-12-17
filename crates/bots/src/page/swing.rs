@@ -293,7 +293,7 @@ impl World {
         let shake = if self.pain.wear(id, now, &pk) > 0.0 {
             let w = self.pain.wear(id, now, &pk);
             let rng = self.rng.as_mut().expect("the world's rng");
-            (rng.next("cloneAimShake<cloneSwing<?<pressed<step<stepSwing<npcThink<asFoe<drive<frameOnce<frame<?") - 0.5) * 0.3 * js::min(1.0, w)
+            (rng.next("cloneAimShake<cloneSwing<?<pressed<Object.step<stepSwing<npcThink<asFoe<drive<frameOnce<frame<?") - 0.5) * 0.3 * js::min(1.0, w)
         } else {
             0.0
         };
@@ -553,4 +553,30 @@ pub fn crouch_posed(drop: f64, s: Option<&attack::Swing>, t: f64) -> f64 {
     }
     let sink = if s.variant == "crouch-plunge" || s.variant == "rim-down" { BLOW_DROP * blow_weight(s, t) } else { 0.0 };
     js::max(drop, sink)
+}
+
+/// `Ward.seen(f.swing, now)`: what can be seen of a running swing (the
+/// page's swing record, as far as Ward.seen reads it).
+pub fn seen(s: &clash_core::attack::Swing, now: f64) -> Val {
+    if !now.is_finite() {
+        return Val::Null;
+    }
+    let mut aim = Val::obj();
+    aim.set("pitch", s.pitch.into());
+    if let Some(h) = s.height {
+        aim.set("height", h.into());
+    }
+    let mut r = Val::obj();
+    r.set("t0", s.t0.into());
+    r.set("kind", if s.heavy { "heavy" } else { "light" }.into());
+    r.set("variant", s.variant.as_str().into());
+    r.set("hand", if s.left { "left" } else { "right" }.into());
+    r.set("windup", s.windup.into());
+    r.set("active", s.active.into());
+    r.set("recover", s.recover.into());
+    r.set("held", s.held.into());
+    r.set("holdMs", s.hold_ms.into());
+    r.set("baseActive", s.base_active.into());
+    r.set("aim", aim);
+    clash_core::ward::seen(&r, now)
 }
