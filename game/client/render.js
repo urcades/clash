@@ -32,9 +32,10 @@
 // drawn mixed `amount` of the way toward `color` (the hovered part, in the
 // overhead view). Two uniforms per body; no instances are uploaded for it,
 // and a body without one is drawn exactly as before.
-// `setPlace(r, meshes, materials, field)` uploads the place (Place.mesh's
+// `setPlace(r, meshes, materials, field, wear)` uploads the place (Place.mesh's
 // chunks; the plan's material rows; the field [x0 y0 z0 x1 y1 z1] in
-// metres, whose four walls take wall paint), replacing any before.
+// metres, whose four walls take wall paint; (the yard, worn) the plan's
+// wear { streak, pit, edge, moss } and its groundCount, or none), replacing any before.
 // (The arena, slices 4-5) `updateChunks(r, meshes)` replaces only the
 // chunks of those keys (a block changed: only its chunks rebuilt);
 // `setFalling(r, list)` the pieces drawn falling, each { key, mesh
@@ -886,7 +887,85 @@ uniform int uMatPattern[${MATERIALS}];
 uniform vec4 uField; // x0, z0, x1, z1: the field's walls
 uniform float uWet; // (weather, slice 2) how wet the open ground is (0..1)
 uniform float uSnowCap; // (fix-ups: snow on things) a mechanism's part kept still in the snowfall: 0 none .. 1 its open tops white
+uniform vec4 uWear; // (the yard, worn) streaks, pits, worn edges, moss, 0..1 each (the plan's \`wear\` line)
+uniform int uMatWear[${MATERIALS}];
+uniform uint uGroundCount; // the place's ground cells come first: their wear runs on across them // 0 takes no wear, 1 worn, 2 carved (statues: no edges or streaks, moss faint)
 out vec4 outColor;
+// (the yard, worn) an integer hash per 20 mm cell, and blocky value noise
+float wHash(vec2 p, float k) {
+  uvec2 q = uvec2(ivec2(floor(p)) + ivec2(65536));
+  uint h = (q.x * 73856093u) ^ (q.y * 19349663u) ^ (uint(k) * 2654435761u);
+  h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+  return float(h) * (1.0 / 4294967295.0);
+}
+float wH(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float wNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(wH(i), wH(i + vec2(1, 0)), f.x), mix(wH(i + vec2(0, 1)), wH(i + vec2(1, 1)), f.x), f.y);
+}
+float wFbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * wNoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+// The wear, painted voxel by voxel (Ed's rule: it reads as voxels, as fire
+// does): every 20 mm cell of a face one flat colour, and cells too small to
+// see fade to their average. Ported from the yard viewer ("The yard, worn").
+vec3 worn(vec3 col, int kind, int pattern, vec2 uv, vec2 wh) {
+  bool carved = kind == 2, side = abs(vNormalL.y) < 0.5, up = vNormalL.y > 0.5;
+  uint block = vFace / 6u;
+  float bid = carved || block < uGroundCount ? 0.0 : float(block);
+  // the face's plane in the built place (m), its cell, the cell's centre
+  vec2 wp = abs(vNormalL.x) > 0.5 ? vLocal.zy : abs(vNormalL.y) > 0.5 ? vLocal.xz : vLocal.xy;
+  vec2 vc = floor(wp * 50.0 + 1e-3), wq = (vc + 0.5) / 50.0;
+  vec2 uc = floor(uv * 50.0 + 1e-3), whc = floor(wh * 50.0 + 1e-3);
+  float vpx = 1.0 / max(length(fwidth(wp * 50.0)), 1e-4), fine = smoothstep(1.2, 3.5, vpx);
+  float edgeC = min(min(uc.x, whc.x - 1.0 - uc.x), min(uc.y, whc.y - 1.0 - uc.y)); // cells to the face's edge
+  float joint = (pattern == 2 || pattern == 4) && !carved && edgeC < 1.0 ? 1.0 : 0.0;
+  float edge = uWear.z, streak = uWear.x, pit = uWear.y, moss = uWear.w;
+  if (edge > 0.0 && !carved) {
+    // worn edges: a ragged staircase of cells eaten back from the edge
+    vec2 g2 = floor(vc / 2.0);
+    float reach = floor(edge * 3.5 * wHash(g2, bid + 11.0) + 0.4 * edge); // 0..3 cells, changing every 2
+    float w = edgeC < reach ? 1.0 : 0.0;
+    float chip = edgeC < reach + 1.0 && wHash(g2, bid + 1.0) > 1.0 - 0.3 * edge ? 1.0 : 0.0;
+    col = mix(col, col * 1.1 + 0.02, w * 0.5 * edge);
+    col *= 1.0 - 0.4 * edge * chip * (1.0 - w) * fine - 0.06 * edge * (1.0 - fine);
+  }
+  if (edge > 0.0 && up && !carved) {
+    // worn seams on a top: the joint between stones a cell wide and dark,
+    // two cells here and there where the water ran along it
+    float wide = wHash(floor(vc / 3.0), bid + 13.0) < 0.35 * edge ? 2.0 : 1.0;
+    float seam = edgeC < wide ? 1.0 : 0.0;
+    col *= 1.0 - (0.45 * fine + 0.15 * (1.0 - fine)) * edge * seam;
+  }
+  if (streak > 0.0 && side && !carved) {
+    // acid rain: one-cell-wide dark runs down from the face's top, pale washes
+    float colId = floor(wq.x * 50.0);
+    float on = step(1.0 - 0.28 * streak, wHash(vec2(colId, 0.0), bid + 3.0));
+    float len = (4.0 + 40.0 * wHash(vec2(colId, 7.0), bid + 4.0)) * (0.5 + streak); // cells long
+    float fromTop = whc.y - 1.0 - uc.y;
+    float run = on * step(fromTop, len);
+    float wash = step(0.72, wHash(vec2(floor(colId / 6.0), 0.0), bid + 6.0)) * step(fromTop, len * 2.0);
+    col *= 1.0 - streak * (0.55 * run + 0.25 * wash);
+    col = mix(col, col * vec3(0.9, 1.0, 0.86), streak * run * 0.4);
+  }
+  if (pit > 0.0) {
+    // pitting: whole cells eaten out, singly and in 2 x 2 hollows, in patches
+    float cl = step(0.62 - 0.2 * pit, wFbm(floor(wq * 3.0) / 3.0 + bid * 0.07));
+    float big = step(1.0 - 0.05 * pit, wHash(floor(vc / 2.0), bid + 12.0));
+    float one = step(1.0 - 0.07 * pit, wHash(vc, bid + 7.0));
+    float p = cl * max(big, one);
+    float lip = cl * step(1.0 - 0.05 * pit, wHash(floor((vc + vec2(0, 2)) / 2.0), bid + 12.0)) * (1.0 - p) * step(1.0, mod(vc.y, 2.0)); // the row under a hollow catches light
+    col *= 1.0 - (0.5 * p - 0.1 * lip) * fine - 0.04 * pit * cl * (1.0 - fine);
+  }
+  if (moss > 0.0) {
+    // moss: tufts of cells in the joints, on tops where water sits, at walls' feet
+    float lay = up ? 1.0 : side ? (uc.y < 4.0 ? 1.0 : uc.y < 9.0 ? 0.5 : 0.0) + joint : 0.0;
+    float nz = wFbm(floor(wq * 4.0) / 4.0 + bid * 0.05) + 0.3 * wHash(vc, bid + 8.0);
+    float mo = step(1.12 - 0.5 * moss, nz) * step(0.01, lay);
+    vec3 mc = wHash(vc, bid + 9.0) < 0.5 ? vec3(0.40, 0.44, 0.31) : vec3(0.52, 0.54, 0.39); // (the viewer's, through its tone: lichen more than lawn)
+    col = mix(col, mc, mo * min(1.0, moss * 1.4) * (carved ? 0.55 : 0.9));
+  }
+  return col;
+}
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 uint dirAt(uint i) { return texelFetch(uDir, ivec2(int(i % ${DIR_W}u), int(i / ${DIR_W}u)), 0).r; }
 // (bodies, slice 3) this point's paint byte (level + 4 × look): a field
@@ -981,6 +1060,8 @@ void main() {
     float grain = pattern == 0 ? 1.2 : pattern == 1 || pattern == 5 ? 1.3 : pattern == 12 ? 0.0 : pattern == 6 || pattern == 9 || pattern == 10 ? 0.6 : 0.85;
     c = paintColour(c, vLocal, ivec3(floor(vLocal * 50.0 + vNormalL * 0.5)), grain);
   }
+  int wearKind = uMatWear[m];
+  if (wearKind > 0) c = worn(c, wearKind, pattern, uv, wh);
   if (vHurt > 0.5) {
     // (slices 4-5) a hurt block: darker, and cracks across its face, more
     // with each level (chipped, cracked, cut into)
@@ -2266,7 +2347,7 @@ void main() {
         ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], visible: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
-        matPattern: gl.getUniformLocation(walls, "uMatPattern"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
+        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), wear: gl.getUniformLocation(walls, "uWear"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
         materials: null, fieldBox: [-12, -12, 12, 12],
       },
       cubeBuf, cubeIdx, cubeCount: cubeData.length / 6,
@@ -2423,7 +2504,7 @@ void main() {
   }
 
   // The place (see the header): each chunk its own buffers, uploaded once.
-  function setPlace(r, meshes, materials, field) {
+  function setPlace(r, meshes, materials, field, wear) {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
     for (const c of a.chunks.concat(a.falling, a.moving)) dropChunk(gl, c);
@@ -2431,7 +2512,7 @@ void main() {
     a.falling = [];
     a.moving = [];
     a.version++; // (L1: the shadows drawn again)
-    placeMaterials(a, materials, field);
+    placeMaterials(a, materials, field, wear);
   }
   // (slice 3) a one-texel directory, 0: no face painted (before the paint's own)
   function emptyDir(gl) {
@@ -2568,14 +2649,20 @@ void main() {
     for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { const v = m.pos[3 * i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
     return { key: m.key, vao, buf, ibuf, count: m.index.length, lo, hi };
   }
-  function placeMaterials(a, materials, field) {
-    const colors = new Float32Array(3 * MATERIALS), vary = new Float32Array(MATERIALS), pattern = new Int32Array(MATERIALS);
+  // (the yard, worn) which patterns take the wear: stone's (flags, cobbles,
+  // ashlar, rock); statues and their hollows are carved (no worn edges or
+  // streaks, the moss fainter), as any material named `-worn`
+  const WEARS = ["flag", "cobble", "ashlar", "rock"];
+  function placeMaterials(a, materials, field, wear) {
+    const colors = new Float32Array(3 * MATERIALS), vary = new Float32Array(MATERIALS), pattern = new Int32Array(MATERIALS), wears = new Int32Array(MATERIALS);
     materials.slice(0, MATERIALS).forEach((mat, i) => {
       for (let k = 0; k < 3; k++) colors[3 * i + k] = mat.rgb[k] / 255;
       vary[i] = mat.vary / 100;
       pattern[i] = Math.max(0, window.Place.PATTERNS.indexOf(mat.pattern));
+      if (wear && WEARS.includes(mat.pattern)) wears[i] = /-worn$|^statue$|^hollow$/.test(mat.name) ? 2 : 1;
     });
-    a.materials = { colors, vary, pattern };
+    const w = wear ? [wear.streak, wear.pit, wear.edge, wear.moss].map((v) => Math.max(0, Math.min(100, v)) / 100) : [0, 0, 0, 0];
+    a.materials = { colors, vary, pattern, wears, wear: w, groundCount: (wear && wear.groundCount) || 0 };
     a.fieldBox = [field[0], field[2], field[3], field[5]];
   }
 
@@ -3715,6 +3802,9 @@ void main() {
       gl.uniform3fv(r.arena.matColor, mats.colors);
       gl.uniform1fv(r.arena.matVary, mats.vary);
       gl.uniform1iv(r.arena.matPattern, mats.pattern);
+      gl.uniform1iv(r.arena.matWear, mats.wears);
+      gl.uniform4fv(r.arena.wear, mats.wear);
+      gl.uniform1ui(r.arena.groundCount, mats.groundCount);
       const fb = r.arena.fieldBox;
       gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);
       gl.uniformMatrix4fv(r.arena.model, false, IDENTITY);

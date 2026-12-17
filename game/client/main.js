@@ -4782,7 +4782,7 @@ const duelMain = (DM) => {
   let skyMap = null;
   function usePlace(b) {
     Place.use(b);
-    Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field);
+    Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field, b.plan.wear && { ...b.plan.wear, groundCount: b.groundCount });
     skyMap = Sky.map(b);
     Render.setSkyMap(renderer, skyMap);
     placeBuilt = b;
