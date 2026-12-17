@@ -1564,13 +1564,15 @@ const duelMain = (DM) => {
   function runLines() {
     const wins = ladder.kills + ladder.spares, earned = 3 * wins, spent = Math.max(0, earned - (terminal.bank | 0));
     const kept = store.get(RUN_KEY()), a = kept && kept.start, b = figs(bodyFigures.get(PLAYER));
-    const f = (x) => (x ? `muscle ${x.muscle}  endurance ${x.endurance}  speed ${x.speed}` : "?");
+    // (the HUD pass, round 3: a key and its words a row, as the bar's)
+    const f = (k) => (!b ? "?" : a && a[k] !== b[k] ? `${a[k]} → ${b[k]}` : String(b[k]));
     // (weather, slice 9: and the run's weather, and its time from the draw to now)
     const w = runWeather, from = w ? RunWeather.timeOf(w.startCm) : "", to = w ? RunWeather.timeOf(w.hourCm) : "";
     return [
-      `rung ${rungNow()} reached · ${ladder.kills} killed · ${ladder.spares} spared · ${earned} points earned, ${spent} spent`,
-      a ? `from ${f(a)}  to ${f(b)}` : `now ${f(b)}`,
-      ...(w ? [`the weather: ${RunWeather.name(w)}, ${from === to ? `at ${to}` : `from ${from} into ${to}`}`] : []),
+      { key: "run", text: `rung ${rungNow()} reached · ${ladder.kills} killed · ${ladder.spares} spared` },
+      { key: "points", text: `${earned} earned · ${spent} spent` },
+      { key: "body", text: `muscle ${f("muscle")} · endurance ${f("endurance")} · speed ${f("speed")}` },
+      ...(w ? [{ key: "weather", text: `${RunWeather.name(w)}, ${from === to ? `at ${to}` : `from ${from} into ${to}`}` }] : []),
     ];
   }
   function bestRuns() { const b = store.get(BEST_KEY); return Array.isArray(b) ? b : []; }
@@ -8382,7 +8384,7 @@ const duelMain = (DM) => {
     // (ranged aiming: the crosshair, red on the clone, a hit's tick, opened by the kick)
     const cross = rangedUp() ? { red: !!(rangedAim && rangedAim.body), tick: Math.max(0, 1 - (now - hitTickAt) / TICK_MS), gap: 150 * Math.abs(gunRecoil.up) } : null;
     barFrame(now);
-    Hud.draw(hud, { width, height, points, felt: barUp ? null : felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette, cross, inset: barUp ? barInset : 0 });
+    Hud.draw(hud, { width, height, points, felt: barUp ? null : felt, seen, report, reach, contact, charge, wrap, head: aim.close ? null : head, swap, close: aim.close, view: input.view, cursor, label, screen, wind, vignette, cross, inset: barUp ? barInset : 0, bottom: barUp && (screen || report) ? Bar.height(barDom) : 0 });
   }
 
   // A pair's carries on `angles` (3D-1, body `id` holding two items): each
