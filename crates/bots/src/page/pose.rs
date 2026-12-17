@@ -81,6 +81,27 @@ fn yaw_to(a: [f64; 3], c: [f64; 2]) -> f64 {
     (a[0] - c[0]).jatan2(a[2] - c[1])
 }
 
+/// cb.spot's kind: the high ground with a bow, cover from the foe's.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SpotKind {
+    High,
+    Cover,
+}
+/// cb.spot: the bow's place, when it was looked for, since when it stands there.
+#[derive(Clone, Debug)]
+pub struct Spot {
+    pub at: f64,
+    pub spot: Option<[f64; 3]>,
+    pub kind: Option<SpotKind>,
+    pub since: Option<f64>,
+}
+impl Default for Spot {
+    fn default() -> Spot {
+        Spot { at: f64::NEG_INFINITY, spot: None, kind: None, since: None }
+    }
+}
+const SPOT_MS: f64 = 1000.0;
+
 impl World {
     /// The place's map (Nav.create), grown whole at once (the page grows
     /// it a few ms a frame), and each bot's way forgotten (Place.listen).
@@ -224,7 +245,24 @@ impl World {
         let g = [decision.get("goal").n(0), decision.get("goal").n(1)];
         let max_drop = self.clone_max_drop(i, decision);
         let dist = js::hypot(you[0] - me[0], you[2] - me[2]);
-        // TODO: the bow's high ground, cover from your bow (no bows in Shellshock)
+        // (the bow: the high ground; against your bow: cover, then the next)
+        let id = self.npcs[i].id;
+        let foe = self.npcs[i].foe.unwrap_or(super::world::GHOST);
+        let bow_mine = super::gun::bow_held(&self.holds, self.arms.as_ref(), id).is_some();
+        let bow_yours = super::gun::bow_held(&self.holds, self.arms.as_ref(), foe).is_some();
+        let mode = decision.get("mode");
+        let kind = if mode.is("regear") || mode.is("flee") {
+            None
+        } else if bow_mine && dist > 5.0 {
+            Some(SpotKind::High)
+        } else if bow_yours && !bow_mine && dist > 6.0 {
+            Some(SpotKind::Cover)
+        } else {
+            None
+        };
+        if kind != self.npcs[i].spot.kind {
+            self.npcs[i].spot = Spot { at: f64::NEG_INFINITY, spot: None, kind, since: None };
+        }
         if decision.get("straight").truthy() {
             return Some(Routed { goal: Some(g), jump: false, routed: false, face: None });
         }
@@ -236,14 +274,81 @@ impl World {
         } else {
             b.ground_at(g[0], g[1], f64::INFINITY, 0.0).unwrap_or(me[1])
         };
-        let goal = [g[0], goal_y, g[1]];
-        let mut r = self.route(i, me, goal, max_drop, now);
-        if r.routed && dist > 6.0 {
-            if let Some(rg) = r.goal {
-                r.face = Some(yaw_to(me, rg));
+        let mut goal = [g[0], goal_y, g[1]];
+        let mut face = None;
+        if let Some(kind) = kind.filter(|_| self.nav.as_ref().is_some_and(|n| n.done)) {
+            let cover_ms = self.tuned("clone.cover_ms").map_or(1500.0, |v| v / 1000.0);
+            let high_m = self.tuned("clone.high_mm").map_or(1.5, |v| v / 1000.0 / 1000.0);
+            let s = &mut self.npcs[i].spot;
+            let at = s.spot.is_some_and(|p| js::hypot(p[0] - me[0], p[2] - me[2]) < 0.6 && (p[1] - me[1]).abs() < 0.4);
+            if at && s.since.is_none() {
+                s.since = Some(now);
+            }
+            let done = kind == SpotKind::Cover && at && now - s.since.unwrap_or(now) >= cover_ms;
+            if (s.spot.is_none() && now - s.at >= SPOT_MS) || done {
+                s.at = now;
+                s.since = None;
+                let found = self.bow_spot(kind, me, you, max_drop, high_m);
+                self.npcs[i].spot.spot = found;
+            }
+            if let Some(p) = self.npcs[i].spot.spot {
+                goal = p;
+                face = Some(yaw_to(me, [you[0], you[2]]));
             }
         }
+        let mut r = self.route(i, me, goal, max_drop, now);
+        if face.is_none() && r.routed && dist > 6.0 {
+            if let Some(rg) = r.goal {
+                face = Some(yaw_to(me, rg));
+            }
+        }
+        if face.is_some() {
+            r.face = face;
+        }
         Some(r)
+    }
+
+    /// Nav.highGround / Nav.nextCover: the best place within reach by its way (Nav.spot), or none.
+    fn bow_spot(&self, kind: SpotKind, me: [f64; 3], you: [f64; 3], max_drop: f64, high_m: f64) -> Option<[f64; 3]> {
+        let b = self.place.as_ref()?;
+        let navm = self.nav.as_ref().filter(|n| n.done)?;
+        let max_cost = if kind == SpotKind::High { 35.0 } else { 10.0 };
+        let mut out = Vec::new();
+        if !navm.reachable(&mut self.nav_scratch.borrow_mut(), me, max_cost, max_drop, 12000.0, None, &mut out) {
+            return None;
+        }
+        let d_now = js::hypot(me[0] - you[0], me[2] - you[2]);
+        let (near, far) = (5.0, 18.0);
+        let mid = (near + far) / 2.0;
+        let mut best: Option<([f64; 3], f64)> = None;
+        for &(node, g) in &out {
+            let n = navm.node_xyz(node);
+            let sc = match kind {
+                SpotKind::High => {
+                    let d = js::hypot(n[0] - you[0], n[2] - you[2]);
+                    let up = n[1] - you[1];
+                    if up < high_m || d < near || d > far || b.segment([n[0], n[1] + 1.5, n[2]], [you[0], you[1] + 1.4, you[2]]).is_some() {
+                        f64::NEG_INFINITY
+                    } else {
+                        up - 0.15 * g - 0.1 * (d - mid).abs()
+                    }
+                }
+                SpotKind::Cover => {
+                    let d = js::hypot(n[0] - you[0], n[2] - you[2]);
+                    let eye = [you[0], you[1] + 1.6, you[2]];
+                    let covered = [1.3, 1.65].iter().all(|h| b.segment(eye, [n[0], n[1] + h, n[2]]).is_some());
+                    if d > d_now - 1.5 || d < 2.0 || !covered {
+                        f64::NEG_INFINITY
+                    } else {
+                        -d - 0.3 * g
+                    }
+                }
+            };
+            if sc > f64::NEG_INFINITY && best.is_none_or(|(_, s)| sc > s) {
+                best = Some((n, sc));
+            }
+        }
+        best.map(|(p, _)| p)
     }
 
     /// What a metre of way weighs at a place (Nav's weigh: the hazard

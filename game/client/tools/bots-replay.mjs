@@ -230,6 +230,12 @@ if (thinkTo) {
   const C = (own ? g : globalThis).Core, think0 = C.think;
   C.think = function think(a, b, rng) { if (process.env.BOTS_KEYS) process.stderr.write("think\n"); const args = JSON.stringify([frameNo, a, b], jr); const out = think0.call(this, a, b, rng); thought.push(`${args.slice(0, -1)},${JSON.stringify(out, jr)}]`); return out; };
 }
+// (debugging: BOTS_WRAP=Module.fn[,..] logs each call's arguments and answer, with the frame, to stderr)
+if (process.env.BOTS_WRAP) for (const name of process.env.BOTS_WRAP.split(",")) {
+  const [mod, fn] = name.split("."), M = (own ? g : globalThis)[mod], f0 = M && M[fn];
+  if (typeof f0 !== "function") { process.stderr.write(`no ${name}\n`); continue; }
+  M[fn] = function wrapped(...a) { const out = f0.apply(this, a); try { process.stderr.write(`${name} ${frameNo} ${JSON.stringify(a, jr)} -> ${JSON.stringify(out, jr)}\n`); } catch (e) { process.stderr.write(`${name} ${frameNo} (unprintable)\n`); } return out; };
+}
 const flush = () => new Promise((r) => setImmediate(r));
 let frames = 0;
 for (const e of events) {

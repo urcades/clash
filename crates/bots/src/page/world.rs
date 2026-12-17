@@ -129,6 +129,8 @@ pub struct World {
     pub item_weapon: HashMap<i64, String>,
     /// `rack`: the rack's places.
     pub rack: BTreeMap<i64, Option<crate::net::Held>>,
+    /// `swaps`: the takes sent and not yet answered: (owner, item, at).
+    pub swaps: Vec<(i64, i64, f64)>,
     /// `arrowsBy`: where each arrow and round is (the floor frame's), and
     /// `floorItem`, the floor's items; `armourBy`, `standBy`, `shedBy`.
     pub arrows: BTreeMap<i64, crate::net::Arrow>,
@@ -284,6 +286,16 @@ impl World {
                 }
                 self.holds = holds;
                 self.held_rest = h;
+                // (the swaps it answers: the newest whose body now holds its item, and every older one)
+                let last = self.swaps.iter().rposition(|&(owner, item, _)| self.holds.iter().any(|(&(b, _), v)| b == owner && v.item == item));
+                if let Some(last) = last {
+                    let done: Vec<i64> = self.swaps.drain(..=last).map(|s| s.0).collect();
+                    for o in done {
+                        if let Some(n) = self.npcs.iter_mut().find(|n| n.id == o) {
+                            n.take = None;
+                        }
+                    }
+                }
             }
             Msg::Rack(places) => self.rack = places,
             Msg::Floor(f) => {

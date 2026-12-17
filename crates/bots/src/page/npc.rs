@@ -181,6 +181,10 @@ pub struct Npc {
     pub take: Option<(i64, f64)>,
     /// `kitLineAt`: when its gear's last stow, draw or grip line went.
     pub kit_line_at: f64,
+    /// `hazardLineAt`: when its last hang (or hazard) line went.
+    pub hazard_line_at: f64,
+    /// `hipTried`: the items it tried hanging on its hip.
+    pub hip_tried: std::collections::HashSet<i64>,
     /// `kitStopped`: its blow met a guard (Gear.blow's "guarded").
     pub kit_stopped: bool,
     /// Its crouch (Crouch.create's u, drop), the drop its swings aim from.
@@ -199,6 +203,8 @@ pub struct Npc {
     pub swing_paid: bool,
     /// its way (Nav.router), the dashes paid for (cb.paid)
     pub router: super::pose::Router,
+    /// `spot`: the bow's place it goes to (cloneGoal)
+    pub spot: super::pose::Spot,
     pub paid: Option<(f64, f64)>,
     /// its drawn top over its feet (n.top), once posed
     pub top: Option<f64>,
@@ -256,6 +262,8 @@ impl Npc {
             wrap_asked: false,
             take: None,
             kit_line_at: f64::NEG_INFINITY,
+            hazard_line_at: f64::NEG_INFINITY,
+            hip_tried: Default::default(),
             kit_stopped: false,
             crouch: (0.0, 0.0),
             aim_drop: 0.0,
@@ -269,6 +277,7 @@ impl Npc {
             ward_aim: clash_core::val::Val::Null,
             swing_paid: false,
             router: super::pose::Router::default(),
+            spot: super::pose::Spot::default(),
             paid: None,
             top: None,
             bones: Vec::new(),

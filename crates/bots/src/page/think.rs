@@ -43,6 +43,10 @@ pub struct Front {
     pub pace_ctx: Val,
 }
 
+const SWAP_MS: f64 = 1000.0;
+const SWAP_FORGET_MS: f64 = 3000.0;
+const KIT_LINE_MS: f64 = 600.0;
+
 impl World {
     pub(crate) fn tv(&self, key: &str, d: f64) -> f64 {
         self.tuning.get(key).copied().filter(|v| v.is_finite()).unwrap_or(d)
@@ -1370,10 +1374,13 @@ impl World {
         let tired = sm.boost_scale.filter(|x| x.is_finite()).unwrap_or(1.0);
         let scale = (if pace_dash { tired * decision.get("dashScale").num() } else { tired }) * burden.dash;
         n.dash_order = Some(super::npc::DashOrder { dash: sm.boost && !sm.down, boost_scale: scale, down: sm.down, toward: decision.get("dashIn").truthy() });
-        if n.take.is_some_and(|(_, at)| now - at > 1200.0) {
-            n.take = None;
+        if n.take.is_some_and(|(_, at)| now - at > SWAP_MS) {
+            n.take = None; // (its answer lost or never coming)
         }
-        // TODO(6e): Bout.takeLine (a weapon on the floor), the hip, swings
+        let _ = n;
+        self.swaps.retain(|s| now - s.2 <= SWAP_FORGET_MS);
+        let take_lines = self.take_ask(i, &decision, now);
+        let n = &mut self.npcs[i];
         super::guard::holding(&mut n.guard, held_key, now);
         let wants = super::guard::wants(&n.guard, &super::guard::Wants { held: guard_key, swinging: false, pressed: false, locked: n.f.locked, crumpled: n.f.crumpled }, now);
         let gline = super::guard::step(&mut n.guard, wants, now);
@@ -1388,12 +1395,59 @@ impl World {
         n.clone_stands = stands;
         n.legs = legs;
         n.decision = decision;
+        for l in take_lines {
+            self.send(&l);
+        }
         if let Some(l) = gline {
             if self.send(&l) {
                 super::guard::sent(&mut self.npcs[i].guard);
             }
         }
         // TODO: cb.pose.breath (drawn), Mind.swung after a swing
+    }
+
+    /// Bout.takeLine and its hip (a one-handed weapon in the hand the take
+    /// would empty hung on the right hip first): the lines to send, and the
+    /// take and swap kept.
+    fn take_ask(&mut self, i: usize, decision: &Val, now: f64) -> Vec<String> {
+        let id = self.npcs[i].id;
+        let take = decision.get("take");
+        // (TODO(6e): heldBodies of the running cuts)
+        if !take.finite() || self.npcs[i].take.is_some() {
+            return vec![];
+        }
+        let hand_v = decision.get("takeHand");
+        let hand: Option<i64> = if hand_v.is("left") { Some(0) } else if hand_v.is("right") { Some(1) } else if hand_v.finite() { Some(hand_v.num() as i64) } else { None };
+        let what = if decision.get("takeFrom").is("rack") { format!("rack {}", take.num() as i64) } else { format!("floor {}", take.num() as i64) };
+        let head = if id == 1 { format!("swap {what}") } else { format!("swap {id} {what}") };
+        let ask = match hand {
+            Some(h) => format!("{head} {h}"),
+            None => head,
+        };
+        let mut out = vec![];
+        let hung0 = self.held_rest.hung.as_ref().and_then(|m| m.get(&id)).is_some_and(|l| l.iter().any(|(s, _)| *s == 0));
+        if now - self.npcs[i].hazard_line_at >= KIT_LINE_MS && !hung0 {
+            let h = hand.unwrap_or(0);
+            let held = self.holds.get(&(id, h));
+            let other = self.holds.get(&(id, 1 - h));
+            let row = held.and_then(|x| x.weapon.as_deref()).and_then(|w| self.arms.as_ref().and_then(|a| a.row(w)));
+            if let (Some(held), Some(row)) = (held, row) {
+                if !row.get("plate").truthy() && !other.is_some_and(|o| o.item == held.item) && !self.npcs[i].hip_tried.contains(&held.item) {
+                    let item = held.item;
+                    self.npcs[i].hip_tried.insert(item);
+                    out.push(format!("hang {id} {h} 0"));
+                    self.npcs[i].hazard_line_at = now;
+                    return out;
+                }
+            }
+        }
+        // (TODO(6e): off its feet, Down.LIMP and over, no take)
+        out.push(ask);
+        self.npcs[i].take = Some((take.num() as i64, now));
+        let item = decision.get("takeItem");
+        let item = if matches!(item, Val::Undef | Val::Null) { take.num() as i64 } else { item.num() as i64 };
+        self.swaps.push((id, item, now));
+        out
     }
 
     /// heldKey(body).
