@@ -16,7 +16,8 @@ use crate::schema::Arena;
 /// fresh arena gives it go (as the range's do, `ladder::range_arm`; `R`
 /// makes them again, and this takes them again). Elsewhere nothing.
 pub fn ready(db: &Db<Arena>) -> fold3::Result<()> {
-    if !crate::place::is_meadow() {
+    // (the tower greybox: its body 2 a dog at the gate too)
+    if !crate::place::is_meadow() && !crate::place::is_tower() {
         return Ok(());
     }
     if db.read(|r| crate::creature::of(r, CLONE))? != crate::creature::DOG {

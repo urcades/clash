@@ -41,6 +41,7 @@ window.Sky = (() => {
   const TILT = 0.5; // radians the sun's path leans from overhead (noon ~61° up)
   const MOON_TILT = 0.62; // the moon's path, a little further over
   const CELL = 0.25; // m: the sky map's columns
+  const MOST = 2048; // the most columns a side (a bigger field's are coarser)
   const LOW = -100; // m: a column with nothing in it
   const GONE = 4; // Place.GONE
 
@@ -151,8 +152,11 @@ window.Sky = (() => {
   }
   function map(built) {
     const f = built.field; // [x0 y0 z0 x1 y1 z1] m
-    const x0 = f[0], z0 = f[2], w = Math.max(1, Math.ceil((f[3] - f[0]) / CELL)), d = Math.max(1, Math.ceil((f[5] - f[2]) / CELL));
-    const m = { x0, z0, cell: CELL, w, d, top: new Float32Array(w * d), version: 1 };
+    // (the tower greybox) a field over 512 m keeps the map within 2048
+    // columns a side: coarser columns, as many as a small place's
+    const cell = Math.max(CELL, Math.max(f[3] - f[0], f[5] - f[2]) / MOST);
+    const x0 = f[0], z0 = f[2], w = Math.max(1, Math.ceil((f[3] - f[0]) / cell)), d = Math.max(1, Math.ceil((f[5] - f[2]) / cell));
+    const m = { x0, z0, cell, w, d, top: new Float32Array(w * d), version: 1 };
     fill(m, built, 0, 0, w - 1, d - 1);
     return m;
   }

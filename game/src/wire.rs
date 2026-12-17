@@ -4425,7 +4425,7 @@ mod tests {
                 "transform beyond i32",
                 ok("1 1000 R 3000000000 0 0 0 0 0 1"),
             ),
-            ("piece too far", ok("1 1000 R 200000 0 0 0 0 0 1")),
+            ("piece too far", ok("1 1000 R 6000000 0 0 0 0 0 1")),
             (
                 "bad body",
                 line(

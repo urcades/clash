@@ -339,6 +339,10 @@ const duelMain = (DM) => {
   // creatures, in the server's meadow arenas; no bouts: body 2 is a dog
   // held in its stance, never thinking)
   const MEADOW = !DM && !RANGE && typeof location !== "undefined" && new URLSearchParams(location.search).has("meadow");
+  // (the tower greybox: `/?tower=1`, the town and the tower's empty floors
+  // up to the cloud deck's top, to walk and feel its size; no fighting, the
+  // page's fly key (Tower.flyKey) and its far view (Vista) on)
+  const TOWER = !DM && !RANGE && !MEADOW && typeof location !== "undefined" && new URLSearchParams(location.search).has("tower");
   // (performance pass, slice 1) The bots' host with no screen (bots.mjs
   // sets `window.duelHeadless`; a browser's page never has it, and it is
   // read only on the host): nothing drawn, no mesh built for looks, no
@@ -441,6 +445,10 @@ const duelMain = (DM) => {
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => (DM ? { pos: DM.pos.slice(), yaw: DM.yaw } : Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI }); // (deathmatch, slice 3: where the server put its body)
   let player = Move.make(startOf().pos);
+  // (the tower greybox: its fly and floor keys, its readout; its far view)
+  const tower = TOWER && !HEADLESS ? Tower.create() : null;
+  if (tower) Tower.attach(tower, document);
+  const vista = TOWER && !HEADLESS ? Vista.create({ clouds: new URLSearchParams(location.search).get("clouds") !== "0", div: Number(new URLSearchParams(location.search).get("cloudres")) || 2 }) : null;
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step. Both
   // bodies carry what their damage does to the pose (as the clone's below):
@@ -504,7 +512,8 @@ const duelMain = (DM) => {
   // looked for at most each SPOT_MS (cloneSpot)
   let nav = null;
   const NAV_MS = 3, SPOT_MS = 1000;
-  Place.listen((b) => { nav = Nav.create(b, navOpts()); for (const n of npcs.values()) { n.router = Nav.router(); n.spot = { at: -Infinity, spot: null, kind: null, since: null }; } });
+  Place.listen((b) => { nav = TOWER ? null : Nav.create(b, navOpts()); // (the tower greybox: no one routes there; its 1.3 km would take minutes)
+ for (const n of npcs.values()) { n.router = Nav.router(); n.spot = { at: -Infinity, spot: null, kind: null, since: null }; } });
   // (hazards, slice 5) the clone in the living place (Hazard): the place's
   // dangers (what its way weighs), its memory (saving itself, a chance)
   let hazard = null;
@@ -1070,7 +1079,7 @@ const duelMain = (DM) => {
   // (wind.clone_rest and wind.clone_ready as cloneRest and cloneReady: when it rests)
   const mindKnobs = { light: 0.6, heavy: 0.25, charged: 0.15, pauseMin: 600, pauseMax: 1200, chargeMs: 900, walk: 2.8, cloneRest: Wind.DEFAULTS.clone_rest, cloneReady: Wind.DEFAULTS.clone_ready };
   // (a new mind waits a pause before its first attack: Mind.rested)
-  let fighting = !MEADOW, modeNote = null; // (beasts, slice 1: the meadow never fights)
+  let fighting = !MEADOW && !TOWER, modeNote = null; // (beasts, slice 1: the meadow never fights)
   // Its feet (Feet, stage 3E-1): the clever footwork over the plain mind,
   // on while clone.mind is (mindKnobs.mind, with clone.skill and
   // clone.bold_pm as skill and bold: none until the tuning frame tells
@@ -1229,6 +1238,7 @@ const duelMain = (DM) => {
   const chooser = Chooser.create();
   chooser.range = RANGE; // (the gun range: its gun kits, its title)
   chooser.meadow = MEADOW; // (beasts, slice 1: its title)
+  chooser.tower = TOWER; // (the tower greybox: its title)
   try { chooser.name = (Dm.load(window.localStorage) || {}).name || ""; } catch { /* (no storage) */ } // (deathmatch, slice 3: the name kept)
   let chooserFighting = null;
   function openChooser() {
@@ -1245,7 +1255,7 @@ const duelMain = (DM) => {
     Chooser.setOpen(chooser, false);
     barUp = true; Bar.setShown(barDom, true);
     Sound.ui("close"); // (the sound pass, slice 6)
-    fighting = MEADOW ? false : chooserFighting === null ? true : chooserFighting; // (beasts, slice 1: the meadow's beasts never fight)
+    fighting = MEADOW || TOWER ? false : chooserFighting === null ? true : chooserFighting; // (beasts, slice 1: the meadow's beasts never fight)
     chooserFighting = null;
     cb.mind = Mind.rested(now, mindKnobs, Math.random);
     cb.feet = Feet.create();
@@ -1604,7 +1614,7 @@ const duelMain = (DM) => {
   // reload still knows them), its words on the death screen, and the ten
   // best runs kept in this browser (an arena's store goes after a day idle)
   // (the gun range: its runs and its best kept apart from the ring's)
-  const RUN_KEY = () => `clash.run.${RANGE ? "range-" : MEADOW ? "meadow-" : ""}${arenaId}`, BEST_KEY = RANGE ? "clash.best-range" : "clash.best", BEST_MAX = 10;
+  const RUN_KEY = () => `clash.run.${RANGE ? "range-" : MEADOW ? "meadow-" : TOWER ? "tower-" : ""}${arenaId}`, BEST_KEY = RANGE ? "clash.best-range" : "clash.best", BEST_MAX = 10;
   const store = { get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* (private mode: kept for this page only) */ } }, drop: (k) => { try { localStorage.removeItem(k); } catch (e) { /* */ } } };
   const figs = (f) => (f ? { frame: f.frame | 0, muscle: f.muscle | 0, endurance: f.endurance | 0, speed: f.speed | 0 } : null);
   function runStart() {
@@ -1641,7 +1651,7 @@ const duelMain = (DM) => {
   // seconds while they change, and put back as an item's kept stains before
   // it is first taken in hand (Paint.keepWeapon); R forgets them
   const bladeStore = {
-    key: () => `clash.blood.${RANGE ? "range-" : MEADOW ? "meadow-" : ""}${arenaId}`, at: -Infinity, last: "", loaded: null,
+    key: () => `clash.blood.${RANGE ? "range-" : MEADOW ? "meadow-" : TOWER ? "tower-" : ""}${arenaId}`, at: -Infinity, last: "", loaded: null,
     fill(item) {
       if (this.loaded === null) this.loaded = store.get(this.key()) || {};
       if (item !== null && item !== undefined) Paint.keepWeapon(paint, item, this.loaded[item]);
@@ -5266,6 +5276,11 @@ const duelMain = (DM) => {
       if (placeBuilt && placeBuilt === serverPlace && placeBuilt.digest === b.digest && placeBuilt.count === b.count) { placeChanged(msg.changes, performance.now(), false); return; }
       serverPlace = b;
       usePlace(b);
+      // (the tower greybox: it opens in the afternoon, the sun over the sea;
+      // the test aid's hour still moves it)
+      // (and clear, a light wind, so the first look is at the whole of it;
+      // the ` menu's weather still changes it)
+      if (TOWER && net && !lightState.target) { net.send("weather set 0 0 300"); lightState.hour = lightState.target = 15.5; net.send(hourLine(15.5)); }
       placeChanged(msg.changes, performance.now(), false);
       toStart();
     },
@@ -6208,7 +6223,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, MEADOW ? "meadow" : RANGE), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, MEADOW ? "meadow" : TOWER ? "tower" : RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's
@@ -12514,7 +12529,9 @@ const duelMain = (DM) => {
     const playerBurden = burdenOf(PLAYER);
     const playerWindSpeeds = { ...windSpeeds, run: windSpeeds.run * playerBurden.step, walk: windSpeeds.walk * playerBurden.step };
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
-    const { alpha } = Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(planting(moveSample()), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    if (tower && Tower.jumps(tower, player, startOf())) liveTrackers.delete(PLAYER); // (the tower greybox: a floor's jump, or Home)
+    if (tower && tower.look) { input.yaw = tower.look.yaw; input.pitch = tower.look.pitch; tower.look = null; } // (and the checks' turn: duelTower.look)
+    const { alpha } = tower && Tower.flying(tower) ? Tower.fly(tower, player, input, frameMs) : Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(planting(moveSample()), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
@@ -13968,7 +13985,7 @@ const duelMain = (DM) => {
     const size = viewSize(), aspect = size.width / size.height;
     const proj = Input.over(input)
       ? Mat.perspective(cam.over_fov_deg * DEG, aspect, 1, 200)
-      : Mat.perspective(aimFov() * DEG, aspect, 0.05, 100); // (ranged aiming: zoomed while F is held)
+      : Mat.perspective(aimFov() * DEG, aspect, TOWER ? 0.1 : 0.05, TOWER ? 9000 : 100); // (ranged aiming: zoomed while F is held) (the tower greybox: out to its top, 3.9 km up)
     // (blood, slice 1: woozy, the player's first-person view sways)
     const playerWoozy = woozyOf(PLAYER);
     // (slice 3: and trembles with pain's wear, Pain.shake)
@@ -14068,7 +14085,9 @@ const duelMain = (DM) => {
       rain: rainDrawn, // (weather, slice 2: the falling rain, the wet ground)
       snow: snowDrawn, // (weather, slice 3: the falling snow, the snow lying)
       wind: windDrawn, debris: Debris.instances(blown, Cold.instances(coldState)), // (weather, slice 4: the wind, what it blows) (slice 6: and breath and steam)
+      vista, // (the tower greybox: the land past the field, the cloud deck)
     });
+    if (tower) Tower.readout(tower, player.p);
     ribbons.count = 0; // (the next frame's, from nothing)
     glows.count = 0;
     readoutFrame(now); // (bodies, slice 4: what changed, in words)

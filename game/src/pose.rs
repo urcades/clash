@@ -12,8 +12,9 @@ use crate::rig::{self, BONES, DOFS};
 use crate::schema::{ArenaRead, BodyId, PartIx, VoxelKey, VoxelRow};
 use crate::voxels::VOXEL_MM;
 
-/// The largest position coordinate a pose may carry, in mm.
-pub const MAX_POS_MM: u64 = 100_000;
+/// The largest position coordinate a pose may carry, in mm ((the tower
+/// greybox) 5 km: its town is 1.3 km across, its top 3.9 km up).
+pub const MAX_POS_MM: u64 = 5_000_000;
 /// The largest root lift a pose may carry, either way, in mm.
 pub const MAX_LIFT_MM: i32 = 2_000;
 /// The integers of a pose on the wire.
@@ -400,7 +401,7 @@ mod tests {
         assert!(parse_pose(&ints[..40]).is_err(), "the untilted layout");
         assert!(parse_pose(&[ints.clone(), vec![0]].concat()).is_err());
         let mut far = ints.clone();
-        far[2] = -200_000;
+        far[2] = -6_000_000;
         assert!(parse_pose(&far).is_err());
         let mut huge = ints.clone();
         huge[7] = i64::from(i32::MAX) + 1;
@@ -432,7 +433,7 @@ mod tests {
         p.lift_mm = -2001;
         assert!(check(&p).is_err());
         p.lift_mm = 0;
-        p.pos_mm[2] = 100_001;
+        p.pos_mm[2] = (MAX_POS_MM + 1) as i32;
         assert!(check(&p).is_err());
     }
 
@@ -495,7 +496,7 @@ mod tests {
         assert_eq!(Pose::from_ints(&old[..39]), None);
         assert_eq!(Pose::from_ints(&[]), None);
         let mut far = p.ints();
-        far[0] = 200_000;
+        far[0] = 6_000_000;
         assert_eq!(Pose::from_ints(&far), None);
     }
 

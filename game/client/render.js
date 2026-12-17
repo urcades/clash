@@ -3665,7 +3665,9 @@ void main() {
     const airOn = !!(r.air && frame.air && window.Air && window.Air.active(frame.air));
     // (painted look) the painterly filter draws off screen too, in the air's targets
     const filterOn = !!(paint.filter && r.air && r.air.paint);
-    const offT = airOn || filterOn ? airTargets(r, gl.drawingBufferWidth, gl.drawingBufferHeight) : null;
+    // (the tower greybox) its far view's clouds read the scene's depth: off screen too
+    const vista = frame.vista && window.Vista ? frame.vista : null;
+    const offT = airOn || filterOn || vista ? airTargets(r, gl.drawingBufferWidth, gl.drawingBufferHeight) : null;
     const airT = airOn ? offT : null;
     if (offT) gl.bindFramebuffer(gl.FRAMEBUFFER, offT.scene.fb);
     // the sky: murked by the lesser eye (all of it only when both are blind)
@@ -3694,6 +3696,9 @@ void main() {
       gl.depthMask(true);
       gl.enable(gl.DEPTH_TEST);
     }
+    // (the tower greybox) the land and the sea past the field, over the sky
+    // and under the place (Vista.far: its own depth, cleared after)
+    if (vista) window.Vista.far(vista, gl, { view: frame.view, proj: frame.proj, eye: [eye[12], eye[13], eye[14]], light });
     // (L1) the light's uniforms of a lit program, and its two textures (units 3 and 4)
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, r.shadow ? r.shadow.live.tex : null);
@@ -4046,6 +4051,23 @@ void main() {
       gl.uniform4f(p.airEven, airColor[0], airColor[1], airColor[2], airEven);
       gl.uniform3f(p.airEye, eye[12], eye[13], eye[14]);
     };
+    if (vista && offT) {
+      // (the tower greybox) the cloud deck and the air's haze over what is
+      // drawn, up to the scene's depth (Vista.near)
+      const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, offT.scene.fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, offT.depthFb.fb);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, offT.scene.fb);
+      gl.viewport(0, 0, w, h);
+      gl.activeTexture(gl.TEXTURE9);
+      gl.bindTexture(gl.TEXTURE_2D, offT.depth);
+      gl.activeTexture(gl.TEXTURE0);
+      window.Vista.near(vista, gl, { invViewProj, eye: [eye[12], eye[13], eye[14]], light, depthUnit: 9, t: performance.now() / 1000, fb: offT.scene.fb, size: [w, h] });
+      gl.activeTexture(gl.TEXTURE9);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     if (airT) airPass(r, frame, airT, invViewProj, ambAir, blind, setLight);
     if (r.heaven && light.bolt && light.bolt.glow > 0) {
       // (lightning: Storm.light's bolt) added over the sky alone (the far

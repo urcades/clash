@@ -1689,7 +1689,7 @@ mod tests {
                 "too far",
                 CLONE,
                 Stance {
-                    pos_mm: [0, 0, 100_001],
+                    pos_mm: [0, 0, 5_000_001],
                     ..at(STANDING)
                 },
             ),
@@ -2346,8 +2346,8 @@ mod tests {
             ("unknown id", 5555, here),
             ("not a piece", CLONE, here),
             ("zero quaternion", id, [10, 20, 30, 0, 0, 0, 0]),
-            ("too far", id, [100_001, 20, 30, 0, 0, 0, 10000]),
-            ("too far below", id, [10, -100_001, 30, 0, 0, 0, 10000]),
+            ("too far", id, [5_000_001, 20, 30, 0, 0, 0, 10000]),
+            ("too far below", id, [10, -5_000_001, 30, 0, 0, 0, 10000]),
         ] {
             let err = set_rest(&db, body, at).expect_err(why);
             assert!(!err.is_empty() && err.len() < 200, "{why}: {err}");
@@ -2403,7 +2403,7 @@ mod tests {
         assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap().unwrap().frozen, folded.clamped().ints());
 
         let before = db.read(|r| r.pieces.get(&id)).unwrap();
-        let far = Pose { pos_mm: [200_000, 0, 0], ..folded };
+        let far = Pose { pos_mm: [6_000_000, 0, 0], ..folded };
         assert!(set_rest_posed(&db, id, here, Some(&far)).is_err());
         assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap(), before);
         let item = moving_piece(&db, Kind::Item);
