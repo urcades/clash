@@ -55,6 +55,8 @@ use crate::wire::ClientMsg;
 
 /// The place the match plays in.
 pub const PLACE: &str = "hall";
+/// (Shellshock) The guns-only match's place: the yard.
+pub const GUNS_PLACE: &str = "yard";
 
 /// How often the match's own work runs (about 30 a second): the leavers,
 /// the referee, the bots.
@@ -262,8 +264,8 @@ pub fn death_line(dead: &str, killer: Option<&str>, death: &Death, last: Option<
 /// heat's; the 20 s a death counted fully became the heat's cooling.)
 const NEAR_MM: i64 = 20_000;
 /// (Shellshock) A body's reach over the spawns in the guns-only match:
-/// guns reach across the island, so a spawn 20 m from one is no refuge.
-const GUN_NEAR_MM: i64 = 36_000;
+/// guns reach across the yard, so a spawn 20 m from one is no refuge.
+const GUN_NEAR_MM: i64 = 50_000;
 const DEATH_NEAR_MM: i64 = 12_000;
 const SEEN: i64 = 400;
 const SLACK: i64 = 60;
@@ -330,7 +332,7 @@ fn sees(a: [i32; 3], b: [i32; 3]) -> bool {
 
 /// (Rules as data, slice 6) The place's spawn points: each one's number
 /// (`spawn-<n>`) and feet. (Shellshock) In the guns-only match, its own
-/// (`gun-spawn-<n>`: the hall's walkway round the edge).
+/// (`gun-spawn-<n>`: the yard's walkway round the edge and its towers).
 fn spawn_points(guns: bool) -> Vec<(u16, [i32; 3])> {
     spawn_anchors(guns).into_iter().zip(1..).map(|(a, n)| (n, [a[0], a[1], a[2]])).collect()
 }
@@ -568,7 +570,7 @@ impl Match {
 
     /// (Shellshock) As [`Match::open`], the guns-only match when `guns`.
     pub fn open_mode(path: &Path, guns: bool) -> Result<Arc<Match>, String> {
-        let hall = crate::place::index_of(PLACE).ok_or("no hall")?;
+        let hall = crate::place::index_of(if guns { GUNS_PLACE } else { PLACE }).ok_or("no hall")?;
         let _here = crate::place::Here::set(hall);
         let db = crate::arenas::open_arena(path)?;
         let db = Arc::new(db);
@@ -2425,27 +2427,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// (Shellshock) The guns-only match spawns its bodies on the hall's
-    /// walkway round the edge, never in the court or on the bridges, and
-    /// the next one away from those already standing.
+    /// (Shellshock) The guns-only match plays in the yard and spawns its
+    /// bodies on its walkway round the edge or its towers' roofs, never in
+    /// the court, and the next one away from those already standing.
     #[test]
     fn shellshock_spawns_on_the_walkway_far_apart() {
         let dir = std::env::temp_dir().join(format!("dm-gunspawn-{}-{}", std::process::id(), now_ms()));
         let m = Match::open_mode(&dir.join("shellshock"), true).unwrap();
         let _here = m.here();
-        assert_eq!(spawn_anchors(true).len(), 12, "the hall's gun spawns");
+        assert_eq!(spawn_anchors(true).len(), 20, "the yard's gun spawns");
         let mut at = Vec::new();
         for (who, kit) in [("aaa", 0), ("bbb", 1), ("ccc", 2)] {
             let (_, s) = m.join(who, who, "slight", 0, kit).unwrap();
-            assert_eq!(s.pos_mm[1], 4_000, "{who} on the walkway: {:?}", s.pos_mm);
-            assert!(s.pos_mm[0].abs().max(s.pos_mm[2].abs()) >= 20_000, "{who} at the edge: {:?}", s.pos_mm);
+            assert!(s.pos_mm[1] >= 4_000, "{who} on the walkway or a tower: {:?}", s.pos_mm);
+            assert!(s.pos_mm[0].abs().max(s.pos_mm[2].abs()) >= 30_000, "{who} at the edge: {:?}", s.pos_mm);
             at.push(s.pos_mm);
         }
-        // (a body is not made within 2 m of one standing; with three of
-        // twelve taken, each is a corner or more away from the others)
+        // (each far from the others: the reach is most of the yard)
         for (i, a) in at.iter().enumerate() {
             for b in &at[..i] {
-                assert!(dist(*a, *b) >= 11_000, "{a:?} near {b:?}");
+                assert!(dist(*a, *b) >= 30_000, "{a:?} near {b:?}");
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
