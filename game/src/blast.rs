@@ -45,19 +45,32 @@ fn to_box(p: [i32; 3], bx: &[i32; 6]) -> i64 {
 /// Grenade `item` bursts at `at` (mm), seen by its page at `now_ms` (see
 /// the module). Returns the blocks it changed and the bodies it struck.
 pub fn burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+    explode(db, item, at, now_ms, |r| {
+        let Some(row) = r.items.get(&item)? else { return Ok(Some(format!("there is no item {item}"))) };
+        if row.weapon != crate::gun::GRENADE || !matches!(row.at, Place::Flying { .. }) {
+            return Ok(Some(format!("item {item} is not a grenade in flight")));
+        }
+        let Some(l) = r.loosed.get(&item)? else { return Ok(Some(format!("item {item} is not in flight"))) };
+        let flown = i64::from(l.speed_mm_s.max(0)) * i64::try_from(now_ms.saturating_sub(l.at_ms)).unwrap_or(i64::MAX / 1_000_000) / 1000;
+        let off = (0..3).map(|a| i64::from(at[a] - l.from[a]).pow(2)).sum::<i64>();
+        if (off as f64).sqrt() as i64 > flown + SLACK_MM {
+            return Ok(Some(format!("grenade {item} could not have flown so far")));
+        }
+        Ok(None)
+    })
+}
+
+/// Item `item` bursts at `at` (mm) as a grenade does ([`burst`]), once
+/// `check` (reading the arena as it stands) finds no reason it may not
+/// (`Some(why)`): the launcher's grenade landing, or (crippling, round 2)
+/// a hand grenade set off on a body or in a hand.
+pub fn explode(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64, check: impl Fn(&crate::schema::ArenaRead<'_>) -> fold3::Result<Option<String>>) -> Result<(usize, usize), String> {
     let refuse = |why: String| -> fold3::Result<_> { Err(fold3::Error::reject(Refused(why))) };
     let near: Vec<(BodyId, crate::schema::Stance, i64)> = db
         .write(|tx| {
             let r = tx.read();
-            let Some(row) = r.items.get(&item)? else { return refuse(format!("there is no item {item}")) };
-            if row.weapon != crate::gun::GRENADE || !matches!(row.at, Place::Flying { .. }) {
-                return refuse(format!("item {item} is not a grenade in flight"));
-            }
-            let Some(l) = r.loosed.get(&item)? else { return refuse(format!("item {item} is not in flight")) };
-            let flown = i64::from(l.speed_mm_s.max(0)) * i64::try_from(now_ms.saturating_sub(l.at_ms)).unwrap_or(i64::MAX / 1_000_000) / 1000;
-            let off = (0..3).map(|a| i64::from(at[a] - l.from[a]).pow(2)).sum::<i64>();
-            if (off as f64).sqrt() as i64 > flown + SLACK_MM {
-                return refuse(format!("grenade {item} could not have flown so far"));
+            if let Some(why) = check(&r)? {
+                return refuse(why);
             }
             let mut bodies = Vec::new();
             for body in crate::bodies::FIGHTERS {

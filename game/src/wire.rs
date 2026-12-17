@@ -1491,6 +1491,16 @@ pub enum ClientMsg {
     /// (Crippling) `give-in <body>`: the body turns what it holds on itself
     /// (`givein`); in a match only.
     GiveIn(BodyId),
+    /// (Crippling, round 2) `prime <body>`: the pin out of its first worn
+    /// hand grenade (`grenade::prime`).
+    Prime(BodyId),
+    /// `lob <body> <item> <from x y z mm> <dir x y z ×1000> <vel x y z
+    /// mm/s> <drop 0|1>`: the primed grenade thrown, or dropped where it
+    /// is (`grenade::lob`).
+    Lob(BodyId, ItemId, [i32; 3], [i32; 3], [i32; 3], bool),
+    /// `cook-off <body>`: its primed grenade's fuse has run out
+    /// (`grenade::cook_off`).
+    CookOff(BodyId),
     /// Blood, slice 1, a test aid (the ` menu): set the player's blood to
     /// this many thousandths of full.
     BloodTo(i64),
@@ -2143,6 +2153,24 @@ fn parse_snowblood(line: &str) -> Result<ClientMsg, String> {
     Ok(ClientMsg::SnowBlood(kind, spots))
 }
 
+/// (Crippling, round 2) `lob <body> <item> <from x y z> <dir x y z> <vel x
+/// y z> <drop 0|1>`.
+fn parse_lob(line: &str) -> Result<ClientMsg, String> {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let [_, body, item, fx, fy, fz, dx, dy, dz, vx, vy, vz, drop] = w.as_slice() else {
+        return Err("a lob line is `lob <body> <item> <from x y z> <dir x y z> <vel x y z> <drop 0|1>`".into());
+    };
+    let n = |w: &str| w.parse::<i32>().map_err(|_| format!("{w:?} is not a number"));
+    Ok(ClientMsg::Lob(
+        body.parse().map_err(|_| format!("{body:?} is not a body"))?,
+        item.parse().map_err(|_| format!("{item:?} is not an item"))?,
+        [n(fx)?, n(fy)?, n(fz)?],
+        [n(dx)?, n(dy)?, n(dz)?],
+        [n(vx)?, n(vy)?, n(vz)?],
+        *drop == "1",
+    ))
+}
+
 pub fn parse(line: &str) -> Result<ClientMsg, String> {
     // no other request has more than nine words (a `stone` line naming its
     // block, the arena slice 4); a tenth makes any unknown
@@ -2352,6 +2380,9 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["figures", ..] => Err("a figures line is `figures <body> <frame> <muscle> <fat> <endurance> <speed>`".into()),
         ["pulse"] => Ok(ClientMsg::Pulse),
         ["give-in", body] => Ok(ClientMsg::GiveIn(body.parse().map_err(|_| format!("{body:?} is not a body"))?)),
+        ["prime", body] => Ok(ClientMsg::Prime(body.parse().map_err(|_| format!("{body:?} is not a body"))?)),
+        ["cook-off", body] => Ok(ClientMsg::CookOff(body.parse().map_err(|_| format!("{body:?} is not a body"))?)),
+        ["lob", ..] => parse_lob(line),
         // (the ladder, slice 2: the opponent's too, a test aid that ends a bout)
         ["bleed-to", pm, "2"] => pm
             .parse()

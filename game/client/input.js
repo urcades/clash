@@ -75,7 +75,7 @@ window.Input = (() => {
   const HEAVY_KEY = "KeyX"; // held as a press goes down: the press is heavy
   const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight", "KeyF", "KeyC", "KeyB", "KeyO", "KeyI", HEAVY_KEY]); // tracked while down (I: the deathmatch's scoreboard, slice 5; J: the joint demo; E: hold to swap weapons, Rack, and a press then takes; Shift: run; F: block; C: crouch; B: the clone's test guard; X: heavy)
   // the held keys taken only plainly and with the panel closed
-  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB", "KeyO", "KeyY", "KeyU", HEAVY_KEY]); // (U: hold to hone on the whetstone, weapon damage slice 7) // (O: hold to wrap a wound, blood slice 2) (Y: held with a hand's button, a throw: throwing, slice 1)
+  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB", "KeyO", "KeyY", "KeyU", "Digit4", HEAVY_KEY]); // (4: hold to pull a grenade's pin, let go to throw it: crippling, round 2) // (U: hold to hone on the whetstone, weapon damage slice 7) // (O: hold to wrap a wound, blood slice 2) (Y: held with a hand's button, a throw: throwing, slice 1)
 
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,

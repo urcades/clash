@@ -617,6 +617,15 @@ fn ward_on(k: &Val) -> bool {
     k.truthy() && k.get("guard").num() > 0.0 && k.get("mind").num() > 0.0 && k.get("skill").num().is_finite() && k.get("bold").num().is_finite()
 }
 
+/// (Crippling) main.js's SWAY_RAD, DESPERATE and DESPERATE_RAD: a wounded
+/// arm's wander (rad), and a desperate shot's cone (× and + rad).
+/// how long a bot lies hopeless before it may give in, and how likely
+const HOPELESS_MS: f64 = 6000.0;
+const GIVE_IN_CHANCE: f64 = 0.5;
+const SWAY_RAD: f64 = 0.012;
+const DESPERATE: f64 = 3.0;
+const DESPERATE_RAD: f64 = 0.06;
+
 fn wound_val(w: &crate::net::Wound) -> Val {
     let v3 = |a: [i64; 3]| Val::Arr(a.iter().map(|&x| Val::Num(x as f64)).collect());
     let mut o = rec! {
@@ -681,6 +690,24 @@ impl World {
         }
         let ms = self.tuning.get("retch.ms").copied().filter(|v| v.is_finite()).map_or(1500.0, |v| v / 1000.0);
         (now - since) % every < ms
+    }
+
+    /// (Crippling, felt wounds; main.js woundedLimbs) The legs (0 left, 1
+    /// right) and the arms (hand and fingers too) of `body` a wound or a
+    /// lodged arrow is in.
+    pub fn wounded_limbs(&self, body: i64) -> (std::collections::BTreeSet<i64>, std::collections::BTreeSet<i64>) {
+        let (mut legs, mut arms) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        let parts = self.wounds.iter().filter(|(_, w)| w.body == body).map(|(_, w)| w.part).chain(self.lodged_in(body).into_iter().map(|(_, p)| p));
+        for p in parts {
+            match p {
+                12 => { legs.insert(0); }
+                14 => { legs.insert(1); }
+                4..=7 => { arms.insert(0); }
+                8..=11 => { arms.insert(1); }
+                _ => {}
+            }
+        }
+        (legs, arms)
     }
 
     /// Lodged.inBody: the arrows lodged in `body`, as (arrow, part).
@@ -1298,6 +1325,16 @@ impl World {
         }
         let hands = super::gun::hands(&self.holds, id, &gun);
         let cone = super::gun::cone(&self.npcs[i].recoil, &row, vel, hands, still, now);
+        // (crippling, felt wounds and desperate fire, as the player's: a
+        // wounded arm throws its rounds wider; lying, legless or one-handing
+        // a two-handed gun, every round goes wild)
+        let (legs_hurt, arms_hurt) = self.wounded_limbs(id);
+        let _ = legs_hurt;
+        let cone = cone + SWAY_RAD * arms_hurt.len() as f64;
+        let ds = self.npcs[i].down.state;
+        let legless = self.npcs[i].caps.as_ref().is_some_and(|c| (c.caps >> 2) & 1 == 0 || (c.caps >> 3) & 1 == 0);
+        let two_one = row.get("two_hand").truthy() && hands < 2;
+        let cone = if legless || ds == super::down::DOWN || ds == super::down::CRAWLING || two_one { cone * DESPERATE + DESPERATE_RAD } else { cone };
         let mm = |a: [f64; 3]| a.iter().map(|c| js::show(js::round(c * 1000.0))).collect::<Vec<_>>().join(" ");
         let k = self.bow_knobs();
         let kg = super::gun::round_kg(Some(arms), row.get("round"));
@@ -1334,11 +1371,8 @@ impl World {
         let wk = self.knobs.wind.clone();
         let ck = self.knobs.crouch;
         let walk = self.knobs.m("walk");
-        let legs = self.lodged_in(id).iter().filter_map(|&(_, p)| match p {
-            12 => Some(0),
-            14 => Some(1),
-            _ => None,
-        }).collect::<std::collections::BTreeSet<_>>().len();
+        // (crippling, felt wounds: a leg a wound is in limps as one an arrow is in)
+        let legs = self.wounded_limbs(id).0.len();
         let leg_pm = self.tuning.get("lodged.leg_pm").copied().filter(|v| v.is_finite()).unwrap_or(600.0);
         let retching = self.retching(id, now);
         let woozy = self.woozy_of(id, now);
@@ -1478,6 +1512,10 @@ impl World {
         if let Some(l) = self.grapple_line(i, now) {
             self.send(&l);
         }
+        // (crippling: a bot lying hopeless a while may turn its weapon on itself)
+        if let Some(l) = self.give_in_line(i, now) {
+            self.send(&l);
+        }
         if let Some(l) = gline {
             if self.send(&l) {
                 super::guard::sent(&mut self.npcs[i].guard);
@@ -1499,6 +1537,37 @@ impl World {
         let last = self.npcs[i].mind_swing_end;
         self.npc_mind_swung(i, now, last);
         self.npcs[i].mind_swing_end = self.npcs[i].f.swing.as_ref().map(|s| (clash_core::attack::active_end(&s.s), s.s.recover));
+    }
+
+    /// Give in (hold K) when hopeless: down or legless, no hand that grasps
+    /// or both arms hurt, bleeding, and still so after HOPELESS_MS; then a
+    /// GIVE_IN_CHANCE roll, once a life.
+    fn give_in_line(&mut self, i: usize, now: f64) -> Option<String> {
+        let id = self.npcs[i].id;
+        let Some(caps) = self.npcs[i].caps.as_ref().map(|c| c.caps) else { return None };
+        let bit = |b: u32| (caps >> b) & 1 == 1;
+        if !bit(5) {
+            // dead: the next life starts afresh
+            self.npcs[i].hopeless = None;
+            self.npcs[i].gave_in = false;
+            return None;
+        }
+        let ds = self.npcs[i].down.state;
+        let (legs, arms) = self.wounded_limbs(id);
+        let grounded = !bit(2) || !bit(3) || ds == super::down::DOWN || ds == super::down::CRAWLING || legs.len() >= 2;
+        let handless = (!bit(0) && !bit(1)) || arms.len() >= 2;
+        let bleeding = self.wounds.iter().any(|(_, w)| w.body == id);
+        if self.npcs[i].gave_in || !bit(4) || !(grounded && handless && bleeding) {
+            self.npcs[i].hopeless = None;
+            return None;
+        }
+        let since = *self.npcs[i].hopeless.get_or_insert(now);
+        if now - since < HOPELESS_MS {
+            return None;
+        }
+        self.npcs[i].gave_in = true;
+        let rng = self.rng.as_mut().expect("the world's rng");
+        (rng.next("give-in") < GIVE_IN_CHANCE).then(|| format!("give-in {id}"))
     }
 
     /// Guard.swingLowers(arms, holds, id, hand, wears(id)).

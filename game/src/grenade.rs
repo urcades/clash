@@ -1,0 +1,663 @@
+//! Hand grenades (crippling, round 2): worn on the body as the bandage
+//! rolls and the magazines are, thrown or dropped with the pin out, and set
+//! off by a shot.
+//!
+//! - **Worn.** A hand grenade is an item [`FRAG`] (no `weapons` row: the
+//!   swap and the rack refuse it, as a roll) at `Place::Belt` slots
+//!   [`FIRST`].. ([`WORN`] of them, past the belt's five pouches and before
+//!   the chest rig's `gun::RIG_FIRST`), hung on the belt's front at
+//!   [`SLOT_MM`] in the hips' frame. Shellshock's fighters spawn with
+//!   [`START`] ([`stock`], from `fighters::make_in` when the body holds a
+//!   gun).
+//! - **Primed** ([`prime`]): the first worn one goes to the hand, pin out:
+//!   slot [`PRIMED`], its `loosed` row stamping when (`at_ms`). Primed for
+//!   [`COOK_MS`] it bursts where it is ([`cook_off`], said by the page that
+//!   holds it).
+//! - **Let go** ([`lob`]): thrown, it becomes the launcher's grenade in
+//!   flight (`gun::GRENADE`, `Place::Flying`) and bursts where it lands
+//!   (`blast::burst`, as that round does); dropped (a body that cannot
+//!   throw, or chooses to: "pull the pin and drop it where you lie"), it
+//!   stays primed at the feet (its `loosed` row's `from`, speed
+//!   [`DROPPED`]) until it cooks off.
+//! - **Shot** ([`hit_on_body`], from the strike): a blow that reaches the
+//!   hips near a worn grenade, or a hand of a body holding one primed, sets
+//!   it off there and then (`blast::explode`) once the blow is written.
+
+use fold3::schema::Db;
+
+use crate::bodies;
+use crate::schema::{Arena, ArenaRead, ArenaWrite, BodyId, ItemId, ItemRow, Loosed, Place};
+
+/// A hand grenade's item name.
+pub const FRAG: &str = "frag";
+/// The belt slots worn grenades hang at, and how many.
+pub const FIRST: u8 = 5;
+pub const WORN: u8 = 2;
+/// The slot of the one in the hand, pin out.
+pub const PRIMED: u8 = 7;
+/// Grenades at every Shellshock spawn.
+pub const START: u8 = 2;
+/// Each worn slot's place in the hips' frame (mm, +x the body's left, +z
+/// forward): the belt's front, either side of the buckle, low.
+pub const SLOT_MM: [[i32; 3]; WORN as usize] = [[-130, -10, 95], [130, -10, 95]];
+/// Cells (the voxel's) a blow may land from a worn grenade's slot and set
+/// it off.
+pub const HIT_CELLS: i32 = 3;
+/// ms from the pin to the burst.
+pub const COOK_MS: u64 = 4000;
+/// ms a page's word of a cook-off may come early (its clock and the link).
+const EARLY_MS: u64 = 400;
+/// mm/s a grenade leaves a throwing hand at (a lob).
+pub const LOB_MM_S: i32 = 14_000;
+/// A dropped grenade's `loosed` speed: it lies primed where it fell.
+pub const DROPPED: i32 = -1;
+/// mm a page's hand may be from its body's middle (a throw's or a drop's
+/// start).
+const REACH_MM: i64 = 1600;
+/// mm a body's middle stands over its feet.
+const MIDDLE_MM: i32 = 1000;
+/// The first item id grenades take (clear of every other kind's ids).
+pub const ITEMS_FIRST: ItemId = 1 << 27;
+
+fn refuse<T>(why: String) -> fold3::Result<T> {
+    Err(fold3::Error::reject(crate::rack::Refused(why)))
+}
+
+fn said(e: fold3::Error) -> String {
+    match e.rejected::<crate::rack::Refused>() {
+        Some(crate::rack::Refused(why)) => why.clone(),
+        None => format!("the grenade: {e}"),
+    }
+}
+
+/// `body`'s worn grenades as committed in `r`: (slot, item), by slot.
+pub fn worn(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId)>> {
+    let mut out = Vec::new();
+    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
+        if let Place::Belt { body: b, slot } = item.at
+            && b == body
+            && (FIRST..FIRST + WORN).contains(&slot)
+            && item.weapon == FRAG
+        {
+            out.push((slot, id));
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// `body`'s primed grenade, in its hand or dropped (its `loosed` speed
+/// [`DROPPED`]), as committed in `r`: the item and its `loosed` row.
+pub fn primed(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, Loosed)>> {
+    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
+        if item.at == (Place::Belt { body, slot: PRIMED }) && item.weapon == FRAG {
+            return Ok(r.loosed.get(&id)?.map(|l| (id, l)));
+        }
+    }
+    Ok(None)
+}
+
+/// `body`'s worn grenades are `n` (up to [`WORN`]): one it has stays, one
+/// missing is made, one primed is gone; at every Shellshock spawn.
+pub fn stock(tx: &mut ArenaWrite<'_>, body: BodyId, n: u8) -> fold3::Result<()> {
+    let r = tx.read();
+    let have = worn(&r, body)?;
+    let stale = primed(&r, body)?.map(|(id, _)| id);
+    drop(r);
+    if let Some(id) = stale {
+        tx.items.remove(&id)?;
+        tx.loosed.remove(&id)?;
+        crate::items::forget(tx, id)?;
+    }
+    for &(slot, id) in &have {
+        if slot >= FIRST + n {
+            tx.items.remove(&id)?;
+            crate::items::forget(tx, id)?;
+        }
+    }
+    let mut next = ITEMS_FIRST;
+    for slot in FIRST..FIRST + n.min(WORN) {
+        if have.iter().any(|(s, _)| *s == slot) {
+            continue;
+        }
+        while tx.items.get(&next)?.is_some() {
+            next += 1;
+        }
+        tx.items.upsert(next, ItemRow { weapon: FRAG.into(), home: -1, at: Place::Belt { body, slot } })?;
+        next += 1;
+    }
+    Ok(())
+}
+
+fn middle(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<[i32; 3]>> {
+    Ok(r.stance.get(&body)?.map(|s| [s.pos_mm[0], s.pos_mm[1] + MIDDLE_MM, s.pos_mm[2]]))
+}
+
+fn dist(a: [i32; 3], b: [i32; 3]) -> i64 {
+    ((0..3).map(|k| i64::from(a[k] - b[k]).pow(2)).sum::<i64>() as f64).sqrt() as i64
+}
+
+/// Body `body` pulls the pin on its first worn grenade: it is in the hand
+/// ([`PRIMED`]), its fuse running from `now_ms`. Refused with none worn,
+/// one already primed, or no hand that grasps; dead or out cold.
+pub fn prime(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<ItemId, String> {
+    db.write(|tx| {
+        let r = tx.read();
+        let (_, caps) = crate::caps::read(&r, body)?;
+        let has = |c: u8| caps & (1 << c) != 0;
+        if !has(crate::caps::ALIVE) || !has(crate::caps::CONSCIOUS) {
+            return refuse(format!("body {body} cannot pull a pin"));
+        }
+        if !has(crate::caps::GRASP_LEFT) && !has(crate::caps::GRASP_RIGHT) {
+            return refuse(format!("body {body} has no hand to pull a pin with"));
+        }
+        if primed(&r, body)?.is_some() {
+            return refuse(format!("body {body} already has a grenade with its pin out"));
+        }
+        let Some(&(_, item)) = worn(&r, body)?.first() else { return refuse(format!("body {body} wears no grenade")) };
+        let from = middle(&r, body)?.unwrap_or_default();
+        drop(r);
+        bodies::move_item(tx, item, Place::Belt { body, slot: PRIMED })?;
+        tx.loosed.upsert(item, Loosed { by: body, at_ms: now_ms, speed_mm_s: 0, from, vel: [0, 0, 0] })?;
+        Ok(item)
+    })
+    .map_err(said)
+}
+
+/// Body `body` lets its primed grenade `item` go from `from` (mm, its
+/// hand as its page has it): thrown along `dir` (× 1000) with its own
+/// motion `vel` (mm/s), it flies as the launcher's grenade and bursts where
+/// it lands; `drop`ped, it lies at `from` and cooks off there. The speed
+/// it left at (0 dropped).
+pub fn lob(db: &Db<Arena>, body: BodyId, item: ItemId, from: [i32; 3], dir: [i32; 3], vel: [i32; 3], drop_it: bool, now_ms: u64) -> Result<i32, String> {
+    db.write(|tx| {
+        let r = tx.read();
+        let Some((held, l)) = primed(&r, body)?.filter(|(_, l)| l.speed_mm_s != DROPPED) else { return refuse(format!("body {body} holds no grenade with its pin out")) };
+        if held != item {
+            return refuse(format!("item {item} is not body {body}'s grenade"));
+        }
+        let mid = middle(&r, body)?.unwrap_or(from);
+        let from = if dist(mid, from) > REACH_MM { mid } else { from };
+        drop(r);
+        if drop_it {
+            tx.loosed.upsert(item, Loosed { from, speed_mm_s: DROPPED, vel: [0, 0, 0], ..l })?;
+            return Ok(0);
+        }
+        let n = ((0..3).map(|k| f64::from(dir[k]).powi(2)).sum::<f64>()).sqrt().max(1.0);
+        let d = dir.map(|c| f64::from(c) / n);
+        // (its own motion held to a walk, as a throw's)
+        let walk = 2500.0;
+        let own = vel.map(|c| f64::from(c).clamp(-walk, walk));
+        let v = [0, 1, 2].map(|k| d[k] * f64::from(LOB_MM_S) + own[k]);
+        let speed = (v.iter().map(|c| c * c).sum::<f64>()).sqrt() as i32;
+        let row = tx.items.get(&item)?.unwrap_or_else(|| ItemRow { weapon: FRAG.into(), home: -1, at: Place::Flying { by: body } });
+        tx.items.upsert(item, ItemRow { weapon: crate::gun::GRENADE.into(), at: Place::Flying { by: body }, ..row })?;
+        tx.loosed.upsert(item, Loosed { by: body, at_ms: now_ms, speed_mm_s: speed, from, vel: v.map(|c| c as i32) })?;
+        Ok(speed)
+    })
+    .map_err(said)
+    .inspect(|_| {
+        if !drop_it && let Ok(mut t) = THROWN.lock() {
+            t.insert(item, body);
+        }
+    })
+}
+
+/// Where body `body`'s primed grenade `item` is: dropped, where it lies;
+/// in the hand, before its middle.
+fn where_primed(r: &ArenaRead<'_>, body: BodyId, item: ItemId) -> fold3::Result<Option<[i32; 3]>> {
+    let Some(l) = r.loosed.get(&item)? else { return Ok(None) };
+    if l.speed_mm_s == DROPPED {
+        return Ok(Some(l.from));
+    }
+    let Some(s) = r.stance.get(&body)? else { return Ok(Some(l.from)) };
+    let yaw = f64::from(s.yaw_mrad) / 1000.0;
+    let fore = [-yaw.sin(), -yaw.cos()];
+    Ok(Some([s.pos_mm[0] + (fore[0] * 300.0) as i32, s.pos_mm[1] + MIDDLE_MM, s.pos_mm[2] + (fore[1] * 300.0) as i32]))
+}
+
+/// Body `body`'s primed grenade (in the hand or dropped) has cooked: it
+/// bursts where it is. Refused before its time.
+pub fn cook_off(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(usize, usize), String> {
+    let found = db
+        .read(|r| -> fold3::Result<_> {
+            for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
+                if item.at == (Place::Belt { body, slot: PRIMED }) && item.weapon == FRAG {
+                    let at = where_primed(r, body, id)?;
+                    let l = r.loosed.get(&id)?;
+                    return Ok(at.zip(l).map(|(at, l)| (id, at, l.at_ms)));
+                }
+            }
+            Ok(None)
+        })
+        .map_err(|e| e.to_string())?;
+    let Some((item, at, pinned)) = found else { return Err(format!("body {body} has no grenade with its pin out")) };
+    if now_ms + EARLY_MS < pinned + COOK_MS {
+        return Err(format!("grenade {item} has not cooked yet"));
+    }
+    set_off(db, item, at, now_ms)
+}
+
+/// Hand grenade `item` (worn, primed or dropped: still a [`FRAG`]) bursts
+/// at `at` (mm): the blast ([`crate::blast::explode`]), then its
+/// fragments ([`fragments`]).
+pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+    let by = db.read(|r| -> fold3::Result<BodyId> {
+        Ok(match r.items.get(&item)?.map(|i| i.at) {
+            Some(Place::Belt { body, .. }) => body,
+            _ => r.loosed.get(&item)?.map_or(0, |l| l.by),
+        })
+    });
+    let by = by.unwrap_or(0);
+    let r = crate::blast::explode(db, item, at, now_ms, |r| {
+        Ok(match r.items.get(&item)? {
+            Some(row) if row.weapon == FRAG => None,
+            _ => Some(format!("item {item} is no hand grenade")),
+        })
+    });
+    if r.is_ok() {
+        if let Ok(mut b) = BOOMS.lock() {
+            if b.len() < 64 {
+                b.push(at);
+            }
+        }
+        let hits = fragments(db, by, at, u64::from(item) ^ now_ms, now_ms);
+        println!("grenade: {item} burst at {} {} {}: {hits} fragments struck", at[0], at[1], at[2]);
+    }
+    r
+}
+
+/// The bursts of the launcher's grenade that are hand grenades thrown
+/// (`gun::GRENADE` items that were [`FRAG`]s): their fragments too.
+pub fn thrown_burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) {
+    if let Some(by) = THROWN.lock().ok().and_then(|mut t| t.remove(&item)) {
+        let hits = fragments(db, by, at, u64::from(item) ^ now_ms, now_ms);
+        println!("grenade: thrown {item} burst at {} {} {}: {hits} fragments struck", at[0], at[1], at[2]);
+    }
+}
+
+/// The bursts set off here (on a body, in a hand, dropped) not yet told
+/// the match's pages (`dm-boom`): a thrown one's page and the others see
+/// it land as a grenade's.
+static BOOMS: std::sync::Mutex<Vec<[i32; 3]>> = std::sync::Mutex::new(Vec::new());
+
+/// The bursts since last taken.
+pub fn take_booms() -> Vec<[i32; 3]> {
+    BOOMS.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default()
+}
+
+/// The hand grenades thrown and in flight (their items are the launcher's
+/// grenade's while they fly).
+static THROWN: std::sync::Mutex<std::collections::BTreeMap<ItemId, BodyId>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+// ---- fragments ----
+//
+// A hand grenade's case breaks into [`FRAGMENTS`] fragments flung every
+// way at [`FRAG_MM_S`]; those that go down meet the ground at once, so
+// from a grenade lying on the floor they fill a near hemisphere. Each that
+// passes through a body within [`FRAG_REACH_MM`] strikes it as a pellet
+// does (its line through the body as the page last showed it posed: a
+// body lying flat offers far less to them than one standing), at most
+// [`FRAG_HITS`] a body.
+
+/// Fragments a grenade breaks into.
+pub const FRAGMENTS: usize = 3000;
+/// mm/s a fragment flies at.
+pub const FRAG_MM_S: i32 = 600_000;
+/// mm a fragment may still wound at.
+pub const FRAG_REACH_MM: f64 = 20_000.0;
+/// Fragments that strike one body at most (the rest pass through what
+/// they already tore), and within [`POINT_BLANK_MM`] of the burst.
+pub const FRAG_HITS: usize = 12;
+pub const FRAG_HITS_CLOSE: usize = 30;
+pub const POINT_BLANK_MM: f64 = 1500.0;
+/// mm a fragment passes a voxel's middle and meets it.
+const FRAG_MEET_MM: f64 = 16.0;
+
+/// (The match) the pose each body was last seen in: what the fragments
+/// meet (held to one near its stance, so another arena's body of the same
+/// id is not taken for it).
+static SEEN: std::sync::Mutex<Vec<(BodyId, crate::pose::Pose)>> = std::sync::Mutex::new(Vec::new());
+
+/// Body `body` was seen posed `pose` (the match's pages).
+pub fn seen(body: BodyId, pose: &crate::pose::Pose) {
+    if let Ok(mut s) = SEEN.lock() {
+        match s.iter_mut().find(|(b, _)| *b == body) {
+            Some(e) => e.1 = *pose,
+            None => s.push((body, *pose)),
+        }
+    }
+}
+
+fn pose_of(body: BodyId, s: &crate::schema::Stance) -> crate::pose::Pose {
+    SEEN.lock()
+        .ok()
+        .and_then(|v| v.iter().find(|(b, _)| *b == body).map(|e| e.1))
+        .filter(|p| ((p.pos_mm[0] - s.pos_mm[0]).abs() as i64) < 3000 && ((p.pos_mm[2] - s.pos_mm[2]).abs() as i64) < 3000)
+        .unwrap_or_else(|| crate::pose::Pose::rest(s.pos_mm, s.yaw_mrad))
+}
+
+fn splitmix(x: &mut u64) -> u64 {
+    *x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// The fragment directions (unit) of a burst seeded `seed`, every way.
+pub fn directions(seed: u64) -> Vec<[f64; 3]> {
+    let mut x = seed;
+    (0..FRAGMENTS)
+        .map(|_| {
+            let u = (splitmix(&mut x) >> 11) as f64 / (1u64 << 53) as f64;
+            let v = (splitmix(&mut x) >> 11) as f64 / (1u64 << 53) as f64;
+            let y = 2.0 * u - 1.0;
+            let r = (1.0 - y * y).max(0.0).sqrt();
+            let a = std::f64::consts::TAU * v;
+            [r * a.cos(), y, r * a.sin()]
+        })
+        .collect()
+}
+
+/// Which fragments of `dirs` from `at` meet the voxels `placed` (world
+/// mm), nearest first along each: (direction, how far it meets, mm). A
+/// fragment going down meets the floor under `at` first (`floor_mm`
+/// below it) and is spent.
+pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64) -> Vec<([f64; 3], f64)> {
+    if placed.is_empty() {
+        return Vec::new();
+    }
+    // the body's bounds, to skip the fragments that miss it whole
+    let mut lo = [f64::MAX; 3];
+    let mut hi = [f64::MIN; 3];
+    for p in placed {
+        for k in 0..3 {
+            lo[k] = lo[k].min(f64::from(p[k]) - FRAG_MEET_MM);
+            hi[k] = hi[k].max(f64::from(p[k]) + FRAG_MEET_MM);
+        }
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        // (spent in the floor before it gets anywhere: down further than
+        // the burst is above the floor)
+        if d[1] < 0.0 {
+            let to_floor = floor_mm / -d[1];
+            let near = [0, 1, 2].map(|k| ((lo[k] - at[k]).powi(2)).min((hi[k] - at[k]).powi(2))).iter().sum::<f64>().sqrt();
+            if to_floor < near.min(FRAG_REACH_MM) * 0.5 {
+                continue;
+            }
+        }
+        // slab test against the bounds
+        let (mut t0, mut t1) = (0.0f64, FRAG_REACH_MM);
+        for k in 0..3 {
+            if d[k].abs() < 1e-9 {
+                if at[k] < lo[k] || at[k] > hi[k] {
+                    t0 = f64::MAX;
+                }
+                continue;
+            }
+            let (a, b) = ((lo[k] - at[k]) / d[k], (hi[k] - at[k]) / d[k]);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+        if t0 > t1 {
+            continue;
+        }
+        let mut best = f64::MAX;
+        for p in placed {
+            let w = [0, 1, 2].map(|k| f64::from(p[k]) - at[k]);
+            let t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+            if t <= 0.0 || t >= best || t > FRAG_REACH_MM {
+                continue;
+            }
+            let q = [0, 1, 2].map(|k| w[k] - d[k] * t);
+            if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < FRAG_MEET_MM * FRAG_MEET_MM {
+                best = t;
+            }
+        }
+        if best < f64::MAX {
+            out.push((*d, best));
+        }
+    }
+    out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    out
+}
+
+/// A grenade's fragments from `at` (mm), thrown by `by` (0: none), strike
+/// every body they meet. The strikes made.
+pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u64) -> usize {
+    use crate::strike::{Placement, Request, Sample, Target};
+    let dirs = directions(seed);
+    let a = at.map(f64::from);
+    // how far over the floor it burst (a ground column under it, else its own height)
+    let floor_mm = {
+        let b = crate::place::get();
+        let mut top: Option<i32> = None;
+        b.near_ids(at[0], at[2], at[0], at[2], |i| {
+            if let Some(k) = b.block(i)
+                && k[1] <= at[1] + 50
+                && (0..3).step_by(2).all(|ax| at[ax] >= k[ax] && at[ax] < k[3 + ax])
+            {
+                top = Some(top.map_or(k[4], |t| t.max(k[4])));
+            }
+        });
+        f64::from(at[1] - top.unwrap_or(at[1] - 60)).max(10.0)
+    };
+    let near: Vec<(BodyId, crate::schema::Stance)> = db
+        .read(|r| -> fold3::Result<_> {
+            let mut out = Vec::new();
+            for body in crate::bodies::FIGHTERS {
+                let Some(s) = r.stance.get(&body)? else { continue };
+                if !r.bodies.contains(&body)? {
+                    continue;
+                }
+                let d = ((0..3).map(|k| f64::from(s.pos_mm[k] - at[k]).powi(2)).sum::<f64>()).sqrt();
+                if d < FRAG_REACH_MM + 2000.0 {
+                    out.push((body, s));
+                }
+            }
+            Ok(out)
+        })
+        .unwrap_or_default();
+    let mut struck = 0;
+    for (body, s) in near {
+        let pose = pose_of(body, &s);
+        let Ok(placed) = db.read(|r| crate::pose::place(r, body, &pose)) else { continue };
+        let pts: Vec<[f32; 3]> = placed.iter().map(|p| p.world_mm).collect();
+        // (walls, floors and cover stop them: a room holds its grenade's fragments)
+        let plan = crate::place::get();
+        let hits: Vec<([f64; 3], f64)> = meets(a, &dirs, &pts, floor_mm)
+            .into_iter()
+            .filter(|(d, t)| {
+                let n = ((t - 120.0) / 100.0).max(0.0) as usize;
+                (0..n).all(|i| {
+                    let u = 60.0 + 100.0 * i as f64;
+                    !plan.solid([0, 1, 2].map(|k| (a[k] + d[k] * u) as i32))
+                })
+            })
+            .collect();
+        let n = hits.len();
+        let cap = if hits.first().is_some_and(|(_, t)| *t < POINT_BLANK_MM) { FRAG_HITS_CLOSE } else { FRAG_HITS };
+        for (d, t) in hits.into_iter().take(cap) {
+            // a fragment: a pellet in flight, its line through the body
+            let shooter = if by == 0 { body } else { by };
+            let made = db.write(|tx| {
+                let mut id = ITEMS_FIRST + (1 << 20);
+                while tx.items.get(&id)?.is_some() {
+                    id += 1;
+                }
+                let from = at;
+                tx.items.upsert(id, ItemRow { weapon: crate::gun::PELLET.into(), home: -1, at: Place::Flying { by: shooter } })?;
+                crate::items::restore(tx, id, crate::gun::PELLET)?;
+                tx.loosed.upsert(id, Loosed { by: shooter, at_ms: now_ms.saturating_sub(1), speed_mm_s: FRAG_MM_S, from, vel: d.map(|c| (c * f64::from(FRAG_MM_S)) as i32) })?;
+                Ok(id)
+            });
+            let Ok(frag) = made else { continue };
+            // (the path's span a whole number of ms at the fragment's speed,
+            // so the speed the strike reads from it is the fragment's)
+            let span_ms = 3;
+            let len = f64::from(FRAG_MM_S) * f64::from(span_ms) / 1000.0;
+            let after = 500.0;
+            let before = len - after;
+            let path: Vec<Sample> = (0..41)
+                .map(|i| {
+                    let u = t - before + (before + after) * f64::from(i) / 40.0;
+                    let tip = [0, 1, 2].map(|k| (a[k] + d[k] * u) as f32);
+                    let base = [0, 1, 2].map(|k| tip[k] - (d[k] * 13.0) as f32);
+                    Sample { base, tip }
+                })
+                .collect();
+            let req = Request {
+                attacker: shooter,
+                weapon: crate::gun::PELLET.into(),
+                attack: crate::shot::ATTACK.into(),
+                variant: crate::shot::VARIANT.into(),
+                speed_mm_s: 0,
+                charge_pm: 0,
+                span_ms,
+                path,
+                targets: vec![Target { body, at: Placement::Posed(pose) }],
+                weapons: Vec::new(),
+                hand: None,
+            };
+            if crate::strike::apply_give_in(db, Some(frag), &req, now_ms).is_ok() {
+                struck += 1;
+            }
+            // (spent: whatever is left of it goes)
+            let _ = db.write(|tx| {
+                if tx.items.get(&frag)?.is_some_and(|i| matches!(i.at, Place::Flying { .. })) {
+                    tx.items.remove(&frag)?;
+                    tx.loosed.remove(&frag)?;
+                    crate::items::forget(tx, frag)?;
+                }
+                Ok(())
+            });
+        }
+        if n > 0 {
+            println!("grenade: body {body} met by {n} fragments");
+        }
+    }
+    struck
+}
+
+/// (The strike) A blow on body `body` written in `tx`: the grenades it sets
+/// off, (item, where, mm): a worn one whose slot a contact on the hips
+/// lands within [`HIT_CELLS`] of, and one primed in the hand when a hand
+/// is reached. `contacts` are the voxels it reached (part, cell) with
+/// where each lies in the world (mm).
+pub fn hit_on_body(r: &ArenaRead<'_>, body: BodyId, contacts: &[(crate::schema::PartIx, [i16; 3], [f32; 3])]) -> fold3::Result<Vec<(ItemId, [i32; 3])>> {
+    use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND};
+    let mut out = Vec::new();
+    let v = f64::from(crate::voxels::VOXEL_MM);
+    for (slot, item) in worn(r, body)? {
+        let at = SLOT_MM[usize::from(slot - FIRST)].map(|c| (f64::from(c) / v).round() as i32);
+        if let Some((_, _, w)) = contacts.iter().find(|(p, c, _)| {
+            *p == HIPS && (0..3).all(|k| (i32::from(c[k]) - at[k]).abs() <= HIT_CELLS)
+        }) {
+            out.push((item, w.map(|c| c as i32)));
+        }
+    }
+    if let Some((item, l)) = primed(r, body)?
+        && l.speed_mm_s != DROPPED
+        && let Some((_, _, w)) = contacts.iter().find(|(p, _, _)| matches!(*p, LEFT_HAND | LEFT_FINGERS | RIGHT_HAND | RIGHT_FINGERS))
+    {
+        out.push((item, w.map(|c| c as i32)));
+    }
+    Ok(out)
+}
+
+/// mm a round's line may pass a worn grenade and hit it.
+pub const GRAZE_MM: f64 = 45.0;
+
+/// (The strike) A shot's line `path` (its tips, mm, as far as it went)
+/// past body `body` posed by `bones`: the worn grenades it passes within
+/// [`GRAZE_MM`] of (over armour or not), (item, where, mm).
+pub fn grazed(r: &ArenaRead<'_>, body: BodyId, bones: &crate::strike::Bones, path: &[[f64; 3]]) -> fold3::Result<Vec<(ItemId, [i32; 3])>> {
+    let mut out = Vec::new();
+    if path.len() < 2 {
+        return Ok(out);
+    }
+    let m = &bones[crate::rig::bone_of(crate::anatomy::HIPS, 0)];
+    for (slot, item) in worn(r, body)? {
+        let l = SLOT_MM[usize::from(slot - FIRST)].map(f64::from);
+        let w = [0, 1, 2].map(|i| f64::from(m[i]) * l[0] + f64::from(m[4 + i]) * l[1] + f64::from(m[8 + i]) * l[2] + f64::from(m[12 + i]));
+        let near = path.windows(2).any(|s| {
+            let d = [0, 1, 2].map(|k| s[1][k] - s[0][k]);
+            let dd = d.iter().map(|c| c * c).sum::<f64>();
+            let t = if dd > 0.0 { ([0, 1, 2].map(|k| (w[k] - s[0][k]) * d[k]).iter().sum::<f64>() / dd).clamp(0.0, 1.0) } else { 0.0 };
+            let q = [0, 1, 2].map(|k| s[0][k] + d[k] * t - w[k]);
+            q.iter().map(|c| c * c).sum::<f64>().sqrt() < GRAZE_MM
+        });
+        if near {
+            out.push((item, w.map(|c| c as i32)));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bodies::{CLONE, PLAYER};
+
+    const T0: u64 = 1_000_000;
+
+    fn alive(db: &Db<Arena>, body: BodyId) -> bool {
+        db.read(|r| crate::caps::read(r, body)).map(|(_, c)| c & (1 << crate::caps::ALIVE) != 0).unwrap()
+    }
+
+    #[test]
+    fn a_grenade_worn_or_primed_bursts_and_kills() {
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        db.write(|tx| {
+            for (body, x) in [(PLAYER, 0), (CLONE, 8000)] {
+                tx.stance.upsert(body, crate::schema::Stance { pos_mm: [x, 0, 3000], yaw_mrad: 0, pitch_mrad: 0, roll_mrad: 0, posture: 0 })?;
+            }
+            stock(tx, PLAYER, START)
+        })
+        .unwrap();
+        let w = db.read(|r| worn(r, PLAYER)).unwrap();
+        assert_eq!(w.len(), 2);
+        // pin out: it is in the hand; early, it will not cook off
+        let item = prime(&db, PLAYER, T0).unwrap();
+        assert!(db.read(|r| primed(r, PLAYER)).unwrap().is_some());
+        assert!(cook_off(&db, PLAYER, T0 + 1000).is_err());
+        let (_, struck) = cook_off(&db, PLAYER, T0 + COOK_MS).unwrap();
+        assert!(struck >= 1, "the blast struck no one");
+        assert!(db.read(|r| r.items.get(&item)).unwrap().is_none(), "the grenade is gone");
+        println!("cooked off in the hand: alive {}", alive(&db, PLAYER));
+        // a worn one set off on the clone's belt
+        db.write(|tx| stock(tx, CLONE, START)).unwrap();
+        let (_, on) = db.read(|r| worn(r, CLONE)).unwrap()[0];
+        let at = db.read(|r| middle(r, CLONE)).unwrap().unwrap();
+        set_off(&db, on, [at[0], at[1] - 100, at[2]], T0 + 5000).unwrap();
+        println!("worn one burst: clone alive {}", alive(&db, CLONE));
+    }
+
+    #[test]
+    fn lying_flat_five_metres_off_dodges_most_fragments() {
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
+        let standing: Vec<[f32; 3]> = db
+            .read(|r| crate::pose::place(r, CLONE, &crate::pose::Pose::rest([0, 0, 5000], 0)))
+            .unwrap()
+            .iter()
+            .map(|p| p.world_mm)
+            .collect();
+        // the same body face down, its feet toward the burst, head away
+        let z0 = standing.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
+        let prone: Vec<[f32; 3]> = standing.iter().map(|p| [p[0], p[2] - z0, 5000.0 + p[1]]).collect();
+        let at = [0.0, 60.0, 0.0];
+        let (mut up, mut down) = (0, 0);
+        for seed in 0..20 {
+            let dirs = directions(seed);
+            up += meets(at, &dirs, &standing, 60.0).len();
+            down += meets(at, &dirs, &prone, 60.0).len();
+        }
+        println!("fragments a burst at 5 m: standing {:.1}, prone {:.1}", up as f64 / 20.0, down as f64 / 20.0);
+        assert!(down * 3 < up, "prone takes far fewer");
+    }
+}
