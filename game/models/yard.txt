@@ -75,6 +75,9 @@ dip -40000 -40000 40000 40000 250 1
 dip -30000 -30000 30000 30000 50 1
 dip -20000 -20000 20000 20000 50 1
 dip -10000 -10000 10000 10000 50 1
+# (the sunk garden, yard-garden.txt: its rain runs to its pool; before the
+# court's line, the first footprint holding a point wins)
+catch sunk-garden -10500 12500 -2500 23500 -3900 22550
 catch court -40000 -40000 40000 40000 0 0
 catch moat-s -55000 -55000 55000 -48000 0 -51000
 catch moat-n -55000 48000 55000 55000 0 51000
