@@ -1622,6 +1622,7 @@ impl Match {
             Ok(n) => println!("dm: {n} corpses and pieces cleared ahead of the reset in {} ms", t.elapsed().as_millis()),
             Err(e) => eprintln!("dm: could not clear ahead of the reset: {e}"),
         }
+        let t = std::time::Instant::now();
         let r = self
             .db
             .write(|tx| {
@@ -1633,13 +1634,17 @@ impl Match {
                 tx.dm_match.upsert(0, DmMatch { clock_ms: clock, began_ms: now, ending_ms: None })
             })
             .and_then(|()| {
-                self.db.write(|tx| {
+                println!("dm: the reset written in {} ms", t.elapsed().as_millis());
+                let t = std::time::Instant::now();
+                let r = self.db.write(|tx| {
                     let mut out = Vec::new();
                     for (id, name, b, k, at, outfit) in &made {
                         out.push((*id, make_dressed(tx, *id, name, b, k, now ^ (u64::from(*id) << 32), Some(*at), *outfit)?));
                     }
                     Ok(out)
-                })
+                });
+                println!("dm: {} bodies made in {} ms", made.len(), t.elapsed().as_millis());
+                r
             });
         let stances = r.unwrap_or_else(|e| {
             eprintln!("dm: could not make the arena fresh: {e}");
