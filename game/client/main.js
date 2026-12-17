@@ -9695,6 +9695,7 @@ const duelMain = (DM) => {
     const mine = Grapple.holdsBy(grapple, PLAYER);
     if (!take) {
       if (mine.length && !swapOffer) grabHint = `holding the ${mine.map((g) => `${grabWord(g.target)} ${Grapple.name(g.part)}`).join(" and ")} · ${Grapple.moveWord(mine[0].part, mine[0].act)} · X + click: throw · E + click: let go`;
+      else if (!swapOffer) grabHint = grabOffer();
       else grabHint = null;
       return false;
     }
@@ -9703,16 +9704,42 @@ const duelMain = (DM) => {
       net.send(`letgo ${PLAYER} ${take === "left" ? 0 : 1}`);
       return true;
     }
-    if (!(fp.grasp && fp.grasp[take]) || Weapons.heldIn(holds, PLAYER, take, arms) || fp.swing) return false;
+    if (!grabFree(take)) return false;
+    const t = grabTarget(); // (window.duelGrabSeen: a testing aid)
+    if (!t) return false;
+    if (net.send(`grab ${PLAYER} ${take === "left" ? 0 : 1} ${t.body} ${t.part}`)) noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "grab" });
+    return true;
+  }
+  // A hand that can take hold: it grasps, is empty and no swing runs.
+  const grabFree = (hand) => !!(fp.grasp && fp.grasp[hand]) && !Weapons.heldIn(holds, PLAYER, hand, arms) && !fp.swing && !Grapple.holding(grapple, PLAYER, hand);
+  // The body part E + click would take hold of now, or null.
+  function grabTarget() {
     const yaw = input.yaw, pitch = Input.over(input) ? 0 : input.pitch;
     const aim = [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
     const chest = [player.p[0], player.p[1] + 1.35 - playerLow, player.p[2]];
     const alive = (id) => !deaths.has(id) && id !== PLAYER;
     const t = Grapple.pick(Overhead.parts(placedBodies(fp)), PLAYER, chest, aim, Input.over(input) ? hover : null, alive);
-    grabSeen = { chest, aim, t }; // (window.duelGrabSeen: a testing aid)
-    if (!t) return false;
-    if (net.send(`grab ${PLAYER} ${take === "left" ? 0 : 1} ${t.body} ${t.part}`)) noiseAt("swap", player.p, undefined, PLAYER, 1, { action: "grab" });
-    return true;
+    grabSeen = { chest, aim, t };
+    return t;
+  }
+  // The hint while a grab is possible (an empty hand, a body part in reach
+  // under the aim): which button takes hold of what. Looked for 10 times
+  // a second.
+  let grabOfferAt = 0, grabOfferText = null;
+  function grabOffer() {
+    const now = performance.now();
+    if (now - grabOfferAt < 100) return grabOfferText;
+    grabOfferAt = now;
+    grabOfferText = null;
+    if (!net || !net.connected() || fp.locked) return null;
+    const hands = ["left", "right"].filter(grabFree);
+    if (!hands.length) return null;
+    const t = grabTarget();
+    if (!t) return null;
+    const what = `the ${grabWord(t.body)} ${Grapple.name(t.part)}`;
+    const keys = hands.map((h) => (h === "left" ? "left click" : "right click")).join(" or ");
+    grabOfferText = `E + ${keys}: grab ${what}`;
+    return grabOfferText;
   }
   let grabHint = null, struggleJump = false, grabSeen = null;
   // (Grappling, slice 2) The hold of the pressed hand worked: `wrestle`
