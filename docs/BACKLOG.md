@@ -681,6 +681,18 @@ the Dwarf Fortress model (owner, 2026-11-17).
 Absorbs: `specs/2026-11-15-bleeding-and-bandages-design.md`; Dwarf Fortress
 proposals 1, 2 and 3; FEEDBACK 2026-11-15 idea 6.
 
+- **Cords (2026-12-17, from the DF homage review; built, not yet played).**
+  Tendons in the lower forearm at the wrist, behind the knee (hamstring) and
+  in the heel (they stand for the joints' ligaments: at 20 mm a joint has no
+  room beside its bone). Cut past `TENDON_KEEP_PM` (650) of one and that
+  hand can't grip or that leg can't bear weight, though the limb moves and
+  nothing comes off. A feeling nerve runs beside each limb's nerve (owner
+  chose its own strand): cut half of a part's and that part and everything
+  below it is numb, no pain from blows or ache from wounds there. TAB shows
+  "wrist tendons cut", "hamstring cut", "numb". Open: bots don't aim for
+  tendons; whether numb hands should also grip worse; tune the keep shares
+  and the tendon's toughness live.
+
 ### 6. Items as matter
 
 Large, and to be dialled in precisely, not bolted on (owner). Split into parts
