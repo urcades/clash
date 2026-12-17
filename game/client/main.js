@@ -13218,7 +13218,7 @@ const duelMain = (DM) => {
             if (cv.placed) cb.top = cv.top - cb.pose.pos[1];
           }
           const gloves = wears(cb.id);
-          bodies.push({ id: cb.id, bones: cb.bones, rest: cb.rec.rest || rest, hide: hideOf(false, gloves) });
+          bodies.push({ id: cb.id, bones: cb.bones, rest: cb.rec.rest || rest, hide: hideOf(false, gloves), bound: DM && cv && cv.placed ? { centre: cv.centre, radius: cv.radius + 0.5 } : null });
           if (gloves) drawGloves(bodies, cb.draw.gloves, cb.bones, cb.gloveBones, cb.rec);
           // its weapon in the hand that holds it, drawn while the server says
           // it holds it (where the one it held last would be, in the hand it
