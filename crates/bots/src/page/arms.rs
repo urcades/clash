@@ -425,13 +425,29 @@ impl World {
 
     /// Clone.finish (the carry: Attack.apply with no swing, clamped) and
     /// gunPose for npc `i`, after Motion.angles.
-    pub fn npc_arms(&mut self, i: usize, now: f64) {
+    pub fn npc_arms(&mut self, i: usize, now: f64, dt: f64) {
         let (Some(r), Some(arms)) = (self.rig.as_ref(), self.arms_of.as_ref()) else { return };
         let id = self.npcs[i].id;
         let standing = self.npcs[i].pose.posture.as_ref().is_none_or(|p| p.to == 0);
         let lies = self.npcs[i].pose.posture.as_ref().is_some_and(|p| p.to >= super::clone::DRAGGING);
         // Clone.finish: arm(...) when it carries
         let held = super::weapons::held(&self.holds, id);
+        // liveLag: no swing, guard or posture owns the arm (TODO(6e): guards, swings)
+        let pair = super::weapons::pair(&self.holds, id);
+        let lag = {
+            let c = match (held.as_ref(), pair || lies || !standing) {
+                (Some(h), false) => self.arms.as_ref().and_then(|ar| ar.row(&h.weapon).cloned()).map(|row| (row, h)),
+                _ => None,
+            };
+            let materials = self.arms.as_ref().map(|ar| ar.materials.clone()).unwrap_or_default();
+            let wk = &self.knobs.wind;
+            let muscle = self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64);
+            let n = &mut self.npcs[i];
+            live_lag(n, c, &materials, super::wind::strength(&n.wind, now, wk), muscle, dt)
+        };
+        if std::env::var("BOTS_DBG").is_ok() {
+            eprintln!("lag {id} {:?} held {:?}", lag, held.as_ref().map(|h| (&h.weapon, h.hands)));
+        }
         if let (Some(h), false) = (held.as_ref(), lies) {
             let row = self.arms.as_ref().and_then(|ar| {
                 let s = super::weapons::swing_for(ar, &self.weps, &self.holds, id, "light", None, None);
@@ -446,6 +462,10 @@ impl World {
                 let row = clash_core::attack::Row::from_val(&row);
                 let grip = f64::from(h.hands);
                 m.attack().apply(&r.core, a, None, t, Some(&row), h.left, Some(grip), false);
+                // (the live weapon: Attack.lagArm turns its arm by liveLag's offset)
+                if let Some((left, yaw, pitch)) = lag {
+                    lag_arm(&r.core, a, left, yaw, pitch);
+                }
                 // (two hands: the left on the handle or the shaft, eased on and off)
                 let n = &mut self.npcs[i];
                 if h.hands >= 2 && n.pose.hands[0] {
@@ -471,6 +491,32 @@ impl World {
         }
         if let Some(a) = self.npcs[i].angles.as_mut() {
             r.core.clamp(a);
+        }
+        // bowPose(body, angles, look, yaw, can, now) (TODO(6e): the bots' draws, Archer's `drawing`)
+        {
+            let bow = {
+                let (l, rr) = (self.holds.get(&(id, 0)), self.holds.get(&(id, 1)));
+                match (l, rr) {
+                    (Some(l), Some(rr)) if l.item == rr.item => rr.weapon.as_deref().and_then(|w| self.arms.as_ref().map(|ar| ar.bows.get(w))).filter(|row| row.truthy()),
+                    _ => None,
+                }
+            };
+            let bow = bow.filter(|row| !(row.get("span_ms").num() > 0.0));
+            let k = BowKnobs::of(&self.tuning);
+            let n = &mut self.npcs[i];
+            show_step(&mut n.bow_show, &k, now, None, 1.0, bow.is_some() && !lies && standing);
+            if bow.is_some() && n.bow_show.w > 0.0 {
+                let (ly, lp, yaw) = (n.pose.look_yaw, n.pose.look_pitch, n.pose.yaw);
+                let (sy, cy) = (js::sin(yaw + ly), js::cos(yaw + ly));
+                let look = [-sy * js::cos(lp), js::sin(lp), -cy * js::cos(lp)];
+                let (c, s) = (js::cos(-yaw), js::sin(-yaw));
+                let d = [look[0] * c + look[2] * s, look[1], -look[0] * s + look[2] * c];
+                let ph = phases(&n.bow_show, &k, now);
+                let w = n.bow_show.w;
+                if let Some(a) = n.angles.as_mut() {
+                    bow_pose(r, arms, a, &ph, d, now / 1000.0, BRACE, w);
+                }
+            }
         }
         // gunPose(body, angles, look, yaw, can, now)
         let gun = super::gun::held(&self.holds, self.arms.as_ref(), id);
@@ -502,4 +548,291 @@ impl World {
             gun_pose(r, arms, a, d, side, kick, w, kind, &g.weapon, m, 0.0);
         }
     }
+}
+
+/// liveLag(id, c, yaw, pitch, now, dt): the carried weapon's turn from its
+/// carried pose this frame, (left, yaw, pitch) for lagArm; with no `c`
+/// (row, held) its state is dropped.
+fn live_lag(n: &mut super::npc::Npc, c: Option<(clash_core::val::Val, &super::weapons::HeldNow)>, materials: &clash_core::val::Val, strength: f64, muscle: f64, dt: f64) -> Option<(bool, f64, f64)> {
+    use super::live;
+    let fig = c.as_ref().and_then(|(row, _)| {
+        let st = clash_core::attack::style(Some(&clash_core::attack::Row::from_val(row)), None);
+        live::inertia(row, materials, matches!(st, clash_core::attack::Style::Spear | clash_core::attack::Style::Spear1))
+    });
+    let (Some(fig), Some((row, h))) = (fig, c) else {
+        n.live = None;
+        return None;
+    };
+    let (yaw, pitch) = (n.pose.yaw, n.pose.look_pitch);
+    if n.live.as_ref().is_none_or(|l| l.row != row) {
+        n.live = Some(live::Lag { s: live::create(yaw, 0.0), row: clash_core::val::Val::Null, grip: 0.0, left: false, weapon: String::new(), elev: 0.4, wall: None, hit: None, prev_tip: None, vel: None });
+    }
+    let pos = n.state.pos;
+    let l = n.live.as_mut().unwrap();
+    let grip = f64::from(h.hands);
+    l.row = row;
+    l.grip = grip;
+    l.left = grip < 2.0 && h.left;
+    l.weapon = h.weapon.clone();
+    // TODO(6e): stuck in a wall (stuckBy)
+    live::step(&mut l.s, (yaw, live::aim(pitch)), Some(&fig), live::push(grip, strength, muscle), dt, l.elev);
+    l.hit = match l.wall {
+        Some(w) => live::against(&mut l.s, &w, Some(pos)),
+        None => None,
+    };
+    let (y, p) = live::offset(&l.s);
+    Some((l.left, y, p))
+}
+
+/// Attack.lagArm(rig, angles, hand, yaw, pitch).
+fn lag_arm(rig: &clash_core::rig::Rig, a: &mut clash_core::rig::Angles, left: bool, yaw: f64, pitch: f64) {
+    use clash_core::ik;
+    if yaw == 0.0 && pitch == 0.0 {
+        return;
+    }
+    let Some(j) = rig.side[if left { 0 } else { 1 }].arm else { return };
+    let jt = &rig.joints[j];
+    let l = ik::mul(&ik::axis_turn(1, yaw), &ik::axis_turn(0, -pitch));
+    let r = ik::mul(&l, &ik::rotation(jt, &a.v[j]));
+    ik::dofs(jt, &r, &mut a.v[j]);
+    rig.clamp(a);
+}
+
+// ---- bow.js: the bow held (Bow.showStep, phases, line, hands, pose) ----
+const POSE_MS: f64 = 200.0;
+const TREMBLE_M: f64 = 0.004;
+const TREMBLE_RAMP_MS: f64 = 1000.0;
+const TREMBLE_HZ: f64 = 7.0;
+const KICK_FORWARD: f64 = 0.03;
+const KICK_DOWN: f64 = 0.05;
+const KICK_PEAK: f64 = 0.25;
+const DROP_BACK: f64 = 0.06;
+const DROP_DOWN: f64 = 0.05;
+const DROP_OUT: f64 = 0.04;
+const ARC_OUT: f64 = 0.12;
+const STRING_CURL: f64 = 55.0;
+const OPEN_CURL: f64 = 0.0;
+const ARROW_CURL: f64 = 70.0;
+const BOW_CURL: f64 = 80.0;
+const ANCHOR: V3 = [0.06, -0.06, -0.06];
+const BOW_REACH_SHARE: f64 = 0.97;
+const TWIST: f64 = -30.0;
+const CANT: f64 = 15.0;
+const STAVE_OFF: f64 = 0.03;
+/// bowBrace with no model of the bow (the bots' host draws none).
+pub const BRACE: f64 = 0.07;
+
+fn clamp01(x: f64) -> f64 {
+    if x < 0.0 {
+        0.0
+    } else if x > 1.0 {
+        1.0
+    } else {
+        x
+    }
+}
+fn smooth(u: f64) -> f64 {
+    let x = clamp01(u);
+    x * x * (3.0 - 2.0 * x)
+}
+fn lerp3(a: V3, b: V3, u: f64) -> V3 {
+    [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u]
+}
+
+/// Bow.knobs' few the pose reads (ms).
+#[derive(Debug, Clone, Copy)]
+pub struct BowKnobs {
+    pub nock_ms: f64,
+    pub letdown_ms: f64,
+    pub recoil_ms: f64,
+    pub tremble_ms: f64,
+}
+impl BowKnobs {
+    pub fn of(t: &std::collections::HashMap<String, f64>) -> BowKnobs {
+        let num = |k: &str, d: f64| t.get(k).copied().filter(|v| v.is_finite()).unwrap_or(d);
+        BowKnobs { nock_ms: num("shot.nock_ms", 600000.0) / 1000.0, letdown_ms: num("shot.letdown_ms", 400000.0) / 1000.0, recoil_ms: num("shot.recoil_ms", 250000.0) / 1000.0, tremble_ms: num("shot.tremble_ms", 2000000.0) / 1000.0 }
+    }
+}
+
+/// How a body's draw looks (Bow's showNew).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BowShow {
+    pub pull: f64,
+    pub drawing: bool,
+    pub full_at: Option<f64>,
+    pub loose_at: Option<f64>,
+    pub loose_pull: f64,
+    pub t: Option<f64>,
+    pub w: f64,
+}
+
+/// Bow.showStep(st, k, now, share, cap, on).
+pub fn show_step(st: &mut BowShow, k: &BowKnobs, now: f64, share: Option<f64>, cap: f64, on: bool) {
+    let dt = st.t.map_or(0.0, |t| js::max(0.0, now - t));
+    st.t = Some(now);
+    if let Some(share) = share {
+        st.pull = clamp01(share);
+        st.drawing = true;
+        if st.pull > 0.0 && st.pull >= js::min(1.0, cap) - 1e-6 {
+            if st.full_at.is_none() {
+                st.full_at = Some(now);
+            }
+        } else {
+            st.full_at = None;
+        }
+    } else {
+        st.drawing = false;
+        st.full_at = None;
+        st.pull = if k.letdown_ms > 0.0 { js::max(0.0, st.pull - dt / k.letdown_ms) } else { 0.0 };
+    }
+    st.w = if on { js::min(1.0, st.w + dt / POSE_MS) } else { js::max(0.0, st.w - dt / POSE_MS) };
+}
+
+/// Bow.phases' answer.
+#[derive(Debug, Clone, Copy)]
+pub struct Phases {
+    pub pull: f64,
+    pub loose_pull: f64,
+    pub recoil: Option<f64>,
+    pub fetch: Option<f64>,
+    pub drop_share: f64,
+    pub tremble: f64,
+}
+pub fn phases(st: &BowShow, k: &BowKnobs, now: f64) -> Phases {
+    let since = st.loose_at.map_or(f64::INFINITY, |t| now - t);
+    Phases {
+        pull: st.pull,
+        loose_pull: st.loose_pull,
+        recoil: if k.recoil_ms > 0.0 && since < k.recoil_ms { Some(since / k.recoil_ms) } else { None },
+        fetch: if k.nock_ms > 0.0 && since < k.nock_ms { Some(since / k.nock_ms) } else { None },
+        drop_share: if k.nock_ms > 0.0 { js::min(0.6, k.recoil_ms / k.nock_ms) } else { 0.6 },
+        tremble: st.full_at.map_or(0.0, |f| clamp01((now - f - k.tremble_ms) / TREMBLE_RAMP_MS)),
+    }
+}
+
+struct Line {
+    d: V3,
+    up: V3,
+    grip: V3,
+    stave: V3,
+    brace: V3,
+    length: f64,
+}
+fn bow_line(a: V3, d: V3, s: V3, reach: f64, brace: f64, cant: f64, side: V3) -> Line {
+    let w = sub(a, s);
+    let b = dot(d, w);
+    let disc = b * b - (dot(w, w) - reach * reach);
+    let t = js::max(brace, if disc >= 0.0 { -b + js::sqrt(disc) } else { -b });
+    let grip = add(a, d, t);
+    let mut up = unit([-d[0] * d[1], 1.0 - d[1] * d[1], -d[2] * d[1]], [0.0, 0.0, 1.0]);
+    let right = unit(sub(side, d.map(|x| x * dot(side, d))), [1.0, 0.0, 0.0]);
+    if cant != 0.0 {
+        up = unit(add(up.map(|x| x * js::cos(cant)), right, -js::sin(cant)), [0.0, 0.0, -1.0]);
+    }
+    Line { d, up, grip, stave: add(grip, right, -STAVE_OFF), brace: add(grip, d, -brace), length: t }
+}
+fn nock_at(ln: &Line, pull: f64) -> V3 {
+    add(ln.brace, ln.d, -js::max(0.0, ln.length - dot(sub(ln.grip, ln.brace), ln.d)) * clamp01(pull))
+}
+fn kick(u: f64) -> f64 {
+    if u < KICK_PEAK {
+        smooth(u / KICK_PEAK)
+    } else {
+        1.0 - smooth((u - KICK_PEAK) / (1.0 - KICK_PEAK))
+    }
+}
+/// Bow.hands: (grip, palm, curl).
+fn bow_hands(ln: &Line, ph: &Phases, quiver: V3, side: V3, time: f64) -> (V3, V3, f64) {
+    let (d, up) = (ln.d, ln.up);
+    let mut grip = ln.stave;
+    let mut curl = STRING_CURL;
+    let mut shake = [0.0; 3];
+    if ph.tremble > 0.0 {
+        let a = TREMBLE_M * ph.tremble;
+        let w = 2.0 * std::f64::consts::PI * TREMBLE_HZ * time;
+        shake = add(add([0.0; 3], up, a * js::sin(w)), side, a * 0.6 * js::sin(1.37 * w + 1.1));
+    }
+    grip = add(grip, shake, 1.0);
+    if let Some(r) = ph.recoil {
+        let e = kick(r);
+        grip = add(add(grip, d, KICK_FORWARD * e), up, -KICK_DOWN * e);
+    }
+    let palm = match ph.fetch {
+        None => add(nock_at(ln, ph.pull), shake, 0.5),
+        Some(u) => {
+            let from = nock_at(ln, ph.loose_pull);
+            let dropped = add(add(add(from, d, -DROP_BACK), up, -DROP_DOWN), side, DROP_OUT);
+            let ready = nock_at(ln, 0.0);
+            let r = ph.drop_share;
+            let mid = r + (1.0 - r) / 2.0;
+            let arc = |a: V3, b: V3, s: f64| add(lerp3(a, b, s), side, ARC_OUT * js::sin(std::f64::consts::PI * s));
+            if u < r {
+                curl = OPEN_CURL;
+                lerp3(from, dropped, smooth(u / r))
+            } else if u < mid {
+                curl = OPEN_CURL;
+                arc(dropped, quiver, smooth((u - r) / (mid - r)))
+            } else {
+                curl = ARROW_CURL;
+                arc(quiver, ready, smooth((u - mid) / (1.0 - mid)))
+            }
+        }
+    };
+    (grip, palm, curl)
+}
+
+/// Bow.pose(rig, angles, ph, d, time, brace, w): in place; false with no arms.
+pub fn bow_pose(r: &Rig, arms: &ArmsOf, a: &mut Angles, ph: &Phases, d: V3, time: f64, brace: f64, w: f64) -> bool {
+    let saved: Vec<usize> = arms.jt.iter().chain(arms.side[0].j.iter()).chain(arms.side[1].j.iter()).flatten().copied().collect();
+    let was: Vec<(usize, [f64; 3])> = saved.iter().map(|&j| (j, a.v[j])).collect();
+    let limit = |j: usize, i: usize, v: f64| {
+        let q = &r.core.joints[j].dofs[i];
+        js::min(q.hi, js::max(q.lo, v))
+    };
+    let twist = TWIST * js::max(ph.pull, ph.fetch.map_or(0.0, |f| ph.loose_pull * (1.0 - smooth(f))));
+    if let Some(jt) = arms.jt[0] {
+        let t0 = a.v[jt][0];
+        a.v[jt][0] = limit(jt, 0, t0 + twist);
+        let mut back = -(a.v[jt][0] - t0);
+        for j in arms.jt[1..].iter().flatten() {
+            let v0 = a.v[*j][0];
+            a.v[*j][0] = limit(*j, 0, v0 + back);
+            back -= a.v[*j][0] - v0;
+        }
+    }
+    let mut m = Vec::new();
+    r.core.matrices(&Root::default(), a, &mut m);
+    let h = pos3(&m, arms.head);
+    let yaw = (-d[0]).atan2(-d[2]);
+    let (c, s) = (js::cos(yaw), js::sin(yaw));
+    let anchor = add(h, [ANCHOR[0] * c + ANCHOR[2] * s, ANCHOR[1], -ANCHOR[0] * s + ANCHOR[2] * c], 1.0);
+    let side = [c, 0.0, -s];
+    let ln = bow_line(anchor, d, pos3(&m, arms.side[0].arm), BOW_REACH_SHARE * arms.side[0].l, brace, (CANT * std::f64::consts::PI) / 180.0, side);
+    // quiverAt(m, torso, 0)
+    let o = 16 * arms.torso;
+    let turn = |v: V3| -> V3 { [0, 1, 2].map(|k| f64::from(m[o + k]) * v[0] + f64::from(m[o + 4 + k]) * v[1] + f64::from(m[o + 8 + k]) * v[2]) };
+    let tail = add(turn([-0.07, 0.43, -0.2]), [f64::from(m[o + 12]), f64::from(m[o + 13]), f64::from(m[o + 14])], 1.0);
+    let (grip, palm, curl) = bow_hands(&ln, ph, add(tail, [0.0, 0.05, 0.0], 1.0), side, time);
+    let opts = Opts { along_w: 0.05, point: None, point_w: 0.0, steps: 12, starts: &[] };
+    for (sd, t) in [(0, grip), (1, palm)] {
+        let l = &arms.side[sd];
+        if l.j[..3].iter().any(|j| j.is_none()) {
+            continue;
+        }
+        arm_onto(r, arms, sd, a, &rot3(&m, l.parent), pos3(&m, l.arm), t, ln.up, &opts);
+    }
+    if let Some(j) = arms.side[0].j[3] {
+        a.v[j][0] = BOW_CURL;
+    }
+    if let Some(j) = arms.side[1].j[3] {
+        a.v[j][0] = curl;
+    }
+    if w < 1.0 {
+        for (j, v) in was {
+            for i in 0..r.core.joints[j].dofs.len() {
+                a.v[j][i] = v[i] + (a.v[j][i] - v[i]) * js::max(0.0, w);
+            }
+        }
+    }
+    true
 }

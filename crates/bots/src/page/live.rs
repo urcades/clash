@@ -661,3 +661,20 @@ pub fn stone_line(id: i64, left: bool, attack: Option<&str>, tip: bool, v: V, ax
         js::show(js::min(1_000_000.0, js::round(speed * 1000.0)))
     )
 }
+
+/// A fighter's live weapon (main.js liveStates' record): its trailing
+/// state, what it carries, and what its frame (liveFrame, liveWalls) last
+/// found of it.
+#[derive(Debug, Clone)]
+pub struct Lag {
+    pub s: State,
+    pub row: Val,
+    pub grip: f64,
+    pub left: bool,
+    pub weapon: String,
+    pub elev: f64,
+    pub wall: Option<Wall>,
+    pub hit: Option<(f64, f64)>,
+    pub prev_tip: Option<V>,
+    pub vel: Option<V>,
+}

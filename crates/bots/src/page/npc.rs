@@ -215,6 +215,8 @@ pub struct Npc {
     pub bones: Vec<f32>,
     /// gunShows' record
     pub gun_show: super::arms::Show,
+    /// bowShows: how its draw looks (Bow.showStep).
+    pub bow_show: super::arms::BowShow,
     /// a puppet's poses (n.track)
     pub track: super::dm::Track,
     /// Its state on the ground (downs), its fall tracker (fallState), a bad
@@ -238,6 +240,10 @@ pub struct Npc {
     /// the left hand's holds on a shaft (s.leftHold) and a two-handed blade (s.offHold)
     pub left_hold: clash_core::hold::Hold,
     pub off_hold: Option<clash_core::hold::Hold>,
+    /// liveStates: its carried weapon trailing its turning (Live).
+    pub live: Option<super::live::Lag>,
+    /// liveStoneAt: when its live weapon's last stone line went, by hand (left, right).
+    pub stone_at: [f64; 2],
 }
 
 /// cb.dashOrder.
@@ -306,6 +312,7 @@ impl Npc {
             top: None,
             bones: Vec::new(),
             gun_show: Default::default(),
+            bow_show: Default::default(),
             track: super::dm::Track::default(),
             down: Default::default(),
             fall: Default::default(),
@@ -321,6 +328,8 @@ impl Npc {
             was: None,
             left_hold: Default::default(),
             off_hold: None,
+            live: None,
+            stone_at: [f64::NEG_INFINITY; 2],
         }
     }
 }

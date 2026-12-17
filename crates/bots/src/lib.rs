@@ -120,14 +120,18 @@ impl Host {
                 self.world.place_npc(i);
             }
         }
+        // (the ragdolls pushed by the walkers: walkerPushes, before Pieces.step)
+        self.world.walker_pushes(dt);
         // (bowFly: the rounds the bots fired, after every body is placed)
         self.world.bow_fly(now, dt);
+        // (the live weapons' walls: liveFrame)
+        if self.world.rig.is_some() {
+            self.world.live_frame(now, dt);
+        }
         // (galeFrame, rainFrame: late in the page's frame, once it draws)
         if self.world.rig.is_some() {
             self.world.weather_frame(now);
         }
-        // (the ragdolls pushed by the walkers, late in the frame)
-        self.world.walker_pushes(dt);
         // TODO(6d): corpsesFrame
     }
 }

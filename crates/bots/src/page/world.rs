@@ -298,6 +298,11 @@ impl World {
                 } else {
                     self.cells.insert(item as i64, voxels.iter().map(|v| v.material).collect());
                 }
+                // (its wearer is dressed anew: wearerOf, `ws.dirty`)
+                let wearer = self.armour.iter().find(|(_, l)| l.iter().any(|a| a.item == item as i64)).map(|(b, _)| *b);
+                if let Some(b) = wearer {
+                    self.dirty(b);
+                }
             }
             Msg::Holds(mut h) => {
                 // TODO(6e): Clone.holdsArrive's gate while a cut runs (melee), handlingHeard's sounds, Rack.swapHeld
@@ -335,7 +340,12 @@ impl World {
                     }
                 }
                 self.arrows = f.arrows;
+                // (a body whose armour changed is dressed anew)
+                let changed: Vec<i64> = self.armour.keys().chain(f.armour.keys()).copied().filter(|id| self.armour.get(id).map(|l| l.as_slice()) != f.armour.get(id).map(|l| l.as_slice())).collect();
                 self.armour = f.armour;
+                for id in changed {
+                    self.dirty(id);
+                }
             }
             Msg::Figures(figures) => {
                 // TODO: Panel/showStats/shading are the page's drawing
@@ -655,6 +665,14 @@ impl World {
         }
         self.npcs.push(n);
         true
+    }
+
+    /// `set.dirty`: body `id` drawn anew from its voxels (what was made of
+    /// them, its legs and its ragdoll, made again).
+    pub fn dirty(&mut self, id: i64) {
+        if let Some(v) = self.vox.get_mut(&id) {
+            v.era += 1;
+        }
     }
 
     fn drop_npc(&mut self, id: i64) {

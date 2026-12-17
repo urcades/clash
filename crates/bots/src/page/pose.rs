@@ -687,7 +687,7 @@ impl World {
             m.angles(&st, feet, a);
         }
         // its arms: the carry (Clone.finish), the gun along its look (gunPose)
-        self.npc_arms(i, now);
+        self.npc_arms(i, now, dt);
         let n = &mut self.npcs[i];
         // Motion.root: drawn where its posture puts it
         let (pitch, roll, lift) = n.angles.as_ref().map_or((0.0, 0.0, 0.0), |a| (a.pitch, a.roll, a.lift));
@@ -1116,5 +1116,76 @@ impl World {
         n.walker.swim = s.swim;
         n.walker.slide = s.slide;
         n.walker.shove = s.shove;
+    }
+
+    /// liveFrame(f, now, dt), each bot's: its live weapon as drawn this
+    /// frame: gravity's pull on it next frame (L.elev) and the walls and
+    /// floor near it (liveWalls: L.wall for next frame's hold, a meeting's
+    /// `stone` line). TODO(6e): live contacts with the other body (`live`
+    /// lines), stuck points (stuckBy), snowSweep.
+    pub fn live_frame(&mut self, now: f64, dt: f64) {
+        let Some(r) = self.rig.as_ref() else { return };
+        let gap = self.tuning.get("wall.live_ms").copied().filter(|v| v.is_finite()).unwrap_or(250.0);
+        let mut lines = Vec::new();
+        for i in 0..self.npcs.len() {
+            let n = &self.npcs[i];
+            let Some(l) = n.live.as_ref() else { continue };
+            if n.bones.is_empty() {
+                continue;
+            }
+            let Some(m) = self.motion.as_mut() else { return };
+            let row = clash_core::attack::Row::from_val(&l.row);
+            let (base, tip) = m.attack().blade(&n.bones, &row, l.left);
+            let d = [tip[0] - base[0], tip[1] - base[1], tip[2] - base[2]];
+            let len = js::hypot(js::hypot(d[0], d[1]), d[2]);
+            if !(len > 0.0) {
+                continue;
+            }
+            let axis = d.map(|x| x / len);
+            let blade = super::live::Blade { base, tip };
+            // (the shoulder of the arm that carries it)
+            let sh = r.core.side[if l.left { 0 } else { 1 }].arm.and_then(|j| r.core.joint_part[j]).filter(|&p| n.bones.len() >= 16 * p + 15).map(|p| [n.bones[16 * p + 12] as f64, n.bones[16 * p + 13] as f64, n.bones[16 * p + 14] as f64]);
+            // TODO(6e, close): the page's bodyAt here is its clone's (id 0) pos, not this bot's
+            let pos = n.state.pos;
+            let id = n.id;
+            let place = self.place.as_ref();
+            let n = &mut self.npcs[i];
+            let l = n.live.as_mut().unwrap();
+            l.elev = js::asin(js::max(-1.0, js::min(1.0, axis[1])));
+            // liveWalls
+            let vel = match l.prev_tip {
+                Some(pt) if dt > 0.0 => [0, 1, 2].map(|k| (tip[k] - pt[k]) / dt),
+                _ => [0.0; 3],
+            };
+            let before = l.vel.unwrap_or(vel);
+            l.prev_tip = Some(tip);
+            l.vel = Some(vel);
+            let (Some(sh), Some(place)) = (sh, place) else {
+                l.wall = None;
+                continue;
+            };
+            let was = l.wall;
+            l.wall = super::live::wall_of(&l.s, &blade, sh, l.s.ty, Some(pos), place);
+            let Some(o) = l.wall else { continue };
+            let met = l.hit.is_some_and(|h| h.1 > 0.0) || (o.depth > 0.0 && !was.is_some_and(|w| w.depth > 0.0));
+            if !met {
+                continue;
+            }
+            let nn = o.normal;
+            let inward = before[0] * nn[0] + before[1] * nn[1] + before[2] * nn[2];
+            let speed = js::max(l.hit.map_or(0.0, |h| h.1), inward);
+            if !(speed >= super::live::MIN_SPEED) {
+                continue;
+            }
+            let k = usize::from(!l.left);
+            if !(now - n.stone_at[k] < gap) {
+                n.stone_at[k] = now;
+                let block = if o.block >= 0 { Some(o.block) } else { None };
+                lines.push(super::live::stone_line(id, l.left, None, o.tip, before, axis, o.floor, nn, block));
+            }
+        }
+        for line in lines {
+            self.send(&line);
+        }
     }
 }
