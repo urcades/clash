@@ -2879,6 +2879,9 @@ fn apply_as(
     // (fix-ups, call 2: the stomp is the foot's own blow, `crate::stomp`:
     // its hands do not matter, its foot on the swing's side does)
     let stomp = own && req.variant == crate::stomp::STOMP;
+    // (beasts, slice 3: the bite is the jaw's own blow, `crate::bite`, the
+    // stomp's way: no hand, no held item)
+    let bite = own && req.variant == crate::bite::BITE;
     let stomp_side = req.hand.unwrap_or(bodies::RIGHT);
     let roll_pm = if quiet { 1000 } else { roll_pm.clamp(850, 1150) };
     // (deeper cuts, slice 1: the blow log's line, printed once committed)
@@ -3036,7 +3039,7 @@ fn apply_as(
                 // its shape's)
                 grip: if thrown { bodies::default_grip(Some(&weapon)) } else { 1 },
             }
-        } else if stomp {
+        } else if stomp || bite {
             Striking {
                 item: None,
                 hands: Vec::new(),
@@ -3052,6 +3055,10 @@ fn apply_as(
             if let Some(why) = crate::stomp::cannot(&r, req.attacker, stomp_side)? {
                 return refuse(why);
             }
+        } else if bite {
+            if let Some(why) = crate::bite::cannot(&r, req.attacker)? {
+                return refuse(why);
+            }
         } else if own
             && let Some(why) = cannot_strike(&r, req.attacker, &req.weapon, &weapon, &striking.hands)?
         {
@@ -3061,6 +3068,7 @@ fn apply_as(
         // the move is made (stage 3D-4); the other hand is free
         if own
             && !stomp
+            && !bite
             && let Some(m) = r.moves.get(&req.attacker)?
             && now_ms < m.until_ms
             && (m.hand >= 2 || striking.hands.contains(&m.hand))
@@ -3133,6 +3141,12 @@ fn apply_as(
                 None => return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack)),
             };
             Some(crate::stomp::blow(&r, req.attacker, stomp_side, &req.attack, timing, weapon.length_mm)?)
+        } else if bite {
+            let timing = match crate::force::effective(&r, &req.weapon, &req.attack)? {
+                Some(a) => a,
+                None => return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack)),
+            };
+            Some(crate::bite::blow(&r, req.attacker, &req.attack, timing, weapon.length_mm)?)
         } else {
             None
         };
@@ -3278,7 +3292,7 @@ fn apply_as(
         }
         // (the bow, slice 3: an arrow lodged in the striking hand's arm, its
         // blow starts at `lodged.arm_pm`; exactly as before with none)
-        if own && !stomp {
+        if own && !stomp && !bite {
             let hands: Vec<u8> = if !striking.hands.is_empty() {
                 striking.hands.clone()
             } else {
@@ -3403,7 +3417,7 @@ fn apply_as(
         // turned from its way lands flat
         let mut landed_flat = false;
         let (met_by, arm) = match winds.edge {
-            Some(e) if own && !live && flail.is_none() && !stomp => {
+            Some(e) if own && !live && flail.is_none() && !stomp && !bite => {
                 let mk = MeetKnobs::read(&r)?;
                 // (deeper cuts, slice 5: judged where and when the blade
                 // first meets: the first voxel an edged zone of the whole
@@ -4828,6 +4842,8 @@ fn apply_as(
                 "arrow"
             } else if stomp {
                 "stomp"
+            } else if bite {
+                "bite"
             } else {
                 ""
             };
