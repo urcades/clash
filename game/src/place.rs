@@ -40,9 +40,15 @@ const HALL: &str = include_str!("../models/hall.txt");
 pub const RANGE_FILE: &str = "game/models/range.txt";
 const RANGE: &str = include_str!("../models/range.txt");
 
+/// (Shellshock) the yard (`game/models/yard.txt`): the guns-only match's
+/// own place, the hall's island four times over with towers, a keep and
+/// bridges 8 m up; played as the hall is ([`is_hall`]).
+pub const YARD_FILE: &str = "game/models/yard.txt";
+const YARD: &str = include_str!("../models/yard.txt");
+
 /// The plans by name: the field (the arena, project 10), the ring, the
-/// hall and (the gun range) the range.
-pub const PLACES: [&str; 4] = ["field", "ring", "hall", "range"];
+/// hall, (the gun range) the range and (Shellshock) the yard.
+pub const PLACES: [&str; 5] = ["field", "ring", "hall", "range", "yard"];
 static CHOSEN: OnceLock<usize> = OnceLock::new(); // an index into PLACES
 
 /// Chooses the plan the server builds, by name ([`PLACES`]), before the
@@ -119,7 +125,7 @@ pub fn square_mm() -> [i32; 2] {
 /// (Deathmatch, slice 1) Whether the server plays in the hall. Elsewhere
 /// it plays as the field does (no ladder); its racks hang no firearms.
 pub fn is_hall() -> bool {
-    current() == 2
+    current() == 2 || current() == 4
 }
 
 /// The chosen plan's text and file, for messages.
@@ -132,6 +138,7 @@ fn plan_of(i: usize) -> (&'static str, &'static str) {
         1 => (RING, RING_FILE),
         2 => (HALL, HALL_FILE),
         3 => (RANGE, RANGE_FILE),
+        4 => (YARD, YARD_FILE),
         _ => (PLAN, PLAN_FILE),
     }
 }
@@ -1051,7 +1058,7 @@ pub fn build(plan: Plan) -> Result<Built, String> {
 /// The arena's plan, built once.
 /// (Deathmatch, slice 3: each place's own, for the thread's place.)
 pub fn get() -> &'static Built {
-    static BUILT: [OnceLock<Built>; 4] = [OnceLock::new(), OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    static BUILT: [OnceLock<Built>; PLACES.len()] = [const { OnceLock::new() }; PLACES.len()];
     let i = current();
     BUILT[i].get_or_init(|| {
         let (text, file) = plan_of(i);
@@ -1428,6 +1435,23 @@ mod tests {
         assert_eq!(b.top(-5000, 0), 8000, "the bridge");
         assert_eq!(b.standing_top(150, -26850, 2000), -4000, "the moat's floor, between its spikes");
         assert_eq!(b.standing_top(0, -27000, 2000), -2200, "a moat spike's top (spikes that kill: 1.8 m)");
+    }
+
+    /// (Shellshock) The yard builds, with its levels where its header says.
+    #[test]
+    fn the_yard_builds_with_its_levels_and_spawns() {
+        let b = parse(YARD).and_then(build).unwrap();
+        let hall = parse(HALL).and_then(build).unwrap();
+        println!("the yard: {} blocks (the hall: {})", b.blocks.len(), hall.blocks.len());
+        assert_eq!((1..=20).filter(|i| b.anchor(&format!("gun-spawn-{i}")).is_some()).count(), 20);
+        assert_eq!(b.ground_at(3000, -5000, 1000), Some(-400), "the court's middle, under the keep");
+        assert_eq!(b.standing_top(0, -46250, 2000), 4000, "the south walkway");
+        assert_eq!(b.standing_top(46250, 46250, 2000), 4000, "the walkway's corner");
+        assert_eq!(b.standing_top(34000, 34000, 9000), 8000, "a tower's roof");
+        assert_eq!(b.standing_top(0, 20000, 9000), 8000, "a spoke");
+        assert_eq!(b.standing_top(20000, 34000, 9000), 8000, "the high ring");
+        assert_eq!(b.standing_top(4000, 4000, 9000), 8000, "the keep's roof");
+        assert_eq!(b.ground_at(4000, 4000, 6000), Some(4000), "the keep's floor");
     }
 
     #[test]

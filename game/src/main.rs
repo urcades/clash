@@ -58,8 +58,10 @@ fn main() {
             None
         }
     };
-    // (shellshock: the guns-only match, its own store, in the hall too)
-    let guns_dir = format!("{data}/shellshock");
+    // (shellshock: the guns-only match, its own store, in its own place,
+    // the yard; a new store for it: the hall's block changes in the old
+    // `{data}/shellshock` are not the yard's)
+    let guns_dir = format!("{data}/shellshock-yard");
     let guns = match duel::dm::Match::open_mode(std::path::Path::new(&guns_dir), true) {
         Ok(m) => {
             if let Ok(addr) = listener.local_addr() {
