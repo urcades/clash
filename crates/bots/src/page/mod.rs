@@ -24,6 +24,7 @@ pub mod clash;
 pub mod strike;
 pub mod held;
 pub mod fly;
+pub mod throw;
 pub mod down;
 pub mod gear;
 pub mod pain;

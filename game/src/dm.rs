@@ -629,6 +629,11 @@ impl Match {
         // to their guns, neither re-arming, re-dressing nor throwing)
         if guns {
             guns_only(&db).map_err(|e| format!("making the match guns only: {e}"))?;
+            // (guns and ammo boxes about the yard: a match that goes on
+            // keeps its round's, one before them gets some now)
+            if !crate::strew::strewn(&db).unwrap_or(true) {
+                strew_round(&db, seed, now);
+            }
         }
         let inner = Inner { slots, roll: seed, ..Inner::default() };
         let mut s = seed ^ 0x5eed;
@@ -1647,6 +1652,10 @@ impl Match {
         for (id, s) in &stances {
             self.anew(*id, Some(s), now);
         }
+        // (shellshock: a new round's guns and ammo boxes, somewhere new)
+        if self.guns {
+            strew_round(&self.db, splitmix(&mut inner.roll), now);
+        }
         let ms = |a: Option<std::time::Instant>, b: Option<std::time::Instant>| a.zip(b).map_or(0, |(a, b)| (b - a).as_millis());
         let now_i = Some(std::time::Instant::now());
         println!(
@@ -1973,6 +1982,15 @@ fn guns_only(db: &Db<Arena>) -> fold3::Result<()> {
         }
     }
     Ok(())
+}
+
+/// (Shellshock) [`crate::strew::strew`], said in the log.
+fn strew_round(db: &Db<Arena>, seed: u64, now: u64) {
+    let t = std::time::Instant::now();
+    match crate::strew::strew(db, seed, now) {
+        Ok(n) => println!("shellshock: {n} guns and ammo boxes strewn in {} ms", t.elapsed().as_millis()),
+        Err(e) => eprintln!("shellshock: could not strew guns and ammo: {e}"),
+    }
 }
 
 fn draw_bot(roll: &mut u64, guns: bool) -> (u8, u8, Outfit) {

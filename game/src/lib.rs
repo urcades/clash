@@ -67,6 +67,7 @@ pub mod stone;
 pub mod sever;
 pub mod shot;
 pub mod strap;
+pub mod strew;
 pub mod strike;
 pub mod fxhash;
 pub mod throw;
