@@ -120,7 +120,15 @@ window.Grapple = (() => {
     return [0, 1, 2].map((r) => bones[o + 12 + r] + bones[o + r] * v[0] + bones[o + 4 + r] * v[1] + bones[o + 8 + r] * v[2]);
   }
 
+  // What a light click does with a hold on `part` (`act` 1: squeezing).
+  function moveWord(part, act) {
+    if (part === 1) return act === 1 ? "click: ease" : "click: squeeze";
+    if (part === 6 || part === 7 || part === 10 || part === 11) return "click: strip or wrench";
+    if (part >= 4) return "click: wrench";
+    return "click: nothing";
+  }
+
   const name = (part) => PART_NAMES[part] || "body";
 
-  return { state, take, partPoint, holding, holdsOn, holdsBy, pick, leash, toBody, reachWeights, handPart, handOf, name, LEFT_HAND, RIGHT_HAND, REACH_M, LEASH_M, PART_NAMES };
+  return { state, take, partPoint, moveWord, holding, holdsOn, holdsBy, pick, leash, toBody, reachWeights, handPart, handOf, name, LEFT_HAND, RIGHT_HAND, REACH_M, LEASH_M, PART_NAMES };
 })();

@@ -436,7 +436,7 @@ fn in_hands(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<[Option<InHand>;
 /// which the browser places and reports the rest of. Every `holds` row of
 /// `body` still naming it goes. A stale hold (no item row, or the row says
 /// it is elsewhere) just has its rows removed.
-fn give_up(
+pub(crate) fn give_up(
     tx: &mut ArenaWrite<'_>,
     body: BodyId,
     item: ItemId,

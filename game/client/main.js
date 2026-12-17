@@ -5366,6 +5366,9 @@ const duelMain = (DM) => {
     grabs(msg) {
       Grapple.take(grapple, msg.grabs, performance.now());
     },
+    wrestled(msg) {
+      if (msg.body === PLAYER && WRESTLED[msg.kind]) modeNote = { text: WRESTLED[msg.kind](msg.a, msg.b), since: performance.now() };
+    },
     struggled(msg) {
       if (msg.body === PLAYER && msg.of > 0) modeNote = { text: msg.freed > 0 ? "you pull free" : "the hold holds", since: performance.now() };
     },
@@ -6756,7 +6759,14 @@ const duelMain = (DM) => {
     const aimed = Overhead.heldAim(f.swing, aimState(), !!f.swing && pressHeld(f.swing.press), rig);
     // (3D-4: a click on a hand still stowing or drawing does nothing)
     const pressLook = input.attackLook;
-    const press = Attack.stowPress(Input.takeAttack(input), playerMove, now);
+    let press = Attack.stowPress(Input.takeAttack(input), playerMove, now);
+    // (grappling, slice 2: a press of a hand that holds a body works the
+    // hold instead of striking: a light its part's move, a heavy a throw
+    // along the look; it never swings)
+    if (press && Grapple.holding(grapple, PLAYER, press.hand)) {
+      wrestleSent(press, now);
+      press = null;
+    }
     if (press) reticleHand = press.hand; // (the reticle shows the last pressed hand's swing: call 14)
     return {
       pressed: press, pressLook, down: pressHeld, height: aimed.height,
@@ -9621,7 +9631,7 @@ const duelMain = (DM) => {
   function grabFrame(take) {
     const mine = Grapple.holdsBy(grapple, PLAYER);
     if (!take) {
-      if (mine.length && !swapOffer) grabHint = `holding the ${mine.map((g) => `${grabWord(g.target)} ${Grapple.name(g.part)}`).join(" and ")} · E + click lets go`;
+      if (mine.length && !swapOffer) grabHint = `holding the ${mine.map((g) => `${grabWord(g.target)} ${Grapple.name(g.part)}`).join(" and ")} · ${Grapple.moveWord(mine[0].part, mine[0].act)} · X + click: throw · E + click: let go`;
       else grabHint = null;
       return false;
     }
@@ -9642,6 +9652,22 @@ const duelMain = (DM) => {
     return true;
   }
   let grabHint = null, struggleJump = false, grabSeen = null;
+  // (Grappling, slice 2) The hold of the pressed hand worked: `wrestle`
+  // (a light: the held part's move; a heavy: a throw along the look).
+  function wrestleSent(press, now) {
+    if (!net || fp.locked) return;
+    const throwIt = press.kind === "heavy", yaw = input.yaw;
+    const way = throwIt ? [Math.round(-Math.sin(yaw) * 1000), Math.round(-Math.cos(yaw) * 1000)] : [0, 0];
+    if (net.send(`wrestle ${PLAYER} ${press.hand === "left" ? 0 : 1} ${throwIt ? 1 : 0} ${way[0]} ${way[1]}`)) noiseAt("swap", player.p, undefined, PLAYER, 1, { action: throwIt ? "throw" : "wrestle" });
+  }
+  // What the server said a hold's work did: a note at the top.
+  const WRESTLED = {
+    squeeze: (a) => (a ? "you squeeze the throat shut" : "you ease your grip on the throat"),
+    wrench: (a, b) => (b ? "the joint gives: out of its socket" : `you wrench the joint (${Math.round(a / 10)}%)`),
+    strip: (a) => (a ? "you tear the weapon from its hand" : "it keeps hold of its weapon"),
+    throw: (a) => (a ? "you throw it down" : "it keeps its feet; you lose your hold"),
+    nothing: () => "nothing to work there: throw it (X + click)",
+  };
   window.duelGrabSeen = () => grabSeen;
   // (Grappling, slice 1) Each holding arm of `id` reaching for the part it
   // holds (Attack.reachPose), eased on and off (Grapple.reachWeights), on

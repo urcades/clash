@@ -141,7 +141,8 @@ impl Postures {
             | ClientMsg::Pick(body, _)
             | ClientMsg::Fetch(body, _)
             | ClientMsg::PullFrom(body, _, _)
-            | ClientMsg::Grab(body, _, _, _) => (*body, Act::Reach),
+            | ClientMsg::Grab(body, _, _, _)
+            | ClientMsg::Wrestle(body, _, _, _) => (*body, Act::Reach),
             ClientMsg::Pull(body, wire::WRAP_START, _) => (*body, Act::Reach),
             ClientMsg::Wrap(body, wire::WRAP_START) => (*body, Act::Wrap),
             // (bodies, slice 5: the TAB screen's: a chosen wrap or pull as
