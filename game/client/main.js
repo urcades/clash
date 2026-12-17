@@ -2652,6 +2652,8 @@ const duelMain = (DM) => {
       logOnce("armour shot sound", e);
     }
   }
+  window.duelArmourShot = (body, at, d, much = 0.7, ceramic = true) => roundOnArmour(body, at, d, much, performance.now(), true, -1, ceramic); // (browser checks: a round on armour shown there)
+  window.duelRoundBlood = (at, d, torn = 20, exit = null) => roundBlood(at, d, torn, exit); // (browser checks: a round's blood there)
   // Another page's round (`f`, a tracer) met placed body `v` at `at` going
   // `vel`: what it met first there (Hits.first, as its own page does), and
   // when that is worn armour, shown so.
