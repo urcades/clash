@@ -5070,7 +5070,7 @@ const duelMain = (DM) => {
       Chooser.draw(chooser);
     },
     kits(msg) {
-      Chooser.kits(chooser, msg.kits, msg.guns || []);
+      Chooser.kits(chooser, msg.kits, msg.guns || [], msg.off || []);
       Chooser.draw(chooser);
     },
     lineupBody(msg) {

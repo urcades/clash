@@ -71,6 +71,16 @@ pub const OVERCHARGE: &str = "overcharge";
 /// meets, bodies and the place alike, and sears the edges.
 pub const BEAM: &str = "beam";
 pub const BEAM_PULSE: &str = "beam-pulse";
+/// Guns taken out of play until they are redone (the owner, 2026-12-17:
+/// a bot with the beam froze whole Shellshock matches): their kits are
+/// offered to no one and drawn by no bot ([`crate::kits::in_play`]); the
+/// code stays. Empty this to bring them back.
+pub const OUT_OF_PLAY: [&str; 1] = [BEAM];
+
+/// Whether `weapon` is a gun taken out of play ([`OUT_OF_PLAY`]).
+pub fn out_of_play(weapon: &str) -> bool {
+    OUT_OF_PLAY.contains(&weapon)
+}
 /// (Modern guns, slice 3) the grenade launcher and its grenade: a slow,
 /// arcing round that bursts where it lands (`blast::burst`).
 pub const GRENADE_LAUNCHER: &str = "grenade-launcher";

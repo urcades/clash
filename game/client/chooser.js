@@ -62,7 +62,7 @@ window.Chooser = (() => {
   // armour (dm::BOT_OUTFITS), worn as real items in its place
   const ARMOURS = ["power armour", "tactical", "tactical-urban", "tactical-arctic", "response-swat", "response-gasmask", "response-ranger", "response-cap",
     "powered-scout", "powered-marine", "powered-heavy", "powered-recon", "powered-medic", "powered-engineer", "powered-vanguard", "powered-salvage", "visor-rig"];
-  const create = () => ({ open: false, step: "title", dm: false, guns: false, armour: 0, gunKits: new Set(), name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
+  const create = () => ({ open: false, step: "title", dm: false, guns: false, armour: 0, gunKits: new Set(), offKits: new Set(), name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
 
   function lineup(s, bodies) {
@@ -89,7 +89,7 @@ window.Chooser = (() => {
   // (shellshock) The kits offered, by index: the guns-only match's (s.guns),
   // else the rest; s.kit is always one of them.
   // (the gun range: its kits are the guns')
-  const kitsOffered = (s) => { const all = s.kits.map((_, i) => i).filter((i) => s.gunKits.has(i) === !!(s.guns || s.range)); return all.length ? all : [0]; };
+  const kitsOffered = (s) => { const all = s.kits.map((_, i) => i).filter((i) => !s.offKits.has(i) && s.gunKits.has(i) === !!(s.guns || s.range)); return all.length ? all : [0]; };
   const fitKit = (s) => { const k = kitsOffered(s); if (!k.includes(s.kit)) s.kit = k[0]; };
   // (shellshock's modern armour) whether the screens offer armour (a guns
   // kit's), the armour's name, its outfit (none: the kit's own suit), and
@@ -191,10 +191,11 @@ window.Chooser = (() => {
     s.drawn = false;
   }
   // The `kits` frame's names.
-  function kits(s, names, guns = []) {
+  function kits(s, names, guns = [], off = []) {
     if (!names.length) return;
     s.kits = names.slice();
     s.gunKits = new Set(guns);
+    s.offKits = new Set(off);
     if (s.kit >= s.kits.length) s.kit = 0;
     fitKit(s);
     s.drawn = false;

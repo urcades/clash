@@ -574,17 +574,19 @@ window.Net = (() => {
       return { type: "lineup", bodies };
     }
     // (the new-game screens) the starting kits: one `<index> <name>` line each
-    // (shellshock: a guns-only kit's line has a third word, `guns`)
+    // (shellshock: a guns-only kit's line has a third word, `guns`; a kit
+    // out of play, `off`: it keeps its index and is offered nowhere)
     if (kind === "kits") {
-      const kits = [], guns = [];
+      const kits = [], guns = [], off = [];
       for (const line of rest.split("\n")) {
         const w = line.trim().split(/\s+/);
-        if ((w.length === 2 || (w.length === 3 && w[2] === "guns")) && /^\d+$/.test(w[0]) && /^[a-z-]+$/.test(w[1])) {
+        if ((w.length === 2 || (w.length === 3 && (w[2] === "guns" || w[2] === "off"))) && /^\d+$/.test(w[0]) && /^[a-z-]+$/.test(w[1])) {
           kits[Number(w[0])] = w[1];
           if (w[2] === "guns") guns.push(Number(w[0]));
+          if (w[2] === "off") off.push(Number(w[0]));
         }
       }
-      return { type: "kits", kits: kits.filter((k) => k !== undefined), guns };
+      return { type: "kits", kits: kits.filter((k) => k !== undefined), guns, off };
     }
     if (kind === "figures") {
       // stats and builds: one `<body> <frame> <muscle> <fat> <endurance>
