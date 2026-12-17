@@ -62,7 +62,7 @@
 //     Creature.a(kind, form) → the same with its article ("You face an
 //     orc.", the death screen's killer)
 window.Creature = (() => {
-  const HUMAN = 0, ORC = 1, UNDEAD = 2, SKELETON = 3, AUTOMATON = 4;
+  const HUMAN = 0, ORC = 1, UNDEAD = 2, SKELETON = 3, AUTOMATON = 4, DOG = 5;
   // tissue slots (the server's Tissue order, Voxels.COLORS')
   const SKIN = 0, MUSCLE = 2, BONE = 3, NERVE = 4, BRAIN = 5, HEART = 6, LUNG = 7, GUT = 8, EYE_LEFT = 10, EYE_RIGHT = 11, ARTERY = 12;
   // a living body's flags
@@ -108,8 +108,42 @@ window.Creature = (() => {
       dresses: false, fears: false, bandages: false, breathes: false, fire: "walk", water: "walk",
       words: { [BONE]: "frame", [MUSCLE]: "works", [NERVE]: "linkage", [BRAIN]: "core", [HEART]: "pump", [LUNG]: "oil tank", [GUT]: "gear train", [ARTERY]: "oil line", [EYE_LEFT]: "lens", [EYE_RIGHT]: "lens" },
       ended: { brain: "Its core was smashed.", bled: "Its oil ran out. It seized." } },
+    // (beasts, slice 1) a dog: a man's living flags, its coat a grizzled
+    // grey-brown and its eyes dark; no hands, so no bandages, and nothing
+    // made for a man to wear; held in its stance (`stance`)
+    [DOG]: { kind: DOG, name: "dog", a: "a dog", hide: true, skin: [124, 108, 88], eyes: [44, 32, 24], scar: [168, 150, 128], ...LIVING, bandages: false, dresses: false, beast: true,
+      words: { [SKIN]: "coat" } },
   };
-  const KINDS = [[HUMAN, "man"], [ORC, "orc"], [UNDEAD, "undead"], [SKELETON, "skeleton"], [AUTOMATON, "automaton"]];
+  const KINDS = [[HUMAN, "man"], [ORC, "orc"], [UNDEAD, "undead"], [SKELETON, "skeleton"], [AUTOMATON, "automaton"], [DOG, "dog"]];
+  // (beasts, slice 1) The dog's stance: the server's `dog::STANCE`, the
+  // same numbers (degrees here, centidegrees there), the root tipped face
+  // down a quarter turn (`pitch`, rad) and lifted onto its paws (`lift`,
+  // m). Its voxels are sculpted in exactly this pose, so it is drawn,
+  // struck and cut in it.
+  const DOG_STANCE = {
+    angles: {
+      "upper-left-arm": [90, -12, 0], "upper-right-arm": [90, -12, 0],
+      "lower-left-arm": [0], "lower-right-arm": [0], "left-hand": [0, 0], "right-hand": [0, 0], "left-fingers": [0], "right-fingers": [0],
+      "left-leg": [110, 0, 0], "right-leg": [110, 0, 0], "left-knee": [75], "right-knee": [75], "left-foot": [-35, 0], "right-foot": [-35, 0],
+      "neck": [0, 20, 0], "head": [0, 30, 0], "torso": [0, 0, 0],
+    },
+    pitch: 1.571, lift: 0.74,
+  };
+  // The stance a body of `kind` is held in, or null (it moves as a man).
+  const stance = (kind) => (row(kind).kind === DOG ? DOG_STANCE : null);
+  // Holds the angle set `a` (Rig.zero's) in `kind`'s stance; false for a
+  // kind with none.
+  function hold(kind, a) {
+    const st = stance(kind);
+    if (!st) return false;
+    for (const key in a) {
+      if (!a[key] || typeof a[key] !== "object") continue;
+      const v = st.angles[key];
+      for (let k = 0; k < a[key].length; k++) a[key][k] = v ? v[k] || 0 : 0;
+    }
+    a.lift = st.lift; a.pitch = st.pitch; a.roll = 0;
+    return true;
+  }
   const row = (kind) => ROWS[kind] || ROWS[HUMAN];
   // The palette a body of `kind` is drawn in: `base` (Voxels.COLORS) with
   // the kind's own colours over it; null for a kind with none (drawn in
@@ -157,5 +191,5 @@ window.Creature = (() => {
   const who = (kind, form = 0) => (form === 1 ? (row(kind).kind === UNDEAD ? "undead woman" : "woman") : row(kind).name);
   const a = (kind, form = 0) => { const w = who(kind, form); return `${/^[aeiou]/.test(w) ? "an" : "a"} ${w}`; };
   const word = (kind, slot) => (row(kind).words && row(kind).words[slot]) || null;
-  return { HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON, KINDS, row, palette, scar, oozeOf, glow, slowOf, mind, word, who, a };
+  return { HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON, DOG, KINDS, stance, hold, row, palette, scar, oozeOf, glow, slowOf, mind, word, who, a };
 })();

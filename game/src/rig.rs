@@ -172,6 +172,11 @@ fn knee_cells(side_leg: PartIx) -> f64 {
     (cells - 0.5 + 0.5).floor() + 0.5
 }
 
+/// The knee in the leg's frame, mm (beasts: the dog's sculpt reads it).
+pub fn knee_mm_of(side_leg: PartIx) -> [f64; 3] {
+    knee_mm(side_leg)
+}
+
 /// The knee in the leg's frame, mm.
 fn knee_mm(side_leg: PartIx) -> [f64; 3] {
     let foot = PARTS[foot_of(side_leg) as usize].pivot;

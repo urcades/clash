@@ -9,7 +9,7 @@
 //     stand-in; reads and writes may throw), `random(n)` gives n random
 //     bytes.
 //   Room.wsUrl(location, id, range) → the WebSocket URL for that arena (the
-//     gun range's own arenas when `range`).
+//     gun range's own arenas when `range`; the meadow's when "meadow").
 //   Room.FULL: how the server's refusal starts when every arena is taken.
 window.Room = (() => {
   const KEY = "arena";
@@ -30,9 +30,11 @@ window.Room = (() => {
     }
   }
 
-  // (the gun range: `range` true asks for the range's own arenas)
+  // (the gun range: `range` true asks for the range's own arenas; beasts,
+  // slice 1: "meadow" the meadow's)
   function wsUrl(location, arena, range = false) {
-    return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?arena=${arena}${range ? "&mode=range" : ""}`;
+    const mode = range === "meadow" ? "&mode=meadow" : range ? "&mode=range" : "";
+    return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?arena=${arena}${mode}`;
   }
 
   return { id, wsUrl, VALID, FULL };
