@@ -444,6 +444,7 @@ impl World {
         let push = super::guard::push_step(&mut self.npcs[i].guard, prev, now, give_ms);
         self.place_shove(i, push);
         let routed = if fighting && decision.get("goal").truthy() { self.clone_goal(i, &decision, now) } else { None };
+        if std::env::var_os("BOTS_DBG").is_some() { eprintln!("goal {} {} {:?} {:?}", self.frame_no, id, crate::json::stringify(decision.get("goal")), routed.map(|r| (r.goal, r.face))); }
         let sensed_pos = {
             let s = &self.npcs[i].sensed;
             if fighting && s.truthy() {

@@ -254,6 +254,32 @@ impl World {
         Some(s)
     }
 
+    /// Pace.atRack(you): the foe within RACK_NEAR of either rack's wall and along its places.
+    fn at_rack(&self, you: &Val) -> bool {
+        const RACK_NEAR: f64 = 2.5;
+        const RACK_SIDE: f64 = 0.6;
+        let p = you.get("pos");
+        if !you.truthy() || !p.truthy() {
+            return false;
+        }
+        let (x, z) = (p.at(0).num(), p.at(2).num());
+        let anchors = self.place.as_ref().map(|b| b.anchors.as_slice());
+        let xs: Vec<f64> = crate::page::rack::places(anchors).iter().filter(|q| !crate::page::rack::is_fire(q.place)).map(|q| q.pos[0]).collect();
+        let lo = xs.iter().fold(f64::INFINITY, |m, &x| js::min(m, x));
+        let hi = xs.iter().fold(f64::NEG_INFINITY, |m, &x| js::max(m, x));
+        z.abs() > -crate::page::rack::wall_z(anchors) - RACK_NEAR && x >= lo - RACK_SIDE && x <= hi + RACK_SIDE
+    }
+
+    /// Feet's stands(view): each rack place's Rack.stand(place, RACK_KEEP).
+    pub fn rack_stands(&self, rack: &Val) -> Val {
+        const RACK_KEEP: f64 = 1.5;
+        let anchors = self.place.as_ref().map(|b| b.anchors.as_slice());
+        let places = crate::page::rack::places(anchors);
+        let wall = crate::page::rack::wall_z(anchors);
+        let Val::Arr(list) = rack else { return Val::Arr(vec![]) };
+        Val::Arr(list.iter().map(|r| crate::page::rack::stand(&places, wall, r.get("place").num() as i64, RACK_KEEP).map_or(Val::Null, |p| num_list(&p))).collect())
+    }
+
     /// Feet.roomOf(): [LIMIT − 0.5, −3, 3, Rack.WALL_Z, zMore].
     pub fn room_of(&self) -> Val {
         let b = self.place.as_ref();
@@ -335,7 +361,9 @@ impl World {
         let fighter = view::Fighter { id, grasp, swing: None, order: false };
         let truth = {
             let rig_handle = self.motion.as_deref_mut().map_or(0.0, |m| clash_core::ffi::handle(m));
-            let mut c = Ctx { arms: self.arms.as_ref(), weps: &self.weps, holds: &self.holds, motion: self.motion.as_deref_mut(), reach: &mut self.reach, rig_handle };
+            let places = crate::page::rack::places(self.place.as_ref().map(|b| b.anchors.as_slice()));
+            let rack = view::rack_view(self.arms.as_ref(), &self.weps, &self.holds, &self.rack, &places);
+            let mut c = Ctx { arms: self.arms.as_ref(), weps: &self.weps, holds: &self.holds, motion: self.motion.as_deref_mut(), reach: &mut self.reach, rig_handle, rack };
             view::view(&mut c, &fighter, true, &me, &you, &items)
         };
         let mk = self.knobs.mind.clone();
@@ -377,7 +405,8 @@ impl World {
         let n = &self.npcs[i];
         let first = if told {
             let env = rec! { "muscle" => self.weps.muscle_pm(2), "crouch" => true };
-            minds::feet_args(&n.minds.feet, &n.minds.mind, &seen, &feet_knobs, now, true, FeetExtra { blade_view: bv, env, room: self.room_of(), stands: Val::Arr(vec![]) })
+            let stands = self.rack_stands(seen.get("rack"));
+            minds::feet_args(&n.minds.feet, &n.minds.mind, &seen, &feet_knobs, now, true, FeetExtra { blade_view: bv, env, room: self.room_of(), stands })
         } else {
             minds::mind_args(&n.minds.mind, &seen, &feet_knobs, now)
         };
@@ -485,7 +514,7 @@ impl World {
             super::minds::and(&s, |s| rec! { "opened" => s.get("opened").clone(), "busy" => s.get("busy").clone(), "turned" => s.get("turned").clone() }),
             strike_at.into(),
             hold.into(),
-            false.into(), // TODO: atRack (Shellshock has no rack)
+            self.at_rack(you).into(),
             self.move_c.dash_speed(Some(1.0)).into(),
             dash_by.into(),
             self.room_of(),
@@ -598,6 +627,9 @@ fn hand_of(p: i64) -> Option<usize> {
 /// What the page works out for the layers after Pace.
 pub struct Back {
     pub retches: bool,
+    /// Gear.args's args (null: off), and its kit's weapons
+    pub gear: Val,
+    pub kit: Option<super::gear::Kit>,
     pub mend: Val,
     pub archer: Val,
     pub gunner: Val,
@@ -639,7 +671,7 @@ impl World {
         !b.truthy() || b.get("kind").is("sees") || (memory && b.get("kind").is("memory"))
     }
 
-    fn you_seen_speed(&self, i: usize) -> f64 {
+    pub(crate) fn you_seen_speed(&self, i: usize) -> f64 {
         let v = self.npcs[i].minds.senses.vel;
         js::max(self.move_c.sv_maxspeed * self.move_c.WALK, js::hypot(v[0], v[1]))
     }
@@ -884,7 +916,11 @@ impl World {
         } else {
             Val::Null
         };
-        Back { retches, mend, archer, gunner, thrower, brink, asks, on_feet }
+        let (gear, kit) = match self.gear_args(i, seen, now) {
+            Some((a, k)) => (a, Some(k)),
+            None => (Val::Null, None),
+        };
+        Back { retches, gear, kit, mend, archer, gunner, thrower, brink, asks, on_feet }
     }
 }
 
@@ -893,8 +929,8 @@ impl Back {
     /// The record npcThink hands Core.think (as dumped).
     pub fn to_val(&self) -> Val {
         rec! {
-            "retches" => self.retches, "dress" => Val::Null, "gear" => Val::Null, "mend" => self.mend.clone(), "archer" => self.archer.clone(), "gunner" => self.gunner.clone(),
-            "thrower" => Val::Arr(self.thrower.to_vec()), "weather" => Val::Null, "brink" => self.brink.clone(), "hazard" => Val::Null, "kit" => Val::Null,
+            "retches" => self.retches, "dress" => Val::Null, "gear" => self.gear.clone(), "mend" => self.mend.clone(), "archer" => self.archer.clone(), "gunner" => self.gunner.clone(),
+            "thrower" => Val::Arr(self.thrower.to_vec()), "weather" => Val::Null, "brink" => self.brink.clone(), "hazard" => Val::Null, "kit" => if self.kit.is_some() { Val::Arr(vec![Val::Null; 4]) } else { Val::Null },
             "flight" => Val::Arr(vec![Val::Null, Val::Null]), "world" => Val::Null,
         }
     }
@@ -903,7 +939,9 @@ impl Back {
 /// The page's side of Core.think for one bot: Math.random, Feet.inside,
 /// Pace's duck and dash scale, the attack's cost.
 struct ThinkHost<'a> {
-    w: &'a World,
+    w: &'a mut World,
+    kit: super::gear::Kit,
+    rig: f64,
     rng: &'a mut dyn crate::rng::Random,
     id: i64,
     grasp: (bool, bool),
@@ -964,7 +1002,11 @@ impl clash_core::ffi::host::Host for ThinkHost<'_> {
             5 => self.room.inside([x, y]) as u8 as f64,
             6 => 0.0, // TODO(6e): Pace.ducker (a seen swing's trial)
             7 => self.dash_scale(x, y),
-            _ => f64::NAN, // TODO(6e): 8 a throw's flight, 9-12 the gear's kit
+            9 => self.w.kit_blade(&mut self.kit, x, y, _z),
+            10 => self.w.kit_field(&self.kit, x, y, self.rig),
+            11 => self.w.kit_reach(&self.kit, x, y, _z),
+            12 => self.w.kit_grips(&self.kit, self.id, x),
+            _ => f64::NAN, // TODO(6e): 8 a throw's flight
         }
     }
     fn now(&mut self) -> f64 {
@@ -1021,7 +1063,7 @@ impl World {
         // Core.think
         let mut front = vec![f.told.into(), f.first.clone(), senses.into(), f.steer.clone(), f.ward.clone(), f.pace.clone()];
         let mut back = vec![
-            Val::Null, Val::Null, b.retches.into(), Val::Null, Val::Null, b.mend.clone(), b.archer.clone(), b.gunner.clone(),
+            Val::Null, Val::Null, b.retches.into(), Val::Null, b.gear.clone(), b.mend.clone(), b.archer.clone(), b.gunner.clone(),
             b.thrower[0].clone(), b.thrower[1].clone(), Val::Null, b.brink.clone(), Val::Null,
         ];
         // (debugging: BOTS_JS_ARGS=<think dump>:<line> thinks on the page's
@@ -1065,9 +1107,13 @@ impl World {
         if std::env::var_os("BOTS_KEYS").is_some() {
             eprintln!("think");
         }
+        let mut b = b;
         let out = {
-            let n = &self.npcs[i];
-            let mut h = ThinkHost { w: self, rng: &mut *rng, id, grasp: n.f.grasp, crouch: n.aim_drop > 0.0, room: room_of_val(&self.room_of()), now };
+            let (grasp, crouch) = (self.npcs[i].f.grasp, self.npcs[i].aim_drop > 0.0);
+            let room = room_of_val(&self.room_of());
+            let rig = self.motion.as_deref_mut().map_or(-1.0, |m| clash_core::ffi::handle(m));
+            let kit = b.kit.take().unwrap_or_default();
+            let mut h = ThinkHost { w: self, kit, rig, rng: &mut *rng, id, grasp, crouch, room, now };
             clash_core::ffi::host::with(&mut h, || clash_core::ffi::think_vals(front, back))
         };
         self.rng = Some(rng);
@@ -1086,10 +1132,20 @@ impl World {
         let _d0 = if f.told { minds::feet_took(&mut m.feet, &mut m.mind, fr.at(0)) } else { minds::mind_took(&mut m.mind, fr.at(0)) };
         let warded = minds::ward_took(&mut m.ward, fr.at(1), fr.at(2));
         let paced = minds::pace_took(&mut m.pace, warded.get("decision"), fr.at(3));
-        // (no Dress but for the ring's clone, no Gear in Shellshock: Pace's as it is)
-        let mut decision = paced.get("decision").clone();
-        let mut guard = paced.get("guard").truthy();
+        // (no Dress but for the ring's clone)
         let mut lines: Vec<String> = vec![];
+        // its gear: a change of weapon at the rack, its shield used, each hand's blow
+        let gr = br.at(1);
+        let geared0 = if b.gear.truthy() && gr.truthy() { minds::took2(&mut m.kit, gr) } else { rec! { "decision" => paced.get("decision").clone(), "guard" => paced.get("guard").truthy(), "line" => Val::Null } };
+        if let Some(l) = geared0.get("line").str() {
+            // (fighting, on its feet, no take waited on, no swing running)
+            if b.on_feet && n.take.is_none() {
+                lines.push(l.to_string());
+                n.kit_line_at = now;
+            }
+        }
+        let mut decision = geared0.get("decision").clone();
+        let mut guard = geared0.get("guard").truthy();
         let mended = if b.mend.truthy() { minds::took2(&mut m.mend, br.at(2)) } else { rec! { "decision" => decision.clone(), "line" => Val::Null, "say" => Val::Null, "wrapping" => false } };
         n.wrap_asked = false;
         n.wrapping = mended.get("wrapping").truthy();

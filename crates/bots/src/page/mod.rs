@@ -19,6 +19,7 @@ pub mod target;
 pub mod think;
 pub mod arms;
 pub mod fly;
+pub mod gear;
 pub mod pose;
 pub mod weather;
 pub mod view;

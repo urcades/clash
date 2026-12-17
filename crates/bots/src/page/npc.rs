@@ -179,6 +179,10 @@ pub struct Npc {
     pub wrapping: bool,
     pub wrap_asked: bool,
     pub take: Option<(i64, f64)>,
+    /// `kitLineAt`: when its gear's last stow, draw or grip line went.
+    pub kit_line_at: f64,
+    /// `kitStopped`: its blow met a guard (Gear.blow's "guarded").
+    pub kit_stopped: bool,
     /// Its crouch (Crouch.create's u, drop), the drop its swings aim from.
     pub crouch: (f64, f64),
     pub aim_drop: f64,
@@ -251,6 +255,8 @@ impl Npc {
             wrapping: false,
             wrap_asked: false,
             take: None,
+            kit_line_at: f64::NEG_INFINITY,
+            kit_stopped: false,
             crouch: (0.0, 0.0),
             aim_drop: 0.0,
             dash_order: None,

@@ -678,14 +678,20 @@ impl World {
             }
             first = false;
             s.push_str(&format!(
-                "{{\"id\":{},\"pos\":[{},{},{}],\"yaw\":{},\"known\":{},\"foe\":{}}}",
+                "{{\"id\":{},\"pos\":[{},{},{}],\"yaw\":{},\"known\":{},\"foe\":{},\"v\":{},\"speed\":{},\"posture\":{},\"dash\":{},\"drop\":{},\"wind\":{}}}",
                 n.id,
                 r6(n.state.pos[0]),
                 r6(n.state.pos[1]),
                 r6(n.state.pos[2]),
                 r6(n.state.yaw),
                 n.state.known,
-                n.foe.map_or("null".to_string(), |f| f.to_string())
+                n.foe.map_or("null".to_string(), |f| f.to_string()),
+                r6(n.state.v),
+                r6(n.state.speed),
+                n.state.posture,
+                n.state.dash.is_some(),
+                r6(n.crouch.1),
+                r6(n.wind.wind)
             ));
         }
         s.push_str("]}");

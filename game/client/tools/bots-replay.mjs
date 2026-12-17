@@ -219,7 +219,7 @@ const r6 = (v) => (typeof v === "number" ? (Number.isFinite(v) ? +v.toPrecision(
 function dumpFrame() {
   const npcs = (own ? g : globalThis).duelBotRecords?.();
   const o = { f: frameNo, n: [] };
-  if (npcs) for (const n of npcs.values()) if (!n.puppet && n.state && n.state.pos) o.n.push({ id: n.id, pos: Array.from(n.state.pos, r6), yaw: r6(n.state.yaw), known: !!n.state.known, foe: n.foe ?? null });
+  if (npcs) for (const n of npcs.values()) if (!n.puppet && n.state && n.state.pos) o.n.push({ id: n.id, pos: Array.from(n.state.pos, r6), yaw: r6(n.state.yaw), known: !!n.state.known, foe: n.foe ?? null, v: r6(n.state.v || 0), speed: r6(n.state.speed || 0), posture: n.state.posture || 0, dash: !!n.state.dash, drop: r6((n.crouch && n.crouch.drop) || 0), wind: r6(n.wind ? n.wind.wind : 0) });
   dumped.push(JSON.stringify(o));
 }
 // (--think <file>: the arguments of every Core.think, one JSON line each,
