@@ -258,6 +258,13 @@ window.Place = (() => {
           plan.plates.push({ part: w[1], targetNames: w[2].split(","), targets: [] });
           break;
         }
+        case "wear": {
+          // (the yard, worn) the paint of age over its stone: streaks, pits,
+          // worn edges, moss, each 0..100 (drawn only: render.js's PLACE_FS)
+          const [streak, pit, edge, moss] = ints(1, 4);
+          plan.wear = { streak, pit, edge, moss };
+          break;
+        }
         default: bad(`unknown line ${w[0]}`);
       }
     });

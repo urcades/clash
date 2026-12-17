@@ -305,6 +305,10 @@ pub fn parse(text: &str) -> Result<Plan, String> {
                 let (m1, m2) = (mat!(w[6]), mat!(w[7]));
                 plan.ground = Some(Ground { cell: v[0], bottom: v[1], lattice: v[2], amp: v[3], seed: v[4], material: m1, material2: m2, patch: p[0], share2: p[1] });
             }
+            // (the yard, worn) paint only: drawn by the page, nothing to a bot
+            "wear" => {
+                ints!(1, 4);
+            }
             "flat" => plan.flats.push(six(&ints!(1, 6))),
             "dip" => plan.dips.push(six(&ints!(1, 6))),
             "box" => {
