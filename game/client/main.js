@@ -568,6 +568,7 @@ const duelMain = (DM) => {
   // `fallcheck`, set beside the server's.) Nothing is shown: the body's
   // state shows the hurt.
   let playerFallState = Fall.create();
+  let screamDue = 0; // (the tower: a deadly fall's next scream, ms)
   // (a body line about the clone once this page has asked for a new one
   // is about the dead one, soon a corpse: the server would take it for the
   // new clone, who stands elsewhere. None goes until it comes.)
@@ -13619,6 +13620,18 @@ const duelMain = (DM) => {
       // (bodies, slice 1: limp, the ragdoll's pose in its place)
       if (limpFrame(PLAYER, Down.limp(playerDown), player.p, playerPose, angles, playerRoot, playerBody, playerBones, player.v, dt, now)) { player.v[0] = player.v[2] = 0; }
       if (DM && !HOST) dmPublish(now);
+      // (the tower, Ed 2026-12-17) a fall past the deadly height: the arms
+      // windmill, the legs kick, and it screams all the way down
+      {
+        const dread = Fall.dread(playerFallState, player.p[1], Number(tuningValues["fall.lethal_mm"]) / 1e6);
+        if (dread > 0 && !deaths.has(PLAYER)) {
+          Rig.clamp(rig, Fall.flail(angles, dread, now / 1000));
+          if (!(now < screamDue)) {
+            speak(PLAYER, { gesture: "severed", intensity: 1 }, now);
+            screamDue = now + 750 + Math.random() * 350;
+          }
+        }
+      }
       const bones = playerBones = Rig.matrices(rig, playerRoot, angles, playerBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
       Rig.hinge(rig, playerRec.brk.hinges, bones, dt);
       posed = { angles, bones };

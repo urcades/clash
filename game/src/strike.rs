@@ -2456,7 +2456,7 @@ pub fn reached(effects: &[(VoxelKey, Effect)]) -> Vec<(BodyId, PartIx)> {
 }
 
 /// The farthest a blade end may be from the world origin, in mm.
-pub const MAX_REACH_MM: f64 = 100_000.0;
+pub const MAX_REACH_MM: f64 = (crate::pose::MAX_POS_MM + 10_000) as f64; // (the tower: as far as a pose may be, and a reach past it)
 /// The longest weapon, attack or variant name, in bytes.
 pub const MAX_NAME: usize = 32;
 
