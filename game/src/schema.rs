@@ -52,12 +52,22 @@ pub enum Tissue {
     Intestine,
     Liver,
     Spleen,
+    /// Cords: a tendon (it stands for the joint's ligaments too), a
+    /// Muscle cell relabelled where one runs (`voxels::TENDONS`: the lower
+    /// forearm at the wrist, behind the knee, the back of the heel). A tough cord: cut
+    /// enough of a part's and that side's hand cannot grip or leg cannot
+    /// bear weight (`tendon_ok`), though nothing comes off.
+    Tendon,
+    /// Cords: the feeling nerve, a cell relabelled beside each limb's
+    /// Nerve. Cut enough of a part's and the part and everything below it
+    /// is numb (`cords::numb`): no pain from blows or wounds there.
+    Sense,
 }
 
 impl Tissue {
     /// The last tissue in key order: the upper bound of a range over every
     /// tissue (tied to `voxels::TISSUES` by a test).
-    pub const LAST: Tissue = Tissue::Spleen;
+    pub const LAST: Tissue = Tissue::Sense;
 }
 
 /// Which eye a tissue is: 0 the left, 1 the right, `None` for any other
@@ -1305,6 +1315,12 @@ pub struct Arena {
     /// gone has a row that says false.
     #[view]
     pub bone_ok: MapView<(BodyId, PartIx), bool>,
+    /// (Cords) Does this part keep enough of its spawn tendon
+    /// (`TENDON_KEEP_PM`). Only parts with Tendon at spawn have a row. A
+    /// false row fails the grasp or stand its part counts toward (`caps`),
+    /// not the part itself: the limb still moves.
+    #[view]
+    pub tendon_ok: MapView<(BodyId, PartIx), bool>,
     /// Does this part work: it has signal, and enough bone if it had any.
     /// Every part with a `signal` row has a row here.
     #[view]
@@ -1387,6 +1403,12 @@ impl Declare for Arena {
 /// per mille. A constant, not a tuning value: a view's closures run
 /// inside fold3's graph and cannot read the `tuning` table.
 const BONE_KEEP_PM: i64 = 500;
+
+/// (Cords) A part's tendon holds while it keeps at least this much of its
+/// spawn tendon, per mille: the wrist's (4 cells a side) parts at the
+/// second cell cut, the hamstring's (14) at the sixth, the heel's (10) at
+/// the fourth. A constant for the same reason.
+const TENDON_KEEP_PM: i64 = 650;
 
 /// A body is conscious while it keeps at least this much of its spawn
 /// brain, per mille. A constant for the same reason.
@@ -1502,6 +1524,20 @@ fn declare_caps(b: &mut ArenaBuilder) {
         .map(|n| 1000 * n);
     b.bone_ok
         .define(&bone_owed.concat(&bone_left).sum().map(|m| *m >= 0));
+
+    // (cords) tendon_ok: as bone_ok, over the part's Tendon
+    let tendon_owed = b
+        .baseline
+        .filter(|k, _| k.2 == Tissue::Tendon)
+        .key_by_with(|k, _| (k.0, k.1))
+        .map(|n| -TENDON_KEEP_PM * i64::from(*n));
+    let tendon_left = b
+        .intact
+        .filter(|k, _| k.2 == Tissue::Tendon && !is_loose(k.0))
+        .key_by_with(|k, _| (k.0, k.1))
+        .map(|n| 1000 * n);
+    b.tendon_ok
+        .define(&tendon_owed.concat(&tendon_left).sum().map(|m| *m >= 0));
 
     // part_works: the part's signal and, if it has one, its bone_ok
     // row, tagged and gathered per part: works when the signal row is
@@ -1654,9 +1690,16 @@ fn declare_caps(b: &mut ArenaBuilder) {
         Place::Lodged { body, part, .. } => crate::lodged::hand_of(part).map(|h| ((body, caps::GRASP_LEFT + h), false)),
         _ => None,
     });
+    // (cords) a cut tendon fails its part's grasp or stand (only a false
+    // adds a row, as a lodged arrow's does)
+    let from_tendons = b
+        .tendon_ok
+        .entries()
+        .filter_map(|&((body, part), ok)| if ok { None } else { caps::cap_of_part(part).map(|cap| ((body, cap), false)) });
     b.caps.define(
         &from_parts
             .concat(&from_lodged)
+            .concat(&from_tendons)
             .concat(&from_eyes)
             .concat(&from_down)
             .concat(&from_organs)
@@ -1675,8 +1718,8 @@ fn declare_caps(b: &mut ArenaBuilder) {
 /// 26: fix-ups, call 5: a ribs' or skull's `breaks` row does not stop its
 /// part (`part_works`). 27: the performance pass, slice 4: `held_by`.
 /// 28: rules as data, slice 5: the match's views (`dm_kills`, `dm_died`,
-/// `dm_lives`, `dm_board`).
-pub const SCHEMA_VERSION: u64 = 28;
+/// `dm_lives`, `dm_board`). 29: cords, the `tendon_ok` view.
+pub const SCHEMA_VERSION: u64 = 29;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too

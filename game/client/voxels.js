@@ -16,6 +16,8 @@ window.Voxels = (() => {
     // for now: colours of their own would move the pinned look in
     // bruise.test.mjs (it shows some of the gut), as an artery's would
     [150, 100, 70], [150, 100, 70], [150, 100, 70], [150, 100, 70],
+    // (cords) a tendon, pale silvery sinew; the feeling nerve, the nerve's
+    [214, 206, 186], [250, 230, 60],
   ];
   const SKIN = 0, CRUSHED = 1;
   // (hazards, slice 3) a charred voxel (burnt skin, fat or muscle): drawn

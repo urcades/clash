@@ -24,7 +24,7 @@ const fn material(
 }
 
 /// The viewer demo's tissue materials, `absorb` in per mille.
-const MATERIALS: [(Tissue, Material); 17] = [
+const MATERIALS: [(Tissue, Material); 19] = [
     (Tissue::Skin, material(20, 40, 15, 50, 100)),
     (Tissue::Fat, material(25, 45, 20, 60, 350)),
     (Tissue::Muscle, material(35, 60, 30, 70, 250)),
@@ -47,6 +47,11 @@ const MATERIALS: [(Tissue, Material); 17] = [
     (Tissue::Intestine, material(15, 30, 20, 60, 150)),
     (Tissue::Liver, material(15, 30, 20, 60, 150)),
     (Tissue::Spleen, material(15, 30, 20, 60, 150)),
+    // (cords) a tendon is a tough cord: harder to cut than muscle, far
+    // short of bone, and it takes a bruise without parting
+    (Tissue::Tendon, material(55, 80, 45, 90, 200)),
+    // the feeling nerve is the nerve's matter
+    (Tissue::Sense, material(30, 30, 45, 40, 50)),
 ];
 
 /// (density kg/m³, shear_y, shear_f, impact_y, impact_f, absorb_pm,
@@ -2563,7 +2568,7 @@ mod tests {
     /// call 5) with 26.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 28); // (28: rules as data, slice 5, the match's views)
+        assert_eq!(crate::schema::SCHEMA_VERSION, 29); // (29: cords, the tendon_ok view)
     }
 
     #[test]

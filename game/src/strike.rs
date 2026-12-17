@@ -3916,6 +3916,12 @@ fn apply_as(
         }
         let effects: FxMap<&VoxelKey, Effect> =
             outcome.effects.iter().map(|(k, e)| (k, *e)).collect();
+        // (cords) each struck body's numb parts before this blow: a blow
+        // that cuts the feeling nerve is still felt
+        let mut numb_before: FxMap<BodyId, u16> = FxMap::default();
+        for (body, _, _, _) in &placed_bodies {
+            numb_before.insert(*body, crate::cords::numb(&tx.read(), *body)?);
+        }
         let rows: FxMap<&VoxelKey, &VoxelRow> = placed_bodies
             .iter()
             .flat_map(|(_, placed, _, _)| placed)
@@ -4427,6 +4433,10 @@ fn apply_as(
             let mut b = crate::pain::Blow::default();
             for ((k, e), _) in outcome.effects.iter().zip(&outcome.contacts) {
                 if k.body != *body {
+                    continue;
+                }
+                // (cords) a numb part feels nothing of a blow
+                if crate::cords::is_numb(numb_before.get(body).copied().unwrap_or(0), k.part) {
                     continue;
                 }
                 let t = rows[k].tissue;
@@ -12002,6 +12012,8 @@ mod carve_tests {
             Tissue::Intestine => "intestine",
             Tissue::Liver => "liver",
             Tissue::Spleen => "spleen",
+            Tissue::Tendon => "tendon",
+            Tissue::Sense => "sense",
         }
     }
 
