@@ -82,10 +82,17 @@ pub fn guns(k: &Kit) -> bool {
     k.right.is_some_and(|(w, _)| crate::gun::is_gun(w))
 }
 
+/// Whether kit `k` is in play: a kit holding a weapon taken out of play
+/// ([`crate::gun::OUT_OF_PLAY`]) is kept in the table, so the indices
+/// stay, but no screen offers it, no bot draws it and `kit` refuses it.
+pub fn in_play(k: &Kit) -> bool {
+    !k.right.is_some_and(|(w, _)| crate::gun::out_of_play(w))
+}
+
 /// (Shellshock) The kits a mode offers, by index: the guns-only mode's
-/// (`guns`), else the rest.
+/// (`guns`), else the rest; never one out of play.
 pub fn offered(guns_only: bool) -> Vec<u8> {
-    (0..KITS.len() as u8).filter(|&i| guns(&KITS[usize::from(i)]) == guns_only).collect()
+    (0..KITS.len() as u8).filter(|&i| guns(&KITS[usize::from(i)]) == guns_only && in_play(&KITS[usize::from(i)])).collect()
 }
 
 /// Kit `kit`'s armour as worn: each piece its suit, or none where the
@@ -101,8 +108,9 @@ pub fn pieces(kit: &Kit) -> [u8; PIECES] {
 pub fn names() -> String {
     let mut out = String::from("kits\n");
     for (i, k) in KITS.iter().enumerate() {
-        // (shellshock: a guns-only kit says so, a third word)
-        out.push_str(&format!("{i} {}{}\n", k.name, if guns(k) { " guns" } else { "" }));
+        // (shellshock: a guns-only kit says so, a third word; a kit out of
+        // play says `off`, and the screens skip it)
+        out.push_str(&format!("{i} {}{}\n", k.name, if !in_play(k) { " off" } else if guns(k) { " guns" } else { "" }));
     }
     out
 }
@@ -188,6 +196,9 @@ pub fn choose(db: &Db<Arena>, kit: u8, now_ms: u64) -> Result<(), String> {
     let Some(k) = KITS.get(usize::from(kit)).copied() else {
         return Err(format!("there is no kit {kit}"));
     };
+    if !in_play(&k) {
+        return Err(format!("the {} kit is out of play", k.name));
+    }
     db.write(|tx| give(tx, &k, now_ms)).map_err(|e| match e.rejected::<Refused>() {
         Some(r) => r.0.clone(),
         None => format!("could not give the kit: {e}"),
@@ -273,6 +284,16 @@ fn fresh(tx: &mut ArenaWrite<'_>, body: crate::schema::BodyId, weapon: &str, gri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The beam gun is out of play: no mode offers its kit, the screens
+    /// are told so, and `kit` refuses it.
+    #[test]
+    fn the_beam_kit_is_out_of_play() {
+        let lancer = KITS.iter().position(|k| k.name == "lancer").unwrap() as u8;
+        assert!(!offered(true).contains(&lancer) && !offered(false).contains(&lancer));
+        assert!(names().contains(&format!("{lancer} lancer off\n")));
+        assert!(choose(&crate::schema::memory(), lancer, 0).is_err());
+    }
     use crate::schema::{self, BodyId};
 
     fn arena() -> Db<Arena> {
@@ -302,7 +323,7 @@ mod tests {
     /// quiver on; the broadsword it held is home; every item in one place.
     #[test]
     fn each_kit_dresses_and_arms_the_player_as_its_row_says() {
-        for (n, k) in KITS.iter().enumerate() {
+        for (n, k) in KITS.iter().enumerate().filter(|(_, k)| in_play(k)) {
             let db = arena();
             crate::build::choose(&db, "slight", 0).unwrap();
             choose(&db, n as u8, 1000).unwrap();
