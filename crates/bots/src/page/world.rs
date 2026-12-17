@@ -138,6 +138,10 @@ pub struct World {
     pub armour: BTreeMap<i64, Vec<crate::net::WornPiece>>,
     /// `flying`: the rounds flown here, by id: confirmed by the floor frame.
     pub flying: Flights,
+    /// `throwWinds`: each bot's wind-up; `hurled`: the things the bots
+    /// threw, flown here (in the order thrown).
+    pub throw_winds: HashMap<i64, super::throw::Wind>,
+    pub hurled: Vec<(i64, super::throw::Hurled)>,
     /// Bow.armsOf(rig)
     pub arms_of: Option<super::arms::ArmsOf>,
     /// each body's voxels, placed (cuttable's rigid, placeBody)
@@ -323,8 +327,9 @@ impl World {
             }
             Msg::Rack(places) => self.rack = places,
             Msg::Floor(f) => {
-                // TODO: throwFloor, the stand and shed armour, the sounds
+                // TODO: the stand and shed armour, the sounds
                 self.floor_items = f.items;
+                self.throw_floor(&f.arrows);
                 // (bowFloor)
                 let ids: Vec<i64> = self.flying.keys().copied().collect();
                 for id in ids {
@@ -502,6 +507,9 @@ impl World {
             Msg::Clash(c) => self.clash_shown(&c, now),
             Msg::Struck(st) if st.kind == "struck" => self.strike_answered(&st, now),
             Msg::Error(m) if m.starts_with("strike: ") => self.strike_refused(),
+            Msg::Error(m) if m.starts_with("throw: ") || m.starts_with("windup: ") => {
+                self.throw_refused(&m);
+            }
             Msg::Error(m) if m.starts_with("live:") => {
                 self.live_sent.pop_front();
             }
@@ -683,6 +691,7 @@ impl World {
         }
         self.npcs.retain(|n| n.id != id);
         self.sets.remove(&id);
+        self.throw_winds.remove(&id);
     }
 
     /// setLungsOf for every body (bodyIds()).
@@ -731,6 +740,7 @@ impl World {
     /// cloneReborn({ pos, yaw }) for bot `i`.
     fn clone_reborn(&mut self, i: usize, pos: [f64; 3], yaw: f64, now: f64) {
         let id = self.npcs[i].id;
+        self.throw_winds.remove(&id);
         // (what its last cut held is shown first)
         self.finish_cut(i, now);
         // Bout.remade: what running cuts held of it applied; it is no longer theirs

@@ -189,12 +189,12 @@ pub fn reach_of(row: Option<&Val>, voxel_mm: f64, thrusting: bool) -> Reach {
 }
 
 /// Where a segment meets the place (Bow.meets): kind, at, u, normal, block.
-struct Met {
-    kind: &'static str,
-    at: [f64; 3],
-    u: f64,
-    normal: [f64; 3],
-    block: usize,
+pub(super) struct Met {
+    pub kind: &'static str,
+    pub at: [f64; 3],
+    pub u: f64,
+    pub normal: [f64; 3],
+    pub block: usize,
 }
 
 fn unit(v: [f64; 3]) -> ([f64; 3], f64) {
@@ -223,7 +223,7 @@ fn transform(tip: [f64; 3], dir: [f64; 3]) -> String {
     format!("{} {} {} {} {} {} {}", int(tip[0] * 1000.0), int(tip[1] * 1000.0), int(tip[2] * 1000.0), int(q[0] * 10000.0), int(q[1] * 10000.0), int(q[2] * 10000.0), int(q[3] * 10000.0))
 }
 
-fn int(x: f64) -> String {
+pub(super) fn int(x: f64) -> String {
     let r = js::round(x);
     js::show(if r == 0.0 { 0.0 } else { r })
 }
@@ -278,7 +278,7 @@ impl World {
     }
 
     /// Bow.meets(a, b): where a segment meets the place.
-    fn meets(&self, a: [f64; 3], b: [f64; 3]) -> Option<Met> {
+    pub(super) fn meets(&self, a: [f64; 3], b: [f64; 3]) -> Option<Met> {
         let place = self.place.as_ref()?;
         let m = place.segment(a, b)?;
         let mut kind = match place.class_of(Some(m.block)) {
@@ -482,7 +482,7 @@ impl World {
 }
 
 /// Live.surfaceOf(normal)
-fn live_surface(n: [f64; 3]) -> u8 {
+pub(super) fn live_surface(n: [f64; 3]) -> u8 {
     if n[1] < -0.5 {
         0
     } else if n[1] > 0.5 {

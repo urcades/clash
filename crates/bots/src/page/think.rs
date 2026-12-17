@@ -821,7 +821,7 @@ impl World {
             "gale" => self.clone_gale(self.npcs[i].state.pos),
             "guard" => false,
             "bow" => super::gun::bow_held(&self.holds, Some(arms), id).is_some(),
-            "winding" => Val::Null, // TODO(6e): throwWinds
+            "winding" => self.winding_of(id),
             "mine" => rec! { "right" => hd(1), "left" => hd(0) },
             "stowed" => st.and_then(|s| s.weapon.as_deref()).map_or(Val::Null, |w| rec! { "weapon" => w, "shape" => shape(w) }),
             "throwK" => throw_k,
@@ -829,7 +829,8 @@ impl World {
             "wind" => n.wind.wind, "sees" => self.sees(i, true),
             "swinging" => n.f.swing.is_some() || n.take.is_some(), "wrapping" => n.wrapping, "locked" => n.f.locked, "struck" => n.hit_at > n.thrower_seen_at,
             "pulling" => n.minds.arch.get("pull").truthy(), "shield" => self.shield_held(id),
-            "incoming" => false, // TODO(6e): hurled things in flight
+            // (a thing of the ghost player's in flight: none)
+            "incoming" => false,
             "bowThrow" => bow_throw,
         }
     }
@@ -1030,7 +1031,8 @@ impl clash_core::ffi::host::Host for ThinkHost<'_> {
             10 => self.w.kit_field(&self.kit, x, y, self.rig),
             11 => self.w.kit_reach(&self.kit, x, y, _z),
             12 => self.w.kit_grips(&self.kit, self.id, x),
-            _ => f64::NAN, // TODO(6e): 8 a throw's flight
+            8 => self.w.throw_flight(self.id, x, y, _z),
+            _ => f64::NAN,
         }
     }
     fn now(&mut self) -> f64 {
@@ -1209,12 +1211,15 @@ impl World {
         decision = gunned.get("decision").clone();
         let mut guard = gunned.get("guard").truthy();
         let thrown = minds::took2(&mut m.thr, br.at(5));
-        // TODO(6e): throwing (letDown, windup, throw)
+        decision = thrown.get("decision").clone();
+        guard = thrown.get("guard").truthy();
+        // (throwing: its wind-up let down, begun or thrown, then its line;
+        // done below, once the npc is let go, its lines put back here)
+        let throw_at = lines.len();
+        let throw_acts = (thrown.get("letDown").truthy(), thrown.get("windup").clone(), thrown.get("throw").clone());
         if let Some(l) = thrown.get("line").str() {
             lines.push(l.to_string());
         }
-        decision = thrown.get("decision").clone();
-        guard = thrown.get("guard").truthy();
         // the edges
         let brr = br.at(7);
         if brr.truthy() {
@@ -1228,6 +1233,19 @@ impl World {
             n.pushy = 0.0;
             n.press = false;
         }
+        let mut tl = Vec::new();
+        if throw_acts.0 {
+            tl.extend(self.throw_let_down(id));
+        }
+        if !throw_acts.1.nullish() {
+            tl.extend(self.throw_wind_up(i, throw_acts.1.num() as i64, now));
+        }
+        if throw_acts.2.truthy() {
+            let (fr, dr) = (throw_acts.2.get("from"), throw_acts.2.get("dir"));
+            tl.extend(self.throw_launch(i, [fr.n(0), fr.n(1), fr.n(2)], [dr.n(0), dr.n(1), dr.n(2)], now));
+        }
+        let fire_at = if fire_at > throw_at { fire_at + tl.len() } else { fire_at };
+        lines.splice(throw_at..throw_at, tl);
         // what the layers said, in their order (the gun's fire after its lines)
         for (k, l) in lines.iter().enumerate() {
             if k == fire_at && fire.truthy() {
