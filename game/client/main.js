@@ -3674,6 +3674,7 @@ const duelMain = (DM) => {
   // known this frame), heldAt (ms) } or null. The player's are as last
   // drawn; the clone's follow its hand every frame it is drawn (a weapon
   // the server has just dropped is carried until its cut's reveal).
+  const lastPlace = new Map(); // (dropped gear lies where it fell) body → where it was when its record went (bodyDropAt)
   const lastHeld = new Map([[PLAYER, { left: null, right: null }], [CLONE, { left: null, right: null }]]);
   // What carried `c` (carriedBy's, of body `id`) is held at, from its drawn
   // model's matrix `m` (null: worked out by followHeld), noted for its hand.
@@ -4801,6 +4802,7 @@ const duelMain = (DM) => {
     if (!n || id === CLONE) return;
     npcs.delete(id);
     mortals.delete(id);
+    if (n.state && n.state.pos) lastPlace.set(id, n.state.pos.slice(0, 3)); // (dropped gear lies where it fell: bodyDropAt)
     for (const m of [downs, lungsOf, paleShown, coldShown, bandsShown, bowShows, gunShows, lastHeld, snowSoak, stuckBy, liveStates, liveTrackers, trackers, travels]) m.delete(id);
     delete waterHow[id];
     for (const d of Object.values(n.draw)) if (itemShown.has(d)) dropSet(d);
@@ -6970,6 +6972,16 @@ const duelMain = (DM) => {
   // Where a dropped sword the browser has never placed falls from (1 m above
   // it): the clone's place.
   const itemDropAt = () => (stanceSeen ? cb.state.pos : null);
+  // (dropped gear lies where it fell) Where an item body `id` let go falls
+  // when no hand of its is known: that fighter's place, or where it was
+  // last seen if it has gone (dropNpc: a corpse laid since); outside a match the
+  // clone's (itemDropAt). In a match, null for a body never seen here.
+  function bodyDropAt(id) {
+    const n = id !== PLAYER && npcs.get(id);
+    if (n && n.state && n.state.pos && (DM || id !== CLONE)) return n.state.pos;
+    if (lastPlace.has(id)) return lastPlace.get(id);
+    return DM ? null : itemDropAt();
+  }
 
   // The bodies placed this frame (the clone, pieces that have voxels and a
   // record, and the player): what drops land on and paint runs over.
@@ -13214,7 +13226,11 @@ const duelMain = (DM) => {
       const cuts = running();
       // (each from the hand that held it: dropFrom, 3D-1)
       const dropClaims = new Map(bodyIds().map((id) => [id, new Set()]));
-      Pieces.placeItems(pieces, (piece) => dropFrom(CLONE, piece, dropClaims), itemDropAt(), Rack.dropAt(player.p, bodyYaw()), (piece) => dropFrom(PLAYER, piece, dropClaims), (origin) => Bout.holding(waiting, cuts, origin));
+      // (dropped gear lies where it fell: another fighter's item starts from
+      // that fighter's own hand, or falls at its own place; never the
+      // clone's, which in a match is no one's and stands in one spot)
+      const dropper = (piece) => (piece.origin !== PLAYER && lastHeld.has(piece.origin) ? piece.origin : CLONE);
+      Pieces.placeItems(pieces, (piece) => dropFrom(dropper(piece), piece, dropClaims), (piece) => bodyDropAt(piece.origin), Rack.dropAt(player.p, bodyYaw()), (piece) => dropFrom(PLAYER, piece, dropClaims), (origin) => Bout.holding(waiting, cuts, origin));
       const listed = Pieces.list(pieces); // (nothing joins or leaves until the next message)
       const ITEM_REACH = 2.5; // m: (deathmatch, slice 6) how far a lying item reaches from its transform's origin, at most (its bounds when frozen)
       for (const piece of listed) {
