@@ -36,6 +36,12 @@
 // chunks; the plan's material rows; the field [x0 y0 z0 x1 y1 z1] in
 // metres, whose four walls take wall paint; (the yard, worn) the plan's
 // wear { streak, pit, edge, moss } and its groundCount, or none), replacing any before.
+// (Far chunks drawn simply) its last argument `lod` (optional, the Tower):
+// { size (mm: the chunks cut into cubes this size a side, Lod.split),
+// groundCount, coarse(box, ground, cell) (Lod.coarse of the place now) }:
+// a cube far enough that a cell of LOD_CELLS[i] covers under LOD_PX
+// pixels is drawn as Lod.coarse's cells, built a few a frame when first
+// wanted (whole until then); one too small to see is not drawn.
 // (The arena, slices 4-5) `updateChunks(r, meshes)` replaces only the
 // chunks of those keys (a block changed: only its chunks rebuilt);
 // `setFalling(r, list)` the pieces drawn falling, each { key, mesh
@@ -2582,11 +2588,12 @@ void main() {
   }
 
   // The place (see the header): each chunk its own buffers, uploaded once.
-  function setPlace(r, meshes, materials, field, wear) {
+  function setPlace(r, meshes, materials, field, wear, lod = null) {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
     for (const c of a.chunks.concat(a.falling, a.moving)) dropChunk(gl, c);
-    a.chunks = meshes.map((m) => uploadChunk(gl, m));
+    a.lod = lod && window.Lod ? { ...lod, queue: new Set() } : null;
+    a.chunks = pieces(a, meshes).map((m) => uploadPiece(gl, a, m));
     a.falling = [];
     a.moving = [];
     a.version++; // (L1: the shadows drawn again)
@@ -2600,11 +2607,35 @@ void main() {
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
     return t;
   }
-  function dropChunk(gl, c) { gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao); }
+  function dropChunk(gl, c) {
+    gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao);
+    for (const l of c.lods || []) if (l && l.vao) dropChunk(gl, l);
+  }
+  // (far chunks) the meshes cut into cubes when the place is drawn simply far off
+  const pieces = (a, meshes) => (a.lod ? window.Lod.split(meshes, a.lod.size) : meshes);
+  function uploadPiece(gl, a, m) {
+    const c = uploadChunk(gl, m);
+    if (a.lod && m.box) {
+      c.box = m.box;
+      c.ground = window.Lod.ground(m, a.lod.groundCount);
+      c.lods = LOD_CELLS.map(() => null);
+      c.level = 0;
+    }
+    return c;
+  }
   // (slices 4-5) only the chunks of these meshes' keys, replaced
   function updateChunks(r, meshes) {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
+    if (a.lod) {
+      // (far chunks: a key is several cubes, all made again)
+      const keys = new Set(meshes.map((m) => m.key));
+      for (const c of a.chunks) if (keys.has(c.key)) { dropChunk(gl, c); a.lod.queue.delete(c); }
+      a.chunks = a.chunks.filter((c) => !keys.has(c.key));
+      for (const m of pieces(a, meshes)) a.chunks.push(uploadPiece(gl, a, m));
+      a.version++;
+      return;
+    }
     for (const m of meshes) {
       const i = a.chunks.findIndex((c) => c.key === m.key), c = uploadChunk(gl, m);
       if (i >= 0) { dropChunk(gl, a.chunks[i]); a.chunks[i] = c; } else a.chunks.push(c);
@@ -2616,12 +2647,66 @@ void main() {
   // replaced
   function addChunks(r, meshes) {
     if (r.failed || !meshes.length) return;
-    const gl = r.gl, a = r.arena, at = new Map(a.chunks.map((c, i) => [c.key, i]));
+    const gl = r.gl, a = r.arena;
+    if (a.lod) { updateChunks(r, meshes); return; } // (far chunks: a key is several cubes, all replaced)
+    const at = new Map(a.chunks.map((c, i) => [c.key, i]));
     for (const m of meshes) {
       const c = uploadChunk(gl, m), i = at.get(m.key);
       if (i !== undefined) { dropChunk(gl, a.chunks[i]); a.chunks[i] = c; } else { at.set(m.key, a.chunks.length); a.chunks.push(c); }
     }
     a.version++; // (L1: the shadows drawn again)
+  }
+  // (far chunks) the cells (mm) a cube far off is drawn in, finest first;
+  // a level is used once its cell covers fewer than LOD_PX pixels (back
+  // to the finer one only past LOD_BACK times that: no flicker at the
+  // edge); a cube whose bounds cover under LOD_HIDE pixels is not drawn;
+  // LOD_BUDGET ms a frame spent making the cubes wanted (lod.budget, if
+  // set, instead: the browser checks)
+  const LOD_CELLS = [2000, 8000], LOD_PX = 3, LOD_BACK = 1.25, LOD_HIDE = 1, LOD_BUDGET = 4;
+  // Each visible chunk swapped for the level its distance wants (its own
+  // coarse chunk, once made); `pxPerM` the pixels a metre covers 1 m off.
+  function lodChunks(r, list, eye, pxPerM) {
+    const a = r.arena, L = a.lod;
+    if (!L) return list;
+    L.queue.clear(); // (only what this frame wants)
+    let n = 0;
+    for (const c of list) {
+      if (!c.lods) { list[n++] = c; continue; }
+      const dx = Math.max(c.lo[0] - eye[0], 0, eye[0] - c.hi[0]), dy = Math.max(c.lo[1] - eye[1], 0, eye[1] - c.hi[1]), dz = Math.max(c.lo[2] - eye[2], 0, eye[2] - c.hi[2]);
+      const px = pxPerM / Math.max(1, Math.hypot(dx, dy, dz)); // pixels a metre there
+      if (Math.max(c.hi[0] - c.lo[0], c.hi[1] - c.lo[1], c.hi[2] - c.lo[2]) * px < LOD_HIDE) continue;
+      let level = 0;
+      for (let i = 0; i < LOD_CELLS.length; i++) if ((LOD_CELLS[i] / 1000) * px * (i < c.level ? LOD_BACK : 1) < LOD_PX) level = i + 1;
+      c.level = level;
+      // the finest level made at or under the one wanted
+      let use = c;
+      for (let i = level; i > 0; i--) {
+        const l = c.lods[i - 1];
+        if (l) { use = l; break; }
+        if (i === level) L.queue.add(c);
+      }
+      if (use.count) list[n++] = use;
+    }
+    list.length = n;
+    // (for the console and the browser checks: the place's triangles drawn last frame)
+    let tris = 0;
+    for (let i = 0; i < n; i++) tris += list[i].count / 3;
+    L.drawn = tris;
+    // a few made this frame, the most faces first (the most saved)
+    const t0 = performance.now(), budget = L.budget || LOD_BUDGET;
+    for (const c of [...L.queue].sort((p, q) => q.count - p.count)) {
+      if (performance.now() - t0 > budget) break;
+      L.queue.delete(c);
+      for (let i = c.level; i > 0; i--) {
+        if (c.lods[i - 1]) continue;
+        const m = L.coarse(c.box, c.ground, LOD_CELLS[i - 1]);
+        const l = uploadChunk(r.gl, m);
+        l.key = c.key;
+        c.lods[i - 1] = l;
+        break; // (the finer ones, if wanted, next time)
+      }
+    }
+    return list;
   }
   // (slice 5) the pieces drawn falling (see the header)
   // (weather, slice 3) The lying snow's regions drawn anew (Grid.snowParts:
@@ -3229,7 +3314,8 @@ void main() {
         view(i);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.uniformMatrix4fv(place.viewProj, false, s.vp, 16 * i, 16);
-        drawChunks(a.chunks, false);
+        // (far chunks) only those in the cascade's box (its light's view)
+        drawChunks(a.lod ? visibleChunks(a.chunks, viewPlanes(s.vp.subarray(16 * i, 16 * i + 16)), s.cast || (s.cast = [])) : a.chunks, false);
       }
       if (stills.length) {
         const v = s.voxel;
@@ -3822,7 +3908,7 @@ void main() {
     }
     // Share the camera list between depth and colour. Off-camera chunks
     // can cast shadows, so light passes still read the full arena.
-    const visible = visibleChunks(r.arena.chunks, planes, r.arena.visible);
+    const visible = lodChunks(r, visibleChunks(r.arena.chunks, planes, r.arena.visible), [eye[12], eye[13], eye[14]], (frame.proj[5] * gl.drawingBufferHeight) / 2);
     const S = r.shadow, depthFirst = !!(S && S.place.prog && S.voxel.prog) && !r.depthOff;
     if (depthFirst) {
       gl.colorMask(false, false, false, false);
