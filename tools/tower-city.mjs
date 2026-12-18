@@ -152,6 +152,10 @@ function carve(v, keep = () => false) {
 // stops at the bridge's south end (z -10.4): run on to the quay, it cut a
 // pit out of the bridge's last 2.4 m.
 carve({ x0: -2.3, x1: 2.3, y0: 0.2, y1: 5.4, z0: -24, z1: -10.4 });
+// the quay's arcade through the gate's piers (game-gate.js): the bridge's
+// end (its parapets and the braziers on its corners) reached into them
+const ARCADE = { y0: 0.2, y1: 4.2, z0: -12.4, z1: -9.8 }, inArcade = (x, y, z) => Math.abs(x) > 3 && Math.abs(x) < 5 && y > ARCADE.y0 && y < ARCADE.y1 && z > ARCADE.z0 && z < ARCADE.z1;
+for (const sx of [-1, 1]) carve({ x0: sx > 0 ? 3 : -5, x1: sx > 0 ? 5 : -3, ...ARCADE }, (b) => !["bridge", "flags", "setts", "trim", "iron", "lamp"].includes(b.src));
 // (the hub's interiors) a service's room cleared of the neighbours the
 // diorama let overlap it (a canal-row house's body and shopfront through
 // the outfitter): all but its own walls, beams and furnishings (B.kept)
@@ -228,7 +232,7 @@ for (const l of lines) out.push(l);
 // the Tower precinct's fire bowls and beacons (brazier-*: wide, day and night)
 let lamps = 0;
 for (const [x, y, z, kind] of B.lights) {
-  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE) continue;
+  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z)) continue;
   // (Ed 2026-12-18: "a gradient of grandiosity to decrepit presentation as
   // the tower is scaled") past floor 1 (y > 150 m) a lamp is a guttering
   // candle's light: dim, short, the murk kept
