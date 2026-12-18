@@ -8448,6 +8448,22 @@ const duelMain = (DM) => {
   function paintFrame() {
     const t0 = performance.now();
     for (const [id, keys] of Paint.takeTints(paint)) tintBody(id, keys);
+    // (level loading: merged faces) a face painted for the first time is
+    // drawn again by itself, out of any merged face (paint is kept by block face)
+    if (paint.newFaces && paint.newFaces.length) {
+      const b = serverPlace, keys = new Set();
+      if (b && Place.MERGE.mode) {
+        if (!b.unmerged) b.unmerged = new Set();
+        for (const fi of paint.newFaces) {
+          const id = Math.floor(fi / 6);
+          if (id < 0 || id >= b.count || b.unmerged.has(fi)) continue;
+          b.unmerged.add(fi);
+          keys.add(Place.chunkKey(b, id));
+        }
+      }
+      paint.newFaces.length = 0;
+      if (keys.size) drawPlaceChunks(keys);
+    }
     bloodCost.upload += Render.paintArena(renderer, Paint.takeTexels(paint), paint.walls) || 0;
     bloodCost.ms += performance.now() - t0;
   }

@@ -333,6 +333,7 @@ window.Paint = (() => {
       state.dirNext += g.nu * g.nv;
       state.dir[fi] = base;
       state.dirtyDir.push(fi);
+      (state.newFaces || (state.newFaces = [])).push(fi); // (level loading: the page unmerges it, Place.mesh's MERGE)
     }
     const slot = state.slotFree.length ? state.slotFree.pop() : state.slotNext < SLOTS ? state.slotNext++ : 0;
     if (!slot) return null; // (the atlas is full)
