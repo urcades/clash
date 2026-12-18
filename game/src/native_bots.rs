@@ -149,7 +149,11 @@ fn play(stream: TcpStream, guns: bool, stop: &AtomicBool) -> std::io::Result<()>
                     heard = Instant::now();
                     let t = now(heard);
                     match f {
-                        Frame::Text(text) => host.text(t, &text),
+                        // (2026-12-18: since the plans were sent as files, #169, the
+                        // `place` frame names its plan; the native host has no fetch,
+                        // so the text is put back in, or its bots played in the bare
+                        // room, hanging over the yard's court)
+                        Frame::Text(text) => host.text(t, &crate::place::frame_with_plan(&text)),
                         Frame::Binary(b) => host.binary(t, &b),
                         Frame::Ping(p) => send(&mut out, &Frame::Pong(p), &mut mask)?,
                         Frame::Pong(_) => {}
