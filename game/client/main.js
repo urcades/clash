@@ -13491,6 +13491,10 @@ const duelMain = (DM) => {
     if (tower && Tower.jumps(tower, player, startOf())) liveTrackers.delete(PLAYER); // (the tower greybox: a floor's jump, or Home)
     if (tower && tower.look) { input.yaw = tower.look.yaw; input.pitch = tower.look.pitch; tower.look = null; } // (and the checks' turn: duelTower.look)
     const { alpha } = tower && Tower.flying(tower) ? Tower.fly(tower, player, input, frameMs) : Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(planting(moveSample()), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    // (2026-12-18, Ed: Shellshock spawns still dropped him) until the place is
+    // built the page stands in the bare room: held at its start there, so it
+    // never falls and lands under the loading cover (a landing felt on spawn)
+    if (DM && !serverPlace) toStart();
     // the dashes and hops Move started are paid for (a dash at its burden's
     // cost); a gasp a dash left due starts once no dash runs
     playerPaid = Wind.paid(playerWind, player, playerPaid, now, windKnobs, playerBurden.dashCost);
