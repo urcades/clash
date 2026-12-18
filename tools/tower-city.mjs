@@ -146,8 +146,11 @@ function carve(v, keep = () => false) {
     boxes.push(...rest);
   }
 }
-// the gate passage through the south bank's gate house, its iron gate open
-carve({ x0: -2.3, x1: 2.3, y0: 0.2, y1: 5.4, z0: -24, z1: -8.0 });
+// the gate passage through the south bank's gate (city.js's game-gate.js
+// leaves its arch open; this clears what the diorama let stand in it). It
+// stops at the bridge's south end (z -10.4): run on to the quay, it cut a
+// pit out of the bridge's last 2.4 m.
+carve({ x0: -2.3, x1: 2.3, y0: 0.2, y1: 5.4, z0: -24, z1: -10.4 });
 // (the hub's interiors) a service's room cleared of the neighbours the
 // diorama let overlap it (a flank house's body through the outfitter's
 // side): whatever stands from the street to over 2 m inside it
