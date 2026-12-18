@@ -45,9 +45,9 @@ const SLOPE_RATE: f64 = 1.5;
 const SCOOT_FAR: f64 = 0.85;
 const SCOOT_NEAR: f64 = 0.5;
 const CRAWL_ABD: f64 = 38.0;
-const CRAWL_FLEX: f64 = 4.0;
+const CRAWL_FLEX: f64 = 8.0;
 const CRAWL_TWIST: f64 = 30.0;
-const CRAWL_KNEE: f64 = 8.0;
+const CRAWL_KNEE: f64 = 20.0;
 const ID3: M3 = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 
 fn clamp01(x: f64) -> f64 {
@@ -644,8 +644,10 @@ fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut
             foot_to(rig, c, &gm, side, t, a, Some([0.0, 1.0, 0.3]));
         }
     } else {
-        // (prone and rising, slice 2: the crawl) head up, legs that can push
-        // drawn up in turn with their own side's hand
+        // (prone and rising, slice 2: the crawl) an army crawl: head up, the
+        // forearms flat on the floor pulling in turn, legs that can push
+        // drawn up in turn with their own side's forearm (with no working
+        // hands, in turn by themselves)
         pitch = 84.0 / RAD;
         let stand = s.stand;
         for side in 0..2 {
@@ -666,6 +668,16 @@ fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut
             }
         }
         let s_len = (1.0 - js::min(0.4, 0.8 / js::max(1.0, cnt))) * STRIDES[3];
+        let legs = f64::from(u8::from(stand[0])) + f64::from(u8::from(stand[1]));
+        if cnt == 0.0 {
+            let mut j = 0.0;
+            for side in 0..2 {
+                if stand[side] {
+                    steps[side] = Some(at(j, js::max(1.0, legs)));
+                    j += 1.0;
+                }
+            }
+        }
         let drawn: [f64; 2] = [0, 1].map(|k| {
             let Some(st) = steps[k].or(steps[1 - k]) else { return 0.0 };
             let ahead = (tx * st.0 + tz * st.1) / (if s_len != 0.0 { s_len } else { 1.0 }) + 0.5;
@@ -685,15 +697,41 @@ fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut
         ground_bones(rig, a, pitch, roll, &mut gm);
         a.lift = -lowest(h, &gm, Some(&c.trunk));
         for side in 0..2 {
-            let Some(st) = steps[side] else {
-                hang_arm(a, side, 0.0);
-                continue;
-            };
-            hand_to(rig, c, h, s, side, pitch, roll, [0.1, 0.36], st, a, [if side == 0 { 1.0 } else { -1.0 }, 1.0, 0.0], [0.0, -1.0, 1.0], None);
+            let st = if hands[side] && cnt != 0.0 { steps[side].unwrap_or(PLANTED) } else { PLANTED };
+            forearm_to(rig, c, side, pitch, roll, st, a);
         }
     }
     a.pitch = pitch;
     a.roll = roll;
+}
+
+/// forearmTo (prone and rising, slice 2: the army crawl): the forearm of
+/// `side` flat on the floor ahead of its shoulder, the elbow down.
+const ELBOW_AHEAD: f64 = 0.35;
+const FORE_IN: f64 = 0.5;
+const FORE_R: f64 = 0.045;
+const HAND_DOWN: f64 = 0.4;
+fn forearm_to(rig: &Rig, c: &Cache, side: usize, pitch: f64, roll: f64, st: (f64, f64, f64), a: &mut Angles) {
+    let ps = &c.side[side];
+    let (Some(c1), Some(c2), Some(arm_parent)) = (ps.c1, ps.c2, ps.arm_parent) else { return };
+    let n = &c.n[side];
+    let (Some(arm), Some(forearm), Some(hand), Some(arm_b)) = (n.arm, n.forearm, n.hand, ps.arm_b) else { return };
+    let out = if side == 0 { 1.0 } else { -1.0 };
+    let mut gm = Vec::new();
+    ground_bones(rig, a, pitch, roll, &mut gm);
+    let sh = pos3(&gm, arm_b);
+    let (l1, l2) = (js::hypot3(c1[0], c1[1], c1[2]), js::hypot3(c2[0], c2[1], c2[2]));
+    let y = FORE_R + SWING_HAND * st.2;
+    let dy = js::max(0.0, sh[1] - y);
+    let r = js::sqrt(js::max(0.0, l1 * l1 - dy * dy));
+    let z0 = ELBOW_AHEAD * r;
+    let e = [sh[0] + out * js::sqrt(r * r - z0 * z0) + st.0, y, sh[2] + z0 + st.1];
+    let k = js::hypot(FORE_IN, 1.0);
+    let dir = [-out * FORE_IN / k, 0.0, 1.0 / k];
+    let w = [e[0] + dir[0] * l2, y, e[2] + dir[2] * l2];
+    let rf = limb(rig, &gm, arm_parent, arm, forearm, c1, c2, sh, w, sub(e, sh), [0.0, 0.0, -1.0], a);
+    put(a, n.fingers, 0, 15.0);
+    ik::aim(&rig.core.joints[hand], [0.0, -1.0, 0.0], ik::tapply(&rf, [dir[0], -HAND_DOWN, dir[2]]), &mut a.v[hand], None, None);
 }
 
 /// footTo: the foot of `side` flat, its ankle at T.

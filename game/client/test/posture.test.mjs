@@ -72,7 +72,9 @@ test("each_posture_puts_its_supports_on_the_floor", () => {
   });
   const rigidDrag = body((v) => shinCut("left")(v) || shinCut("right")(v));
   const trunk = ["hips", "torso", "left-leg", "right-leg", "left-shin", "right-shin"];
-  cases.push({ name: "dragging", which: 3, m: 0, rigid: rigidDrag, supports: [trunk, hand("left"), hand("right")] });
+  const forearm = (side) => [`lower-${side}-arm`];
+  // (an army crawl: on the forearms, not the hands)
+  cases.push({ name: "dragging", which: 3, m: 0, rigid: rigidDrag, supports: [trunk, forearm("left"), forearm("right")] });
   // holding the sword: that hand is not leaned on, its arm carries it
   const holding = Net.decode("holds\n2 1 2 broadsword").holds;
   SIDES.forEach((side, m) => cases.push({ name: `sitting with the sword, the ${side} thigh cut`, which: 2, m, rigid: body(thighCut(side)), supports: [leg(SIDES[1 - m]), hand("left")], hands: [true, false], holds: holding }));
@@ -184,7 +186,7 @@ test("shuffling_moves_the_body_and_keeps_a_support_planted", () => {
   const cases = [
     { name: "kneeling", which: 1, rigid: body(shinCut("left")), supports: [leg("left"), leg("right")], speed: Clone.SPEEDS[1] },
     { name: "sitting", which: 2, rigid: body(thighCut("left")), supports: [leg("right"), hand("left"), hand("right")], speed: Clone.SPEEDS[2] },
-    { name: "dragging", which: 3, rigid: body((v) => shinCut("left")(v) || shinCut("right")(v)), supports: [hand("left"), hand("right")], speed: Clone.SPEEDS[3] },
+    { name: "dragging", which: 3, rigid: body((v) => shinCut("left")(v) || shinCut("right")(v)), supports: [[`lower-left-arm`], [`lower-right-arm`]], speed: Clone.SPEEDS[3] }, // (an army crawl: the forearms)
   ];
   for (const c of cases) {
     const s = state(c.which, 0, c.rigid, { yaw: 0.4 });
