@@ -254,7 +254,8 @@ vec3 aired(vec3 c, highp vec3 p) {
   // (L4) darkness's figures, Sight's (the one sight measure), so the view
   // and the clone's senses hide by the same rule
   const DARK_SIGMA = window.Sight ? Sight.DARK_SIGMA : 0.086, DARK_LEAST = 0.005;
-  const FLAME_SEEN = window.Sight && Sight.FLAME_SEEN ? Sight.FLAME_SEEN : 2; // (fix 5) a flame's light counts this many times in the darkness's measure (Sight's)
+const WET_FLAME_KNEE = "0.25", WET_FLAME_MOST = "0.55"; // (Ed, 2026-12-18) past the knee a wet floor's lamp shine rolls off towards the most (it was unbounded: blown out white)
+const FLAME_SEEN = window.Sight && Sight.FLAME_SEEN ? Sight.FLAME_SEEN : 2; // (fix 5) a flame's light counts this many times in the darkness's measure (Sight's)
   // (painted look: docs and the experiment at game/diorama/) a voxel's
   // colour nudged per voxel and mottled by noise fixed to the thing (p, m),
   // \`grain\` its strength (0 none); and the light painted: a cool shadow,
@@ -1127,7 +1128,16 @@ void main() {
   float wet = 0.0;
   if (uWet > 0.0 && vNormal.y > -0.5) {
     highp vec3 q = vPos + vNormal * 0.03;
-    float open = uSkyBox.z > 0.0 ? 1.0 - smoothstep(0.0, 0.05, skyTop(q.xz) - q.y) : 1.0;
+    // (Ed, 2026-12-18: no hard line where an overhang starts) the open sky
+    // looked for here and 0.6 m round, so the wet fades in under an eave
+    float open = 1.0;
+    if (uSkyBox.z > 0.0) {
+      open = 0.0;
+      for (int k = 0; k < 5; k++) {
+        vec2 o = k == 0 ? vec2(0.0) : vec2(k == 1 ? 0.6 : k == 2 ? -0.6 : 0.0, k == 3 ? 0.6 : k == 4 ? -0.6 : 0.0);
+        open += (1.0 - smoothstep(0.0, 0.3, skyTop(q.xz + o) - q.y)) * (k == 0 ? 0.4 : 0.15);
+      }
+    }
     wet = uWet * open * (vNormal.y > 0.5 ? 1.0 : 0.55);
     float drinks = pattern == 8 ? 0.12 : pattern == 7 || pattern == 12 ? 0.0 : pattern == 0 || pattern == 1 ? 0.28 : 0.36;
     c *= 1.0 - drinks * wet;
@@ -1145,15 +1155,22 @@ void main() {
     float fres = 0.04 + 0.96 * pow(1.0 - max(dot(v, vNormal), 0.0), 5.0);
     sheen = uSkyAmb * fres * 0.55 * skySeen(vPos, vNormal);
     if (dot(uKeyColor, vec3(1.0)) > 0.0) sheen += uKeyColor * pow(max(dot(rf, uKey), 0.0), 60.0) * 0.9 * shadowAt(vPos, vNormal);
+    vec3 fs = vec3(0.0);
     for (int i = 0; i < ${FLAMES_MAX}; i++) {
       if (i >= uFlames) break;
       highp vec3 f = uFlame[i].xyz - vPos;
       highp float r = uFlame[i].w, d2 = dot(f, f);
       if (d2 >= r * r) continue;
       float x = 1.0 - d2 / (r * r);
-      sheen += uFlameColor[i].rgb * pow(max(dot(rf, f * inversesqrt(max(d2, 1e-4))), 0.0), 24.0) * x * x * 1.4;
+      fs += uFlameColor[i].rgb * pow(max(dot(rf, f * inversesqrt(max(d2, 1e-4))), 0.0), 24.0) * x * x * 1.4;
     }
-    sheen *= wet * gloss * litSeen;
+    // (Ed, 2026-12-18: rain blew the lamps out white on the paving) the
+    // flames caught in the film roll off past ${WET_FLAME_KNEE} towards ${WET_FLAME_MOST}, however many
+    float k = wet * gloss * litSeen;
+    fs *= k;
+    float fm = max(fs.r, max(fs.g, fs.b));
+    if (fm > ${WET_FLAME_KNEE}) fs *= (${WET_FLAME_KNEE} + (fm - ${WET_FLAME_KNEE}) / (1.0 + (fm - ${WET_FLAME_KNEE}) / (${WET_FLAME_MOST} - ${WET_FLAME_KNEE}))) / fm;
+    sheen = sheen * k + fs;
   }
   int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 4);
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
