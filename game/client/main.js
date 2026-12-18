@@ -11059,7 +11059,9 @@ const duelMain = (DM) => {
     const painNow = Pain.strain(painState, id, now, bloodOf.get(id) ? bloodOf.get(id).pm : undefined, painKnobs());
     const hurt = SoundEvents.strainOf({ lost: set && peak > 0 ? Math.max(0, 1 - set.voxels.size / peak) : 0, caps: Number.isInteger(caps) ? caps : null, pain: painNow });
     const who = SoundEvents.speakerOf(Creature.row(kindOf(id)).name, formOf(id)); // (the sound pass, slice 1: what speaks)
-    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", creature: who.creature, sex: who.sex, gesture: g.gesture, intensity: g.intensity, hurt, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
+    // (carry) bled weak: its cries thinner and quieter (from 850 pm left, all the way at 400)
+    const left = bloodOf.get(id) ? bloodOf.get(id).pm : NaN, weak = Number.isFinite(left) ? Math.max(0, Math.min(1, (850 - left) / 450)) : 0;
+    Sound.play(SoundEvents.describe("voice", pos, id, now, { body: id, speaker: id === PLAYER ? "player" : "clone", creature: who.creature, sex: who.sex, gesture: g.gesture, intensity: g.intensity, hurt, weak, breathy, light: g.light, style: g.style, cause: g.cause, shape: shape ?? undefined, inhale: g.inhale }), listenerView);
   }
   // (the sound pass, slice 4) What body `id` is to the ear: { creature, sex }.
   const speakerOfBody = (id) => SoundEvents.speakerOf(Creature.row(kindOf(id)).name, formOf(id));
