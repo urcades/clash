@@ -57,7 +57,11 @@ window.Place = (() => {
   const COL = 1000; // mm: the index's columns
   const DIRS = { px: [0, 1], nx: [0, -1], pz: [2, 1], nz: [2, -1] };
   const CLASSES = ["earth", "stone", "timber"];
-  const PATTERNS = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain", "ice", "iron", "rope", "cloth", "coal", "water"];
+  const PATTERNS = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain", "ice", "iron", "rope", "cloth", "coal", "water",
+    // (the root city, slice 1) the diorama's masonry, drawn across the world
+    // rather than per block: megalith courses, brick, roof tiles, and bands
+    // of stone and brick
+    "megalith", "brick", "tile", "bands"];
   // (hazards, slice 4) the mechanisms' kinds and what E does at things
   const MECH_KINDS = ["turn", "slide", "hinge", "swing"];
   const USE_ACTIONS = ["sluice", "lift", "drop", "wind", "door", "push", "bell", "terminal", "ammo"];

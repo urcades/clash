@@ -1,0 +1,211 @@
+#!/usr/bin/env node
+// The root city in the Tower's plan (slice 1): game/models/tower-city.txt.
+//
+// The root city's diorama (project files tower/root-city, "The root city,
+// diorama") builds the city at the Tower's foot as boxes: city.js, copied
+// to tools/root-city/city.js with game guards. This turns its boxes into
+// plan lines: metres to millimetres, the Tower's axis (the diorama's
+// (0, -130)) to the plan's middle, its 60-odd paints to the plan's 23
+// materials (tools/tower-plan.py declares them), and the few things a
+// body needs that a picture doesn't:
+//   - the street ground made solid down to the canal's bed (-4.2 m), and
+//     the podium solid under floor 1's gate court,
+//   - the canal and moat's quays (the diorama draws the diagonal sides as
+//     triangles) as boxes, its water as a soft box, a climb up each of its
+//     iron ladders,
+//   - the gate passage through the south bank cleared, and a wicket door
+//     cut through the portal's bronze doors,
+//   - floor 1's way up: a stair tower by the gate court (inside the
+//     Tower, B.climbs) up through a hole in the deck of floor 2.
+// The first span's frame (the diorama's annular sectors) comes as boxes on a
+// 1 m grid from city.js's game guards (tools/root-city/vendor.py). The drum
+// above the first span, its floors and the ground round the city are
+// tools/tower-plan.py's. The server runs the two files together.
+//
+// Run: node tools/tower-city.mjs > game/models/tower-city.txt
+// (then python3 tools/tower-plan.py > game/models/tower.txt if its
+// materials changed)
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+globalThis.window = globalThis;
+createRequire(import.meta.url)(path.join(here, "root-city", "city.js"));
+const City = globalThis.City;
+
+const TZ = -130; // the Tower's axis in the diorama (z)
+const EDGE = 480; // the city's ground ends here (m from the axis, square)
+const BED = -4.2; // the canal's bed: the street ground is solid down to it
+const WATER_Y = City.WATER_Y;
+const BLOCK = 48000; // the largest block (mm): a face's uv is 16 bits of mm
+
+// the diorama's paints to the plan's materials (tools/tower-plan.py's)
+const MAT = {
+  setts: "setts", flags: "flags", kerb: "trim", trim: "trim", frame: "trim", plinth: "trim",
+  quay: "stone", bridge: "stone", aqstone: "stone", stone: "stone", i_wall: "stone",
+  keep: "keep", keep2: "bands", keepB: "brick", tower: "tower",
+  wall: "bands", wall2: "brick", brick: "brick", bands: "bands", bandsB: "bands", far: "plaster",
+  marble: "marble", i_plaster: "marble", mosaic: "mosaic",
+  roofA: "roof", roofB: "roof", farroof: "roof", pot: "roof",
+  copperA: "copper", copperB: "copper", bronze: "copper",
+  timber: "timber", door: "timber", shutter: "timber", boat: "timber", shore: "timber", trunk: "timber",
+  board: "timber", board2: "timber", i_wood: "timber", i_floor: "timber",
+  glass: "glass", iron: "iron", i_metal: "iron", rope: "iron", dark: "dark", grime: "dark",
+  gold: "gold", lamp: "gold", i_fire: "gold",
+  leaf: "leaf", flower: "leaf", flower2: "leaf",
+  cloth: "cloth", cloth2: "cloth", robe: "cloth", robe2: "cloth", i_cloth: "cloth", fascia: "cloth", fascia2: "cloth",
+  stream: "water", skin: null, hair: null, ground: "setts",
+};
+
+const city = City.build("antique", { game: true });
+const B = city.B;
+const out = [];
+const counts = {};
+const mm = (v) => Math.round(v * 1000);
+
+// boxes in the diorama's metres, its z; carves remove a volume from them
+const boxes = [];
+for (let i = 0; i < B.b.length; i += 8) {
+  const name = city.NAMES[B.b[i + 6]], mat = MAT[name];
+  if (mat === undefined) throw new Error(`no plan material for the diorama's ${name}`);
+  if (mat === null) continue;
+  const b = { x0: B.b[i], y0: B.b[i + 1], z0: B.b[i + 2], x1: B.b[i + 3], y1: B.b[i + 4], z1: B.b[i + 5], mat, src: name };
+  // the street ground: solid down to the canal's bed
+  if ((mat === "setts" || mat === "flags") && Math.abs(b.y1) < 1e-6 && Math.abs(b.y0 + 0.2) < 1e-6) b.y0 = BED;
+  boxes.push(b);
+}
+
+// ---- the moat's quays and kerbs (the diorama's triangles), as boxes
+const TAN8 = Math.tan(Math.PI / 8), CANAL = 8;
+function obox(cx, cz, ang, hl, hw, y0, y1, mat) {
+  const ux = Math.cos(ang), uz = Math.sin(ang);
+  if (Math.abs(ux) < 1e-6 || Math.abs(uz) < 1e-6) {
+    const ax = Math.abs(ux) > 0.5 ? hl : hw, az = Math.abs(ux) > 0.5 ? hw : hl;
+    boxes.push({ x0: cx - ax, y0, z0: cz - az, x1: cx + ax, y1, z1: cz + az, mat });
+    return;
+  }
+  // a diagonal one: rows 1 m along z, each the x span of the rotated box
+  const nx = -uz, nz = ux, pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => [cx + ux * a * hl + nx * b * hw, cz + uz * a * hl + nz * b * hw]);
+  scan(pts, 1.0, (x0, x1, z0, z1) => boxes.push({ x0, y0, z0, x1, y1, z1, mat }));
+}
+// a convex polygon's rows: each `step` along z, the x span at the row's middle
+// (widened to cover the row), rows of the same span merged
+function scan(pts, step, emit) {
+  const zs = pts.map((p) => p[1]), zlo = Math.min(...zs), zhi = Math.max(...zs);
+  let run = null;
+  for (let z = Math.floor(zlo / step) * step; z < zhi; z += step) {
+    const xs = [];
+    for (const zz of [Math.max(z, zlo), Math.min(z + step, zhi)])
+      for (let i = 0; i < pts.length; i++) {
+        const [ax, az] = pts[i], [bx, bz] = pts[(i + 1) % pts.length];
+        if ((az - zz) * (bz - zz) <= 0 && az !== bz) xs.push(ax + (bx - ax) * (zz - az) / (bz - az));
+        else if (az === zz) xs.push(ax);
+      }
+    if (xs.length < 2) continue;
+    const x0 = Math.round(Math.min(...xs) * 10) / 10, x1 = Math.round(Math.max(...xs) * 10) / 10;
+    if (run && run.x0 === x0 && run.x1 === x1 && Math.abs(run.z1 - z) < 1e-6) run.z1 = z + step;
+    else { if (run) emit(run.x0, run.x1, run.z0, run.z1); run = { x0, x1, z0: z, z1: z + step }; }
+  }
+  if (run) emit(run.x0, run.x1, run.z0, run.z1);
+}
+for (let k = 0; k < 8; k++) {
+  const al = Math.PI / 2 + k * Math.PI / 4, ang = al + Math.PI / 2, cs = Math.cos(al), sn = Math.sin(al);
+  const at = (a) => [cs * a, TZ + sn * a];
+  for (const [a0, a1] of [[CANAL, CANAL + 0.9], [-CANAL - 0.9, -CANAL]]) { const [x, z] = at(130 + (a0 + a1) / 2); obox(x, z, ang, (130 + a1) * TAN8 + 0.6, 0.45, BED, -0.2, "stone"); }
+  for (const [a0, a1] of [[CANAL - 0.12, CANAL + 1.0], [-CANAL - 1.0, -CANAL + 0.12]]) { const [x, z] = at(130 + (a0 + a1) / 2); obox(x, z, ang, (130 + a1) * TAN8 + 0.6, (a1 - a0) / 2, -0.2, 0.2, "trim"); }
+}
+
+// the podium's middle inside the keep, under floor 1's gate court (the
+// diorama leaves its rows open there, out of sight under the stone stair)
+boxes.push({ x0: -8, y0: 0, z0: TZ - 0.5, x1: 8, y1: 8.4, z1: TZ + 30, mat: "stone" });
+
+// ---- carves: volumes a body must pass through
+function carve(v, keep = () => false) {
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    const b = boxes[i];
+    if (keep(b) || b.x1 <= v.x0 || b.x0 >= v.x1 || b.y1 <= v.y0 || b.y0 >= v.y1 || b.z1 <= v.z0 || b.z0 >= v.z1) continue;
+    boxes.splice(i, 1);
+    // what's left of it round the volume: below, above, then the four sides
+    const rest = [];
+    if (b.y0 < v.y0) rest.push({ ...b, y1: v.y0 });
+    if (b.y1 > v.y1) rest.push({ ...b, y0: v.y1 });
+    const y0 = Math.max(b.y0, v.y0), y1 = Math.min(b.y1, v.y1);
+    if (b.x0 < v.x0) rest.push({ ...b, y0, y1, x1: v.x0 });
+    if (b.x1 > v.x1) rest.push({ ...b, y0, y1, x0: v.x1 });
+    const x0 = Math.max(b.x0, v.x0), x1 = Math.min(b.x1, v.x1);
+    if (b.z0 < v.z0) rest.push({ ...b, y0, y1, x0, x1, z1: v.z0 });
+    if (b.z1 > v.z1) rest.push({ ...b, y0, y1, x0, x1, z0: v.z1 });
+    boxes.push(...rest);
+  }
+}
+// the gate passage through the south bank's gate house, its iron gate open
+carve({ x0: -2.3, x1: 2.3, y0: 0.2, y1: 5.4, z0: -24, z1: -8.0 });
+// the wicket door in the portal's bronze doors (zf = TZ + 51.5)
+{ const zf = TZ + 51.5, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
+
+// ---- water: the canal round the Tower and the fountains' streams (soft)
+for (const w of B.water) {
+  if (w.quad) scan(w.quad, 1.0, (x0, x1, z0, z1) => boxes.push({ x0, y0: BED, z0, x1, y1: w.y, z1, mat: "water" }));
+  else if (w.round) { // a fountain's pool: a disc, its surface a thin soft slab
+    const pts = []; for (let i = 0; i < 24; i++) pts.push([w.cx + Math.cos(i / 24 * 2 * Math.PI) * w.r, w.cz + Math.sin(i / 24 * 2 * Math.PI) * w.r]);
+    scan(pts, 0.5, (x0, x1, z0, z1) => boxes.push({ x0, y0: w.y - 0.3, z0, x1, y1: w.y, z1, mat: "water" }));
+  } else boxes.push({ x0: w.x0, y0: BED, z0: w.z0, x1: w.x1, y1: w.y, z1: w.z1, mat: "water" });
+}
+// the quays' iron ladders (city.js: x -27 and 37, three metres along, both
+// quays): a climb up each, from the bed to the street
+const climbs = [];
+for (const sz of [1, -1]) for (const x of [-27, 37]) {
+  const lx = x + sz * 3, z0 = sz * CANAL;
+  climbs.push([`ladder-quay-${climbs.length}`, lx - 0.1, BED, Math.min(z0, z0 - sz * 0.7), lx + 0.64, 0.8, Math.max(z0, z0 - sz * 0.7)]);
+}
+
+// ---- floor 1's way up: a stair tower in its hole in the deck of floor 2
+// (7 m square, by the wall), round a solid core, 250 mm a step
+const RISE = 0.25, TREAD = 0.3, FLIGHT = 1.4;
+for (const [cx, cz, y0, y1] of (B.climbs || []).filter((c) => c[2] < 10)) {
+  const h = 3.5, core = h - FLIGHT;
+  boxes.push({ x0: cx - core, y0, z0: cz - core, x1: cx + core, y1: y1 - 1.6, z1: cz + core, mat: "timber" });
+  for (const [dx, dz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) boxes.push({ x0: cx + dx * h - (dx > 0 ? 0.3 : 0), y0, z0: cz + dz * h - (dz > 0 ? 0.3 : 0), x1: cx + dx * h + (dx < 0 ? 0.3 : 0), y1: y1 + 1.2, z1: cz + dz * h + (dz < 0 ? 0.3 : 0), mat: "timber" });
+  // round the core: along a side, then its corner landing, four sides a turn,
+  // starting on the side that faces the Tower's axis (the lanes)
+  const per = Math.floor((2 * core) / TREAD), ax = -cx, az = TZ - cz;
+  const s0 = [[0, -1], [1, 0], [0, 1], [-1, 0]].map(([nx, nz], i) => [nx * ax + nz * az, i]).sort((p, q) => q[0] - p[0])[0][1];
+  let y = y0, side = 0;
+  while (y + RISE <= y1 + 1e-6) {
+    const s = (side + s0) % 4;
+    // the side's steps run from one corner square to the next (counter-clockwise)
+    for (let i = 0; i <= per && y + RISE <= y1 + 1e-6; i++) {
+      y += RISE;
+      const corner = i === per, t = corner ? 0 : -core + i * TREAD, u = corner ? h - FLIGHT / 2 : t + TREAD / 2;
+      // a point on the ring: side 0 runs +x along the south (-z) side, 1 +z on the east, 2 -x on the north, 3 -z on the west
+      const [px, pz, wx, wz] = [[u, -h + FLIGHT / 2, corner ? FLIGHT : TREAD, FLIGHT], [h - FLIGHT / 2, u, FLIGHT, corner ? FLIGHT : TREAD], [-u, h - FLIGHT / 2, corner ? FLIGHT : TREAD, FLIGHT], [-h + FLIGHT / 2, -u, FLIGHT, corner ? FLIGHT : TREAD]][s];
+      boxes.push({ x0: cx + px - wx / 2, y0: y - 0.4, z0: cz + pz - wz / 2, x1: cx + px + wx / 2, y1: y, z1: cz + pz + wz / 2, mat: "timber" });
+    }
+    side++;
+  }
+}
+
+// ---- out: the plan's lines, metres to mm, the axis to the middle
+const lines = [];
+for (const b of boxes) {
+  const x0 = Math.max(-EDGE, b.x0), x1 = Math.min(EDGE, b.x1), z0 = Math.max(-EDGE, b.z0 - TZ), z1 = Math.min(EDGE, b.z1 - TZ);
+  const v = [mm(x0), mm(b.y0), mm(z0), mm(x1), mm(b.y1), mm(z1)];
+  if (v[3] - v[0] < 1 || v[4] - v[1] < 1 || v[5] - v[2] < 1) continue;
+  const bs = [0, 1, 2].map((k) => Math.min(v[k + 3] - v[k], BLOCK));
+  counts[b.mat] = (counts[b.mat] || 0) + 1;
+  // (the ground under the city is held at the canal's bed: nothing stands in it)
+  lines.push(`box c ${b.mat} ${v.join(" ")} ${bs.join(" ")} 0 0`);
+}
+out.push(`# The root city at the Tower's foot (slice 1), written by
+# tools/tower-city.mjs from tools/root-city/city.js (the root city's diorama,
+# "antique", game mode): the Canal Quarter, the moat round the Tower, the
+# Tower Road and the portal, the keep's curtain wall and towers, the first
+# span's plinth, frame and decks with their gardens, floor 1 inside, and the
+# far city round it. Don't edit by hand: run it again.
+# Its materials are tower.txt's (tools/tower-plan.py). ${lines.length} boxes.
+`);
+out.push(...lines);
+for (const c of climbs) out.push(`climb ${c[0]} ${mm(c[1])} ${mm(c[2])} ${mm(c[3] - TZ)} ${mm(c[4])} ${mm(c[5])} ${mm(c[6] - TZ)}`);
+process.stdout.write(out.join("\n") + "\n");
+process.stderr.write(`${lines.length} boxes; ${JSON.stringify(counts)}\n`);
