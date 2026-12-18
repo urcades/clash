@@ -604,7 +604,7 @@ pub struct Built {
     pub plate_blocks: Vec<Vec<usize>>,
     pub raised: Vec<i32>,
     pub mech_loose: Vec<u8>,
-    pub changed_ids: Vec<usize>,
+    pub changed_ids: std::collections::BTreeSet<usize>,
 }
 
 /// (hazards, slice 4) Whether hinge `m` at `pose` (mrad) is open: past half way from lo.
@@ -803,7 +803,7 @@ pub fn build(plan: Plan) -> Result<Built, String> {
         plate_blocks,
         raised: vec![0; count],
         mech_loose: vec![0; nm],
-        changed_ids: Vec::new(),
+        changed_ids: std::collections::BTreeSet::new(),
         core,
         plan,
     })
@@ -1036,30 +1036,43 @@ impl Built {
 
     /// The server's changes made so; returns what changed [(id, level, drop, was_level, was_drop)].
     pub fn apply(&mut self, list: &[[i64; 3]]) -> Vec<(usize, u8, i32, u8, i32)> {
+        self.apply_with(list, false)
+    }
+
+    /// `blocks~`: only what changed since the last; the blocks `list`
+    /// leaves out stay as they are (Place.apply's `partial`).
+    pub fn apply_since(&mut self, list: &[[i64; 3]]) -> Vec<(usize, u8, i32, u8, i32)> {
+        self.apply_with(list, true)
+    }
+
+    fn apply_with(&mut self, list: &[[i64; 3]], partial: bool) -> Vec<(usize, u8, i32, u8, i32)> {
         if self.orig.is_none() {
             self.orig = Some(self.core.blocks.clone());
         }
         // a Map in insertion order (later entries overwrite but keep place)
         let mut want: Vec<(usize, (u8, i32))> = Vec::new();
+        let mut at: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         for &[id, level, drop] in list {
             if id >= 0 && (id as usize) < self.count {
                 let v = ((level as i32) as u8, drop as i32);
-                match want.iter_mut().find(|(k, _)| *k == id as usize) {
-                    Some(e) => e.1 = v,
-                    None => want.push((id as usize, v)),
+                match at.get(&(id as usize)) {
+                    Some(&i) => want[i].1 = v,
+                    None => {
+                        at.insert(id as usize, want.len());
+                        want.push((id as usize, v));
+                    }
                 }
             }
         }
         let mut ids: Vec<usize> = want.iter().map(|(k, _)| *k).collect();
-        for &id in &self.changed_ids {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
+        if !partial {
+            let named: std::collections::HashSet<usize> = ids.iter().copied().collect();
+            ids.extend(self.changed_ids.iter().copied().filter(|id| !named.contains(id)));
         }
         let orig = self.orig.as_ref().unwrap();
         let mut out = Vec::new();
         for id in ids {
-            let (level, drop) = want.iter().find(|(k, _)| *k == id).map_or((0, 0), |e| e.1);
+            let (level, drop) = at.get(&id).map_or((0, 0), |&i| want[i].1);
             if self.core.level[id] == level && self.drop[id] == drop {
                 continue;
             }
@@ -1069,7 +1082,16 @@ impl Built {
             self.core.blocks[7 * id + 1] = orig[7 * id + 1] - drop + self.raised[id];
             self.core.blocks[7 * id + 4] = orig[7 * id + 4] - drop + self.raised[id];
         }
-        self.changed_ids = want.iter().filter(|(_, (l, d))| *l > 0 || *d != 0).map(|(k, _)| *k).collect();
+        if !partial {
+            self.changed_ids.clear();
+        }
+        for (k, (l, d)) in &want {
+            if *l > 0 || *d != 0 {
+                self.changed_ids.insert(*k);
+            } else {
+                self.changed_ids.remove(k);
+            }
+        }
         out
     }
 }

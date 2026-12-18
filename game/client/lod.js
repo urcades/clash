@@ -25,11 +25,26 @@ window.Lod = (() => {
   // which cube a coordinate (mm) is in
   const cubeOf = (v, size) => Math.floor(v / size);
 
+  // A chunk packed for upload (Place.pack's, from the place's worker) as
+  // Place.mesh's arrays again.
+  function unpack(m) {
+    if (!m.data) return m;
+    const n = m.data.byteLength / 28, f = new Float32Array(m.data), u = new Uint16Array(m.data), b8 = new Uint8Array(m.data), w = new Uint32Array(m.data);
+    const pos = new Float32Array(3 * n), uv = new Uint16Array(4 * n), info = new Uint8Array(4 * n), block = new Uint32Array(n);
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < 3; k++) pos[3 * i + k] = f[7 * i + k];
+      for (let k = 0; k < 4; k++) { uv[4 * i + k] = u[14 * i + 6 + k]; info[4 * i + k] = b8[28 * i + 20 + k]; }
+      block[i] = w[7 * i + 6];
+    }
+    return { key: m.key, pos, uv, info, block, index: m.index, faces: m.faces };
+  }
+
   // ---- split ----
   function split(meshes, size) {
     const out = [];
     const C = new Int32Array(12); // a face's corners, mm
-    for (const m of meshes) {
+    for (const packed of meshes) {
+      const m = unpack(packed);
       // first: each face's cubes (most lie in one), counted per cube
       const pieces = new Map(), parts = [];
       let lastKey = -1, last = null;

@@ -46,7 +46,7 @@
 //     block) → its `matter` row (slice 4: { edge, blow, point, wearPm,
 //     most, bite (m/s) }) or null
 //
-// (Slices 4-5) apply(b, changes): the server's changes made so (a block
+// (Slices 4-5) apply(b, changes, partial): the server's changes made so (a block
 // gone is passed over by every query; a fallen one lies lower, in its own
 // column); redraw(b, changed) → { keys, box }: the chunks to draw again
 // and the box the clone's map must build again; mesh(b, { keys, skip,
@@ -99,10 +99,19 @@ window.Place = (() => {
   }
 
   // ---- the plan ----
-  function parse(text) {
+  // (load in the background) parse and build are generators that yield
+  // now and then (every few thousand lines, ground rows, parts), so the
+  // page can spread a big place over its frames (`later`); parse(text)
+  // and build(plan) run them through at once, as before.
+  function done(g) {
+    for (;;) { const r = g.next(); if (r.done) return r.value; }
+  }
+  const parse = (text) => done(parseSteps(text));
+  const build = (plan) => done(buildSteps(plan));
+  function* parseSteps(text) {
     const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], climbs: [], catches: [], burn: [], rooms: [], lit: [], soft: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
-    String(text).split("\n").forEach((raw, n) => {
+    const each = (raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
       if (!line) return;
       const w = line.split(/\s+/), bad = (why) => { throw new Error(`place line ${n + 1}: ${why}`); };
@@ -287,7 +296,9 @@ window.Place = (() => {
         }
         default: bad(`unknown line ${w[0]}`);
       }
-    });
+    };
+    const lines = String(text).split("\n");
+    for (let n = 0; n < lines.length; n++) { each(lines[n], n); if (n % 1000 === 999) yield; }
     if (plan.version === null || !plan.field || !plan.ground || !plan.materials.length) throw new Error("place: a plan needs plan, field, material and ground lines");
     for (const r of plan.rooms) {
       if (r.upName === "-") continue;
@@ -325,7 +336,7 @@ window.Place = (() => {
   }
 
   // ---- building ----
-  function build(plan) {
+  function* buildSteps(plan) {
     const [fx0, , fz0, fx1, , fz1] = plan.field, G = plan.ground, cell = G.cell;
     const gw = (fx1 - fx0) / cell, gd = (fz1 - fz0) / cell;
     if (!Number.isInteger(gw) || !Number.isInteger(gd)) throw new Error("place: the field must be whole ground cells");
@@ -335,6 +346,7 @@ window.Place = (() => {
     // the ground: heights (mm, or null where a part stands in it)
     const heights = new Array(gw * gd).fill(null), groundIndex = new Int32Array(gw * gd).fill(-1);
     for (let j = 0; j < gd; j++) {
+      if (j % 2 === 1) yield;
       for (let i = 0; i < gw; i++) {
         const cx = fx0 + i * cell + cell / 2, cz = fz0 + j * cell + cell / 2;
         if (cuts.some((b) => cx >= b[0] && cx < b[3] && cz >= b[2] && cz < b[5])) continue;
@@ -351,8 +363,11 @@ window.Place = (() => {
       }
     }
     const groundCount = owner.length;
-    plan.parts.forEach((part, pi) => {
-      const [bx, by, bz] = part.block;
+    yield;
+    let since = owner.length;
+    for (let pi = 0; pi < plan.parts.length; pi++) {
+      if (pi % 400 === 399 || owner.length - since > 4000) { since = owner.length; yield; }
+      const part = plan.parts[pi], [bx, by, bz] = part.block;
       for (const box of boxesOf(part)) {
         const id = boxes.length;
         boxes.push({ box, part: pi });
@@ -365,7 +380,8 @@ window.Place = (() => {
           });
         });
       }
-    });
+    }
+    yield;
     const blocks = Int32Array.from(list), count = owner.length;
     let digest = 2166136261;
     for (let k = 0; k < blocks.length; k++) digest = Math.imul((digest ^ blocks[k]) >>> 0, 16777619) >>> 0;
@@ -384,22 +400,29 @@ window.Place = (() => {
       const c0 = floorDiv(blocks[7 * b + 2], COL) - cz0, c1 = floorDiv(blocks[7 * b + 5] - 1, COL) - cz0;
       for (let c = c0; c <= c1; c++) for (let a = a0; a <= a1; a++) f(c * cw + a);
     };
+    yield;
     const soft = new Set(plan.soft), hard = (b) => !soft.has(blocks[7 * b + 6]);
-    for (let b = groundCount; b < count; b++) if (hard(b)) each(b, (k) => fill[k + 1]++);
+    for (let b = groundCount; b < count; b++) { if ((b & 4095) === 0) yield; if (hard(b)) each(b, (k) => fill[k + 1]++); }
     for (let k = 1; k <= cw * cd; k++) fill[k] += fill[k - 1];
     const at = fill.slice(), ids = new Int32Array(fill[cw * cd]), colTop = new Float64Array(cw * cd).fill(-Infinity);
-    for (let b = groundCount; b < count; b++) if (hard(b)) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
+    for (let b = groundCount; b < count; b++) {
+      if ((b & 4095) === 0) yield;
+      if (hard(b)) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
+    }
     const groundTop = Float64Array.from(heights, (h) => (h === null ? -Infinity : h));
     const anchors = new Map([...plan.anchors].map(([k, v]) => [k, v.slice()]));
     // (hazards, slice 4) each part's blocks by name; each block's mechanism
     // (−1 none); each mechanism's, use's, hold's and plate's blocks
+    yield;
     const byPart = new Map();
     for (let id = groundCount; id < count; id++) {
+      if (id % 16384 === 16383) yield;
       const name = plan.parts[boxes[owner[id]].part].name;
       if (!byPart.has(name)) byPart.set(name, []);
       byPart.get(name).push(id);
     }
     const partBlocks = (name) => { if (!byPart.has(name)) throw new Error(`place: no part ${name}`); return byPart.get(name); };
+    yield;
     const mechOf = new Int16Array(count).fill(-1);
     const mechBlocks = plan.mechs.map((m, i) => {
       const ids = [];
@@ -776,12 +799,14 @@ window.Place = (() => {
   // b's blocks made so (a block at GONE is passed over by every query; a
   // fallen one lies `drop` lower, in its own column, so the index holds).
   // Returns what changed: [{ id, level, drop, was: { level, drop } }].
-  function apply(b, list) {
+  // With `partial` (the `blocks~` frame) the list is only what changed
+  // since the last: the blocks it leaves out stay as they are.
+  function apply(b, list, partial = false) {
     if (!b.orig) b.orig = b.blocks.slice();
     const want = new Map();
     for (const [id, level, drop] of list || []) if (id >= 0 && id < b.count) want.set(id, [level | 0, drop | 0]);
     const ids = new Set(want.keys());
-    for (const id of b.changedIds || []) ids.add(id);
+    if (!partial) for (const id of b.changedIds || []) ids.add(id);
     const out = [];
     for (const id of ids) {
       const [level, drop] = want.get(id) || [0, 0];
@@ -792,7 +817,12 @@ window.Place = (() => {
       b.blocks[7 * id + 1] = b.orig[7 * id + 1] - drop + b.raised[id];
       b.blocks[7 * id + 4] = b.orig[7 * id + 4] - drop + b.raised[id];
     }
-    b.changedIds = new Set([...want.keys()].filter((id) => want.get(id)[0] > 0 || want.get(id)[1] !== 0));
+    if (!partial) b.changedIds = new Set();
+    else if (!b.changedIds) b.changedIds = new Set();
+    for (const [id, [level, drop]] of want) {
+      if (level > 0 || drop !== 0) b.changedIds.add(id);
+      else b.changedIds.delete(id);
+    }
     if (b.core && out.length) window.Core.sync(b, out.map((c) => c.id));
     return out;
   }
@@ -870,6 +900,127 @@ window.Place = (() => {
   // (weather, slice 1) a grate's bars: their width and pitch along it, how
   // far they stand proud of the floor, how high a floor is looked for (mm, m)
   const GRATE_BAR = 24, GRATE_PITCH = 70, GRATE_UP = 6, GRATE_REACH = 2;
+  // (Level loading, 2026-12-18: faces hidden by neighbours) What can hide a
+  // face: every block as the plan built it, ground and parts, but a soft
+  // one (walked through: a body stands inside it) or a mechanism's (it
+  // moves), each of its six faces kept by the plane it lies in (axis,
+  // normal, mm) and the HIDE_CELL squares of that plane it covers. Built
+  // once a place (the plan's blocks do not move; what a fight did to them
+  // is asked as each face is: `hidden`).
+  // (a plane with more than HIDE_FEW faces is kept, when first asked, by
+  // squares of three sizes, 1 m, 16 m and 256 m: a block in the smallest
+  // whose squares it spans no more than HIDE_MOST of, else in the plane's
+  // `big` list; keys kept small integers, for a fast Map)
+  const HIDE_FEW = 24, HIDE_CELLS = [1000, 16000, 256000], HIDE_MOST = 16, HIDE_OFF = 2048;
+  const hideKey = (cu, cv) => (cu + HIDE_OFF) * 4096 + (cv + HIDE_OFF);
+  function hideIndex(b) {
+    if (b.hide) return b.hide;
+    const B = b.orig || b.blocks, soft = new Set(b.plan.soft);
+    // (by normal 0..5, then by the plane's mm)
+    const planes = [0, 1, 2, 3, 4, 5].map(() => new Map());
+    for (let id = 0; id < b.count; id++) {
+      const o = 7 * id;
+      if (soft.has(B[o + 6]) || (b.mechOf && b.mechOf[id] >= 0)) continue;
+      for (let n = 0; n < 6; n++) {
+        // (normal n = 2k + s: s 0 the high face, 1 the low one)
+        const k = n >> 1, at = planes[n], plane = B[o + ((n & 1) === 0 ? 3 : 0) + k], p = at.get(plane);
+        if (p === undefined) at.set(plane, { ids: [id], cells: null, big: null });
+        else p.ids.push(id);
+      }
+    }
+    b.hide = { planes, seen: new Int32Array(b.count), stamp: 0 };
+    return b.hide;
+  }
+  function hideCells(B, p, k) {
+    const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
+    p.cells = HIDE_CELLS.map(() => null);
+    p.big = [];
+    for (const id of p.ids) {
+      const o = 7 * id;
+      let l = 0, u0, u1, v0, v1;
+      for (; l < HIDE_CELLS.length; l++) {
+        const C = HIDE_CELLS[l];
+        u0 = Math.floor(B[o + ua] / C); u1 = Math.floor((B[o + 3 + ua] - 1) / C);
+        v0 = Math.floor(B[o + va] / C); v1 = Math.floor((B[o + 3 + va] - 1) / C);
+        if ((u1 - u0 + 1) * (v1 - v0 + 1) <= HIDE_MOST) break;
+      }
+      if (l === HIDE_CELLS.length) { p.big.push(id); continue; }
+      const cells = p.cells[l] || (p.cells[l] = new Map());
+      for (let cu = u0; cu <= u1; cu++) for (let cv = v0; cv <= v1; cv++) {
+        const c = hideKey(cu, cv), list = cells.get(c);
+        if (list) list.push(id); else cells.set(c, [id]);
+      }
+    }
+  }
+  // (hidden's) each block of `list` there once: true when one covers the
+  // face whole, else those that cover some of it kept as pieces
+  const hideAt = { id: 0, s: 0, np: 0, area: 0, u0: 0, u1: 0, v0: 0, v1: 0, ua: 0, va: 0 };
+  function hideTake(b, list) {
+    const H = b.hide, B = b.orig || b.blocks, seen = H.seen, level = b.level, drop = b.drop, off = b.off, A = hideAt;
+    const { id, s, u0, u1, v0, v1, ua, va } = A;
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      if (n === id || seen[n] === s) continue;
+      seen[n] = s;
+      if (level[n] >= GONE || drop[n] || off[n]) continue;
+      const m = 7 * n;
+      const a0 = Math.max(u0, B[m + ua]), a1 = Math.min(u1, B[m + 3 + ua]), c0 = Math.max(v0, B[m + va]), c1 = Math.min(v1, B[m + 3 + va]);
+      if (a1 <= a0 || c1 <= c0) continue;
+      if (a0 === u0 && a1 === u1 && c0 === v0 && c1 === v1) return true;
+      const np = A.np;
+      if (np < HIDE_PIECES) { hidePieces[4 * np] = a0; hidePieces[4 * np + 1] = a1; hidePieces[4 * np + 2] = c0; hidePieces[4 * np + 3] = c1; }
+      A.np = np + 1;
+      A.area += (a1 - a0) * (c1 - c0);
+    }
+    return false;
+  }
+  // Whether the face of block `id` on axis k, side ±1, over [u0, u1] ×
+  // [v0, v1] (mm, the axes as `face` lays them) is wholly covered by blocks
+  // still there, as the plan put them, whose faces touch it from outside.
+  const HIDE_PIECES = 32, hidePieces = new Int32Array(4 * HIDE_PIECES);
+  function hidden(b, id, k, side, u0, u1, v0, v1) {
+    const H = hideIndex(b), B = b.orig || b.blocks;
+    const plane = B[7 * id + (side > 0 ? 3 : 0) + k];
+    // (the faces looking back at it: the other side's normal)
+    const p = H.planes[2 * k + (side > 0 ? 1 : 0)].get(plane);
+    if (!p) return false;
+    const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1, s = ++H.stamp;
+    hideAt.id = id; hideAt.s = s; hideAt.np = 0; hideAt.area = 0;
+    hideAt.u0 = u0; hideAt.u1 = u1; hideAt.v0 = v0; hideAt.v1 = v1; hideAt.ua = ua; hideAt.va = va;
+    if (p.ids.length <= HIDE_FEW) return hideTake(b, p.ids) || hideSome();
+    if (!p.cells) hideCells(B, p, k);
+    if (p.big.length && hideTake(b, p.big)) return true;
+    for (let l = 0; l < HIDE_CELLS.length; l++) {
+      const cells = p.cells[l];
+      if (!cells) continue;
+      const C = HIDE_CELLS[l], cu0 = Math.floor(u0 / C), cu1 = Math.floor((u1 - 1) / C), cv0 = Math.floor(v0 / C), cv1 = Math.floor((v1 - 1) / C);
+      for (let cu = cu0; cu <= cu1; cu++) for (let cv = cv0; cv <= cv1; cv++) {
+        const list = cells.get(hideKey(cu, cv));
+        if (list !== undefined && hideTake(b, list)) return true;
+      }
+    }
+    return hideSome();
+  }
+  // (hidden's) covered by several: each cell between their edges inside one of them
+  function hideSome() {
+    const { np, area, u0, u1, v0, v1 } = hideAt;
+    if (np < 2 || np > HIDE_PIECES || area < (u1 - u0) * (v1 - v0)) return false;
+    const us = [u0, u1], vs = [v0, v1];
+    for (let q = 0; q < 4 * np; q += 4) us.push(hidePieces[q], hidePieces[q + 1]), vs.push(hidePieces[q + 2], hidePieces[q + 3]);
+    const U = [...new Set(us)].sort((x, y) => x - y), V = [...new Set(vs)].sort((x, y) => x - y);
+    for (let i = 0; i + 1 < U.length; i++) {
+      const cu = (U[i] + U[i + 1]) / 2;
+      if (cu <= u0 || cu >= u1) continue;
+      for (let j = 0; j + 1 < V.length; j++) {
+        const cv = (V[j] + V[j + 1]) / 2;
+        if (cv <= v0 || cv >= v1) continue;
+        let inside = false;
+        for (let q = 0; q < 4 * np && !inside; q += 4) inside = cu > hidePieces[q] && cu < hidePieces[q + 1] && cv > hidePieces[q + 2] && cv < hidePieces[q + 3];
+        if (!inside) return false;
+      }
+    }
+    return true;
+  }
   function mesh(b, opts = {}) {
     const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
     const { keys = null, skip = null, only = null, whole = false } = opts;
@@ -891,24 +1042,23 @@ window.Place = (() => {
     // (lo/hi overrides for a ground side's exposed span on y)
     const face = (id, k, side, ylo, yhi) => {
       const c = chunkOf(id), o = 7 * id, m = B[o + 6], shade = hash(id, 0, 99) & 255;
-      const lo = [B[o], B[o + 1], B[o + 2]], hi = [B[o + 3], B[o + 4], B[o + 5]];
-      const flo = lo.slice(), fhi = hi.slice();
-      if (ylo !== undefined) { flo[1] = ylo; fhi[1] = yhi; }
       const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
-      const plane = side > 0 ? hi[k] : lo[k], w = hi[ua] - lo[ua], h = hi[va] - lo[va];
+      const lu = B[o + ua], hu = B[o + 3 + ua], lv = B[o + va], hv = B[o + 3 + va];
+      const v0 = ylo !== undefined ? ylo : lv, v1 = ylo !== undefined ? yhi : hv;
+      const plane = side > 0 ? B[o + 3 + k] : B[o + k], w = hu - lu, h = hv - lv;
       // corners counter-clockwise seen from outside
-      let corners = [[flo[ua], flo[va]], [fhi[ua], flo[va]], [fhi[ua], fhi[va]], [flo[ua], fhi[va]]];
       // ((u × v)·n: −x on an x face, −y on a y face, +z on a z face)
       const flip = k === 2 ? side < 0 : side > 0;
-      if (flip) corners = corners.reverse();
       const base = 4 * c.faces, normal = k * 2 + (side > 0 ? 0 : 1), level = Math.min(3, b.level[id]);
-      for (const [cu, cv] of corners) {
-        const p = [0, 0, 0];
-        p[k] = plane; p[ua] = cu; p[va] = cv;
-        c.pos.push(p[0] / 1000, p[1] / 1000, p[2] / 1000);
-        c.uv.push(cu - lo[ua], cv - lo[va], w, h);
-        c.info.push(normal, m, shade, level);
-        c.block.push(id);
+      const pos = c.pos, uv = c.uv, info = c.info, block = c.block;
+      for (let q = 0; q < 4; q++) {
+        const r = flip ? 3 - q : q, cu = r === 1 || r === 2 ? hu : lu, cv = r >= 2 ? v1 : v0;
+        if (k === 0) pos.push(plane / 1000, cv / 1000, cu / 1000);
+        else if (k === 1) pos.push(cu / 1000, plane / 1000, cv / 1000);
+        else pos.push(cu / 1000, cv / 1000, plane / 1000);
+        uv.push(cu - lu, cv - lv, w, h);
+        info.push(normal, m, shade, level);
+        block.push(id);
       }
       c.faces++;
       return base;
@@ -926,16 +1076,23 @@ window.Place = (() => {
       const top = groundAt(b, (g.x0 + (i + 0.5) * g.cell) / 1000, (g.z0 + (j + 0.5) * g.cell) / 1000, Infinity, 0);
       return top === null ? g.bottom : Math.round(top * 1000);
     };
+    // (level loading: a face wholly covered by blocks of other parts, or
+    // the ground, touching it is not drawn either; not a fallen block's,
+    // nor a soft one's or a mechanism's, nor a piece drawn by itself)
+    const soft = new Set(b.plan.soft);
+    const hides = (id) => !only && !b.drop[id] && !soft.has(B[7 * id + 6]) && !(b.mechOf && b.mechOf[id] >= 0);
     const column = (i, j) => {
       const id = g.index[j * g.w + i];
       if (id < 0 || b.level[id] >= GONE) return;
-      const h = B[7 * id + 4];
-      face(id, 1, 1);
+      const o = 7 * id, h = B[o + 4], cull = hides(id);
+      if (!(cull && hidden(b, id, 1, 1, B[o], B[o + 3], B[o + 2], B[o + 5]))) face(id, 1, 1);
       for (const [k, side, ni, nj] of [[0, 1, i + 1, j], [0, -1, i - 1, j], [2, 1, i, j + 1], [2, -1, i, j - 1]]) {
         if (ni < 0 || nj < 0 || ni >= g.w || nj >= g.d) continue;
         const nh = cellTop(ni, nj);
         if (nh === null || nh >= h) continue;
-        face(id, k, side, Math.max(nh, B[7 * id + 1]), h);
+        const ylo = Math.max(nh, B[o + 1]);
+        if (cull && (k === 0 ? hidden(b, id, k, side, B[o + 2], B[o + 5], ylo, h) : hidden(b, id, k, side, B[o], B[o + 3], ylo, h))) continue;
+        face(id, k, side, ylo, h);
       }
     };
     if (only) {
@@ -959,13 +1116,15 @@ window.Place = (() => {
       if (keys && !only && !keys.has(chunkKey(b, id))) continue;
       // (`whole`, with `only`: a mechanism's part, drawn by itself, its
       // blocks' faces inside the part left out as the place's are)
-      const o = 7 * id, box = b.boxes[b.owner[id]].box, bare = (only && !whole) || b.drop[id] || open.has(id);
+      const o = 7 * id, box = b.boxes[b.owner[id]].box, bare = (only && !whole) || b.drop[id] || open.has(id), cull = hides(id);
       for (let k = 0; k < 3; k++) {
+        const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
         for (const side of [-1, 1]) {
           const plane = B[o + (side > 0 ? 3 : 0) + k];
           if (!bare && (side > 0 ? plane < box[3 + k] : plane > box[k])) continue; // inside its part
           if (k === 1 && side < 0 && box[1] <= 0 && !b.drop[id] && !only && !b.plan.parts[b.boxes[b.owner[id]].part].ceiling) continue; // its bottom, on or in the ground (not a cellar's ceiling)
           if (k !== 1 && (side > 0 ? plane >= f[3 + k] : plane <= f[k])) continue; // out past the field
+          if (cull && hidden(b, id, k, side, B[o + ua], B[o + 3 + ua], B[o + va], B[o + 3 + va])) continue; // covered by its neighbours
           face(id, k, side);
         }
       }
@@ -1022,6 +1181,52 @@ window.Place = (() => {
     return out;
   }
 
+  // (load in the background) Place.later(text) → task: the plan parsed and
+  // built a slice at a time. task.step(ms) runs it on for about `ms` and
+  // says whether it is done; then task.value is the built place (as
+  // build(parse(text))), or task.error what stopped it; task.ms the time
+  // it took in all.
+  function later(text) {
+    const task = { done: false, value: null, error: null, ms: 0 };
+    const g = (function* () { const plan = yield* parseSteps(text); return yield* buildSteps(plan); })();
+    task.step = (ms) => {
+      if (task.done) return true;
+      const t0 = performance.now();
+      try {
+        for (;;) {
+          const r = g.next();
+          if (r.done) { task.done = true; task.value = r.value; break; }
+          if (performance.now() - t0 >= ms) break;
+        }
+      } catch (e) { task.done = true; task.error = e; }
+      task.ms += performance.now() - t0;
+      return task.done;
+    };
+    return task;
+  }
+
+  // (load in the background) A mesh's chunk packed as the renderer uploads
+  // it (render.js's uploadChunk): `data` 28 bytes a corner (position, 3
+  // floats; uv, 4 u16; info, 4 u8; block, u32), its `index`, and its bounds
+  // (`lo`, `hi`, m). Done by the place's worker (place-worker.js) for a
+  // new place, so the page only hands the buffers to the GPU.
+  function pack(m) {
+    const n = m.pos.length / 3, data = new ArrayBuffer(28 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data), w = new Uint32Array(data);
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < 3; k++) {
+        const v = m.pos[3 * i + k];
+        f[7 * i + k] = v;
+        if (v < lo[k]) lo[k] = v;
+        if (v > hi[k]) hi[k] = v;
+      }
+      for (let k = 0; k < 4; k++) u[14 * i + 6 + k] = m.uv[4 * i + k];
+      for (let k = 0; k < 4; k++) b[28 * i + 20 + k] = m.info[4 * i + k];
+      w[7 * i + 6] = m.block ? m.block[i] : 0;
+    }
+    return { key: m.key, data, index: m.index, faces: m.faces, lo, hi };
+  }
+
   // ---- the old room ----
   const FLAT_TEXT = [
     "plan 0",
@@ -1052,8 +1257,8 @@ window.Place = (() => {
 
   return {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
-    hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
+    hash, noise, tile, parse, boxesOf, build, later, flat, current, use, listen, mesh, CHUNK,
     near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, climbAt, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
-    apply, chunkKey, touching, redraw,
+    apply, chunkKey, chunkMm, touching, redraw, pack,
   };
 })();

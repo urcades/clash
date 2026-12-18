@@ -1325,8 +1325,14 @@ fn connect_gets_full_state() {
     // (the arena, slice 1) the plan, its digest, no changes
     let b = duel::place::get();
     assert!(s.place.starts_with(&format!("place\n{} {} {}\n", b.plan.version, b.blocks.len(), b.digest)), "{:?}", &s.place[..40]);
-    assert!(s.place.contains(&format!("\nplan {}\n", b.plan.version)));
+    // (cached plans) the plan's text comes from its own file, by its hash
+    let path = s.place.lines().nth(2).and_then(|l| l.strip_prefix("from ")).expect("a from line").to_string();
+    assert!(path.starts_with("/place/field.txt?h="), "{path}");
     assert!(s.place.ends_with("changes\n"));
+    let (status, plan) = get(addr, &path);
+    assert!(status.contains(" 200 "), "{status}");
+    assert!(plan.contains(&format!("plan {}\n", b.plan.version)));
+    assert!(get(addr, "/place/field.txt?h=0").0.contains(" 404 "));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
     assert_eq!(s.tuning.len() - 1, 672); // (shellshock: 3) (faster networking: 2) (deeper cuts, slice 4: 1) (deeper cuts, slice 3: 2) (deeper cuts, slice 2: 1) (deeper cuts, slice 6b: 4) (deeper cuts, slice 6: 6) (deeper cuts, slice 1: 1) (instant hits, slice 3: 3) (instant hits, slice 2: 4) (rules as data, slice 6: 3) (rules as data, slice 3: 3) (rules as data, slice 2: 3) (deathmatch, slice 6: 1) (deathmatch, slice 4: clone.target_*: 3) (solid bodies, slice 5: clone.edge_*: 7) (solid bodies, slice 4: 9) (solid bodies, slice 3: meet.*: 4) (solid bodies, slice 2: push.*: 4) (solid bodies, slice 1: body.radius_mm, body.ease_mm_s) (deathmatch, slice 5: 5) (deathmatch, slice 3: 5) (fix 9: 1) (fix 8: 3) (weather, slice 9: 13) (weather, slice 8: 14) (weather, slice 7: 12) (weather, slice 6: 34) (weather, slice 5: 6) (weather, slice 4: 6) (weather, slice 3: 12) (weather, slice 2: 11) (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)

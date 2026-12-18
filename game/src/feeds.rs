@@ -144,6 +144,41 @@ fn whole(last: &String, now: &String) -> Option<String> {
     (last != now).then(|| now.clone())
 }
 
+/// The `blocks` frame as `blocks~`: only the blocks whose line is new or
+/// changed since `last`, and `<block> 0 0` for each block that is whole
+/// again (an R or an arena reset). It used to go whole at every commit:
+/// every block a match had broken, again, each time one more broke, so it
+/// grew with the destruction (a page applies the lines it is sent over
+/// what it holds). Whole (`blocks`) when that is shorter, as after a reset.
+#[allow(clippy::ptr_arg)]
+fn changed_blocks(last: &String, now: &String) -> Option<String> {
+    if last == now {
+        return None;
+    }
+    let id = |l: &str| l.split(' ').next().unwrap_or("").to_string();
+    let was: std::collections::HashMap<String, &str> = last.lines().skip(1).map(|l| (id(l), l)).collect();
+    let mut out = String::from("blocks~\n");
+    let mut seen = std::collections::HashSet::new();
+    for l in now.lines().skip(1).filter(|l| !l.is_empty()) {
+        let k = id(l);
+        if was.get(&k) != Some(&l) {
+            out.push_str(l);
+            out.push('\n');
+        }
+        seen.insert(k);
+    }
+    for (k, l) in &was {
+        if !l.is_empty() && !seen.contains(k) {
+            out.push_str(k);
+            out.push_str(" 0 0\n");
+        }
+    }
+    if out.len() == "blocks~\n".len() {
+        return None;
+    }
+    Some(if out.len() < now.len() { out } else { now.clone() })
+}
+
 /// The tuning frame: only the knobs that changed (a page sets each knob a
 /// frame names and leaves the rest). It used to go whole at every commit to
 /// `tuning`, where each body's figures are kept too: in a busy deathmatch
@@ -1103,7 +1138,7 @@ impl Hub {
         let texts: Vec<Arc<Feed<String>>> = vec![
             Feed::new("holds", s::holds_frame, whole),
             Feed::new("the rack", s::rack_frame, whole),
-            Feed::new("the place", s::blocks_frame, whole),
+            Feed::new("the place", s::blocks_frame, changed_blocks),
             Feed::new("the water", s::water_frame, whole),
             Feed::new("the floats", crate::water::float_frame, whole),
             Feed::new("the run's weather", crate::weather::frame, whole),
@@ -1313,6 +1348,22 @@ mod tests {
     use super::*;
     use kit::ws::{Frame, encode};
     use std::sync::mpsc::{Receiver, channel};
+
+    #[test]
+    fn blocks_go_as_what_changed_and_whole_after_a_reset() {
+        let f = |t: &str| t.to_string();
+        let a = f("blocks\n3 1 0\n9 4 0\n");
+        assert_eq!(changed_blocks(&a, &a), None);
+        // one more broken, one cracked further: only those two lines
+        let b = f("blocks\n3 1 0\n9 4 0\n12 2 0\n40 1 250\n");
+        assert_eq!(changed_blocks(&a, &b).as_deref(), Some("blocks~\n12 2 0\n40 1 250\n"));
+        let c = f("blocks\n3 2 0\n9 4 0\n12 2 0\n40 1 250\n");
+        assert_eq!(changed_blocks(&b, &c).as_deref(), Some("blocks~\n3 2 0\n"));
+        // a block whole again goes as `0 0`; all of them (R): the bare whole
+        let d = f("blocks\n3 2 0\n12 2 0\n40 1 250\n");
+        assert_eq!(changed_blocks(&c, &d).as_deref(), Some("blocks~\n9 0 0\n"));
+        assert_eq!(changed_blocks(&d, &f("blocks\n")).as_deref(), Some("blocks\n"));
+    }
 
     #[test]
     fn resync_clears_even_an_empty_worn_piece_seen_by_another_listener() {
