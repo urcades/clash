@@ -236,3 +236,18 @@ test("soft blocks are built and drawn but bodies stand through them", () => {
   for (const c of Place.mesh(b).values()) drawn += c.faces;
   assert.ok(drawn > 0);
 });
+
+// (level loading, 2026-12-18) a face wholly covered by a touching block of
+// another part is not drawn, and shows again when that block is gone
+test("faces hidden by a neighbour part are not drawn, and show when it goes", () => {
+  const text = "plan 0\nfield -4000 -1500 -4000 4000 4000 4000\nmaterial floor earth earth 87 92 102 0 1600\nmaterial stone stone ashlar 150 146 132 10 2300\nground 250 -1500 4000 0 1 floor floor 4000 0\nbox a stone 0 0 0 500 500 500 500 500 500 0 0\nbox b stone 500 0 0 1000 500 500 500 500 500 0 0\nanchor player 0 0 -2000 0\nanchor clone 0 0 2000 0\nanchor rack 0 0 -3000 0\nanchor stand -3000 0 0 0\n";
+  const b = Place.build(Place.parse(text));
+  const a = b.groundCount, nb = b.groundCount + 1;
+  const facesOf = (id) => { let n = 0; for (const c of Place.mesh(b)) for (let q = 0; q < c.faces; q++) if (c.block[4 * q] === id) n++; return n; };
+  assert.equal(facesOf(a), 4, "a: not its foot, not the face against b");
+  const changed = Place.apply(b, [[nb, Place.GONE, 0]]);
+  const { keys } = Place.redraw(b, changed);
+  let n = 0;
+  for (const c of Place.mesh(b, { keys })) for (let q = 0; q < c.faces; q++) if (c.block[4 * q] === a) n++;
+  assert.equal(n, 5, "a's face against b shows once b is gone");
+});
