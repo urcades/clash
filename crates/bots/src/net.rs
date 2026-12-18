@@ -390,6 +390,8 @@ pub enum Msg {
     Anatomy(Val),
     Place { version: i64, blocks: i64, digest: i64, plan: String, changes: Vec<[i64; 3]> },
     Blocks(Vec<[i64; 3]>),
+    /// `blocks~`: only the blocks changed since the last `blocks`/`blocks~`.
+    BlocksSince(Vec<[i64; 3]>),
     Scale(f64),
     /// name → value, in the frame's order
     Tuning(Vec<(String, f64)>),
@@ -664,6 +666,7 @@ pub fn decode_text(text: &str) -> Option<Msg> {
             return Some(Msg::Place { version: head[0], blocks: head[1], digest: head[2], plan: body[..at].to_string(), changes: change_lines(&body[at + 8..]) });
         }
         "blocks" => return Some(Msg::Blocks(change_lines(rest))),
+        "blocks~" => return Some(Msg::BlocksSince(change_lines(rest))),
         "scale" => {
             let mm = number(rest);
             return if !rest.trim().is_empty() && mm.is_finite() && mm > 0.0 { Some(Msg::Scale(mm)) } else { None };

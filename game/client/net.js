@@ -110,11 +110,16 @@ window.Net = (() => {
       const cut2 = rest.indexOf("\n"), head = ints(rest.slice(0, cut2 < 0 ? rest.length : cut2));
       const body = cut2 < 0 ? "" : rest.slice(cut2 + 1), at = body.lastIndexOf("changes\n");
       if (!head || head.length !== 3 || at < 0) return null;
-      return { type: "place", version: head[0], blocks: head[1], digest: head[2], plan: body.slice(0, at), changes: changeLines(body.slice(at + 8)) };
+      // (cached plans) a `from <path>` line in the plan's stead: the page
+      // fetches the text (`connect` does, before handing the frame on)
+      const planText = body.slice(0, at), from = /^from (\/\S+)\n$/.exec(planText);
+      return { type: "place", version: head[0], blocks: head[1], digest: head[2], plan: from ? null : planText, ...(from ? { from: from[1] } : {}), changes: changeLines(body.slice(at + 8)) };
     }
-    // (slices 4-5) `blocks`: every changed block of the place, whole, each
-    // time a fight changes one (bare after R)
+    // (slices 4-5) `blocks`: every changed block of the place, whole (bare
+    // after R); `blocks~`: only the blocks changed since the last, applied
+    // over what the page holds (`<block> 0 0` for one whole again)
     if (kind === "blocks") return { type: "blocks", changes: changeLines(rest) };
+    if (kind === "blocks~") return { type: "blocks", changes: changeLines(rest), partial: true };
     if (kind === "scale") {
       const mm = Number(rest.trim());
       return rest.trim() !== "" && Number.isFinite(mm) && mm > 0 ? { type: "scale", mm } : null;
@@ -1019,16 +1024,49 @@ window.Net = (() => {
   // `handlers.close()` (if given) when the socket closes, and reconnects a
   // second later. `send` drops text while disconnected, and returns whether
   // it went; `connected()` says whether it would.
+  //
+  // (Cached plans) A `place` frame naming its plan's file (`from`) is held,
+  // and every message after it, while the text is fetched (the browser
+  // caches it for good: its path changes with it; this page keeps it too,
+  // for a reconnect), then handed on with `plan` filled in, in order. A
+  // fetch that fails closes the socket: the reconnect asks again.
+  const plans = new Map(); // path → its text, or the fetch of it
+  const planText = (path) => {
+    if (!plans.has(path)) {
+      const got = fetch(path).then((r) => { if (!r.ok) throw new Error(`${path}: ${r.status}`); return r.text(); });
+      plans.set(path, got);
+      got.then((text) => plans.set(path, text), () => plans.delete(path));
+    }
+    return plans.get(path);
+  };
   function connect(url, handlers) {
     let socket = null;
     const open = () => {
-      socket = new WebSocket(url);
+      const s = socket = new WebSocket(url);
       socket.binaryType = "arraybuffer";
-      socket.onmessage = (event) => {
-        const msg = decode(event.data);
+      let held = null; // messages waiting on a plan's fetch, or null
+      const hand = (msg) => {
         const handler = msg && handlers[msg.type];
         if (handler) handler(msg);
       };
+      const take = (msg) => {
+        if (held) { held.push(msg); return; }
+        if (!msg || msg.type !== "place" || !msg.from) { hand(msg); return; }
+        const text = planText(msg.from);
+        if (typeof text === "string") { hand({ ...msg, plan: text }); return; }
+        held = [];
+        text.then(
+          (plan) => {
+            if (socket !== s) return;
+            const after = held;
+            held = null;
+            hand({ ...msg, plan });
+            for (const m of after) take(m);
+          },
+          (e) => { console.error("place: could not fetch the plan", e); if (socket === s) s.close(); },
+        );
+      };
+      socket.onmessage = (event) => take(decode(event.data));
       socket.onclose = () => {
         if (handlers.close) handlers.close();
         setTimeout(open, 1000);

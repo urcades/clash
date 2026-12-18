@@ -2944,7 +2944,7 @@ const duelMain = (DM) => {
     }
     if (!cut.length) return;
     const list = [...(place.changedIds || [])].map((k) => [k, place.level[k], place.drop[k]]).filter((c) => !cut.includes(c[0]));
-    for (const id of cut) list.push([id, Place.GONE, place.drop[id] | 0]);
+    for (const id of cut) { list.push([id, Place.GONE, place.drop[id] | 0]); guessedBlocks.add(id); }
     placeChanged(list, now, false);
   }
   // (Modern guns, slice 2b, after Blocks' Beam) Beam pulse `arrow` met the
@@ -2978,6 +2978,7 @@ const duelMain = (DM) => {
     if (mb !== null && place === serverPlace && place.level[id] < Place.GONE) {
       const list = [...(place.changedIds || [])].map((k) => [k, place.level[k], place.drop[k]]).filter((c) => c[0] !== id);
       list.push([id, Place.GONE, place.drop[id] | 0]);
+      guessedBlocks.add(id);
       placeChanged(list, now, false);
     }
     Gun.throwDebris(debris, "spark", past, d, 8, 6, 0.5, floor);
@@ -5083,6 +5084,12 @@ const duelMain = (DM) => {
   // server's changes to it come in the `blocks` frame (placeChanged). The
   // old room before the frame names none.
   let serverPlace = null;
+  // (`blocks~`) what the server has said of each changed block, and the
+  // blocks this page took out at once before it heard (a burst's bowl, a
+  // beam's cut): the next `blocks~` puts any of those it does not name
+  // back as the server holds them, as a whole `blocks` frame used to.
+  let serverBlocks = new Map();
+  const guessedBlocks = new Set();
   const onServerPlace = () => !!serverPlace && Place.current() === serverPlace;
   // Weapon damage, slice 5: a weapon met block `block` at world point
   // `at` moving along `n` (into it): the face it met is scuffed there.
@@ -5146,10 +5153,10 @@ const duelMain = (DM) => {
   // block now gone let go, and what fell (a drop grown: one piece for each
   // drop, as the server lets a piece fall whole) drawn falling when
   // `animate` (fallingFrame), else lying at once.
-  function placeChanged(list, now, animate) {
+  function placeChanged(list, now, animate, partial = false) {
     const b = serverPlace;
     if (!b || Place.current() !== b) return;
-    const changes = Place.apply(b, list || []);
+    const changes = Place.apply(b, list || [], partial);
     if (!changes.length) return;
     Paint.placeChanged(paint, changes); // (bodies, slice 3: a block gone takes its paint)
     if (animate) {
@@ -5466,6 +5473,8 @@ const duelMain = (DM) => {
       if (b.count !== msg.blocks || b.digest !== msg.digest) console.error(`place: built ${b.count} blocks (digest ${b.digest}), the server ${msg.blocks} (${msg.digest})`);
       // (slices 4-5: what a fight has changed of it, made so at once, no
       // fall drawn: it fell before this page saw it)
+      serverBlocks = new Map(msg.changes.map(([id, level, drop]) => [id, [level, drop]]));
+      guessedBlocks.clear();
       if (placeBuilt && placeBuilt === serverPlace && placeBuilt.digest === b.digest && placeBuilt.count === b.count) { placeChanged(msg.changes, performance.now(), false); return; }
       serverPlace = b;
       usePlace(b);
@@ -5479,9 +5488,23 @@ const duelMain = (DM) => {
       if (placeCover) { placeCover.remove(); placeCover = null; }
     },
     // (the arena, slices 4-5) every change a fight has made to the place,
-    // whole, whenever one more is made
+    // whole, or (`partial`) only those since the last
     blocks(msg) {
-      placeChanged(msg.changes, performance.now(), true);
+      if (!msg.partial) {
+        serverBlocks = new Map(msg.changes.map(([id, level, drop]) => [id, [level, drop]]));
+        guessedBlocks.clear();
+        placeChanged(msg.changes, performance.now(), true);
+        return;
+      }
+      const list = msg.changes.slice(), named = new Set();
+      for (const [id, level, drop] of list) {
+        named.add(id);
+        if (level > 0 || drop !== 0) serverBlocks.set(id, [level, drop]);
+        else serverBlocks.delete(id);
+      }
+      for (const id of guessedBlocks) if (!named.has(id)) list.push([id, ...(serverBlocks.get(id) || [0, 0])]);
+      guessedBlocks.clear();
+      placeChanged(list, performance.now(), true, true);
     },
     scale(msg) {
       if (fullNote) { fullNote.remove(); fullNote = null; }

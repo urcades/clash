@@ -179,6 +179,12 @@ test("a cobble knocked out is passed through and its neighbours' faces show; onl
   const after = Place.mesh(b, { keys });
   const faces = (m) => m.reduce((a, c) => a + c.faces, 0);
   assert.ok(faces(after.filter((c) => c.key === before[0].key)) > faces(before), "the hole's sides drawn");
+  // (`blocks~`) only what changed since: the hole stays; `0 0` puts it back
+  assert.equal(Place.apply(b, [], true).length, 0);
+  assert.equal(b.level[seg.block], Place.GONE);
+  assert.equal(Place.apply(b, [[seg.block, 0, 0]], true).length, 1);
+  assert.equal(b.changedIds.size, 0);
+  Place.apply(b, [[seg.block, Place.GONE, 0]]);
   // put back: as the plan built it
   Place.apply(b, []);
   assert.equal(Place.segment(b, [0.05, 1.5, -8], [0.05, 1.5, -11]).block, seg.block);
@@ -229,4 +235,19 @@ test("soft blocks are built and drawn but bodies stand through them", () => {
   let drawn = 0;
   for (const c of Place.mesh(b).values()) drawn += c.faces;
   assert.ok(drawn > 0);
+});
+
+// (level loading, 2026-12-18) a face wholly covered by a touching block of
+// another part is not drawn, and shows again when that block is gone
+test("faces hidden by a neighbour part are not drawn, and show when it goes", () => {
+  const text = "plan 0\nfield -4000 -1500 -4000 4000 4000 4000\nmaterial floor earth earth 87 92 102 0 1600\nmaterial stone stone ashlar 150 146 132 10 2300\nground 250 -1500 4000 0 1 floor floor 4000 0\nbox a stone 0 0 0 500 500 500 500 500 500 0 0\nbox b stone 500 0 0 1000 500 500 500 500 500 0 0\nanchor player 0 0 -2000 0\nanchor clone 0 0 2000 0\nanchor rack 0 0 -3000 0\nanchor stand -3000 0 0 0\n";
+  const b = Place.build(Place.parse(text));
+  const a = b.groundCount, nb = b.groundCount + 1;
+  const facesOf = (id) => { let n = 0; for (const c of Place.mesh(b)) for (let q = 0; q < c.faces; q++) if (c.block[4 * q] === id) n++; return n; };
+  assert.equal(facesOf(a), 4, "a: not its foot, not the face against b");
+  const changed = Place.apply(b, [[nb, Place.GONE, 0]]);
+  const { keys } = Place.redraw(b, changed);
+  let n = 0;
+  for (const c of Place.mesh(b, { keys })) for (let q = 0; q < c.faces; q++) if (c.block[4 * q] === a) n++;
+  assert.equal(n, 5, "a's face against b shows once b is gone");
 });
