@@ -2603,6 +2603,18 @@ void main() {
     }
     a.version++; // (L1: the shadows drawn again)
   }
+  // (load in the background) chunks of a new place added as they come
+  // (setPlace first, with the ones already here); a key drawn already is
+  // replaced
+  function addChunks(r, meshes) {
+    if (r.failed || !meshes.length) return;
+    const gl = r.gl, a = r.arena, at = new Map(a.chunks.map((c, i) => [c.key, i]));
+    for (const m of meshes) {
+      const c = uploadChunk(gl, m), i = at.get(m.key);
+      if (i !== undefined) { dropChunk(gl, a.chunks[i]); a.chunks[i] = c; } else { at.set(m.key, a.chunks.length); a.chunks.push(c); }
+    }
+    a.version++; // (L1: the shadows drawn again)
+  }
   // (slice 5) the pieces drawn falling (see the header)
   // (weather, slice 3) The lying snow's regions drawn anew (Grid.snowParts:
   // [{ key, data (Uint8Array, Grid.SNOW_BYTES a vertex, 4 a quad) or null
@@ -2691,14 +2703,10 @@ void main() {
   }
   // (a vertex: 28 bytes, its place (3 floats), its uv (4 u16), its info
   // (4 bytes), (bodies, slice 3) its block (u32))
+  // (load in the background: a chunk the place's worker packed, Place.pack,
+  // comes with its `data` and bounds; one from Place.mesh is packed here)
   function uploadChunk(gl, m) {
-    const n = m.pos.length / 3, data = new ArrayBuffer(28 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data), w = new Uint32Array(data);
-    for (let i = 0; i < n; i++) {
-      f[7 * i] = m.pos[3 * i]; f[7 * i + 1] = m.pos[3 * i + 1]; f[7 * i + 2] = m.pos[3 * i + 2];
-      for (let k = 0; k < 4; k++) u[14 * i + 6 + k] = m.uv[4 * i + k];
-      for (let k = 0; k < 4; k++) b[28 * i + 20 + k] = m.info[4 * i + k];
-      w[7 * i + 6] = m.block ? m.block[i] : 0;
-    }
+    const { data, lo, hi } = m.data ? m : window.Place.pack(m);
     const vao = gl.createVertexArray(), buf = gl.createBuffer(), ibuf = gl.createBuffer();
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -2714,9 +2722,7 @@ void main() {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
-    // (L2) its bounds (m), for the flames' shadows
-    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { const v = m.pos[3 * i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+    // (L2: its bounds, m, for the flames' shadows)
     return { key: m.key, vao, buf, ibuf, count: m.index.length, lo, hi };
   }
   // (the yard, worn) which patterns take the wear: stone's (flags, cobbles,
@@ -4355,5 +4361,5 @@ void main() {
   // the shader sources (the tests read them)
   const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
-  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
 })();
