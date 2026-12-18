@@ -169,11 +169,6 @@ pub fn is_hall() -> bool {
     current() == 2 || current() == 4
 }
 
-/// The chosen plan's text and file, for messages.
-fn plan() -> (&'static str, &'static str) {
-    plan_of(current())
-}
-
 fn plan_of(i: usize) -> (&'static str, &'static str) {
     match i {
         1 => (RING, RING_FILE),
@@ -1155,16 +1150,46 @@ pub fn get() -> &'static Built {
 /// then the plan's text as written (the page builds it), then `changes`
 /// and one `<block> <level> <drop_mm>` line per changed block (slices
 /// 4-5, `matter`).
+///
+/// (Cached plans) The plan's text is no longer in the frame: a `from
+/// <path>` line names the file the page fetches it from ([`plan_file`]),
+/// keyed by the text's hash, so a browser downloads each version once.
 pub fn frame(changes: &[(u32, crate::schema::BlockState)]) -> String {
     let b = get();
     let mut out = format!("place\n{} {} {}\n", b.plan.version, b.blocks.len(), b.digest);
-    out.push_str(plan().0);
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
+    out.push_str(&format!("from {}\n", plan_path(current())));
     out.push_str("changes\n");
     out.push_str(&changes_lines(changes));
     out
+}
+
+/// (Cached plans) The hash of place `i`'s plan text, worked out once.
+fn plan_hash(i: usize) -> u64 {
+    static HASH: [OnceLock<u64>; PLACES.len()] = [const { OnceLock::new() }; PLACES.len()];
+    *HASH[i].get_or_init(|| kit::http::fnv(plan_of(i).0.as_bytes()))
+}
+
+/// (Cached plans) The path of place `i`'s plan file: `/place/<name>.txt`,
+/// with its text's hash, `?h=<16 hex>`, so a new version is a new URL.
+pub fn plan_path(i: usize) -> String {
+    format!("/place/{}.txt?h={:016x}", PLACES[i], plan_hash(i))
+}
+
+/// (Cached plans) `GET /place/<name>.txt?h=<hash>`: the plan's text,
+/// cached by the browser for good (its URL changes with it), or `None`
+/// for another path. A hash that is not the text's now (a page from
+/// before a deploy) is a 404: the page reconnects and is sent the new one.
+pub fn plan_file(path: &str, h: Option<&str>) -> Option<kit::http::Response> {
+    let name = path.strip_prefix("/place/")?.strip_suffix(".txt")?;
+    let Some(i) = index_of(name) else { return Some(kit::http::Response::not_found()) };
+    let hash = format!("{:016x}", plan_hash(i));
+    if h != Some(hash.as_str()) {
+        return Some(kit::http::Response::not_found());
+    }
+    let mut res = kit::http::Response::text(plan_of(i).0.to_string());
+    res.headers.push(("Cache-Control", "public, max-age=31536000, immutable".into()));
+    res.headers.push(("ETag", format!("\"{hash}\"")));
+    Some(res)
 }
 
 /// One `<block> <level> <drop_mm>` line per changed block: the `place`
