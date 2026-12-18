@@ -1,0 +1,286 @@
+// Talk: what the hub's townsfolk say when spoken to (Ed, 2026-12-18: "holding
+// E near NPCs should trigger the appearance of a visual-novel-style text box,
+// where npc chat is displayed, along with any choices i can make").
+//
+// Pure. A script is a speaker's name and nodes; a node is what they say and
+// the choices the player has, each going to another node or ending the talk.
+// A choice may carry `if` (a flag that must be set, or "!flag" unset),
+// `unless` (a flag that hides it) and `set` (flags set when it is chosen), so later talks can change
+// with what was said or done (the quests). The flags are the caller's.
+//
+//   Talk.scriptFor(folk) → the script's key for one of the town's folk
+//     (Town: a keeper by its anchor's name, the rest by kind and seed)
+//   Talk.start(key) → a talk { key, node } at the script's first node, or null
+//   Talk.view(talk, flags) → { name, text, choices: [text] } (the choices
+//     whose `if` holds, in order)
+//   Talk.choose(talk, k, flags) → true while the talk goes on (k: the index
+//     into view's choices); false once it ends. Sets the choice's flags.
+//
+// The box that shows a talk (TalkBox) is at the end: the page's only part.
+window.Talk = (() => {
+  const BYE = { say: "Farewell.", end: true };
+  const S = {
+    "keeper-smith": {
+      name: "Brannoc, the smith",
+      start: "hi",
+      nodes: {
+        hi: { say: "Mind the sparks. You want an edge put on something, or you want to look at what's on the wall?", choices: [
+          { say: "What's for sale?", to: "sale" },
+          { say: "What do you make here?", to: "make" },
+          { say: "Who buys swords in a town this quiet?", to: "who" },
+          BYE ] },
+        sale: { say: "Everything on the walls. Short blades and shields over the trough, the long ones behind me, the odd stuff by the door. Take what suits you. Leave what you came in with on its peg, I'll find it a home.", choices: [
+          { say: "What do I owe you?", to: "owe" },
+          BYE ] },
+        owe: { say: "Ask me again when there's coin in this town worth the name. Go on.", choices: [ BYE ] },
+        make: { say: "Blades, mostly. Mended more than made, these days. The old forges in the Tower's foot ran hotter than anything I've got, and nobody alive remembers how they were fed.", choices: [
+          { say: "The Tower has forges?", to: "forges" },
+          { say: "Back to the wall, then.", to: "hi" },
+          BYE ] },
+        forges: { say: "Had. Up past the first deck. My grandfather's master went up for the iron they left. Came back with a cart of it, and never went up again. Never said why, either.", choices: [
+          { say: "I might go and look.", to: "look" },
+          BYE ] },
+        look: { say: "Then you'll want something better than what you're carrying. Come back when you've coin. Or don't. Folk who go up mostly don't.", choices: [ BYE ] },
+        who: { say: "Climbers. Gate wardens. The odd fool who thinks the Court still pays a bounty on what comes down the stair. It doesn't. It hasn't for a long time.", choices: [
+          { say: "The Court?", to: "court" },
+          BYE ] },
+        court: { say: "Up there. Was, anyway. Ask the steward in the Hall if you want the long version. I've iron to quench.", choices: [ BYE ] },
+      },
+    },
+    "keeper-outfitter": {
+      name: "Isaura, the outfitter",
+      start: "hi",
+      nodes: {
+        hi: { say: "Wool, leather, a little mail if you can carry it. Everything here was somebody's once. I just make it fit the next somebody.", choices: [
+          { say: "Here's your parcel.", to: "done", if: "parcelGot", unless: "parcelDone", set: "parcelDone" },
+          { say: "About your parcel...", to: "still", if: "parcelAsked", unless: "parcelGot" },
+          { say: "Anything I can do for you?", to: "ask", if: "!parcelAsked" },
+          { say: "Somebody's once?", to: "once" },
+          { say: "What would you wear up the Tower?", to: "wear" },
+          BYE ] },
+        ask: { say: "Since you ask. The carter left my parcel of dyed wool at the wrong door. Over the canal, at Sister Maelis's, I'd wager: he always mixes up the two of us. My knees don't like the bridge. Would you fetch it?", choices: [
+          { say: "I'll fetch it.", to: "yes", set: "parcelAsked" },
+          { say: "Not now.", to: "hi" } ] },
+        yes: { say: "You're a dear. Sackcloth, tied with red twine, my mark on the side. Over the bridge, through the gate, the healer's is on the arcade to the right.", choices: [ BYE ] },
+        still: { say: "Still over the canal, is it? Sister Maelis's, on the arcade past the gate. Sackcloth, red twine.", choices: [ { say: "On my way.", end: true } ] },
+        done: { say: "That's the one! Feel the weight of that wool. Dyed in the old way, with the shells off the moat wall. I'll not forget this. Come back when you need something warm.", choices: [ BYE ] },
+        once: { say: "Cloth comes down from the upper houses. Fine work, old work. The weave's tighter than anything the looms in town can do now. Nobody asks who wore it. I'd not ask either.", choices: [
+          { say: "Fair enough.", to: "hi" },
+          BYE ] },
+        wear: { say: "Something that doesn't catch. The stairs past the first deck are all splinters and nails. And something dark. The lamps up there aren't lit for you.", choices: [
+          { say: "Who are they lit for?", to: "lit" },
+          BYE ] },
+        lit: { say: "Couldn't say. They're lit, though. Every night. You can see them from the quay if the fog lifts.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn": {
+      name: "Old Wenna, at the inn",
+      start: "hi",
+      nodes: {
+        hi: { say: "Sit, if you like. The stew's yesterday's and the ale's last month's, but the fire's tonight's.", choices: [
+          { say: "Any news?", to: "news" },
+          { say: "Who drinks here?", to: "who" },
+          BYE ] },
+        news: { say: "The bell in the gate rang twice last week. Nobody pulled it. Wardens say the wind. Wardens say a lot of things.", choices: [
+          { say: "What does the bell mean?", to: "bell" },
+          { say: "Something else.", to: "hi" },
+          BYE ] },
+        bell: { say: "Means the Court's calling someone up. Or it did, when there was a Court to call. My mother said you never answer it the first time. Only the second.", choices: [
+          { say: "It rang twice.", to: "twice" },
+          BYE ] },
+        twice: { say: "So it did. Have another cup, love.", choices: [ BYE ] },
+        who: { say: "Quay folk. Wardens off watch. Climbers, before they climb. Not after, much. I keep their tabs on the board till the chalk fades.", choices: [
+          { say: "That's grim.", to: "grim" },
+          BYE ] },
+        grim: { say: "That's the town. It was grand once. It's still grand, if you squint and don't count the empty windows.", choices: [ BYE ] },
+      },
+    },
+    "keeper-buyer": {
+      name: "Tull, who buys things",
+      start: "hi",
+      nodes: {
+        hi: { say: "Bring it down, I'll weigh it. Bronze, glass, anything with a crest on it. Especially anything with a crest on it.", choices: [
+          { say: "Why the crests?", to: "crest" },
+          { say: "What's worth the most?", to: "most" },
+          BYE ] },
+        crest: { say: "There's a gentleman pays well for them. Never comes himself. Sends a boy with a sealed note and a full purse. I don't open the note.", choices: [
+          { say: "Who is he?", to: "who" },
+          BYE ] },
+        who: { say: "If I knew, I'd charge him more. Bring me crests.", choices: [ BYE ] },
+        most: { say: "Things nobody's touched in a thousand years and that still look new. You'd be amazed how much of that comes down the stair. Gives me the shivers, honestly. Pays well, though.", choices: [ BYE ] },
+      },
+    },
+    "keeper-healer": {
+      name: "Sister Maelis, the healer",
+      start: "hi",
+      nodes: {
+        hi: { say: "Bandages, salves, a clean needle. Sit down if you're bleeding. Stand if you're not, I've only the one stool.", choices: [
+          { say: "Isaura's parcel came here by mistake.", to: "parcel", if: "parcelAsked", unless: "parcelGot" },
+          { say: "Do many come down hurt?", to: "hurt" },
+          { say: "Why set up across the canal?", to: "canal" },
+          BYE ] },
+        parcel: { say: "The bundle by the door? I wondered whose it was. Take it, it's been in my way all morning. And tell Isaura her carter drinks.", choices: [ BYE ] },
+        hurt: { say: "Hurt, yes. Bitten, cut, fallen. The ones that worry me come down without a mark and can't sleep. They say the halls up there go on longer than the Tower is wide.", choices: [
+          { say: "Do you believe them?", to: "believe" },
+          BYE ] },
+        believe: { say: "I believe they believe it. Go carefully, and don't come back needing me.", choices: [ BYE ] },
+        canal: { say: "Closer to the Tower. When they come down, this is the first door with a light in it. I'd rather they found me than the canal.", choices: [ BYE ] },
+      },
+    },
+    "keeper-hall": {
+      name: "Steward Aldric, of the Hall",
+      start: "hi",
+      nodes: {
+        hi: { say: "The Hall keeps what you leave with it, under seal, in the vaults below. That is all the Hall does now. It used to do a great deal more.", choices: [
+          { say: "What did it used to do?", to: "used" },
+          { say: "Tell me about the Court.", to: "court" },
+          BYE ] },
+        used: { say: "Taxes. Judgements. Weddings, for families of standing. All of it in the King's name, and his seal came down the stair every spring. Then it came every second spring. Then it stopped.", choices: [
+          { say: "When did it stop?", to: "stop" },
+          BYE ] },
+        stop: { say: "Before my time. Before my master's. The ledgers say the last seal was pressed in good red wax and the date was left blank. I've looked at it more often than I should.", choices: [ BYE ] },
+        court: { say: "The King's household lived in the Tower, above the first deck, in the towers within the Tower. Courtiers, guards, cooks, the lot. They went up and didn't come down, a few at a time, over a long time.", choices: [
+          { say: "And the King?", to: "king" },
+          BYE ] },
+        king: { say: "Long may he reign. That is what we say. I find I can't say it any other way.", choices: [ BYE ] },
+      },
+    },
+    // the rest: a short word in passing, one of a few by seed
+    browse0: { name: "A shopper", start: "a", nodes: { a: { say: "Prices are up again. Everything that comes down the stair is dearer than what we make, and better. Shouldn't be that way round.", choices: [ BYE ] } } },
+    browse1: { name: "A shopper", start: "a", nodes: { a: { say: "I'm only looking. My husband says I'm only ever looking. He's not wrong.", choices: [
+      { say: "Find anything?", to: "b" }, BYE ] }, b: { say: "A comb. Silver. Older than this town, the man says. It hasn't a scratch on it.", choices: [ BYE ] } } },
+    browse2: { name: "A shopper", start: "a", nodes: { a: { say: "Don't buy the dried fish at the end stall. Trust me.", choices: [ BYE ] } } },
+    walk0: { name: "A passer-by", start: "a", nodes: { a: { say: "Evening. Or is it? The fog makes it hard to tell, and the bell's no help.", choices: [ BYE ] } } },
+    walk1: { name: "A passer-by", start: "a", nodes: { a: { say: "You're new. Going up? Don't look at me like that, everyone new is going up.", choices: [
+      { say: "And if I am?", to: "b" }, BYE ] }, b: { say: "Then go in daylight, and count your steps. My brother didn't count his.", choices: [ BYE ] } } },
+    walk2: { name: "A passer-by", start: "a", nodes: { a: { say: "Lamplighters missed the quay again. Third night. Somebody ought to say something to the Hall.", choices: [ BYE ] } } },
+    walk3: { name: "A passer-by", start: "a", nodes: { a: { say: "Sorry, can't stop. The tide in the canal turns soon and the boats won't wait.", choices: [ BYE ] } } },
+  };
+  const BROWSE = ["browse0", "browse1", "browse2"], WALK = ["walk0", "walk1", "walk2", "walk3"];
+
+  function scriptFor(f) {
+    if (!f) return null;
+    if (f.kind === "keeper") return S[f.name] ? f.name : WALK[0];
+    const list = f.kind === "browse" ? BROWSE : WALK;
+    return list[(f.seed >>> 0) % list.length];
+  }
+  const holds = (cond, flags) => !cond || (cond[0] === "!" ? !(flags && flags[cond.slice(1)]) : !!(flags && flags[cond]));
+  function start(key) {
+    const s = S[key];
+    return s ? { key, node: s.start } : null;
+  }
+  function choicesOf(talk, flags) {
+    const n = S[talk.key].nodes[talk.node];
+    return n.choices.filter((c) => holds(c.if, flags) && !(c.unless && flags && flags[c.unless]));
+  }
+  function view(talk, flags) {
+    const s = S[talk.key], n = s.nodes[talk.node];
+    return { name: s.name, text: n.say, choices: choicesOf(talk, flags).map((c) => c.say) };
+  }
+  function choose(talk, k, flags) {
+    const c = choicesOf(talk, flags)[k];
+    if (!c) return true;
+    if (c.set && flags) for (const f of [].concat(c.set)) flags[f] = true;
+    if (c.end || !c.to || !S[talk.key].nodes[c.to]) return false;
+    talk.node = c.to;
+    return true;
+  }
+  // (the errand) the outfitter's parcel, left by the healer's door across
+  // the canal (game metres: its middle on the floor), and its model: a
+  // bundle of sackcloth tied with red twine, cells of `voxelMm` ({ part,
+  // x, y, z, rgb }, standing on y 0, centred on x and z)
+  const PARCEL = { at: [11.2, 0.15, 115.8], reach: 1.5 };
+  function parcelCells(voxelMm) {
+    const n = (m) => Math.max(2, Math.round(m / (voxelMm / 1000)));
+    const W = n(0.46), H = n(0.3), D = n(0.34), tw = Math.max(1, n(0.02) - 1), out = [];
+    for (let x = 0; x < W; x++) for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) {
+      if (x > 0 && x < W - 1 && y > 0 && y < H - 1 && z > 0 && z < D - 1) continue;
+      const twine = Math.abs(x - (W >> 1)) < tw || Math.abs(z - (D >> 1)) < tw;
+      const k = ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & 15;
+      const mark = !twine && z === 0 && Math.abs(x - (W >> 2)) < n(0.05) && Math.abs(y - (H >> 1)) < n(0.05);
+      const rgb = twine ? [150, 38, 30] : mark ? [70, 40, 90] : [150 + k * 2, 128 + k * 2, 92 + k];
+      out.push({ part: 0, x: x - (W >> 1), y, z: z - (D >> 1), rgb });
+    }
+    return out;
+  }
+  return { scriptFor, start, view, choose, PARCEL, parcelCells, SCRIPTS: S };
+})();
+
+// The box a talk is shown in, along the bottom of the view: the speaker's
+// name, what they say typed out a few letters a frame, and the choices,
+// numbered. The page's own part of talk; built on first use.
+//   TalkBox.show(view, now) shows (or updates to) a view; TalkBox.hide()
+//   TalkBox.frame(now) types on; TalkBox.typed() → whether all is shown
+//   TalkBox.finish() shows the rest at once
+window.TalkBox = (() => {
+  // (Ed, 2026-12-18: the look of the HUD's bar, bar.js, and the match-over
+  // card: no panel, its 11 px type with the dark shadow, 22 px rows with a
+  // faint rule under each, keys small, upper case and dim; set above the
+  // bar's rows so it covers none of them)
+  const CPS = 55; // letters a second
+  const FONT = "ui-monospace,Menlo,Consolas,monospace", TEXT = "#ece9e1", DIM = "rgba(236,233,225,0.55)", GOLD = "#e8c46a";
+  const RULE = "rgba(255,255,255,0.28)", SHADOW = "0 1px 2px rgba(0,0,0,0.85),0 0 6px rgba(0,0,0,0.45)";
+  const ROW = 22, BOTTOM = 22 + 5 * ROW; // (px) the bar's edge and its rows, and a row's gap
+  const KEY = `font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:${DIM};`;
+  let el = null, nameEl = null, textEl = null, listEl = null, shown = null, at = 0, done = true;
+  function build() {
+    if (el || typeof document === "undefined") return;
+    el = document.createElement("div");
+    el.style.cssText = `position:fixed;left:50%;bottom:${BOTTOM}px;transform:translateX(-50%);width:min(520px,70vw);z-index:15;pointer-events:none;display:none;font:11px/16px ${FONT};color:${TEXT};text-shadow:${SHADOW}`;
+    nameEl = document.createElement("div");
+    nameEl.style.cssText = `height:${ROW}px;display:flex;align-items:center;border-bottom:1px solid ${RULE};${KEY}color:${GOLD};`;
+    textEl = document.createElement("div");
+    textEl.style.cssText = `padding:3px 0 5px;min-height:32px;white-space:pre-wrap;border-bottom:1px solid ${RULE};`;
+    listEl = document.createElement("div");
+    el.append(nameEl, textEl, listEl);
+    document.body.appendChild(el);
+  }
+  function show(view, now) {
+    build();
+    if (!el) return;
+    if (!shown || shown.text !== view.text || shown.name !== view.name) { at = now; done = false; }
+    shown = view;
+    nameEl.textContent = view.name;
+    listEl.replaceChildren(...view.choices.map((c, i) => {
+      const d = document.createElement("div"), k = document.createElement("span"), t = document.createElement("span");
+      d.style.cssText = `height:${ROW}px;display:flex;align-items:center;border-bottom:1px solid ${RULE};white-space:nowrap;overflow:hidden;`;
+      k.style.cssText = `${KEY}width:22px;flex:none;`;
+      k.textContent = String(i + 1);
+      t.textContent = c;
+      d.append(k, t);
+      return d;
+    }));
+    el.style.display = "block";
+    frame(now);
+  }
+  function frame(now) {
+    if (!el || !shown) return;
+    const n = done ? shown.text.length : Math.floor(((now - at) / 1000) * CPS);
+    if (n >= shown.text.length) done = true;
+    textEl.textContent = shown.text.slice(0, Math.min(n, shown.text.length));
+    listEl.style.visibility = done ? "visible" : "hidden";
+  }
+  const finish = () => { done = true; };
+  const typed = () => done;
+  function hide() { if (el) el.style.display = "none"; shown = null; }
+  // (the errands) a line in the top right corner while one is under way, or none
+  let noteEl = null;
+  function note(text) {
+    if (typeof document === "undefined") return;
+    if (!noteEl && text) {
+      noteEl = document.createElement("div");
+      noteEl.style.cssText = `position:fixed;right:22px;top:66px;width:260px;z-index:15;pointer-events:none;font:11px/16px ${FONT};color:${TEXT};text-shadow:${SHADOW}`;
+      const k = document.createElement("div"), t = document.createElement("div");
+      k.style.cssText = `height:${ROW}px;display:flex;align-items:center;border-bottom:1px solid ${RULE};${KEY}`;
+      k.textContent = "errand";
+      t.style.cssText = `padding:3px 0 5px;border-bottom:1px solid ${RULE};`;
+      noteEl.append(k, t);
+      document.body.appendChild(noteEl);
+    }
+    if (!noteEl) return;
+    noteEl.style.display = text ? "block" : "none";
+    const t = noteEl.lastChild;
+    if (text && t.textContent !== text) t.textContent = text;
+  }
+  return { show, frame, hide, finish, typed, note };
+})();

@@ -157,7 +157,24 @@ window.Rack = (() => {
         return i % 2 ? { place: GUN_FIRST + i, pos: [x, HEIGHT, -WALL_Z - OUT], yaw: 0 } : { place: GUN_FIRST + i, pos: [-x, HEIGHT, WALL_Z + OUT], yaw: Math.PI };
       })];
   };
-  const PLACES = layout();
+  // (the hub's shop, 2026-12-18: Ed's "port over the rack system... a very
+  // simple shopfront") A place with a `shop-<place>` anchor (x y z yaw:
+  // where its weapon hangs from, the way it faces) hangs there instead, on
+  // a shop's wall; once any place has one, the places without one are off
+  // (never offered nor drawn) and the bars are not drawn. The same swap
+  // takes from them; what a hand gives up goes home to its own shop peg.
+  const SHOP_FLOOR = 0.15; // (m) the shops' floor, under a hung place: a spear stands on it
+  let shopMode = false;
+  const shopped = (list) => {
+    const shop = (place) => anchors && anchors.get(`shop-${place}`);
+    shopMode = list.some((p) => shop(p.place));
+    if (!shopMode) return list;
+    return list.map((p) => {
+      const a = shop(p.place);
+      return a ? { place: p.place, pos: [a[0] / 1000, a[1] / 1000, a[2] / 1000], yaw: a[3] / 1000, shop: true } : { place: p.place, pos: [1000, -1000, 1000], yaw: p.yaw, off: true };
+    });
+  };
+  const PLACES = shopped(layout());
   const places = () => PLACES.map((p) => ({ place: p.place, pos: p.pos.slice(), yaw: p.yaw }));
   // Which rack place `place` is on (0 the player's, 1 the clone's), that
   // rack's wall (z), and the way into the room from it (+1 or −1).
@@ -176,7 +193,7 @@ window.Rack = (() => {
     const a = b && b.anchors && b.anchors.get("rack");
     anchors = (b && b.anchors) || null;
     WALL_Z = a ? a[2] / 1000 : -12;
-    PLACES.splice(0, PLACES.length, ...layout());
+    PLACES.splice(0, PLACES.length, ...shopped(layout()));
     WALLS.splice(0, 2, WALL_Z, -WALL_Z);
   }
   if (window.Place) window.Place.listen(setPlace);
@@ -248,7 +265,7 @@ window.Rack = (() => {
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw), cosMax = Math.cos(FACING);
     for (const p of PLACES) {
       const r = rack && rack.get(p.place);
-      if (!r || !r.weapon) continue;
+      if (!r || !r.weapon || p.off) continue;
       const dx = p.pos[0] - pos[0], dz = p.pos[2] - pos[2], d = Math.hypot(dx, dz);
       if (!(d <= REACH)) continue;
       if (isFire(p.place) && !(Math.abs(p.pos[1] - (pos[1] || 0) - HEIGHT) <= FIRE_RISE)) continue; // (a sconce or a shelf on another floor)
@@ -475,7 +492,7 @@ window.Rack = (() => {
   // pair)"; without a weight (no `arms`, no parts or no materials) as before.
   function hint(target, arms) {
     if (!target) return null;
-    const text = `hold E, or E + click for a hand: take the ${name(target.weapon)}`;
+    const text = `hold E, or E + click for a hand: ${shopMode && target.kind === "rack" ? "buy" : "take"} the ${name(target.weapon)}`; // (the shop: bought, for nothing yet)
     const W = window.Weapons, g = W && arms ? W.itemWeight(arms, target.weapon) : null;
     if (g === null || g === undefined) return text;
     return `${text} (${W.kg(g)}${W.wornPair(arms, target.weapon) ? " the pair" : ""})`;
@@ -516,7 +533,7 @@ window.Rack = (() => {
     const out = [];
     for (const p of PLACES) {
       const r = rack && rack.get(p.place);
-      if (r && r.weapon && !held.has(r.item)) out.push({ place: p.place, body: bodyOf(p.place), weapon: r.weapon });
+      if (r && r.weapon && !held.has(r.item) && !p.off) out.push({ place: p.place, body: bodyOf(p.place), weapon: r.weapon });
     }
     return out;
   }
@@ -623,14 +640,20 @@ window.Rack = (() => {
       out[13] = p.pos[1] - 2 * m; // the base (guard) just under the bar
     }
     // (the clone's rack, stage 3E-5: the same hang turned half a turn about y)
-    if (rackOf(place)) for (const i of [0, 1, 2, 8, 9, 10]) out[i] = -out[i] || 0;
+    if (p.shop) {
+      // (the shop: the player's rack's hang (facing +z, yaw π) turned to the
+      // peg's facing; a spear on the shop's floor)
+      if (style === "spear") out[13] += SHOP_FLOOR;
+      const t = p.yaw - Math.PI, c = Math.cos(t), sn = Math.sin(t);
+      for (const j of [0, 4, 8]) { const x = out[j], z = out[j + 2]; out[j] = c * x + sn * z; out[j + 2] = -sn * x + c * z; }
+    } else if (rackOf(place)) for (const i of [0, 1, 2, 8, 9, 10]) out[i] = -out[i] || 0;
     return out;
   }
 
   return {
     swaps, swapSent, swapRefused, swapHeld, swapStale, swapPending, targetItem,
     setRange, isMag, AMMO_BOX,
-    places, nearest, allowed, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, sheatheLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
+    places, nearest, allowed, shopMode: () => shopMode, mayRequest, targetKey, dropAt, errorKind, afterReset, SWAP_ERROR_MS, line, putLine, sheatheLine, nearRack, frameChoice, holdState, hold, progress, clearHold, hint, offer, name, shown, bar, barMatrix, gloves, matrix, SPAWN, spawnHolds,
     BAR, FIRST, HOLD_S, REACH, ITEM_REACH, COUNT,
     PER, BAR2, WALLS, get WALL_Z() { return WALL_Z; }, rackOf, wallOf, inward, stand, setPlace,
     ROW, BAR3, BAR4, FIRST2, bodyOf, SECOND, FIRE_FIRST, FIRE_ANCHORS, isFire,
