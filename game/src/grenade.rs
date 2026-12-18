@@ -251,31 +251,47 @@ pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Resul
         })
     });
     let by = by.unwrap_or(0);
-    let r = crate::blast::explode(db, item, at, now_ms, |r| {
+    let (blocks, near) = crate::blast::break_place(db, item, at, now_ms, |r| {
         Ok(match r.items.get(&item)? {
             Some(row) if row.weapon == FRAG => None,
             _ => Some(format!("item {item} is no hand grenade")),
         })
-    });
-    if r.is_ok() {
-        if let Ok(mut b) = BOOMS.lock() {
-            if b.len() < 64 {
-                b.push(at);
-            }
-        }
-        let hits = fragments(db, by, at, u64::from(item) ^ now_ms, now_ms);
-        println!("grenade: {item} burst at {} {} {}: {hits} fragments struck", at[0], at[1], at[2]);
+    })?;
+    if let Ok(mut b) = BOOMS.lock()
+        && b.len() < 64
+    {
+        b.push(at);
     }
-    r
+    Ok((blocks, strike_round(db, by, item, at, &near, now_ms)))
 }
 
-/// The bursts of the launcher's grenade that are hand grenades thrown
-/// (`gun::GRENADE` items that were [`FRAG`]s): their fragments too.
-pub fn thrown_burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) {
-    if let Some((by, _)) = THROWN.lock().ok().and_then(|mut t| t.remove(&item)) {
-        let hits = fragments(db, by, at, u64::from(item) ^ now_ms, now_ms);
-        println!("grenade: thrown {item} burst at {} {} {}: {hits} fragments struck", at[0], at[1], at[2]);
+/// A hand grenade `item` (thrown by `by`) has burst at `at` and broken the
+/// place: its fragments strike first (each a quick blow), then the blast
+/// pushes the bodies `near` (a slow, wide one): Ed, 2026-12-18, "a pretty
+/// long delay between them exploding near an enemy and the enemy
+/// reflecting the damage". The bodies the blast struck.
+fn strike_round(db: &Db<Arena>, by: BodyId, item: ItemId, at: [i32; 3], near: &crate::blast::Near, now_ms: u64) -> usize {
+    let t = std::time::Instant::now();
+    let hits = fragments(db, by, at, u64::from(item) ^ now_ms, now_ms);
+    let frags_ms = t.elapsed().as_millis();
+    let struck = crate::blast::blows(db, near, at, now_ms);
+    println!("grenade: {item} burst at {} {} {}: {hits} fragments struck in {frags_ms} ms, the blast {struck} bodies in {} ms more", at[0], at[1], at[2], t.elapsed().as_millis() - frags_ms);
+    struck
+}
+
+/// A grenade in flight `item` bursts at `at` (its page says so): a hand
+/// grenade thrown (`gun::GRENADE` items that were [`FRAG`]s) breaks the
+/// place, its fragments strike, then its blast ([`strike_round`]); the
+/// launcher's, as `blast::burst`.
+pub fn burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+    let Some((by, _)) = THROWN.lock().ok().and_then(|t| t.get(&item).copied()) else {
+        return crate::blast::burst(db, item, at, now_ms);
+    };
+    let (blocks, near) = crate::blast::burst_place(db, item, at, now_ms)?;
+    if let Ok(mut t) = THROWN.lock() {
+        t.remove(&item);
     }
+    Ok((blocks, strike_round(db, by, item, at, &near, now_ms)))
 }
 
 /// (Ed, 2026-12-18: a thrown hand grenade bounces and rolls, and bursts
@@ -504,23 +520,29 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             .collect();
         let n = hits.len();
         let cap = if hits.first().is_some_and(|(_, t)| *t < POINT_BLANK_MM) { FRAG_HITS_CLOSE } else { FRAG_HITS };
-        for (d, t) in hits.into_iter().take(cap) {
-            // a fragment: a slug in flight (slowed by how far it came), its
-            // line through the body
-            let speed = (f64::from(FRAG_MM_S) * (-t / FRAG_FADE_MM).exp()).max(1000.0);
-            let shooter = if by == 0 { body } else { by };
-            let made = db.write(|tx| {
-                let mut id = ITEMS_FIRST + (1 << 20);
+        // (each fragment an item in flight, all made in one write and
+        // the spent ones taken in one more: a burst's commits are its
+        // strikes, not three a fragment)
+        let shooter = if by == 0 { body } else { by };
+        let shots: Vec<([f64; 3], f64, f64)> = hits.into_iter().take(cap).map(|(d, t)| (d, t, (f64::from(FRAG_MM_S) * (-t / FRAG_FADE_MM).exp()).max(1000.0))).collect();
+        let made = db.write(|tx| {
+            let mut ids = Vec::with_capacity(shots.len());
+            let mut id = ITEMS_FIRST + (1 << 20);
+            for (d, _, speed) in &shots {
                 while tx.items.get(&id)?.is_some() {
                     id += 1;
                 }
-                let from = at;
                 tx.items.upsert(id, ItemRow { weapon: FRAG_ROUND.into(), home: -1, at: Place::Flying { by: shooter } })?;
                 crate::items::restore(tx, id, FRAG_ROUND)?;
-                tx.loosed.upsert(id, Loosed { by: shooter, at_ms: now_ms.saturating_sub(1), speed_mm_s: speed as i32, from, vel: d.map(|c| (c * speed) as i32) })?;
-                Ok(id)
-            });
-            let Ok(frag) = made else { continue };
+                tx.loosed.upsert(id, Loosed { by: shooter, at_ms: now_ms.saturating_sub(1), speed_mm_s: *speed as i32, from: at, vel: d.map(|c| (c * speed) as i32) })?;
+                ids.push(id);
+            }
+            Ok(ids)
+        });
+        let Ok(frags) = made else { continue };
+        for (&(d, t, speed), &frag) in shots.iter().zip(&frags) {
+            // a fragment: a slug in flight (slowed by how far it came), its
+            // line through the body
             // (the path's span a whole number of ms at the fragment's speed,
             // so the speed the strike reads from it is the fragment's)
             let span_ms = 1;
@@ -551,16 +573,18 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             if crate::strike::apply_give_in(db, Some(frag), &req, now_ms).is_ok() {
                 struck += 1;
             }
-            // (spent: whatever is left of it goes)
-            let _ = db.write(|tx| {
+        }
+        // (spent: whatever is left of them goes)
+        let _ = db.write(|tx| {
+            for &frag in &frags {
                 if tx.items.get(&frag)?.is_some_and(|i| matches!(i.at, Place::Flying { .. })) {
                     tx.items.remove(&frag)?;
                     tx.loosed.remove(&frag)?;
                     crate::items::forget(tx, frag)?;
                 }
-                Ok(())
-            });
-        }
+            }
+            Ok(())
+        });
         if n > 0 {
             println!("grenade: body {body} met by {n} fragments");
         }
@@ -680,7 +704,9 @@ mod tests {
         })
         .unwrap();
         let (_, on) = db.read(|r| worn(r, PLAYER)).unwrap()[0];
+        let t = std::time::Instant::now();
         let (_, struck) = set_off(&db, on, [off, up, 3000], T0).unwrap();
+        println!("TIME burst {off} {up}: {:?}", t.elapsed());
         let (_, c) = db.read(|r| crate::caps::read(r, CLONE)).unwrap();
         (c & (1 << crate::caps::ALIVE) != 0, c & (1 << crate::caps::CONSCIOUS) != 0, struck)
     }
@@ -692,6 +718,38 @@ mod tests {
     fn a_burst_on_power_armour_kills() {
         let (alive, _, _) = burst_on_armoured(0, 1200);
         assert!(!alive, "a grenade on the chest of power armour kills");
+    }
+
+    /// (A timing to read, not a check) A burst at a power-armoured
+    /// fighter's feet on the Shellshock yard: how long the server takes.
+    #[test]
+    #[ignore]
+    fn time_a_burst_on_the_yard() {
+        let _here = crate::place::Here::set(crate::place::index_of("yard").unwrap());
+        let b = crate::place::get();
+        let (x, z) = (0, 0);
+        let mut top = i32::MIN;
+        b.near_ids(x, z, x, z, |i| {
+            if let Some(k) = b.block(i) && k[4] < 3000 && (0..3).step_by(2).all(|ax| [x, 0, z][ax] >= k[ax] && [x, 0, z][ax] < k[3 + ax]) {
+                top = top.max(k[4]);
+            }
+        });
+        println!("yard floor at {top}");
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let kit = crate::kits::KITS.iter().find(|k| k.name == "slugger").unwrap();
+        db.write(|tx| {
+            crate::kits::arm(tx, CLONE, kit, &crate::build::DEFAULT)?;
+            tx.stance.upsert(PLAYER, crate::schema::Stance { pos_mm: [-9000, top, 0], yaw_mrad: 0, pitch_mrad: 0, roll_mrad: 0, posture: 0 })?;
+            tx.stance.upsert(CLONE, crate::schema::Stance { pos_mm: [x, top, z + 500], yaw_mrad: 0, pitch_mrad: 0, roll_mrad: 0, posture: 0 })?;
+            stock(tx, PLAYER, START)
+        })
+        .unwrap();
+        let (_, on) = db.read(|r| worn(r, PLAYER)).unwrap()[0];
+        let t = std::time::Instant::now();
+        set_off(&db, on, [x, top + 100, z], T0).unwrap();
+        println!("TIME yard burst: {:?}", t.elapsed());
     }
 
     #[test]
