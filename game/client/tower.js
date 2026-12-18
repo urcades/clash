@@ -20,6 +20,11 @@
 //   Tower.floorAt(y) → the floor (0..40) at height y m; Tower.levelOf(f) →
 //   floor f's level (m): floor 0 is the podium inside the portal (8.4 m),
 //   floor f >= 1 stands at f x 96 m + 4 m (tools/tower-plan.py).
+//   Tower.FOG, Tower.fogAt(hour, s, base, seed) → the fog (per mille) the
+//     tower's page asks for: Ed's thick fog (2026-12-18: 770 ‰ with a 70 %
+//     wind toward 155°, gusting 75 %) as the baseline, let up through the
+//     night and in slow clearings that come and go; `s` the page's seconds,
+//     `seed` its draw of where in those swells it starts.
 window.Tower = (() => {
   const FLOOR = 96, FLOORS = 40;
   const SLOW = 25, FAST = 250; // m/s
@@ -101,5 +106,23 @@ window.Tower = (() => {
     if (text !== T.last) { T.el.textContent = text; T.last = text; }
   }
 
-  return { create, attach, flying, fly, jumps, readout, floorAt, levelOf, FLOOR, FLOORS };
+  // (feel, not rules) the baseline and its wind; how much of it the night
+  // lets up (all of it by full dark) and the clearings at most (shares of
+  // the baseline); the small breathing either way (‰); how long a day
+  // takes (real minutes), and the hour the page opens at (Ed's: mid-morning)
+  const FOG = Object.freeze({ base: 770, wind: 700, toward: 155, gust: 750, night: 0.3, clear: 0.2, breathe: 25, dayMin: 24, opens: 10 });
+  const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  function fogAt(hour, s, base = FOG.base, seed = 0) {
+    // (day: 1 with the sun well up, 0 in the dark; the sun rises at 6 and sets at 18)
+    const day = smooth(-0.2, 0.3, Math.sin(((hour - 6) / 12) * Math.PI));
+    const wave = (period, k) => Math.sin((2 * Math.PI * s) / period + seed * k);
+    // (a breath every few minutes; the clearings swell over ten to forty, and only the tops of the swells clear)
+    const breath = (wave(170, 1) + wave(410, 1.7)) / 2;
+    const swell = (wave(530, 2.3) + wave(1270, 3.1) + wave(2330, 0.7)) / 3;
+    const clearing = smooth(0.1, 0.8, swell);
+    const pm = base * (1 - FOG.night * (1 - day) - FOG.clear * clearing) + FOG.breathe * breath;
+    return Math.max(0, Math.min(1000, Math.round(pm)));
+  }
+
+  return { create, attach, flying, fly, jumps, readout, floorAt, levelOf, fogAt, FOG, FLOOR, FLOORS };
 })();
