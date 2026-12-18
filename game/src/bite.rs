@@ -103,3 +103,15 @@ pub fn blow(r: &ArenaRead<'_>, body: BodyId, attack: &str, timing: Attack, lengt
     let m = i64::from(base) * knob / 1000 * left / 1000;
     Ok((weapon(length_mm), Attack { base_momentum: i32::try_from(m).unwrap_or(i32::MAX), ..timing }))
 }
+
+/// (Beasts, slice 4) `body`'s jaw takes hold of `target`'s part `part` at
+/// `now_ms`: a grappling hold ([`crate::grapple::grab`]) whose holding
+/// part is its head, when it can bite ([`cannot`]). The hold stands as any
+/// does (its head working, it alive and awake, the part still there) and
+/// is pulled against the same way (`struggle`).
+pub fn latch(db: &fold3::schema::Db<crate::schema::Arena>, body: BodyId, target: BodyId, part: crate::schema::PartIx, now_ms: u64) -> Result<(), String> {
+    if let Some(why) = db.read(|r| cannot(r, body)).map_err(|e| format!("could not latch: {e}"))? {
+        return Err(why);
+    }
+    crate::grapple::grab(db, body, HEAD, target, part, now_ms)
+}
