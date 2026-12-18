@@ -29,6 +29,9 @@ pub struct Posture {
     pub path: Option<Vec<super::posture::Key>>,
     /// (prone and rising) how far off the floor the pose it was in was (`c0`)
     pub c0: Option<f64>,
+    /// (prone and rising, slice 2) the floor's slope eased (`k`), and the share it rests on (`kk`)
+    pub k: f64,
+    pub kk: f64,
     /// handTo's memo, by side
     pub hands: [Option<super::posture::HandMemo>; 2],
 }
@@ -72,6 +75,8 @@ pub struct Pose {
     pub hull: Option<std::sync::Arc<super::posture::Hull>>,
     /// its breath (Wind.breath: phase, depth, sag, gasp), None locked
     pub breath: Option<[f64; 4]>,
+    /// (prone and rising, slice 2) the floor's slope along it (slopeUnder)
+    pub slope: f64,
 }
 
 impl Pose {
@@ -100,6 +105,7 @@ impl Pose {
             fall: "forward".into(),
             hull: None,
             breath: None,
+            slope: 0.0,
         };
         p.settle(0, None);
         p
