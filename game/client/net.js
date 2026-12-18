@@ -112,9 +112,11 @@ window.Net = (() => {
       if (!head || head.length !== 3 || at < 0) return null;
       return { type: "place", version: head[0], blocks: head[1], digest: head[2], plan: body.slice(0, at), changes: changeLines(body.slice(at + 8)) };
     }
-    // (slices 4-5) `blocks`: every changed block of the place, whole, each
-    // time a fight changes one (bare after R)
+    // (slices 4-5) `blocks`: every changed block of the place, whole (bare
+    // after R); `blocks~`: only the blocks changed since the last, applied
+    // over what the page holds (`<block> 0 0` for one whole again)
     if (kind === "blocks") return { type: "blocks", changes: changeLines(rest) };
+    if (kind === "blocks~") return { type: "blocks", changes: changeLines(rest), partial: true };
     if (kind === "scale") {
       const mm = Number(rest.trim());
       return rest.trim() !== "" && Number.isFinite(mm) && mm > 0 ? { type: "scale", mm } : null;

@@ -394,6 +394,12 @@ impl World {
                     self.place_touched(&ch);
                 }
             }
+            Msg::BlocksSince(changes) => {
+                if let Some(b) = self.place.as_mut() {
+                    let ch: Vec<usize> = b.apply_since(&changes).iter().map(|c| c.0).collect();
+                    self.place_touched(&ch);
+                }
+            }
             Msg::Changes { body, changes } => {
                 // (applyChanges, or held by the running cut that strikes it)
                 let body = i64::from(body);

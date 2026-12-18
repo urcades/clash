@@ -179,6 +179,12 @@ test("a cobble knocked out is passed through and its neighbours' faces show; onl
   const after = Place.mesh(b, { keys });
   const faces = (m) => m.reduce((a, c) => a + c.faces, 0);
   assert.ok(faces(after.filter((c) => c.key === before[0].key)) > faces(before), "the hole's sides drawn");
+  // (`blocks~`) only what changed since: the hole stays; `0 0` puts it back
+  assert.equal(Place.apply(b, [], true).length, 0);
+  assert.equal(b.level[seg.block], Place.GONE);
+  assert.equal(Place.apply(b, [[seg.block, 0, 0]], true).length, 1);
+  assert.equal(b.changedIds.size, 0);
+  Place.apply(b, [[seg.block, Place.GONE, 0]]);
   // put back: as the plan built it
   Place.apply(b, []);
   assert.equal(Place.segment(b, [0.05, 1.5, -8], [0.05, 1.5, -11]).block, seg.block);

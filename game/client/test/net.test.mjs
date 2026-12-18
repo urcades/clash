@@ -464,6 +464,7 @@ test("(the arena, slices 4-5) the place frame's changes and the blocks frame: bl
   assert.equal(p.plan, "plan 2\n");
   assert.deepEqual(Net.decode("blocks\n5 2 0\n"), { type: "blocks", changes: [[5, 2, 0]] });
   assert.deepEqual(Net.decode("blocks\n"), { type: "blocks", changes: [] });
+  assert.deepEqual(Net.decode("blocks~\n5 0 0\n7 4 0\n"), { type: "blocks", changes: [[5, 0, 0], [7, 4, 0]], partial: true });
 });
 
 // (persistence) a `pieces~` frame: changed lines and gone ids
