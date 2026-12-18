@@ -862,6 +862,20 @@ const duelMain = (DM) => {
     flashes.push({ p, much, born: now, shown: false, key: `m${++flashSeq}` });
   }
   window.duelFlash = (from, v, kg, own) => muzzleFlash(from, v || [0, 0, 400], kg || 0.008, performance.now(), own); // (browser checks: a flash there)
+  // (the hub at night) a place with more lamps than lights (the Tower's
+  // city: ~150) lights and draws only those nearest the eye: the renderer
+  // takes the FLAMES_MAX brightest of FireLight's MOST, which kept the first
+  // in the plan's order, not the near ones
+  const LAMPS_NEAR = 36, LAMPS_REACH = 90; // lamps, m
+  let nearOf = { list: null, at: null, out: [] };
+  function nearLamps(list, eye) {
+    if (!eye || list.length <= LAMPS_NEAR) return list;
+    if (nearOf.list === list && nearOf.at && Math.hypot(eye[0] - nearOf.at[0], eye[1] - nearOf.at[1], eye[2] - nearOf.at[2]) < 2) return nearOf.out;
+    const d2 = (l) => (l.p[0] - eye[0]) ** 2 + (l.p[1] - eye[1]) ** 2 + (l.p[2] - eye[2]) ** 2;
+    const out = list.filter((l) => d2(l) < LAMPS_REACH * LAMPS_REACH).sort((a, b) => d2(a) - d2(b)).slice(0, LAMPS_NEAR);
+    nearOf = { list, at: eye.slice(), out };
+    return out;
+  }
   function fireFrame(bodies, eye, now, light) {
     fireExtra.length = 0;
     litDrawn.length = 0; // (the sound pass, slice 5: the small flames heard)
@@ -910,7 +924,7 @@ const duelMain = (DM) => {
     const b = Place.current();
     // (weather and light, slice L2) the place's lamps (the ring's torches in
     // their sconces), lit by the hour: drawn as a carried torch is, and heard
-    const lamps = FireLight.lamps(b), share = FireLight.lampShare(light);
+    const lamps = nearLamps(FireLight.lamps(b), eye), share = FireLight.lampShare(light);
     if (share > 0) for (const l of lamps) {
       if (l.kind !== "lamp") continue;
       fireExtra.push({ p: [l.p[0], l.p[1] - 0.1, l.p[2]], size: 0.22 * share });
@@ -14769,6 +14783,7 @@ const duelMain = (DM) => {
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, glows, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now, daylight),
       light: daylight, // (weather and light, slice L1: the sun or the moon, the sky, the shadows)
       flameLights, // (slice L2: the flames' light)
+      glow: FireLight.lampShare(daylight), // (the hub at night: lamps' glass and windows lit from within, as the lamps are lit)
       air: airFrame(eye), // (slice L3: what is in the air, the light through it)
       dazzle: carriesLight(PLAYER) ? sight.dazzle_pm : 0, // (slice L4: your own torch dims what is far)
       rain: rainDrawn, // (weather, slice 2: the falling rain, the wet ground)

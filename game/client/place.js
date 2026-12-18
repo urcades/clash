@@ -61,7 +61,9 @@ window.Place = (() => {
     // (the root city, slice 1) the diorama's masonry, drawn across the world
     // rather than per block: megalith courses, brick, roof tiles, and bands
     // of stone and brick
-    "megalith", "brick", "tile", "bands"];
+    "megalith", "brick", "tile", "bands",
+    // (the hub at night) plain by day, lit from within by the hour
+    "glow"];
   // (hazards, slice 4) the mechanisms' kinds and what E does at things
   const MECH_KINDS = ["turn", "slide", "hinge", "swing"];
   const USE_ACTIONS = ["sluice", "lift", "drop", "wind", "door", "push", "bell", "terminal", "ammo"];

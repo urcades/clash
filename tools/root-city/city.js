@@ -209,10 +209,10 @@ function fillOpening(F, o, T, wOff, S, rnd) {
     const u0 = o.u0 + i0 * CELL, u1 = o.u0 + i1 * CELL, v0 = o.v0 + j0 * CELL, v1 = o.v0 + j1 * CELL;
     if (L === 1) F.box(u0, u1, v0, v1, gw - 0.05, gw + 0.04, fm, 0.5);
     else if (L === 2) F.box(u0, u1, v0, v1, gw - 0.03, gw - 0.01, o.closed ? "shutter" : o.broken && rnd() < 0.5 ? "dark" : "glass", o.closed ? o.tint ?? 0.3 : rnd());
-    else if (L === 3) F.box(u0, u1, v0, v1, gw - 0.12, gw - 0.04, "door", o.tint ?? 0.5);
+    else if (L === 3 && !(GAME && o.open)) F.box(u0, u1, v0, v1, gw - 0.12, gw - 0.04, "door", o.tint ?? 0.5);
     else if (L === 4) F.box(u0, u1, v0, v1, gw - 0.08, gw + 0.02, o.riser || "door", o.tint ?? 0.5);
   });
-  if (o.kind === "door") {
+  if (o.kind === "door" && !(GAME && o.open)) {
     // panels and a ring pull
     const dv = spring - o.v0, half = ow / 2;
     if (S.old) { // planks bound with iron straps and studs
@@ -227,7 +227,7 @@ function fillOpening(F, o, T, wOff, S, rnd) {
 // An open shop: a dark room behind a counter let down into the street, the upper shutter propped as an awning, goods.
 function stall(F, o, T, wOff, S, rnd) {
   const sp = springOf(o), c0 = o.u0 + 0.05, c1 = o.u1 - 0.05;
-  F.box(o.u0, o.u1, o.v0, o.v1, wOff - T * 0.9 - 0.02, wOff - T * 0.88, "dark");
+  if (!(GAME && o.open)) F.box(o.u0, o.u1, o.v0, o.v1, wOff - T * 0.9 - 0.02, wOff - T * 0.88, "dark");
   F.box(c0, c1, 0, 0.88, wOff - T * 0.7, wOff + 0.1, "timber", 0.3);
   F.box(c0 - 0.06, c1 + 0.06, 0.88, 0.95, wOff - T * 0.7, wOff + 0.6, "timber", 0.6);
   const goods = ["pot", "cloth2", "leaf", "flower2", "pot", "rope", "board", "cloth"];
@@ -357,6 +357,7 @@ function flowerBox(F, a, b, v, w, rnd) {
 // opt: W, D, kind ("home"|"shop"|"grand"|"civic"), floors [heights], roof, S, rnd, tint
 function house(F, opt) {
   const { W, D, S, rnd } = opt, kind = opt.kind;
+  if (GAME && opt.service) opt.room = true; // (Clash) a hollow ground floor (game-hub.js)
   const T = kind === "civic" ? 1.2 : kind === "grand" ? 0.85 : kind === "shop" ? 0.7 : 0.6;
   const floors = opt.floors, lv = [0]; for (const h of floors) lv.push(lv[lv.length - 1] + h);
   const top = lv[lv.length - 1], nb = Math.max(2, Math.round(W / (kind === "civic" ? 4.2 : 2.9))), bw = W / nb;
@@ -377,6 +378,7 @@ function house(F, opt) {
     else { const ww = Math.min(1.3, bw - 0.9); g0.push({ u0: c - ww / 2, u1: c + ww / 2, v0: 0.9, v1: Math.min(gh - 0.6, 3.5), arch: upperWin, kind: "win", grille: true }); }
   }
   const gmat = groundMat;
+  if (GAME && opt.room) for (const o of g0) o.open = true; // (Clash) its doors and stalls open
   for (const o of g0) o.tint = opt.shutterTint;
   wallBand(F, W, 0, () => lv[1], lv[1], arcade ? 0.7 : T, 0, g0, gmat, tint);
   if (arcade) {
@@ -384,7 +386,7 @@ function house(F, opt) {
     const inner = [];
     for (let k = 0; k < nb; k++) { const c = (k + 0.5) * bw; if (k % 2 === (doorBay % 2)) inner.push({ u0: c - 0.8, u1: c + 0.8, v0: 0, v1: 3.4, arch: S.door, kind: "door" }); else inner.push(S.old ? { u0: c - 1.1, u1: c + 1.1, v0: 0, v1: 3.3, arch: S.shopArch, kind: "stall" } : { u0: c - 1.0, u1: c + 1.0, v0: 0, v1: gh - 1.2, arch: S.shopArch, kind: "shop", riser: "door" }); }
     wallBand(F, W, 0, () => lv[1], lv[1], T, -arcade, inner, opt.innerMat || wallMat, tint);
-    for (const o of inner) { o.tint = opt.shutterTint; fillOpening(F, o, T, -arcade, S, rnd); }
+    for (const o of inner) { o.tint = opt.shutterTint; o.open = GAME && opt.room; fillOpening(F, o, T, -arcade, S, rnd); }
     F.box(0, W, gh - 0.25, gh, -arcade, -0.7, wallMat, tint); F.box(0, W, 0, 0.04, -arcade, -0.0, "flags", 0.5);
     for (let u = 0.3; u < W; u += 0.9) F.box(u, u + 0.18, gh - 0.5, gh - 0.25, -arcade, -0.7, "timber");
     // lanterns hung in the arcade
@@ -485,7 +487,8 @@ function house(F, opt) {
   if (!S.timber || opt.noTimber) for (let v = 0.2; v < top - 0.3; v += 0.5) { const big = Math.round(v / 0.5) % 2 === 0; for (const [a, b] of [[0, big ? 0.55 : 0.35], [W - (big ? 0.55 : 0.35), W]]) F.box(a, b, v, v + 0.44, jet * 2 * (v > lv[1] ? 1 : 0), jet * 2 * (v > lv[1] ? 1 : 0) + 0.04, "trim", 0.4); }
   // body: the house behind its front wall
   const wf = jet * Math.min(nf - 1, 2);
-  if (arcade) { F.box(0.02, W - 0.02, 0, gh, -D, -arcade - T * 0.9, opt.sideMat || wallMat, tint); F.box(0.02, W - 0.02, gh, top, -D, -T * 0.9, opt.sideMat || wallMat, tint); }
+  if (GAME && opt.room) hollowBody(F, opt, W, D, T, gh, top, arcade, opt.sideMat || wallMat, tint); // (Clash)
+  else if (arcade) { F.box(0.02, W - 0.02, 0, gh, -D, -arcade - T * 0.9, opt.sideMat || wallMat, tint); F.box(0.02, W - 0.02, gh, top, -D, -T * 0.9, opt.sideMat || wallMat, tint); }
   else F.box(0.02, W - 0.02, 0, top, -D, -T * 0.9, opt.sideMat || wallMat, tint);
   // cornice
   if (roof !== "front" && roof !== "crenel") {
@@ -705,7 +708,7 @@ function build(styleName, opts = {}) {
     plots.push([x, W]); x += W + (R() < 0.15 ? 1.6 : 0);
   }
   const near = (x0) => plots.reduce((b, p) => Math.abs(p[0] + p[1] / 2 - x0) < Math.abs(b[0] + b[1] / 2 - x0) ? p : b, plots[0]);
-  const SVC = new Map(RING ? [[near(-24), ["The buyer", "scales"]], [near(25), ["The outfitter", "boot"]], [plots.filter((p) => p[0] + p[1] < 44).pop(), ["The smith", "anvil"]]] : []);
+  const SVC = new Map(RING ? [...(GAME ? [] : [[near(-24), ["The buyer", "scales"]], [near(25), ["The outfitter", "boot"]]]), [plots.filter((p) => p[0] + p[1] < 44).pop(), ["The smith", "anvil"]]] : []);
   B.services = []; B.rooms = [];
   for (const [px, W] of plots) {
     let kind = kinds[ki++ % kinds.length]; const svc = SVC.get(plots.find((p) => p[0] === px));
@@ -728,15 +731,16 @@ function build(styleName, opts = {}) {
   fountain(B, 0, 0.16, 33, S, R);
   for (const sx of [-1, 1]) {
     let z = ZH, first = true;
-    while (z < 47) { let W = Math.min(47 - z, 7 + Math.floor(R() * 3) * 0.9); if (W < 4) break; const inn = RING && sx < 0 && first; if (inn) W = 11.6; first = false;
+    while (z < 47) { let W = Math.min(47 - z, 7 + Math.floor(R() * 3) * 0.9); if (W < 4) break; const inn = RING && sx < 0 && first; if (inn) W = 11.6; const gsvc = GAME && RING && (sx > 0 ? first : z === ZH + 11.6) ? (sx > 0 ? ["The outfitter", "boot"] : ["The buyer", "scales"]) : null; first = false;
       const kind = inn ? "grand" : R() < 0.6 ? "shop" : "grand"; const o = houseCommon(kind); o.W = W; o.D = 11; o.kind = kind; o.floors = [5.0, 4.4, 4.0, 3.8].slice(0, 3 + Math.floor(R() * 2)); o.awning = R() < 0.5; o.vane = R() < 0.4; o.secret = S.secret;
       if (inn) { o.floors = [5.4, 4.4, 4.0, 3.8]; o.service = "The inn"; o.emblem = "cup"; o.awning = false; o.vane = true; B.services.push(["The inn", -16.5, 4, z + W / 2]); B.rooms.push({ kind: "inn", x0: -27.5, z0: z, x1: -16.5, z1: z + W }); }
+      if (gsvc) { o.service = gsvc[0]; o.emblem = gsvc[1]; o.awning = false; B.services.push([gsvc[0], sx * 16.5, 4, z + W / 2]); }
       const F = sx < 0 ? new Frame(B, -16.5, z, 0, 1, 1, 0) : new Frame(B, 16.5, z + W, 0, -1, -1, 0); house(F, o); z += W; }
   }
   // the civic hall: thick walls, high floors, a loggia, a clock tower with a vane, or a dome
   {
     const o = houseCommon("civic"); o.W = 33; o.D = 22; o.kind = "civic"; o.floors = [7.2, 6.0, 5.2]; o.arcade = 4.2; o.arcArch = "round"; o.roof = S.civicRoof; o.eave = 0.7;
-    o.wallMat = S.civicMat; o.groundMat = "stone"; o.upperMat = S.civicMat; o.innerMat = S.civicMat; o.sideMat = "stone"; o.tint = 0.5; o.doorBay = 3; o.secret = S.secret;
+    o.wallMat = S.civicMat; o.groundMat = "stone"; o.upperMat = S.civicMat; o.innerMat = S.civicMat; o.sideMat = "stone"; o.tint = 0.5; o.doorBay = 3; o.secret = S.secret; o.room = GAME;
     const F = new Frame(B, 16.5, 50, -1, 0, 0, -1);
     const r = house(F, o);
     // steps up to the loggia
@@ -1075,17 +1079,117 @@ function keepTower(B, R, S, H) {
   for (const [a, h, roof] of TW) { const [x, z] = at(a, CW); towerAt(x, z, h, 5.5, roof); }
 }
 // Ground-floor interiors of the inn, the smithy and the Hall, seen when their shells are lifted (materials i_*).
+// (Clash) The hub's interiors, for the game only (tools/root-city/vendor.py
+// splices this file into the copy of city.js; build(..., { game: true })).
+//
+// The diorama shows its rooms by lifting the shells; a body has to walk in.
+// So each service's house (the buyer, the outfitter, the smith, the inn, the
+// healer) and the Hall keep a hollow ground floor: side and back walls as
+// thick as the front, a timber floor, a ceiling with beams under the upper
+// floors (still solid), and their doors and open stalls left open. Each
+// hollow room is recorded in B.interiors (world rect, the way out to the
+// street, its ceiling height) and the three rooms the diorama doesn't
+// furnish get counters, shelves, racks and cots here, at human scale: a
+// counter 1.0 m high, shelves to 2.2 m, doors 1.6 to 2.4 m wide. Where a
+// shopkeeper will stand, B.spots gets a `keeper` spot (the townsfolk slice).
+
+// The house's body behind its front, hollow on the ground floor (house(),
+// in place of its one solid box).
+function hollowBody(F, opt, W, D, T, gh, top, arcade, mat, tint) {
+  const fw = -(arcade || 0) - T * 0.9, ceil = 0.3, in0 = 0.02 + T, in1 = W - 0.02 - T, back = -D + T;
+  F.box(0.02, in0, 0, gh, -D, fw, mat, tint);
+  F.box(in1, W - 0.02, 0, gh, -D, fw, mat, tint);
+  F.box(in0, in1, 0, gh, -D, back, mat, tint);
+  F.box(in0, in1, 0, 0.15, back, fw, "i_floor");
+  F.box(in0, in1, gh - ceil, gh, back, fw, "i_plaster");
+  for (let u = in0 + 0.5; u < in1 - 0.3; u += 1.3) F.box(u, u + 0.24, gh - ceil - 0.3, gh - ceil, back, fw, "timber");
+  F.box(0.02, W - 0.02, gh, top, -D, arcade ? -T * 0.9 : fw, mat, tint);
+  const a = F.world(in0, 0, fw), b = F.world(in1, 0, back);
+  (F.B.interiors || (F.B.interiors = [])).push({ name: opt.service || "The Hall", x0: Math.min(a[0], b[0]), z0: Math.min(a[2], b[2]), x1: Math.max(a[0], b[0]), z1: Math.max(a[2], b[2]), out: [F.nx, F.nz], ceil: gh - ceil });
+}
+
+// A room's own frame: `a` along its front (0..len), `d` in from the front
+// (0..deep), y up from the street (its floor's top is 0.15).
+function roomFrame(B, r) {
+  const alongX = r.out[1] !== 0, len = alongX ? r.x1 - r.x0 : r.z1 - r.z0, deep = alongX ? r.z1 - r.z0 : r.x1 - r.x0;
+  const at = (a, d) => alongX ? [r.x0 + a, r.out[1] < 0 ? r.z0 + d : r.z1 - d] : [r.out[0] < 0 ? r.x0 + d : r.x1 - d, r.z0 + a];
+  const box = (a0, a1, y0, y1, d0, d1, m, t) => { const p = at(a0, d0), q = at(a1, d1); B.box(p[0], y0, p[1], q[0], y1, q[1], m, t); };
+  return { len, deep, at, box };
+}
+
+function furnishMore(B, R, S) {
+  B.spots = B.spots || [];
+  const F0 = 0.15; // the room's floor
+  const lampAt = (L, a, d, y) => { L.box(a - 0.14, a + 0.14, y, y + 0.34, d - 0.14, d + 0.14, "lamp"); L.box(a - 0.02, a + 0.02, y + 0.34, y + 1.2, d - 0.02, d + 0.02, "i_metal"); const p = L.at(a, d); B.lights.push([p[0], y + 0.12, p[1], 2]); };
+  const shelves = (L, a0, a1, d0, d1, top, goods) => { // a shelf unit: two sides, boards every 0.5 m, things on them
+    L.box(a0, a0 + 0.06, F0, top, d0, d1, "i_wood"); L.box(a1 - 0.06, a1, F0, top, d0, d1, "i_wood");
+    for (let y = F0 + 0.35; y < top; y += 0.5) {
+      L.box(a0, a1, y, y + 0.04, d0, d1, "i_wood");
+      for (let a = a0 + 0.1; a < a1 - 0.2;) { const w = 0.12 + R() * 0.2, h = 0.1 + R() * 0.28, m = goods[Math.floor(R() * goods.length)], dd = d0 + 0.04 + R() * Math.max(0, (d1 - d0) - 0.3); L.box(a, a + w, y + 0.04, y + 0.04 + h, dd, dd + Math.min(d1 - dd, 0.16 + R() * 0.12), m, R()); a += w + 0.05 + R() * 0.12; }
+    }
+  };
+  const counter = (L, a0, a1, d) => { L.box(a0, a1, F0, 1.0, d - 0.3, d + 0.3, "i_wood"); L.box(a0 - 0.04, a1 + 0.04, 1.0, 1.06, d - 0.36, d + 0.36, "i_wood"); };
+  const sack = (L, a, d) => { L.box(a - 0.25, a + 0.25, F0, F0 + 0.55, d - 0.2, d + 0.2, "i_cloth", 0.3 + R() * 0.4); L.box(a - 0.12, a + 0.12, F0 + 0.55, F0 + 0.68, d - 0.1, d + 0.1, "i_cloth", 0.3); };
+  const chest = (L, a, d) => { L.box(a - 0.45, a + 0.45, F0, F0 + 0.5, d - 0.28, d + 0.28, "i_wood"); L.box(a - 0.47, a + 0.47, F0 + 0.44, F0 + 0.5, d - 0.3, d + 0.3, "i_metal"); };
+  for (const r of B.interiors || []) {
+    const L = roomFrame(B, r);
+    if (r.name === "The buyer") { // a deep counter with brass scales, the back wall shelved with what's been bought, sacks and chests
+      const cd = L.deep * 0.5; counter(L, 0.4, L.len - 1.6, cd);
+      L.box(L.len / 2 - 0.5, L.len / 2 + 0.5, 1.06, 1.1, cd - 0.15, cd + 0.15, "gold"); L.box(L.len / 2 - 0.03, L.len / 2 + 0.03, 1.1, 1.7, cd - 0.03, cd + 0.03, "gold"); L.box(L.len / 2 - 0.45, L.len / 2 + 0.45, 1.66, 1.7, cd - 0.02, cd + 0.02, "gold");
+      for (const s of [-1, 1]) L.box(L.len / 2 + s * 0.42 - 0.14, L.len / 2 + s * 0.42 + 0.14, 1.3, 1.34, cd - 0.14, cd + 0.14, "gold");
+      shelves(L, 0.3, L.len - 0.3, L.deep - 0.45, L.deep, 2.4, ["pot", "i_metal", "i_cloth", "i_wood", "gold"]);
+      for (let k = 0; k < 3; k++) sack(L, 0.6 + k * 0.6, cd + 1.1); chest(L, L.len - 0.9, cd + 1.2);
+      lampAt(L, L.len / 2, cd, r.ceil - 1.2); lampAt(L, L.len / 2, 1.6, r.ceil - 1.4);
+      B.spots.push(["keeper", r.name, ...L.at(L.len / 2, cd + 0.8)]);
+    } else if (r.name === "The outfitter") { // racks of coats and cloaks down both sides, bolts of cloth, boots, a cutting table
+      for (const [a0, a1] of [[0.1, 0.7], [L.len - 0.7, L.len - 0.1]]) {
+        L.box(a0, a1, 1.9, 1.95, 1.2, L.deep - 0.6, "i_metal"); for (const d of [1.2, L.deep - 0.65]) L.box((a0 + a1) / 2 - 0.03, (a0 + a1) / 2 + 0.03, F0, 1.95, d, d + 0.05, "i_wood");
+        for (let d = 1.4; d < L.deep - 0.8; d += 0.32) L.box(a0 + 0.08, a1 - 0.08, 0.85 + R() * 0.25, 1.88, d, d + 0.1, R() < 0.5 ? "cloth" : "cloth2", R());
+      }
+      L.box(1.4, L.len - 1.4, F0, 0.9, L.deep * 0.45 - 0.5, L.deep * 0.45 + 0.5, "i_wood");
+      for (let k = 0; k < 4; k++) L.box(1.6 + k * 0.5, 2.0 + k * 0.5, 0.9, 0.9 + 0.14 + R() * 0.1, L.deep * 0.45 - 0.4, L.deep * 0.45 + 0.4, "cloth2", R());
+      shelves(L, 1.0, L.len - 1.0, L.deep - 0.45, L.deep, 2.2, ["i_cloth", "cloth", "cloth2", "i_wood"]);
+      for (let k = 0; k < 4; k++) { const a = 1.2 + k * 0.45; for (const o of [0, 0.14]) L.box(a + o, a + o + 0.11, F0, F0 + 0.22, L.deep - 0.75, L.deep - 0.5, "door"); }
+      lampAt(L, L.len / 2, L.deep * 0.45, r.ceil - 1.2);
+      B.spots.push(["keeper", r.name, ...L.at(L.len / 2, L.deep * 0.45 + 0.9)]);
+    } else if (r.name === "The healer") { // cots along one wall, a work table with mortar and jars, shelves of remedies, herbs hung from the beams
+      for (let d = 1.4; d + 2.0 < L.deep - 0.3; d += 2.4) { L.box(0.2, 1.1, F0, 0.55, d, d + 2.0, "i_wood"); L.box(0.25, 1.05, 0.55, 0.65, d + 0.05, d + 1.95, "i_cloth", 0.8); L.box(0.3, 1.0, 0.65, 0.78, d + 0.1, d + 0.5, "i_cloth", 0.9); }
+      const ta = L.len * 0.6, td = L.deep * 0.5; L.box(ta - 1.0, ta + 1.0, F0, 0.9, td - 0.45, td + 0.45, "i_wood");
+      for (let k = 0; k < 6; k++) L.box(ta - 0.8 + k * 0.28, ta - 0.65 + k * 0.28, 0.9, 1.05 + R() * 0.15, td - 0.2, td - 0.05, k % 2 ? "glass" : "pot", R());
+      L.box(ta + 0.4, ta + 0.7, 0.9, 1.05, td + 0.05, td + 0.3, "stone");
+      shelves(L, L.len - 0.45, L.len, 1.2, L.deep - 0.4, 2.4, ["pot", "glass", "pot", "i_cloth"]);
+      for (let a = 1.5; a < L.len - 0.8; a += 0.5) for (let d = 1.0; d < L.deep - 0.5; d += 1.3) if (R() < 0.5) { L.box(a - 0.005, a + 0.005, r.ceil - 0.9, r.ceil - 0.3, d - 0.005, d + 0.005, "rope"); L.box(a - 0.1, a + 0.1, r.ceil - 1.25, r.ceil - 0.9, d - 0.08, d + 0.08, "leaf", R()); }
+      lampAt(L, ta, td, r.ceil - 1.4); lampAt(L, 0.8, L.deep / 2, r.ceil - 1.6);
+      B.spots.push(["keeper", r.name, ...L.at(ta, td + 0.8)]);
+    } else if (r.name === "The smith") B.spots.push(["keeper", r.name, ...L.at(L.len / 2, L.deep - 4.0)]);
+    else if (r.name === "The inn") { lampAt(L, L.len / 2, L.deep / 2, r.ceil - 1.4); B.spots.push(["keeper", r.name, ...L.at(L.len - 1.9, 3.0)]); }
+    else if (r.name === "The Hall") B.spots.push(["keeper", r.name, ...L.at(L.len / 2, L.deep - 3)]);
+  }
+}
+
+// The diorama's rooms (B.rooms: the inn, the smithy, the Hall) laid out
+// inside their walls as the diorama drew them (its dollhouse walls 0.7 to
+// 1.2 m thick): set to this house's hollow, so nothing sits in a wall.
+function fitRooms(B) {
+  const T = { smith: ["The smith", 0.7], inn: ["The inn", 0.85], hall: ["The Hall", 1.2] };
+  for (const r of B.rooms) {
+    const t = T[r.kind], i = t && (B.interiors || []).find((q) => q.name === t[0]);
+    if (i) Object.assign(r, { x0: i.x0 - t[1], x1: i.x1 + t[1], z0: i.z0 - t[1], z1: i.z1 + t[1] });
+  }
+}
+
 function furnish(B, R, S) {
   const MAPI = { stone: "i_wall", marble: "i_plaster", mosaic: "i_wall", gold: "i_fire", dark: "i_metal", iron: "i_metal", lamp: "i_fire", stream: "i_metal" };
   const box0 = B.box; B.box = function (x0, y0, z0, x1, y1, z1, m, t) { return box0.call(B, x0, y0, z0, x1, y1, z1, MAPI[m] || m, t); };
-  try { furnish0(B, R, S); } finally { B.box = box0; }
+  if (GAME) fitRooms(B);
+  try { furnish0(B, R, S); if (GAME) furnishMore(B, R, S); } finally { B.box = box0; }
 }
 function furnish0(B, R, S) {
   const table = (x, z, along, len) => { const [hx, hz] = along ? [len / 2, 0.45] : [0.45, len / 2]; B.box(x - hx, 0.74, z - hz, x + hx, 0.8, z + hz, "i_wood"); for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) B.box(x + sx * (hx - 0.15) - 0.05, 0.05, z + sz * (hz - 0.12) - 0.05, x + sx * (hx - 0.15) + 0.05, 0.74, z + sz * (hz - 0.12) + 0.05, "i_wood");
     for (const sd of [-1, 1]) { const [bx, bz] = along ? [x, z + sd * 0.75] : [x + sd * 0.75, z]; const [bhx, bhz] = along ? [hx, 0.16] : [0.16, hz]; B.box(bx - bhx, 0.42, bz - bhz, bx + bhx, 0.47, bz + bhz, "i_wood"); B.box(bx - bhx + 0.1, 0.05, bz - bhz, bx - bhx + 0.18, 0.42, bz + bhz, "i_wood"); B.box(bx + bhx - 0.18, 0.05, bz - bhz, bx + bhx - 0.1, 0.42, bz + bhz, "i_wood"); } };
   const barrel = (x, z, y = 0.05, r = 0.38) => { disc(B, x, z, r, y, y + 0.9, "i_wood"); for (const yy of [0.15, 0.7]) disc(B, x, z, r + 0.02, y + yy, y + yy + 0.05, "i_metal"); };
   const lamp = (x, y, z) => { B.box(x - 0.12, y, z - 0.12, x + 0.12, y + 0.3, z + 0.12, "lamp"); B.lights.push([x, y + 0.1, z, 2]); };
-  const walls = (r, h, t) => { B.box(r.x0, 0.05, r.z0, r.x1, 0.15, r.z1, "i_floor"); for (const [a, b, c, d] of [[r.x0, r.z0, r.x1, r.z0 + t], [r.x0, r.z1 - t, r.x1, r.z1], [r.x0, r.z0, r.x0 + t, r.z1], [r.x1 - t, r.z0, r.x1, r.z1]]) B.box(a, 0, b, c, h, d, "i_wall"); };
+  const walls = (r, h, t) => { B.box(r.x0, 0.05, r.z0, r.x1, 0.15, r.z1, "i_floor"); if (GAME) return; for (const [a, b, c, d] of [[r.x0, r.z0, r.x1, r.z0 + t], [r.x0, r.z1 - t, r.x1, r.z1], [r.x0, r.z0, r.x0 + t, r.z1], [r.x1 - t, r.z0, r.x1, r.z1]]) B.box(a, 0, b, c, h, d, "i_wall"); };
   for (const r of B.rooms) {
     if (r.kind === "inn") { // the taproom: hearth on the back wall, long tables, a counter with casks, a stair up
       walls(r, 1.3, 0.85); const cz = (r.z0 + r.z1) / 2;
@@ -1113,7 +1217,7 @@ function furnish0(B, R, S) {
     }
     if (r.kind === "hall") { // the great hall: two colonnades, a dais at the back, and the stair down to the vaults (the stash)
       walls(r, 1.3, 1.2); B.box(r.x0 + 1.2, 0.15, r.z0 + 1.2, r.x1 - 1.2, 0.18, r.z1 - 1.2, "mosaic");
-      for (const x of [-7.5, 7.5]) for (let z = r.z0 + 4; z < r.z1 - 3; z += 4) column(B, x, 0.18, z, 0.55, 9, "marble");
+      for (const x of [-7.5, 7.5]) for (let z = r.z0 + (GAME ? 3 : 4); z < r.z1 - 3; z += 4) column(B, x, 0.18, z, 0.55, 9, "marble");
       for (let s = 0; s < 3; s++) B.box(-6, 0.18 + s * 0.3, r.z1 - 5 + s * 0.6, 6, 0.48 + s * 0.3, r.z1 - 1.2, "marble");
       B.box(-1, 1.08, r.z1 - 3, 1, 2.2, r.z1 - 2, "i_wood"); B.box(-1, 2.2, r.z1 - 2.2, 1, 3.6, r.z1 - 2, "i_wood"); B.box(-1.05, 3.6, r.z1 - 2.3, 1.05, 3.8, r.z1 - 1.9, "gold");
       for (const x of [-4.5, 4.5]) { B.box(x - 0.6, 1.08, r.z1 - 1.5, x + 0.6, 5.5, r.z1 - 1.3, "i_cloth"); }
@@ -1122,7 +1226,7 @@ function furnish0(B, R, S) {
       for (let x = vx - 2.1; x <= vx + 2.1; x += 0.35) B.box(x - 0.04, 0.17, vz - 3.55, x + 0.04, 1.4, vz - 3.45, "iron");
       B.box(vx - 2.2, 1.3, vz - 3.6, vx + 2.2, 1.45, vz - 3.4, "iron");
       for (let k = 0; k < 3; k++) { const x = 11.5, z = r.z1 - 4 - k * 1.4; B.box(x - 0.7, 0.18, z - 0.45, x + 0.7, 0.95, z + 0.45, "i_wood"); B.box(x - 0.72, 0.5, z - 0.47, x + 0.72, 0.6, z + 0.47, "i_metal"); }
-      for (const [x, z] of [[-7.5, r.z0 + 8], [7.5, r.z0 + 8], [-7.5, r.z0 + 16], [7.5, r.z0 + 16]]) lamp(x, 7.5, z);
+      for (const [x, z] of [[-7.5, r.z0 + 8], [7.5, r.z0 + 8], [-7.5, r.z0 + 16], [7.5, r.z0 + 16]]) lamp(x, GAME ? 5.4 : 7.5, z);
     }
   }
 }

@@ -159,13 +159,11 @@ material setts   stone  cobble   96 96 100    12 2400
 material flags   stone  flag     186 178 160  6  2400
 material trim    stone  flag     212 202 182  6  2400
 material stone   stone  megalith 196 186 162  8  2500
-material keep    stone  megalith 194 180 156  10 2500
 material bands   stone  bands    214 200 172  6  2000
 material brick   stone  brick    168 98 72    12 1900
 material tower   stone  megalith 150 138 124  8  2500
 material plaster stone  rock     206 194 172  8  1800
 material marble  stone  flag     232 228 218  4  2700
-material mosaic  stone  flag     206 196 172  8  2400
 material roof    stone  tile     164 84 56    12 1900
 material copper  stone  tile     96 152 128   12 3000
 material timber  timber grain    86 58 42     14 600
@@ -177,14 +175,18 @@ material leaf    timber rock     84 108 50    18 400
 material cloth   timber cloth    150 40 36    10 400
 material water   stone  water    46 74 82     4  1000
 material flesh   timber grass    168 131 138  20 900
+# (the hub at night) lit from within, by the hour (render.js's glow): the
+# lamps' and fires' glass and coals, and the windows lit inside
+material lamp    stone  glow     226 170 92   4  8000
+material lit     stone  glow     84 80 66     4  2500
 
 # (the yard, worn, writ large: Ed 2026-12-18, the city thousands of years
 # old) the paint of age over the stone: streaks, pits, worn edges, moss
 wear 60 100 90 60
 soft water
 """)
-for m in ["setts", "flags", "trim", "stone", "keep", "bands", "brick", "tower", "plaster", "marble", "mosaic", "roof", "copper",
-          "timber", "glass", "iron", "dark", "gold", "leaf", "cloth", "flesh"]:
+for m in ["setts", "flags", "trim", "stone", "bands", "brick", "tower", "plaster", "marble", "roof", "copper",
+          "timber", "glass", "iron", "dark", "gold", "leaf", "cloth", "flesh", "lamp", "lit"]:
     out.append(f"matter {m} 3000 300 3000 1000 3 0")
 out.append("matter grass 0 0 0 100 0 3500")
 out.append("matter earth 0 0 0 100 0 3500")
