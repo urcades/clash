@@ -4535,7 +4535,22 @@ const duelMain = (DM) => {
   // (weather, slice 5) the fog's test aid: its density for the grid (a
   // `fog <pm>` line, until slice 9's draw), and whether its banks drift
   // (this page's own)
-  panel.onFog = (amount) => { if (net) net.send(`fog ${Math.max(0, Math.min(1000, Math.round(Number(amount) * 1000) || 0))}`); };
+  panel.onFog = (amount) => {
+    const pm = Math.max(0, Math.min(1000, Math.round(Number(amount) * 1000) || 0));
+    if (towerFog) { towerFog.base = pm; towerFog.sent = pm; towerFog.at = performance.now(); } // (the tower: a new baseline, still ebbing)
+    if (net) net.send(`fog ${pm}`);
+  };
+  // (the tower, Ed 2026-12-18) the fog ebbing about its baseline
+  // (Tower.fogAt): sent as a `fog` line when it has moved a little, at most
+  // every few seconds (the pages ease toward it). `duelTowerFog.on = false`
+  // holds it.
+  const towerFog = TOWER ? { on: true, started: false, base: Tower.FOG.base, seed: Math.random() * 100, t0: performance.now(), sent: -1, at: -Infinity } : null;
+  if (towerFog) window.duelTowerFog = towerFog;
+  function towerFogFrame(now) {
+    if (!towerFog || !towerFog.on || !towerFog.started || !net || now - towerFog.at < 3000) return;
+    const pm = Tower.fogAt(lightState.hour, (now - towerFog.t0) / 1000, towerFog.base, towerFog.seed);
+    if (Math.abs(pm - towerFog.sent) >= 8 && net.send(`fog ${pm}`)) { towerFog.sent = pm; towerFog.at = now; }
+  }
   panel.onFogDrift = (on) => {
     Fog.setDrift(fogState, on);
     try { localStorage.setItem("duel.fogDrift", on ? "1" : "0"); } catch { /* (not kept) */ }
@@ -4847,6 +4862,7 @@ const duelMain = (DM) => {
     const t0 = performance.now();
     const dt = fogAt ? (now - fogAt) / 1000 : 0;
     fogAt = now;
+    towerFogFrame(now);
     if (fogPlace !== Place.current()) { fogPlace = Place.current(); Fog.place(fogState, fogPlace); }
     Fog.frame(fogState, grid ? Grid.fogOf(grid) : 0, grid ? Grid.timeOf(grid, now) : null, grid ? Grid.windOf(grid) : null, dt, fogKnobs, galeKnobs.speed);
     Air.setFog(air, Fog.amount(fogState));
@@ -4862,7 +4878,7 @@ const duelMain = (DM) => {
   }
   function daylightFrame(now) {
     if (lightState.run && lightState.at) {
-      lightState.hour = (lightState.hour + (LIGHT_RUN * Math.min(100, now - lightState.at)) / 1000) % 24;
+      lightState.hour = (lightState.hour + ((lightState.rate || LIGHT_RUN) * Math.min(100, now - lightState.at)) / 1000) % 24; // (the tower: its own, slower day)
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
       if (net && now - lightState.sentAt >= LIGHT_SEND_MS && net.send(hourLine(lightState.hour))) lightState.sentAt = now;
     } else if (lightState.target !== null && lightState.at && lightState.hour !== lightState.target) {
@@ -5244,11 +5260,19 @@ const duelMain = (DM) => {
     if (b.count !== msg.blocks || b.digest !== msg.digest) console.error(`place: built ${b.count} blocks (digest ${b.digest}), the server ${msg.blocks} (${msg.digest})`);
     serverPlace = b;
     usePlace(b, meshes);
-    // (the tower greybox: it opens in the afternoon, the sun over the sea;
-    // the test aid's hour still moves it)
-    // (and clear, a light wind, so the first look is at the whole of it;
-    // the ` menu's weather still changes it)
-    if (TOWER && net && !lightState.target) { net.send("weather set 0 0 300"); lightState.hour = lightState.target = 15.5; net.send(hourLine(15.5)); }
+    // (the tower greybox, Ed 2026-12-18: it opens mid-morning in his thick
+    // fog, ebbing: towerFog; and the hours run, a day in Tower.FOG.dayMin
+    // minutes; the ` menu's weather and hour still change it)
+    if (TOWER && net && !towerFog.started) {
+      const F = Tower.FOG;
+      towerFog.started = true;
+      net.send(`weather set 3 ${towerFog.base} ${F.wind}`);
+      net.send(`gale ${F.wind} ${F.toward} ${F.gust}`);
+      lightState.hour = lightState.target = F.opens; net.send(hourLine(F.opens));
+      lightState.rate = 24 / (F.dayMin * 60); lightState.run = true;
+      towerFog.sent = towerFog.base; towerFog.at = performance.now();
+      Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
+    }
     placeChanged(msg.changes, performance.now(), false);
     for (const m of later) blocksFrame(m, false);
     toStart();
