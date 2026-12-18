@@ -128,12 +128,12 @@ function grandLights(B) {
     B.lights.push([fx, y + 1.3, fz, 4]);
   };
   // the Tower Road: a fire bowl each side between the colossi and obelisks, inside the kerbs' line
-  for (const zg of [106, 102, 97, 92, 87, 82, 77.5]) for (const sx of [-1, 1]) bowl(sx * 7.25, 0, TZ + zg, 1);
+  for (const zg of [106, 102, 97, 92, 87, 82, 77.5]) for (const sx of [-1, 1]) bowl(sx * 7.0, 0, TZ + zg, 1); // (x 7: clear of the colossi's pedestals, 8 out)
   // the stair's foot: two great ones
   for (const sx of [-1, 1]) bowl(sx * 11.6, 0, TZ + 77.5, 1.6);
   // the gate towers' beacons (their belvederes, 62.8 m up) and fire baskets along the gate's top
   { const gz = TZ + Math.sqrt(72 * 72 - 20 * 20);
-    for (const sx of [-1, 1]) bowl(sx * 20, 62.8, gz, 1.3);
+    for (const sx of [-1, 1]) bowl(sx * 20, 62.8, gz, 1.0); // (under the belvedere's roof, 67 m)
     for (const x of [-12, -4, 4, 12]) bowl(x, 53, gz, 0.8); }
   // the portal: cressets up both jambs' faces, lamps along the lintel's cornice
   { const zf = TZ + 51.5, top = 8.4, face = zf + 2.6;
@@ -142,7 +142,7 @@ function grandLights(B) {
   // the gate court inside (floor 0, 8.4 m): cressets down the passage walls, fire bowls by the well
   { const y = 8.4;
     for (const sx of [-1, 1]) for (const zg of [41.5, 47.5]) cresset(sx * 7.5, y + 4, TZ + zg, [-sx, 0]);
-    for (const [x, zg] of [[-4.5, 26], [4.5, 26], [-4.5, 18], [4.5, 18]]) bowl(x, y, TZ + zg, 0.9);
+    for (const [x, zg] of [[-4.5, 26], [4.5, 26], [-4.5, 18]]) bowl(x, y, TZ + zg, 0.9); // (not at [4.5, 18]: a house's wall)
     // and tall fire stands down the court's length, their fires high over the street
     for (const [x, zg] of [[-3.8, 10], [3.8, 10], [-3.5, 34], [3.5, 34]]) {
       const z = TZ + zg; B.box(x - 0.6, y, z - 0.6, x + 0.6, y + 0.8, z + 0.6, "stone"); B.box(x - 0.16, y + 0.8, z - 0.16, x + 0.16, y + 5.4, z + 0.16, "iron");

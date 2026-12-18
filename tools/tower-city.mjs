@@ -56,6 +56,7 @@ const MAT = {
   leaf: "leaf", flower: "leaf", flower2: "leaf",
   cloth: "cloth", cloth2: "cloth", robe: "cloth", robe2: "cloth", i_cloth: "cloth", fascia: "cloth", fascia2: "cloth",
   stream: "water", skin: null, hair: null, ground: "setts",
+  nightlit: "lit", // (the far city: tools/root-city/skyline.js) lit by night, whatever the draw
 };
 
 const city = City.build("antique", { game: true });
@@ -146,8 +147,11 @@ function carve(v, keep = () => false) {
     boxes.push(...rest);
   }
 }
-// the gate passage through the south bank's gate house, its iron gate open
-carve({ x0: -2.3, x1: 2.3, y0: 0.2, y1: 5.4, z0: -24, z1: -8.0 });
+// the gate passage through the south bank's gate (city.js's game-gate.js
+// leaves its arch open; this clears what the diorama let stand in it). It
+// stops at the bridge's south end (z -10.4): run on to the quay, it cut a
+// pit out of the bridge's last 2.4 m.
+carve({ x0: -2.3, x1: 2.3, y0: 0.2, y1: 5.4, z0: -24, z1: -10.4 });
 // (the hub's interiors) a service's room cleared of the neighbours the
 // diorama let overlap it (a canal-row house's body and shopfront through
 // the outfitter): all but its own walls, beams and furnishings (B.kept)
@@ -217,7 +221,7 @@ out.push(`# The root city at the Tower's foot (slice 1), written by
 # far city round it. Don't edit by hand: run it again.
 # Its materials are tower.txt's (tools/tower-plan.py). ${lines.length} boxes.
 `);
-out.push(...lines);
+for (const l of lines) out.push(l);
 // (the hub at night) the diorama's lamps as the place's lights: lanterns,
 // sconces and lamp posts lit at dusk (FireLight's lamp-*); hearths, the
 // forge and the lamps indoors burning day and night (candle-*: small, warm);
