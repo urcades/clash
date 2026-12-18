@@ -159,6 +159,14 @@ guard('''const inn = RING && sx < 0 && first; if (inn) W = 11.6; first = false;'
 guard('''B.rooms.push({ kind: "inn", x0: -27.5, z0: z, x1: -16.5, z1: z + W }); }''', '''B.rooms.push({ kind: "inn", x0: -27.5, z0: z, x1: -16.5, z1: z + W }); }
       if (gsvc) { o.service = gsvc[0]; o.emblem = gsvc[1]; o.awning = false; B.services.push([gsvc[0], sx * 16.5, 4, z + W / 2]); }''')
 
+# ---- the far city's facades and skyline (tools/root-city/skyline.js): the
+# ring city's houses get facades toward the hub, landmarks on the sight lines
+between('function ringCity(', '\n}\n', '''  const put = (x, z, W, D, H, along) => {
+''', '''  const put = (x, z, W, D, H, along) => {
+    if (GAME) { R(); R(); return skyHouse(B, S, x, z, W, D, H, along); } // (Clash) the same draws of R as the plain house
+''')
+guard('''  if (RING) { ringCity(B, R, S, AQX); ''', '''  if (RING) { ringCity(B, R, S, AQX); if (GAME) skyline(B, S); ''')
+guard('function ringCity(B, R, S, aqx) {', open(os.path.join(here, "skyline.js")).read() + '\nfunction ringCity(B, R, S, aqx) {')
 # ---- (Clash) the canal gate (tools/root-city/game-gate.js): the gate house
 # where the bridge lands drawn as an arched, moulded, gilded gate of honour.
 # The diorama's house is still built, into a scratch Builder, so the random
