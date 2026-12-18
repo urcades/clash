@@ -44,15 +44,15 @@ const BLOCK = 48000; // the largest block (mm): a face's uv is 16 bits of mm
 const MAT = {
   setts: "setts", flags: "flags", kerb: "trim", trim: "trim", frame: "trim", plinth: "trim",
   quay: "stone", bridge: "stone", aqstone: "stone", stone: "stone", i_wall: "stone",
-  keep: "keep", keep2: "bands", keepB: "brick", tower: "tower",
+  keep: "stone", keep2: "bands", keepB: "brick", tower: "tower",
   wall: "bands", wall2: "brick", brick: "brick", bands: "bands", bandsB: "bands", far: "plaster",
-  marble: "marble", i_plaster: "marble", mosaic: "mosaic",
+  marble: "marble", i_plaster: "marble", mosaic: "trim",
   roofA: "roof", roofB: "roof", farroof: "roof", pot: "roof",
   copperA: "copper", copperB: "copper", bronze: "copper",
   timber: "timber", door: "timber", shutter: "timber", boat: "timber", shore: "timber", trunk: "timber",
   board: "timber", board2: "timber", i_wood: "timber", i_floor: "timber",
   glass: "glass", iron: "iron", i_metal: "iron", rope: "iron", dark: "dark", grime: "dark",
-  gold: "gold", lamp: "gold", i_fire: "gold",
+  gold: "gold", lamp: "lamp", i_fire: "lamp",
   leaf: "leaf", flower: "leaf", flower2: "leaf",
   cloth: "cloth", cloth2: "cloth", robe: "cloth", robe2: "cloth", i_cloth: "cloth", fascia: "cloth", fascia2: "cloth",
   stream: "water", skin: null, hair: null, ground: "setts",
@@ -66,6 +66,10 @@ const mm = (v) => Math.round(v * 1000);
 
 // boxes in the diorama's metres, its z; carves remove a volume from them
 const boxes = [];
+function litWindow(x, y, z) {
+  const v = Math.sin(Math.floor(x / 1.5) * 12.9898 + Math.floor(y / 2.2) * 78.233 + Math.floor(z / 1.5) * 37.719) * 43758.5453;
+  return v - Math.floor(v) < 0.4;
+}
 for (let i = 0; i < B.b.length; i += 8) {
   const name = city.NAMES[B.b[i + 6]], mat = MAT[name];
   if (mat === undefined) throw new Error(`no plan material for the diorama's ${name}`);
@@ -73,6 +77,9 @@ for (let i = 0; i < B.b.length; i += 8) {
   const b = { x0: B.b[i], y0: B.b[i + 1], z0: B.b[i + 2], x1: B.b[i + 3], y1: B.b[i + 4], z1: B.b[i + 5], mat, src: name };
   // the street ground: solid down to the canal's bed
   if ((mat === "setts" || mat === "flags") && Math.abs(b.y1) < 1e-6 && Math.abs(b.y0 + 0.2) < 1e-6) b.y0 = BED;
+  // (the hub at night) about two windows in five lit from within: whole
+  // windows, by the 1.5 m cell their middle is in
+  if (mat === "glass" && litWindow((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2)) b.mat = "lit";
   boxes.push(b);
 }
 
@@ -141,6 +148,10 @@ function carve(v, keep = () => false) {
 }
 // the gate passage through the south bank's gate house, its iron gate open
 carve({ x0: -2.3, x1: 2.3, y0: 0.2, y1: 5.4, z0: -24, z1: -8.0 });
+// (the hub's interiors) a service's room cleared of the neighbours the
+// diorama let overlap it (a flank house's body through the outfitter's
+// side): whatever stands from the street to over 2 m inside it
+for (const r of B.interiors || []) carve({ x0: r.x0 + 0.01, x1: r.x1 - 0.01, y0: 0.15, y1: r.ceil - 0.01, z0: r.z0 + 0.01, z1: r.z1 - 0.01 }, (b) => !(b.y0 <= 0.05 && b.y1 >= 2.0));
 // the wicket door in the portal's bronze doors (zf = TZ + 51.5)
 { const zf = TZ + 51.5, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
 
@@ -206,6 +217,16 @@ out.push(`# The root city at the Tower's foot (slice 1), written by
 # Its materials are tower.txt's (tools/tower-plan.py). ${lines.length} boxes.
 `);
 out.push(...lines);
+// (the hub at night) the diorama's lamps as the place's lights: lanterns,
+// sconces and lamp posts lit at dusk (FireLight's lamp-*); hearths, the
+// forge and the lamps indoors burning day and night (candle-*: small, warm)
+let lamps = 0;
+for (const [x, y, z, kind] of B.lights) {
+  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE) continue;
+  out.push(`anchor ${kind === 2 || kind === 3 ? "candle" : "lamp"}-${lamps++} ${mm(x)} ${mm(y)} ${mm(z - TZ)} 0`);
+}
+// (the townsfolk) where each shopkeeper stands
+for (const [kind, name, x, z] of B.spots || []) out.push(`anchor ${kind}-${name.replace(/^The /, "").replace(/[^A-Za-z]+/g, "-").toLowerCase()} ${mm(x)} 150 ${mm(z - TZ)} 0`);
 for (const c of climbs) out.push(`climb ${c[0]} ${mm(c[1])} ${mm(c[2])} ${mm(c[3] - TZ)} ${mm(c[4])} ${mm(c[5])} ${mm(c[6] - TZ)}`);
 process.stdout.write(out.join("\n") + "\n");
 process.stderr.write(`${lines.length} boxes; ${JSON.stringify(counts)}\n`);

@@ -121,5 +121,43 @@ between(FS, '\n}\n', '''    if (k <= 3) { const h = spiral[k - 1][spiral[k - 1].
         '''    if (k <= (GAME ? 1 : 3)) { const h = spiral[k - 1][spiral[k - 1].length - 1]; holes.push([h.x - 4.2, h.z - 4.2, h.x + 4.2, h.z + 4.2]); }
     if (GAME && k >= 2) holes.push([20.9, cz + 6, 24.9, cz + 24.9]);''')
 
+# ---- the hub's interiors (tools/root-city/game-hub.js): the services' and
+# the Hall's ground floors hollow, their doors and stalls open, three more
+# rooms furnished, and the diorama's dollhouse walls left out
+H = 'function house(F, opt) {\n'
+guard(H + '''  const { W, D, S, rnd } = opt, kind = opt.kind;''', H + '''  const { W, D, S, rnd } = opt, kind = opt.kind;
+  if (GAME && opt.service) opt.room = true; // (Clash) a hollow ground floor (game-hub.js)''')
+between(H, '\nfunction roofOf', '''  const gmat = groundMat;''', '''  const gmat = groundMat;
+  if (GAME && opt.room) for (const o of g0) o.open = true; // (Clash) its doors and stalls open''')
+between(H, '\nfunction roofOf', '''    for (const o of inner) { o.tint = opt.shutterTint; fillOpening(F, o, T, -arcade, S, rnd); }''',
+        '''    for (const o of inner) { o.tint = opt.shutterTint; o.open = GAME && opt.room; fillOpening(F, o, T, -arcade, S, rnd); }''')
+between(H, '\nfunction roofOf', '''  if (arcade) { F.box(0.02, W - 0.02, 0, gh, -D, -arcade - T * 0.9, opt.sideMat || wallMat, tint); F.box(0.02, W - 0.02, gh, top, -D, -T * 0.9, opt.sideMat || wallMat, tint); }
+  else F.box(0.02, W - 0.02, 0, top, -D, -T * 0.9, opt.sideMat || wallMat, tint);''',
+        '''  if (GAME && opt.room) hollowBody(F, opt, W, D, T, gh, top, arcade, opt.sideMat || wallMat, tint); // (Clash)
+  else if (arcade) { F.box(0.02, W - 0.02, 0, gh, -D, -arcade - T * 0.9, opt.sideMat || wallMat, tint); F.box(0.02, W - 0.02, gh, top, -D, -T * 0.9, opt.sideMat || wallMat, tint); }
+  else F.box(0.02, W - 0.02, 0, top, -D, -T * 0.9, opt.sideMat || wallMat, tint);''')
+guard('''o.tint = 0.5; o.doorBay = 3; o.secret = S.secret;''', '''o.tint = 0.5; o.doorBay = 3; o.secret = S.secret; o.room = GAME;''')
+FO = 'function fillOpening(F, o, T, wOff, S, rnd) {'
+between(FO, '\n}\n', '''    else if (L === 3) F.box(''', '''    else if (L === 3 && !(GAME && o.open)) F.box(''')
+between(FO, '\n}\n', '''  if (o.kind === "door") {
+    // panels''', '''  if (o.kind === "door" && !(GAME && o.open)) {
+    // panels''')
+between('function stall(F, o, T, wOff, S, rnd) {', '\n}\n', '''  F.box(o.u0, o.u1, o.v0, o.v1, wOff - T * 0.9 - 0.02, wOff - T * 0.88, "dark");''',
+        '''  if (!(GAME && o.open)) F.box(o.u0, o.u1, o.v0, o.v1, wOff - T * 0.9 - 0.02, wOff - T * 0.88, "dark");''')
+FU = 'function furnish0(B, R, S) {'
+between(FU, '\n}\n', '''B.box(r.x0, 0.05, r.z0, r.x1, 0.15, r.z1, "i_floor"); for''', '''B.box(r.x0, 0.05, r.z0, r.x1, 0.15, r.z1, "i_floor"); if (GAME) return; for''')
+between(FU, '\n}\n', '''for (let z = r.z0 + 4; z < r.z1 - 3; z += 4)''', '''for (let z = r.z0 + (GAME ? 3 : 4); z < r.z1 - 3; z += 4)''')
+between(FU, '\n}\n', '''lamp(x, 7.5, z);''', '''lamp(x, GAME ? 5.4 : 7.5, z);''')
+guard('''  try { furnish0(B, R, S); } finally''', '''  if (GAME) fitRooms(B);
+  try { furnish0(B, R, S); if (GAME) furnishMore(B, R, S); } finally''')
+guard('function furnish(B, R, S) {', open(os.path.join(here, "game-hub.js")).read() + '\nfunction furnish(B, R, S) {')
+
+# (Clash) the buyer and the outfitter face Hall Square in the game: the
+# diorama's canal-row plots for them lie under the square's flank houses
+guard('''[[near(-24), ["The buyer", "scales"]], [near(25), ["The outfitter", "boot"]], ''', '''[...(GAME ? [] : [[near(-24), ["The buyer", "scales"]], [near(25), ["The outfitter", "boot"]]]), ''')
+guard('''const inn = RING && sx < 0 && first; if (inn) W = 11.6; first = false;''', '''const inn = RING && sx < 0 && first; if (inn) W = 11.6; const gsvc = GAME && RING && (sx > 0 ? first : z === ZH + 11.6) ? (sx > 0 ? ["The outfitter", "boot"] : ["The buyer", "scales"]) : null; first = false;''')
+guard('''B.rooms.push({ kind: "inn", x0: -27.5, z0: z, x1: -16.5, z1: z + W }); }''', '''B.rooms.push({ kind: "inn", x0: -27.5, z0: z, x1: -16.5, z1: z + W }); }
+      if (gsvc) { o.service = gsvc[0]; o.emblem = gsvc[1]; o.awning = false; B.services.push([gsvc[0], sx * 16.5, 4, z + W / 2]); }''')
+
 open(os.path.join(here, "city.js"), "w").write(s)
 print(f"vendor.py: tools/root-city/city.js from {src}", file=sys.stderr)

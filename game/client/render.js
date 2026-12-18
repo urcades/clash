@@ -886,6 +886,7 @@ uniform float uMatVary[${MATERIALS}];
 uniform int uMatPattern[${MATERIALS}];
 uniform vec4 uField; // x0, z0, x1, z1: the field's walls
 uniform float uWet; // (weather, slice 2) how wet the open ground is (0..1)
+uniform float uGlow; // (the hub at night) how lit the glow pattern is (0..1: the lamps' share)
 uniform float uSnowCap; // (fix-ups: snow on things) a mechanism's part kept still in the snowfall: 0 none .. 1 its open tops white
 uniform vec4 uWear; // (the yard, worn) streaks, pits, worn edges, moss, 0..1 each (the plan's \`wear\` line)
 uniform int uMatWear[${MATERIALS}];
@@ -1084,6 +1085,9 @@ void main() {
       if (side && (fract(vLocal.y / 0.42) * 0.42 < 0.021 || fract((g.x + off) / L) * L < 0.021)) mort = 1.0;
     }
     c *= mix(1.0, 0.6, mort);
+  } else if (pattern == 17) {
+    // (the hub at night) glow: plain by day, lit from within by the hour
+    // (uGlow, below)
   } else {
     // grain: stripes across the timber's length, a dark line at its edges
     float across = wh.x >= wh.y ? uv.y : uv.x;
@@ -1158,7 +1162,11 @@ void main() {
   }
   // what noise outlines while blind: each face's border, about 1.5 pixels
   float edge = uBlind.x + uBlind.y > 0.0 ? 1.0 - min(e / (1.5 * px), 1.0) : 0.0;
-  outColor = vec4(sensed(min((uPaint > 0.5 ? paintLight(c, shade) : c * shade) + sheen, vec3(1.0)), vPos, edge), 1.0);
+  // (the hub at night) a lamp's glass, a fire's coals, a window lit from
+  // within: their own warm light as the lamps are lit (uGlow, FireLight's
+  // lampShare), the brighter their colour the brighter
+  vec3 glow = pattern == 17 ? vec3(1.0, 0.64, 0.32) * uGlow * (0.45 + 0.9 * dot(uMatColor[m], vec3(0.3, 0.5, 0.2))) : vec3(0.0);
+  outColor = vec4(sensed(min((uPaint > 0.5 ? paintLight(c, shade) : c * shade) + sheen + glow, vec3(1.0)), vPos, edge), 1.0);
 }`;
 
   // (weather, slice 2) The falling rain: thin streaks, one an instance,
@@ -2417,7 +2425,7 @@ void main() {
         ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], visible: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
-        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), wear: gl.getUniformLocation(walls, "uWear"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
+        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), wear: gl.getUniformLocation(walls, "uWear"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
         materials: null, fieldBox: [-12, -12, 12, 12],
       },
       cubeBuf, cubeIdx, cubeCount: cubeData.length / 6,
@@ -3880,6 +3888,7 @@ void main() {
     gl.uniform1i(r.arena.wallUnit, 1);
     gl.uniform1i(r.arena.dirUnit, 2);
     gl.uniform1f(r.arena.wet, frame.rain ? Math.max(0, Math.min(1, frame.rain.wet || 0)) : 0); // (weather, slice 2)
+    gl.uniform1f(r.arena.glow, Math.max(0, Math.min(1, frame.glow || 0))); // (the hub at night)
     const mats = r.arena.materials;
     if (mats) {
       gl.uniform3fv(r.arena.matColor, mats.colors);
