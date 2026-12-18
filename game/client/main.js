@@ -2934,6 +2934,8 @@ const duelMain = (DM) => {
           searAt(at, onBody ? 4 : 2);
           if (onBody) { const sp = Math.hypot(...seg.to.v) || 1; searedGibs(at, seg.to.v.map((c) => c / sp), 30, f); }
         }
+        // (bullet bites) another page's round seen carving the wall it met, as its own page does
+        if (m && m.u === u && !(seg.hit && seg.hit.u === u) && m.block !== null && m.block !== undefined && m.block >= 0 && f.weapon !== Gun.BEAM_PULSE) ghostBites(f, m, seg.to.v);
         if (f.trail) Bow.trailPush(f.trail, at, trailM(f) + 0.1);
         f.done = true; f.doneAt = now; f.at = at;
         return;
@@ -3124,13 +3126,68 @@ const duelMain = (DM) => {
     if (f.trail) Bow.trailPush(f.trail, past.slice(), trailM(f) + 0.1);
     return true;
   }
-  function roundMeets(arrow, f, seg, m, now) {
+  // ---- bites (Ed, 2026-12-18: bullets that really bite into walls) ----
+  // Round `f` going `v` met the place where Bow.meets found `m`: how it
+  // meets the block (Gun.meetBlock), from the floor of any crater already
+  // cut where it met (so rounds into one hole bore on: an LMG chews deeper
+  // than one pistol shot), and the crater it carves (Gun.biteShape: by
+  // what it bored, its calibre and the material) cut into the face; out
+  // of a block thin enough, a hole and the scab or splinters round it on
+  // the far face. Every page carves what it sees (its own rounds and
+  // others' tracers) the same way. Returns meetBlock's answer, with `cls`.
+  function biteBlock(f, m, v) {
     const place = Place.current(), id = m.block, B = place.blocks;
+    const sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((c) => c / sp);
+    const mat = id !== null && id !== undefined && id >= 0 ? Place.material(place, id) : null;
+    const cls = (mat && mat.cls) || "stone";
+    if (!mat) return { kind: "stop", face: 0, bored: 0, cls };
+    const lo = [0, 1, 2].map((a) => B[7 * id + a] / 1000), hi = [0, 1, 2].map((a) => B[7 * id + 3 + a] / 1000);
+    const ax = Math.abs(m.normal[0]) > 0.5 ? 0 : Math.abs(m.normal[1]) > 0.5 ? 1 : 2, face = 2 * ax + (m.normal[ax] < 0 ? 1 : 0);
+    const thick = B[7 * id + 3 + ax] - B[7 * id + ax], cos = Math.max(0.15, -(d[0] * m.normal[0] + d[1] * m.normal[1] + d[2] * m.normal[2]));
+    const was = f.energy || Gun.sears(f.weapon) ? 0 : Paint.biteAt(paint, id, face, m.at);
+    const into = Math.min(was, thick) / 1000 / cos; // (m along the round to the crater's floor)
+    const p = m.at.map((c, i) => c + d[i] * into);
+    const r = Gun.meetBlock(p, v, f.kg || 0.008, lo, hi, m.normal, cls, mat.density, gunKnobs());
+    r.cls = cls;
+    if (r.kind === "ricochet") {
+      Paint.bite(paint, id, r.face, m.at, [[0, 0, 4]], thick);
+      return r;
+    }
+    const boredMm = (r.bored || 0) * 1000, pen = Math.min(was, thick) + boredMm * cos;
+    const seed = (Math.round(m.at[0] * 1000) * 73856093) ^ (Math.round(m.at[1] * 1000) * 19349663) ^ (Math.round(m.at[2] * 1000) * 83492791);
+    const cells = Gun.biteShape(boredMm, boredMm * cos, cls, f.weapon, seed);
+    cells[0][2] = r.kind === "through" ? Infinity : pen;
+    Paint.bite(paint, id, face, m.at, cells, thick);
+    if (r.kind === "through") {
+      const ek = r.exitFace >> 1, et = B[7 * id + 3 + ek] - B[7 * id + ek];
+      Paint.bite(paint, id, r.exitFace, r.exit, Gun.exitShape(boredMm, 0, cls, f.weapon, seed), et);
+    } else if (cls !== "timber" && cls !== "earth") {
+      // (stone: a round that stopped near the far side spalls it off)
+      const left = thick - pen, back = m.at.map((c, i) => c - m.normal[i] * (thick / 1000));
+      const scab = Gun.exitShape(boredMm, left, cls, f.weapon, seed);
+      if (scab.length) Paint.bite(paint, id, face ^ 1, back, scab, thick);
+    }
+    return r;
+  }
+  // A tracer's round (another page's, or a bot's) met the place: carved
+  // there, with its chips or splinters thrown, as the shooter's page sees.
+  function ghostBites(f, m, v) {
+    try {
+      const r = biteBlock(f, m, v);
+      if (HEADLESS || r.kind === "ricochet") return;
+      const place = Place.current(), out = m.at.map((c, i) => c + m.normal[i] * 0.01), g = Place.groundAt(place, out[0], out[2], out[1], 0);
+      const kind = r.cls === "timber" ? "timber" : r.cls === "earth" ? "earth" : "stone";
+      const sp = Math.hypot(v[0], v[1], v[2]) || 1, much = Math.min(1, (0.5 * (f.kg || 0.008) * sp * sp) / 500);
+      Gun.throwDebris(debris, kind, out, m.normal, Math.round(10 + 20 * much), 3, 0.7, g === null || g === undefined ? -Infinity : g + 0.01);
+    } catch (e) {
+      logOnce("ghost bites", e);
+    }
+  }
+  function roundMeets(arrow, f, seg, m, now) {
+    const place = Place.current(), id = m.block;
     const v = seg.to.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((c) => c / sp);
     const mat = id !== null && id !== undefined && id >= 0 ? Place.material(place, id) : null;
-    const cls = (mat && mat.cls) || "stone", kind = cls === "timber" ? "timber" : cls === "earth" ? "earth" : "stone";
-    const lo = [0, 1, 2].map((a) => B[7 * id + a] / 1000), hi = [0, 1, 2].map((a) => B[7 * id + 3 + a] / 1000);
-    const r = mat ? Gun.meetBlock(m.at, v, f.kg || 0.008, lo, hi, m.normal, cls, mat.density, gunKnobs()) : { kind: "stop", face: 0, bored: 0 };
+    const r = biteBlock(f, m, v), cls = r.cls, kind = cls === "timber" ? "timber" : cls === "earth" ? "earth" : "stone";
     f.met = f.met || new Set();
     const mb = blockNamed(id);
     if (net && mb !== null && !f.met.has(mb)) { f.met.add(mb); net.send(`meets ${arrow} ${mb} ${Live.surfaceOf(m.normal.map((c) => -c || 0))} point`); }
@@ -3141,13 +3198,12 @@ const duelMain = (DM) => {
     if (r.kind === "ricochet") {
       Gun.throwDebris(debris, "spark", out, r.v.map((c) => c / sp), Math.round(10 + 14 * much), 9, 0.35);
       Gun.throwDebris(debris, kind, out, back, Math.round(6 + 8 * much), 3, 0.5, floor);
-      Paint.hole(paint, id, r.face, m.at, 1);
       noiseAt("blow", m.at, Noise.blowReach(0, true), 0, 1, { weapon: f.weapon, material: "stone", ricochet: true, charge: much }, true);
       f.s = { p: out, v: r.v };
       if (f.trail) Bow.trailPush(f.trail, m.at.slice(), trailM(f) + 0.1);
       return true;
     }
-    Paint.hole(paint, id, r.face, m.at, kind === "stone" || f.energy ? 2 : 1);
+    if (f.energy) Paint.hole(paint, id, r.face, m.at, 2); // (a bolt's scorch round its seared bowl; a round's mark is its crater, biteBlock)
     if (f.energy) searAt(out, f.over ? 6 : 3); // (modern guns: a bolt's scorch glows a while)
     const n = kind === "timber" ? 18 + 30 * much : kind === "earth" ? 24 + 30 * much : 14 + 26 * much;
     Gun.throwDebris(debris, kind, out, back, Math.round(n), kind === "earth" ? 2.5 : 3.5, kind === "earth" ? 0.9 : 0.7, floor);
@@ -3156,7 +3212,6 @@ const duelMain = (DM) => {
     // (out the far side: a hole there too, and splinters thrown on with it)
     const exitFace = r.exitFace, exitN = [0, 0, 0];
     exitN[exitFace >> 1] = exitFace & 1 ? -1 : 1;
-    Paint.hole(paint, id, exitFace, r.exit, 1);
     const past = r.exit.map((c, i) => c + d[i] * 0.01);
     Gun.throwDebris(debris, kind, past, d, Math.round(n * 0.8), 6, 0.45, floor);
     f.s = { p: past, v: r.v };
@@ -3542,6 +3597,7 @@ const duelMain = (DM) => {
     }
   }
   // (browser checks) a plasma bolt from `from` at `v` (m/s): kind "tap", "over" or "beam"; and seared gibs at `at`
+  window.duelRound = (from, v, weapon = "round") => { const id = 910000 + flying.size, kg = Gun.roundKg(arms, weapon); flying.set(id, { s: { p: from.slice(), v: v.slice() }, from: from.slice(), born: performance.now(), done: false, weapon, round: true, kg, c: 0, len: 0.015, trail: [from.slice()], ghost: true, by: -1 }); return id; }; // (bullet bites, browser checks: a round of `weapon` flown as another page's, carving what it meets)
   window.duelPlasma = (from, v, kind = "tap") => { const id = 900000 + flying.size; flying.set(id, { s: { p: from.slice(), v: v.slice() }, born: performance.now(), done: false, weapon: kind === "beam" ? Gun.BEAM_PULSE : "cell", round: true, kg: 0.004, c: 0, len: 0.015, trail: [from.slice()], energy: true, over: kind === "over", beam: kind === "beam", by: -1 }); return id; };
   window.duelGibs = (at, d = [0, 0, 1], kind = "tap") => searedGibs(at, d, 60, { beam: kind === "beam", over: kind === "over" });
   // This frame of the bow: the flights, the arrows drawn, the hit mark.

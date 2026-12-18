@@ -402,7 +402,7 @@ impl World {
         let hi = [place.hi(id, 0), place.hi(id, 1), place.hi(id, 2)];
         let tv = |k: &str, dflt: f64| self.tuned(k).unwrap_or(dflt);
         let per_mm = match cls {
-            "earth" => tv("shot.earth_mj", 1000.0),
+            "earth" => tv("shot.earth_mj", 6000.0),
             "timber" => tv("shot.timber_mj", 6000.0),
             _ => tv("shot.stone_mj", 20000.0),
         } / 1e6;
