@@ -46,7 +46,7 @@
 //     block) → its `matter` row (slice 4: { edge, blow, point, wearPm,
 //     most, bite (m/s) }) or null
 //
-// (Slices 4-5) apply(b, changes): the server's changes made so (a block
+// (Slices 4-5) apply(b, changes, partial): the server's changes made so (a block
 // gone is passed over by every query; a fallen one lies lower, in its own
 // column); redraw(b, changed) → { keys, box }: the chunks to draw again
 // and the box the clone's map must build again; mesh(b, { keys, skip,
@@ -776,12 +776,14 @@ window.Place = (() => {
   // b's blocks made so (a block at GONE is passed over by every query; a
   // fallen one lies `drop` lower, in its own column, so the index holds).
   // Returns what changed: [{ id, level, drop, was: { level, drop } }].
-  function apply(b, list) {
+  // With `partial` (the `blocks~` frame) the list is only what changed
+  // since the last: the blocks it leaves out stay as they are.
+  function apply(b, list, partial = false) {
     if (!b.orig) b.orig = b.blocks.slice();
     const want = new Map();
     for (const [id, level, drop] of list || []) if (id >= 0 && id < b.count) want.set(id, [level | 0, drop | 0]);
     const ids = new Set(want.keys());
-    for (const id of b.changedIds || []) ids.add(id);
+    if (!partial) for (const id of b.changedIds || []) ids.add(id);
     const out = [];
     for (const id of ids) {
       const [level, drop] = want.get(id) || [0, 0];
@@ -792,7 +794,12 @@ window.Place = (() => {
       b.blocks[7 * id + 1] = b.orig[7 * id + 1] - drop + b.raised[id];
       b.blocks[7 * id + 4] = b.orig[7 * id + 4] - drop + b.raised[id];
     }
-    b.changedIds = new Set([...want.keys()].filter((id) => want.get(id)[0] > 0 || want.get(id)[1] !== 0));
+    if (!partial) b.changedIds = new Set();
+    else if (!b.changedIds) b.changedIds = new Set();
+    for (const [id, [level, drop]] of want) {
+      if (level > 0 || drop !== 0) b.changedIds.add(id);
+      else b.changedIds.delete(id);
+    }
     if (b.core && out.length) window.Core.sync(b, out.map((c) => c.id));
     return out;
   }
