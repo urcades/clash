@@ -2791,7 +2791,7 @@ const duelMain = (DM) => {
         if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; }
         if (f.weapon === Gun.NAPALM) { fuelLands(null, f, at, 0, now, false); return; } // (modern guns, slice 3: seen to burst here too)
         if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) {
-          ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
+          ghostMet(seg.hit.v.id, at, seg.to.v, now, blowPower(f.kg, Math.hypot(...seg.to.v), f.from, at)); // (blood on every page) (modern guns: not a bolt's)
           ghostOnArmour(f, seg.hit.v, at, seg.to.v, row, reach, now); // (hits that show: sparks off armour on every page)
         }
         if (Gun.sears(f.weapon)) { // (modern guns: it glows where it seared, and what it tore flies off glowing)
@@ -2874,11 +2874,11 @@ const duelMain = (DM) => {
   // within GHOST_MS. A round that only met armour takes no flesh and sprays
   // nothing.
   const GHOST_MS = 600, ghostMets = [], ghostTears = new Map();
-  function ghostMet(body, at, v, now) {
+  function ghostMet(body, at, v, now, power = 0) {
     const sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp);
     const torn = ghostTears.get(body);
-    if (torn && now - torn.t <= GHOST_MS) { ghostTears.delete(body); ghostSpray(body, at, d, torn.n); return; }
-    ghostMets.push({ body, at, d, t: now });
+    if (torn && now - torn.t <= GHOST_MS) { ghostTears.delete(body); ghostSpray(body, at, d, torn.n, power); return; }
+    ghostMets.push({ body, at, d, t: now, power });
     while (ghostMets.length && (ghostMets.length > 32 || now - ghostMets[0].t > GHOST_MS)) ghostMets.shift();
   }
   function ghostTorn(body, changes) {
@@ -2889,12 +2889,12 @@ const duelMain = (DM) => {
     const now = performance.now(), i = ghostMets.findIndex((m) => m.body === body && now - m.t <= GHOST_MS);
     if (i < 0) { ghostTears.set(body, { n, t: now }); if (ghostTears.size > 32) ghostTears.delete(ghostTears.keys().next().value); return; }
     const m = ghostMets.splice(i, 1)[0];
-    ghostSpray(body, m.at, m.d, n);
+    ghostSpray(body, m.at, m.d, n, m.power);
   }
-  function ghostSpray(body, at, d, torn) {
+  function ghostSpray(body, at, d, torn, power = 0) {
     if (body < Pieces.FIRST_LOOSE && fluidOf(body) !== "blood") return;
     const depth = Math.min(0.5, (torn * (voxelMm || 25)) / 1000);
-    roundBlood(at, d, torn, at.map((c, k) => c + d[k] * depth));
+    roundBlood(at, d, torn, at.map((c, k) => c + d[k] * depth), body, power);
   }
   // (Firearms, slice 2) Round `arrow` (flight `f`) met the place (`m`, Bow.meets)
   // in `seg`: the block takes it (`meets`, once a block), a hole is left
@@ -3541,7 +3541,7 @@ const duelMain = (DM) => {
       any = true;
       const v = Gun.leaving(d, row.speed_mm_s / 1000, vel);
       muzzleFlash(from, v, kg, now, body === PLAYER);
-      flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: roundRow, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }), ...(Gun.sears(roundRow) ? { energy: true, over: charged, home: opts && opts.home, beam: roundRow === Gun.BEAM_PULSE } : {}) });
+      flying.set(q.round, { s: { p: from.slice(), v }, from: from.slice(), born: now, done: false, weapon: roundRow, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }), ...(Gun.sears(roundRow) ? { energy: true, over: charged, home: opts && opts.home, beam: roundRow === Gun.BEAM_PULSE } : {}) });
     }
     if (any) Gun.heat(st, row, now);
     return any;
@@ -3818,7 +3818,7 @@ const duelMain = (DM) => {
     const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp), back = d.map((x) => -x);
     const torn = msg.removed + msg.crushed, through = msg.momentum - msg.absorbed > 0 && msg.stoppedPm < 0;
     const depth = Math.min(0.5, (msg.removed * (voxelMm || 25)) / 1000);
-    roundBlood(f.s.p, d, torn, through ? f.s.p.map((c, k) => c + d[k] * depth) : null);
+    roundBlood(f.s.p, d, torn, through ? f.s.p.map((c, k) => c + d[k] * depth) : null, Number.isFinite(msg.id) ? msg.id : -1, blowPower(f.kg, sp, f.from, f.s.p));
   }
   const GUN_DROPS = 3000; // (the most drops a shot's spray may keep in the air) (hits that show: twice as many, for the bigger sprays)
   // (Hits that show, Ed 2026-12-17: "blood spatter/sprays a little more
@@ -3828,14 +3828,57 @@ const duelMain = (DM) => {
   // it, and, out of `exit` (null: it stayed in), a heavier cone along the
   // way on with its own mist. Drops in the air only: the wounds' bleeding
   // (the server's) is untouched.
-  function roundBlood(at, d, torn, exit) {
+  function roundBlood(at, d, torn, exit, body = -1, power = 0) {
     const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS), back = d.map((x) => -x), lift = [back[0], back[1] + 0.4, back[2]];
     Blood.spray(blood, at, back, Math.min(420, 90 + 4 * torn), 4.2, 0.65, cap);
     Blood.spray(blood, at, lift, Math.min(160, 50 + 2 * torn), 1.6, 1.1, cap); // (the mist)
-    if (!exit) return;
-    Blood.spray(blood, exit, d, Math.min(900, 180 + 8 * torn), 7.5, 0.5, cap);
-    Blood.spray(blood, exit, d, Math.min(220, 60 + 3 * torn), 2.4, 1.2, cap);
+    if (exit) {
+      // (wall spatter: the exit's drops skip their own body a moment, so
+      // they fly on instead of landing on it where they left)
+      Blood.spray(blood, exit, d, Math.min(900, 180 + 8 * torn), 7.5, 0.5, cap, body);
+      Blood.spray(blood, exit, d, Math.min(220, 60 + 3 * torn), 2.4, 1.2, cap, body);
+    }
+    if (power > BLOW.least) blowback(exit || at.map((c, k) => c + d[k] * BLOW.through_m), d, power, body, cap);
   }
+  // (Wall spatter, Ed 2026-12-18: "any shots fired at this range [should]
+  // have painted the wall behind the opponent, like blood spray + gibs sent
+  // onto the wall backwards") A heavy round met close blows out the far
+  // side, whether it came out or not: a fast, tight sheet of blood along
+  // the way on, a slower fan under it, and scraps and lumps of flesh flung
+  // after it; gibs that meet a wall stick there and splat (gibWall).
+  // `power` 0..1: blowPower's. Drops in the air and gibs only: the wound
+  // and its bleeding (the server's) are untouched.
+  const BLOW = { full_j: 3000, near_m: 2.5, far_m: 9, least: 0.03, through_m: 0.22 };
+  // The blow-out of a round of `kg` at `speed` m/s that left the muzzle at
+  // `from` and met a body at `at`: its energy's share of BLOW.full_j (a
+  // slug's ~3.2 kJ, a rifle's), full up to near_m away, none past far_m.
+  function blowPower(kg, speed, from, at) {
+    if (!(kg > 0) || !(speed > 0) || !from || !at) return 0;
+    const dist = Math.hypot(at[0] - from[0], at[1] - from[1], at[2] - from[2]);
+    const near = Math.max(0, Math.min(1, (BLOW.far_m - dist) / (BLOW.far_m - BLOW.near_m)));
+    return Math.min(1, (0.5 * kg * speed * speed) / BLOW.full_j) * near;
+  }
+  function blowback(at, d, power, body, cap) {
+    const out = [d[0], d[1] + 0.06, d[2]];
+    Blood.spray(blood, at, out, Math.round(120 + 680 * power), 9 + 7 * power, 0.16, cap, body);
+    Blood.spray(blood, at, out, Math.round(60 + 240 * power), 5 + 2 * power, 0.45, cap, body);
+    if (HEADLESS) return;
+    const place = Place.current(), g = place ? Place.groundAt(place, at[0], at[2], at[1], 0) : null;
+    const floor = g === null || g === undefined ? -Infinity : g + 0.02;
+    Gun.throwDebris(debris, "scrap", at, out, Math.round(4 + 22 * power), 7 + 6 * power, 0.28, floor);
+    if (power > 0.4) Gun.throwDebris(debris, "offal", at, out, Math.round(1 + 4 * power), 5 + 4 * power, 0.3, floor);
+  }
+  // A gib flying from p0 to p1 this frame that meets the place: where (Place.segment's
+  // { at, normal }), and a splat of blood thrown on along its way to paint it.
+  function gibWall(p0, p1, v) {
+    const place = Place.current();
+    const m = place ? Place.segment(place, p0, p1) : null;
+    if (!m) return null;
+    const sp = Math.hypot(v[0], v[1], v[2]);
+    if (sp > 2) Blood.spray(blood, p0, v.map((x) => x / sp), Math.round(Math.min(40, 6 + 3 * sp)), Math.min(8, sp), 0.35, Math.max(bloodKnobs.max_drops, GUN_DROPS));
+    return m;
+  }
+  window.duelBlowback = (at, d = [0, 0, 1], power = 1) => blowback(at, d, power, -1, Math.max(bloodKnobs.max_drops, GUN_DROPS)); // (browser checks)
 
   // ---- throwing (ranged, part 2, slice 1; throw.js) ----
   // A body's wind-up (body → { hand (0 left, 1 right), since (ms), item,
@@ -5881,7 +5924,7 @@ const duelMain = (DM) => {
       const gun = msg.frag ? null : arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
       const weapon = msg.frag ? Gun.GRENADE : gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
       muzzleFlash(msg.from, msg.v, kg, performance.now());
-      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body, beam: weapon === Gun.BEAM_PULSE });
+      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, from: msg.from.slice(), born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body, beam: weapon === Gun.BEAM_PULSE });
       const t = performance.now(), last = ghostShotAt.get(msg.body) || -Infinity;
       ghostShotAt.set(msg.body, t);
       if (gun && t - last > 30) noiseAt("shot", msg.from, undefined, msg.body, 1, gunShotFacts({ weapon: gun[0], row: gun[1] })); // (a shell's pellets one bang)
@@ -7740,7 +7783,7 @@ const duelMain = (DM) => {
     for (const v of placed) if (v.shell && v.shell.rigid.count) bodies.push({ id: v.shell.id, of: v.id, centre: v.centre, radius: v.radius + 3 * metres, get world() { return shellWorld(v); }, count: v.shell.rigid.count, voxels: v.shell.voxels, stamp: v.placeSeq });
     const hit = Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null);
     Blood.step(blood, dt, snowy() ? snowHitter(hit) : hit);
-    Gun.debrisStep(debris, dt); // (firearms, slice 2: chips and sparks)
+    Gun.debrisStep(debris, dt, gibWall); // (firearms, slice 2: chips and sparks) (wall spatter: gibs stick to walls)
     // (creatures, slice 2: an undead's wounds ooze, dark, never pulsing,
     // and its drops land dark: Creature.oozeOf, Paint's tacky look)
     // (slice 4: an automaton's drops are oil, near black, and land in
@@ -10653,7 +10696,7 @@ const duelMain = (DM) => {
       return;
     }
     const w = met.rigid.world;
-    roundBlood(met.at, r.d, take.length, through && last !== null ? [w[3 * last], w[3 * last + 1], w[3 * last + 2]] : null);
+    roundBlood(met.at, r.d, take.length, through && last !== null ? [w[3 * last], w[3 * last + 1], w[3 * last + 2]] : null, met.body, blowPower(r.kg, r.speed, r.f && r.f.from, met.at));
     r.f.sprayed = true; // (the reply's spray not again: gunExit)
   }
   // Power armour's ceramic met: the disc the server shatters round the
