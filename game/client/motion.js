@@ -597,9 +597,10 @@ window.Motion = (() => {
   // far ahead of its hip, drawn in to this (metres)
   const SCOOT_FAR = 0.85, SCOOT_NEAR = 0.5;
   // (prone and rising, slice 2) a crawling leg drawn up all the way
-  // (degrees): swept out along the floor, the knee a little bent (a frog
-  // leg's knee bent more lifts the foot high: the hip turns only 30)
-  const CRAWL_ABD = 38, CRAWL_FLEX = 4, CRAWL_TWIST = 30, CRAWL_KNEE = 8;
+  // (degrees): out along the floor, the knee and the inside of the leg
+  // down, the knee a little bent (bent more it lifts the foot high: the
+  // hip turns only 30)
+  const CRAWL_ABD = 38, CRAWL_FLEX = 8, CRAWL_TWIST = 30, CRAWL_KNEE = 20;
   const STRIDES = [0, 0.18, 0.12, 0.25]; // metres a support moves per step, by posture
   const SWING_UP = { knee: 0.04, foot: 0.06, hand: 0.06 }; // metres a stepping support lifts
   const SHIN_RISE = 15; // degrees: a shin on the floor behind its knee rises this much toward the foot
@@ -1065,11 +1066,14 @@ window.Motion = (() => {
         footTo(L, P, side, [hipG[0] + g.out * 0.06, g.ankle[1] + SWING_UP.foot * st.up, hipG[2] + far], a, [0, 1, 0.3]);
       });
     } else {
-      // dragging: lying forward, the hands reaching ahead
+      // dragging: lying forward, an army crawl
       // (prone and rising, slice 2: the crawl) the head up to see ahead;
-      // a leg that can push sweeps out along the floor, toes dug in, as
-      // its own side's hand reaches, and pushes straight as that hand
-      // pulls (a leg that cannot drags straight)
+      // the forearms flat on the floor ahead, elbows down, pulling in turn
+      // (a forearm whose hand is gone rests, still flat); a leg that can
+      // push draws its knee up and out along the floor, the inside of the
+      // leg down, as its own side's forearm reaches, and pushes straight
+      // as that one pulls (with no working hands the legs take turns; a
+      // leg that cannot drags straight)
       pitch = 84 / RAD;
       const stand = s.stand || [true, true];
       for (const side of SIDES) { put(a, N[side].leg, FLEX, 0); put(a, N[side].knee, 0, 10); put(a, N[side].foot, ANKLE_PITCH, DOWN_FOOT); }
@@ -1080,6 +1084,8 @@ window.Motion = (() => {
       // how far each leg is drawn up (0..1): as its hand's step comes
       // ahead, eased in and out with the crawl's going
       const S = (1 - Math.min(0.4, 0.8 / Math.max(1, n))) * (STRIDES[3] || 0.2);
+      const legs = (stand[0] === false ? 0 : 1) + (stand[1] === false ? 0 : 1);
+      if (!n) { let j = 0; SIDES.forEach((side, k) => { if (stand[k] !== false) steps[k] = at(j++, Math.max(1, legs)); }); }
       const drawn = SIDES.map((side, k) => {
         const st = steps[k] || steps[1 - k];
         if (!st) return 0;
@@ -1093,15 +1099,33 @@ window.Motion = (() => {
       });
       groundBones(rig, P, a, pitch, roll);
       a.lift = -lowest(h, P.gm, P.trunk);
-      SIDES.forEach((side, k) => {
-        if (!hands[k]) { hangArm(side, 0); return; }
-        handTo(rig, L, P, h, side, pitch, roll, [0.1, 0.36], steps[k], a, [side === "left" ? 1 : -1, 1, 0], [0, -1, 1], handMemo);
-      });
+      SIDES.forEach((side, k) => forearmTo(rig, L, P, side, pitch, roll, hands[k] && n ? steps[k] : PLANTED, a));
     }
     a.pitch = pitch; a.roll = roll;
     return a;
   }
   const at2 = (a, key, k) => (a[key] ? a[key][k] : 0);
+  // (prone and rising, slice 2: the army crawl) The forearm of `side` flat
+  // on the floor ahead of its shoulder, the elbow down: the elbow kept on
+  // the floor a whole upper arm from the shoulder, so as the step `st`
+  // takes it back (pulling) it sweeps out on that circle; the forearm
+  // laid in toward the middle, the hand flat. Lifted as the step swings.
+  const ELBOW_AHEAD = 0.35, FORE_IN = 0.5, FORE_R = 0.045, HAND_DOWN = 0.4;
+  function forearmTo(rig, L, P, side, pitch, roll, st, a) {
+    const ps = P.side[side];
+    if (!ps.c1 || !ps.c2 || ps.armParent < 0) return;
+    const n = N[side], out = side === "left" ? 1 : -1;
+    const gm = groundBones(rig, P, a, pitch, roll), S = pos3(gm, ps.arm);
+    const l1 = Math.hypot(...ps.c1), l2 = Math.hypot(...ps.c2);
+    const y = FORE_R + SWING_UP.hand * st.up, dy = Math.max(0, S[1] - y);
+    const r = Math.sqrt(Math.max(0, l1 * l1 - dy * dy));
+    const z0 = ELBOW_AHEAD * r, E = [S[0] + out * Math.sqrt(r * r - z0 * z0) + st.dx, y, S[2] + z0 + st.dz];
+    const k = Math.hypot(FORE_IN, 1), dir = [-out * FORE_IN / k, 0, 1 / k];
+    const W = [E[0] + dir[0] * l2, y, E[2] + dir[2] * l2];
+    const Rf = limb(L, gm, ps.armParent, n.arm, n.forearm, ps.c1, ps.c2, S, W, sub(E, S), [0, 0, -1], a);
+    put(a, n.fingers, 0, 15);
+    Ik.aim(L.joint[n.hand], [0, -1, 0], Ik.tapply(Rf, [dir[0], -HAND_DOWN, dir[2]]), a[n.hand]);
+  }
   // The foot of `side` flat on the floor, its ankle at T (ground, at the
   // angle set's lift).
   // (prone and rising, slice 2: the knee toward `pole`, ground; ahead without one)
