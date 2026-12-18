@@ -170,9 +170,11 @@ pub fn prime(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<ItemId, String
 /// it lands; `drop`ped, it lies at `from` and cooks off there. The speed
 /// it left at (0 dropped).
 pub fn lob(db: &Db<Arena>, body: BodyId, item: ItemId, from: [i32; 3], dir: [i32; 3], vel: [i32; 3], drop_it: bool, now_ms: u64) -> Result<i32, String> {
+    let mut pinned = now_ms;
     db.write(|tx| {
         let r = tx.read();
         let Some((held, l)) = primed(&r, body)?.filter(|(_, l)| l.speed_mm_s != DROPPED) else { return refuse(format!("body {body} holds no grenade with its pin out")) };
+        pinned = l.at_ms;
         if held != item {
             return refuse(format!("item {item} is not body {body}'s grenade"));
         }
@@ -198,7 +200,7 @@ pub fn lob(db: &Db<Arena>, body: BodyId, item: ItemId, from: [i32; 3], dir: [i32
     .map_err(said)
     .inspect(|_| {
         if !drop_it && let Ok(mut t) = THROWN.lock() {
-            t.insert(item, body);
+            t.insert(item, (body, pinned + COOK_MS));
         }
     })
 }
@@ -270,10 +272,25 @@ pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Resul
 /// The bursts of the launcher's grenade that are hand grenades thrown
 /// (`gun::GRENADE` items that were [`FRAG`]s): their fragments too.
 pub fn thrown_burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) {
-    if let Some(by) = THROWN.lock().ok().and_then(|mut t| t.remove(&item)) {
+    if let Some((by, _)) = THROWN.lock().ok().and_then(|mut t| t.remove(&item)) {
         let hits = fragments(db, by, at, u64::from(item) ^ now_ms, now_ms);
         println!("grenade: thrown {item} burst at {} {} {}: {hits} fragments struck", at[0], at[1], at[2]);
     }
+}
+
+/// (Ed, 2026-12-18: a thrown hand grenade bounces and rolls, and bursts
+/// when its fuse is out, not where it lands) The ms left at `now_ms` on
+/// thrown grenade `item`'s fuse (lit when its pin came out), or `None`
+/// when it is no hand grenade thrown.
+pub fn fuse_left(item: ItemId, now_ms: u64) -> Option<u64> {
+    THROWN.lock().ok().and_then(|t| t.get(&item).map(|&(_, at)| at.saturating_sub(now_ms)))
+}
+
+/// Whether a burst said of thrown grenade `item` at `now_ms` comes before
+/// its fuse could be out (the page's clock and the link given
+/// `EARLY_MS`).
+pub fn too_early(item: ItemId, now_ms: u64) -> bool {
+    fuse_left(item, now_ms).is_some_and(|left| left > EARLY_MS)
 }
 
 /// The bursts set off here (on a body, in a hand, dropped) not yet told
@@ -288,12 +305,15 @@ pub fn take_booms() -> Vec<[i32; 3]> {
 
 /// The hand grenades thrown and in flight (their items are the launcher's
 /// grenade's while they fly).
-static THROWN: std::sync::Mutex<std::collections::BTreeMap<ItemId, BodyId>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static THROWN: std::sync::Mutex<std::collections::BTreeMap<ItemId, (BodyId, u64)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 // ---- fragments ----
 //
 // A hand grenade's case breaks into [`FRAGMENTS`] fragments flung every
-// way at [`FRAG_MM_S`]; those that go down meet the ground at once, so
+// way at [`FRAG_MM_S`], each as heavy as the slug gun's slug ([`FRAG_ROUND`]:
+// Ed, 2026-12-18, "like the slugger shotgun but pointed in every
+// direction"; the shotgun's pellets they were before never got through
+// power armour's ceramic), slowing as they go ([`FRAG_FADE_MM`]); those that go down meet the ground at once, so
 // from a grenade lying on the floor they fill a near hemisphere. Each that
 // passes through a body within [`FRAG_REACH_MM`] strikes it as a pellet
 // does (its line through the body as the page last showed it posed: a
@@ -302,14 +322,19 @@ static THROWN: std::sync::Mutex<std::collections::BTreeMap<ItemId, BodyId>> = st
 
 /// Fragments a grenade breaks into.
 pub const FRAGMENTS: usize = 3000;
-/// mm/s a fragment flies at.
-pub const FRAG_MM_S: i32 = 600_000;
+/// The round a fragment strikes as.
+pub const FRAG_ROUND: &str = crate::gun::SLUG;
+/// mm/s a fragment flies at, leaving the burst (the slug gun's slug's).
+pub const FRAG_MM_S: i32 = 480_000;
+/// mm a fragment flies over which its speed falls to 1/e of it (at 3 m it
+/// keeps ~70%, at 8 m ~37%, at 15 m ~15%).
+pub const FRAG_FADE_MM: f64 = 8000.0;
 /// mm a fragment may still wound at.
 pub const FRAG_REACH_MM: f64 = 20_000.0;
 /// Fragments that strike one body at most (the rest pass through what
 /// they already tore), and within [`POINT_BLANK_MM`] of the burst.
 pub const FRAG_HITS: usize = 12;
-pub const FRAG_HITS_CLOSE: usize = 30;
+pub const FRAG_HITS_CLOSE: usize = 60;
 pub const POINT_BLANK_MM: f64 = 1500.0;
 /// mm a fragment passes a voxel's middle and meets it.
 const FRAG_MEET_MM: f64 = 16.0;
@@ -480,7 +505,9 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
         let n = hits.len();
         let cap = if hits.first().is_some_and(|(_, t)| *t < POINT_BLANK_MM) { FRAG_HITS_CLOSE } else { FRAG_HITS };
         for (d, t) in hits.into_iter().take(cap) {
-            // a fragment: a pellet in flight, its line through the body
+            // a fragment: a slug in flight (slowed by how far it came), its
+            // line through the body
+            let speed = (f64::from(FRAG_MM_S) * (-t / FRAG_FADE_MM).exp()).max(1000.0);
             let shooter = if by == 0 { body } else { by };
             let made = db.write(|tx| {
                 let mut id = ITEMS_FIRST + (1 << 20);
@@ -488,17 +515,17 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
                     id += 1;
                 }
                 let from = at;
-                tx.items.upsert(id, ItemRow { weapon: crate::gun::PELLET.into(), home: -1, at: Place::Flying { by: shooter } })?;
-                crate::items::restore(tx, id, crate::gun::PELLET)?;
-                tx.loosed.upsert(id, Loosed { by: shooter, at_ms: now_ms.saturating_sub(1), speed_mm_s: FRAG_MM_S, from, vel: d.map(|c| (c * f64::from(FRAG_MM_S)) as i32) })?;
+                tx.items.upsert(id, ItemRow { weapon: FRAG_ROUND.into(), home: -1, at: Place::Flying { by: shooter } })?;
+                crate::items::restore(tx, id, FRAG_ROUND)?;
+                tx.loosed.upsert(id, Loosed { by: shooter, at_ms: now_ms.saturating_sub(1), speed_mm_s: speed as i32, from, vel: d.map(|c| (c * speed) as i32) })?;
                 Ok(id)
             });
             let Ok(frag) = made else { continue };
             // (the path's span a whole number of ms at the fragment's speed,
             // so the speed the strike reads from it is the fragment's)
-            let span_ms = 3;
-            let len = f64::from(FRAG_MM_S) * f64::from(span_ms) / 1000.0;
-            let after = 500.0;
+            let span_ms = 1;
+            let len = speed * f64::from(span_ms) / 1000.0;
+            let after = (len * 0.5).min(300.0);
             let before = len - after;
             let path: Vec<Sample> = (0..41)
                 .map(|i| {
@@ -510,7 +537,7 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
                 .collect();
             let req = Request {
                 attacker: shooter,
-                weapon: crate::gun::PELLET.into(),
+                weapon: FRAG_ROUND.into(),
                 attack: crate::shot::ATTACK.into(),
                 variant: crate::shot::VARIANT.into(),
                 speed_mm_s: 0,
@@ -635,6 +662,36 @@ mod tests {
         let at = db.read(|r| middle(r, CLONE)).unwrap().unwrap();
         set_off(&db, on, [at[0], at[1] - 100, at[2]], T0 + 5000).unwrap();
         println!("worn one burst: clone alive {}", alive(&db, CLONE));
+    }
+
+    /// What a burst does to a power-armoured fighter standing at `off` (mm
+    /// from its feet, the burst `up` mm over the floor): alive, conscious,
+    /// bodies the blast struck.
+    fn burst_on_armoured(off: i32, up: i32) -> (bool, bool, usize) {
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let kit = crate::kits::KITS.iter().find(|k| k.name == "slugger").unwrap();
+        db.write(|tx| {
+            crate::kits::arm(tx, CLONE, kit, &crate::build::DEFAULT)?;
+            tx.stance.upsert(PLAYER, crate::schema::Stance { pos_mm: [-9000, 0, 3000], yaw_mrad: 0, pitch_mrad: 0, roll_mrad: 0, posture: 0 })?;
+            tx.stance.upsert(CLONE, crate::schema::Stance { pos_mm: [0, 0, 3000], yaw_mrad: 0, pitch_mrad: 0, roll_mrad: 0, posture: 0 })?;
+            stock(tx, PLAYER, START)
+        })
+        .unwrap();
+        let (_, on) = db.read(|r| worn(r, PLAYER)).unwrap()[0];
+        let (_, struck) = set_off(&db, on, [off, up, 3000], T0).unwrap();
+        let (_, c) = db.read(|r| crate::caps::read(r, CLONE)).unwrap();
+        (c & (1 << crate::caps::ALIVE) != 0, c & (1 << crate::caps::CONSCIOUS) != 0, struck)
+    }
+
+    /// (Ed, 2026-12-18: "when I throw one directly on an opponent,
+    /// literally nothing happens") Burst against a power-armoured fighter's
+    /// chest, it kills (the pellets the fragments were never got through).
+    #[test]
+    fn a_burst_on_power_armour_kills() {
+        let (alive, _, _) = burst_on_armoured(0, 1200);
+        assert!(!alive, "a grenade on the chest of power armour kills");
     }
 
     #[test]

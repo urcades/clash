@@ -557,9 +557,10 @@ window.Net = (() => {
       return { type: "dmBoard", over: head[0] === "end", leftMs: Number(head[1]), goal: Number(head[2]), rows };
     }
     // (Shellshock) another page's round: `<body> <round> <from mm> <vel mm/s>`
+    // (a thrown hand grenade: then `1` and the ms left on its fuse)
     if (kind === "dm-fire") {
       const n = ints(rest);
-      return n && (n.length === 8 || n.length === 9) ? { type: "dmFire", body: n[0], round: n[1], from: n.slice(2, 5).map((v) => v / 1000), v: n.slice(5, 8).map((v) => v / 1000), frag: n[8] === 1 } : null;
+      return n && n.length >= 8 && n.length <= 10 ? { type: "dmFire", body: n[0], round: n[1], from: n.slice(2, 5).map((v) => v / 1000), v: n.slice(5, 8).map((v) => v / 1000), frag: n[8] === 1, fuseMs: n.length === 10 ? n[9] : undefined } : null;
     }
     // (crippling, round 2) `dm-boom`: `<x y z mm>`, a hand grenade burst
     if (kind === "dm-boom") { const n = ints(rest); return n && n.length === 3 ? { type: "dmBoom", at: n.map((v) => v / 1000) } : null; }
