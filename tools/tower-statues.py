@@ -365,12 +365,19 @@ def statue_at(f, x, y, z, yaw, scale, gv, wear=0.18, seed=1):
     emit(place(f, at, yaw, scale, gv, wear=wear, seed=seed), gv)
 
 
+def grain(x, z):
+    """The voxel (mm) a statue at (x, z) is carved in: fine in the hub (the Canal Quarter round
+    Hall Square's fountain, the Tower Road), coarser with distance; the far city's are seen
+    through the fog against the sky, as silhouettes."""
+    d = math.hypot(x, z - 30)
+    return 40 if d < 80 else 120 if d < 200 else 220 if d < 350 else 320
+
+
 def city_statues():
     kings = 0
     for st in sites():
         x, y, z, kind, s = st[:5]
         yaw = st[5] if len(st) > 5 else 0
-        far = len(st) > 6 and st[6]
         r = hseed(x, y, z)
         if kind == "colossus":  # the Tower Road's colossi: kings and queens, alternating across and along the road
             king = (x < 0) == (round(z) % 20 == 12)
@@ -390,15 +397,16 @@ def city_statues():
         elif kind == "bronze":  # the bridge's crown: a bronze angel, wings half open, facing the walk
             statue_at(angel(40 / s / 1.8, spread=0.55, pose="bless", body="man", wreath=False), x, y, z, -90, s, 40, wear=0.05, seed=3)
         elif kind == "angel":  # the domes' lanterns and the towers' tops: bronze angels
-            gv = 220 if far else 40
+            gv = grain(x, z)
             pose = "victory" if r < 0.7 else "orant"
             body = "woman" if (r * 7) % 1 < 0.6 else "man"
             f = angel(gv / s / 1.8, spread=0.75 + 0.25 * ((r * 13) % 1), pose=pose, body=body, broken=0.35 if (r * 29) % 1 < 0.1 else 0)
-            statue_at(f, x, y, z, yaw, s, gv, wear=0.05 if not far else 0, seed=int(r * 1000))
-        elif kind == "saint":  # a saint's niche another part of the city made (the gate house)
+            statue_at(f, x, y, z, yaw, s, gv, wear=0.05 if gv <= 40 else 0, seed=int(r * 1000))
+        elif kind == "saint":  # a saint's niche another part of the city made (the gate house, the skyline's fronts)
             k = int(r * 5)
             body, pose = [("woman", "pray"), ("man", "bless"), ("woman", "orant"), ("man", "pray"), ("woman", "mourn")][k]
-            statue_at(saint(40 / s / 1.8, body, pose), x, y, z, yaw, s, 40, wear=0.06, seed=int(r * 1000))
+            gv = grain(x, z)
+            statue_at(saint(gv / s / 1.8, body, pose), x, y, z, yaw, s, gv, wear=0.06, seed=int(r * 1000))
         else:  # any other figure: a classical nude in marble
             statue_at(nude(40 / s / 1.8, "man" if r < 0.5 else "woman", "contra" if r < 0.5 else "pudica"), x, y, z, yaw, s, 40, wear=0.06, seed=int(r * 1000))
     return kings
