@@ -9350,6 +9350,22 @@ const duelMain = (DM) => {
     L.yaw = P.root.yaw;
     return true;
   }
+  // (prone and rising, slice 2) The floor's slope along a body that is on
+  // the ground (Motion's `slope`, radians, + the front lower): the floor's
+  // height SLOPE_REACH ahead of its place and behind it, along its yaw, as
+  // high as SLOPE_UP over its feet (a step up) and, with none under one
+  // end (a ledge), SLOPE_DROP below; 0 standing.
+  const SLOPE_REACH = 0.7, SLOPE_UP = 0.35, SLOPE_DROP = 0.6;
+  function slopeUnder(s) {
+    const p = s.posture, place = Place.current();
+    if (!place || !p || (p.to === 0 && p.u >= 1) || !s.pos) return 0;
+    const fx = -Math.sin(s.yaw || 0), fz = -Math.cos(s.yaw || 0), y = s.pos[1];
+    const at = (d) => {
+      const g = Place.groundAt(place, s.pos[0] + fx * d, s.pos[2] + fz * d, y + SLOPE_UP);
+      return g === null || g === undefined ? y - SLOPE_DROP : Math.max(y - SLOPE_DROP, g);
+    };
+    return Math.atan2(at(-SLOPE_REACH) - at(SLOPE_REACH), 2 * SLOPE_REACH);
+  }
   // (slice 2) A body whose limp ended this frame (downLay) is down: its
   // yaw the ragdoll's as it lay, its lying posture the way it lies, eased
   // from the pose last drawn (`last`, still the ragdoll's). Before its
@@ -13586,6 +13602,7 @@ const duelMain = (DM) => {
       Motion.step(rig, posePlayer(pos, dt, t), dt);
       downAndLimp(playerRec, now);
       layFrom(PLAYER, playerPose, playerAngles); // (slice 2: a limp ended: down, eased from the ragdoll)
+      playerPose.slope = slopeUnder(playerPose); // (prone and rising, slice 2)
       Motion.posture(rig, playerPose, playerGoal, dt, playerAngles, Down.span(playerDown));
       const angles = Motion.angles(rig, playerPose, playerAngles);
       // (the held weapon's carried pose, by the arm of the hand that holds
@@ -13901,6 +13918,7 @@ const duelMain = (DM) => {
             Motion.step(rig, cb.pose, dt);
             // its posture, blending (the stumble) from the pose last drawn
             layFrom(cb.id, cb.pose, cb.angles); // (slice 2: a limp ended: down, eased from the ragdoll)
+            cb.pose.slope = slopeUnder(cb.pose); // (prone and rising, slice 2)
             Motion.posture(rig, cb.pose, cloneDrawn, dt, cb.angles, Down.span(cloneDown));
             Motion.angles(rig, cb.pose, cb.angles);
             // the sword carried as the player carries it, the last blow's

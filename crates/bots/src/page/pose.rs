@@ -755,6 +755,7 @@ impl World {
                 }
                 super::posture::lay(p, super::posture::fall_of_tilt(js::or0(a.pitch), js::or0(a.roll)), Some(a));
             }
+            p.slope = slope_under(self.place.as_ref(), p, n.state.pos);
             super::posture::posture(p, drawn, dt, Some(a), span);
             let posing = super::posture::posing(p);
             let st = clash_core::motion::State {
@@ -1337,4 +1338,23 @@ impl World {
             self.live_contact(i, Some((blade, axis)), now, dt);
         }
     }
+}
+
+/// slopeUnder (main.js, prone slice 2): the ground's fall along a down body's
+/// length, front to back, from the place's ground under it.
+const SLOPE_REACH: f64 = 0.7;
+const SLOPE_UP: f64 = 0.35;
+const SLOPE_DROP: f64 = 0.6;
+fn slope_under(place: Option<&super::place::Built>, s: &super::npc::Pose, pos: [f64; 3]) -> f64 {
+    let Some(place) = place else { return 0.0 };
+    let Some(p) = s.posture.as_ref() else { return 0.0 };
+    if p.to == 0 && p.u >= 1.0 {
+        return 0.0;
+    }
+    let (fx, fz, y) = (-js::sin(s.yaw), -js::cos(s.yaw), pos[1]);
+    let at = |d: f64| match place.ground_at(pos[0] + fx * d, pos[2] + fz * d, y + SLOPE_UP, 0.0) {
+        Some(g) => js::max(y - SLOPE_DROP, g),
+        None => y - SLOPE_DROP,
+    };
+    js::JsF64::jatan2(at(-SLOPE_REACH) - at(SLOPE_REACH), 2.0 * SLOPE_REACH)
 }
