@@ -444,16 +444,36 @@ window.Doll = (() => {
   if (typeof document === "undefined") return api;
 
   // ---- the DOM overlay ----
+  // (Ed, 2026-12-18: "update the tab menu significantly, to match the
+  // overall typographic approach of the game, but to be a little more
+  // easy/obvious to use... an inventory grid roughly shaped to the size of
+  // the body... item visualizations can borrow from the in-game weapon/item
+  // ui, but can use full color") The HUD's type (bar.js: 11 px monospace,
+  // the dark shadow, small dim upper-case keys, faint rules); what you wear
+  // as tiles laid out like a body, what you carry as tiles by where it
+  // hangs, each item its own voxels side on in full colour; a drag carries
+  // the tile under the cursor and lights where it can go.
+  const FONT = "ui-monospace,Menlo,Consolas,monospace", TEXT = "#ece9e1", DIM = "rgba(236,233,225,0.55)", FAINT = "rgba(236,233,225,0.3)", GOLD = "#e8c46a", RED = "#ff8a70";
+  const RULE = "rgba(255,255,255,0.22)", SHADOW = "0 1px 2px rgba(0,0,0,0.85),0 0 6px rgba(0,0,0,0.45)";
+  const T = 52; // (px) a tile's side; a wide tile (a weapon's) is two and a gap
+  const GAP = 6, WIDE = 2 * T + GAP;
+  const KEY = `font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:${DIM};`;
   const CSS = {
-    root: "position:fixed;inset:0;z-index:18;display:none;background:rgba(10,11,14,0.80);color:#e8eaed;font:13px/1.45 system-ui,-apple-system,'Segoe UI',sans-serif;user-select:none;",
-    tabs: "position:absolute;top:10px;left:50%;transform:translateX(-50%);display:flex;gap:6px;",
-    tab: "padding:4px 14px;border:1px solid #3a3d44;border-radius:6px;cursor:pointer;",
-    col: "position:absolute;top:52px;bottom:40px;overflow:auto;",
-    head: "font-size:12px;letter-spacing:0.08em;text-transform:uppercase;opacity:0.6;margin:10px 0 4px;",
-    slot: "padding:4px 8px;margin:2px 0;border:1px solid #33363d;border-radius:5px;min-height:18px;",
-    item: "cursor:grab;color:#f1e6c8;",
-    hint: "position:absolute;bottom:10px;left:0;right:0;text-align:center;opacity:0.65;font-size:12px;",
+    root: `position:fixed;inset:0;z-index:18;display:none;background:rgba(8,9,11,0.74);color:${TEXT};font:11px/16px ${FONT};text-shadow:${SHADOW};user-select:none;-webkit-user-select:none;`,
+    tabs: "position:absolute;top:60px;left:50%;transform:translateX(-50%);display:flex;gap:18px;",
+    tab: `${KEY}height:22px;display:flex;align-items:center;border-bottom:1px solid transparent;cursor:pointer;`,
+    col: "position:absolute;top:96px;bottom:44px;overflow:auto;",
+    head: `${KEY}height:22px;display:flex;align-items:center;border-bottom:1px solid ${RULE};margin:10px 0 6px;`,
+    tile: `position:relative;box-sizing:border-box;width:${T}px;height:${T}px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.03);flex:none;`,
+    hint: `position:absolute;bottom:14px;left:0;right:0;text-align:center;color:${DIM};`,
   };
+  // the suits' colours, a worn piece's tile (no voxels of its own here)
+  const SUIT_RGB = ["#8a8a8a", "#b39a72", "#9aa0a6", "#c4c9d1", "#8d939c", "#9c7a4e", "#6f7d6a"];
+  // the worn tiles as a body seen from the front (its right on your left):
+  // [piece, column, row, columns spanned]
+  const BODY_GRID = [[0, 2, 1, 2], [1, 2, 2, 2], [5, 1, 3, 1], [2, 2, 3, 2], [4, 4, 3, 1], [7, 1, 4, 1], [3, 2, 4, 2], [6, 4, 4, 1],
+    [9, 1, 5, 1], [11, 2, 5, 1], [10, 3, 5, 1], [8, 4, 5, 1], [13, 2, 6, 1], [12, 3, 6, 1], [15, 2, 7, 1], [14, 3, 7, 1]];
+  const SHORT = ["head", "neck", "chest", "hips", "l arm", "r arm", "l fore", "r fore", "l hand", "r hand", "l thigh", "r thigh", "l shin", "r shin", "l foot", "r foot"];
   const el = (tag, css, text) => { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; };
 
   // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
@@ -464,28 +484,24 @@ window.Doll = (() => {
     const tabs = el("div", CSS.tabs);
     const tabBody = el("div", CSS.tab, "Body"), tabFight = el("div", CSS.tab, "Last fight");
     tabs.append(tabBody, tabFight);
-    const left = el("div", CSS.col + "left:24px;width:22%;");
-    const mid = el("div", CSS.col + "left:26%;right:30%;display:flex;flex-direction:column;align-items:center;");
-    const right = el("div", CSS.col + "right:24px;width:26%;");
+    const left = el("div", CSS.col + "left:28px;width:20%;");
+    const mid = el("div", CSS.col + "left:22%;width:30%;display:flex;flex-direction:column;align-items:center;overflow:visible;");
+    const right = el("div", CSS.col + "left:54%;right:28px;display:flex;gap:32px;align-items:flex-start;");
     const canvas = el("canvas");
     canvas.style.cssText = "display:block;flex:none;cursor:crosshair;image-rendering:pixelated;";
-    const tip = el("div", "min-height:20px;margin-top:4px;text-align:center;color:#f0d9a0;");
-    const feet = el("div", CSS.slot + "width:80%;margin-top:8px;");
-    feet.dataset.drop = "away";
-    const msg = el("div", "min-height:20px;margin-top:6px;text-align:center;color:#e9a38f;");
+    const tip = el("div", `min-height:22px;margin-top:6px;text-align:center;color:${GOLD};`);
+    const feet = el("div", "width:100%;margin-top:4px;");
+    const msg = el("div", `min-height:22px;margin-top:6px;text-align:center;color:${RED};`);
     mid.append(canvas, tip, feet, msg);
     const fight = el("div", CSS.col + "left:6%;right:6%;display:none;");
     const hint = el("div", CSS.hint);
-    const ghost = el("div", "position:fixed;pointer-events:none;z-index:19;display:none;padding:3px 8px;background:rgba(40,42,48,0.9);border:1px solid #e8c46a;border-radius:5px;");
+    const ghost = el("div", `position:fixed;pointer-events:none;z-index:20;display:none;transform:translate(-50%,-50%) rotate(-4deg);opacity:0.92;filter:drop-shadow(0 6px 10px rgba(0,0,0,0.6));`);
     root.append(tabs, left, mid, right, fight, hint, ghost);
     document.body.appendChild(root);
     s.dom = { root, tabBody, tabFight, left, mid, right, canvas, tip, feet, msg, fight, hint, ghost };
     s.handlers = handlers || {};
     tabBody.addEventListener("click", () => { s.page = "body"; s.bodyKey = null; uiSound("click"); draw(s, s.view, performance.now()); });
     tabFight.addEventListener("click", () => { s.page = "fight"; s.drawnKey = null; uiSound("click"); draw(s, s.view, performance.now()); });
-    // (the sound pass, slice 6: a thing taken up to drag; where it goes is
-    // the game's, which places or refuses it)
-    root.addEventListener("mousedown", () => { if (s.drag) uiSound("pick"); });
     // the doll: a mark held (wrap, pull), else a drag turns it
     let turning = null;
     canvas.addEventListener("mousedown", (e) => {
@@ -499,34 +515,52 @@ window.Doll = (() => {
       turning = { x: e.clientX, yaw: s.yaw };
     });
     canvas.addEventListener("mousemove", (e) => {
+      if (s.drag) return;
       if (turning) { s.yaw = turning.yaw + (e.clientX - turning.x) * 0.012; s.drawnKey = null; draw(s, s.view, performance.now()); return; }
       const m = markAt(s, e);
       if (s.hold && (!m || (s.hold.kind === "wrap" ? m.seq !== s.hold.seq : m.arrow !== s.hold.arrow))) s.hold = null;
       s.dom.tip.textContent = m ? cap(m.words) : partAt(s, e);
     });
     canvas.addEventListener("mouseleave", () => { s.hold = null; turning = null; });
+    // a drag: the tile follows the cursor; what it is over lights gold if
+    // it may go there, red if not (Doll.act asked as the drop would)
+    const over = (e) => {
+      const t = document.elementFromPoint(e.clientX, e.clientY);
+      if (t === canvas) return { el: canvas, to: { kind: "doll" } };
+      const d = t && t.closest ? t.closest("[data-drop]") : null;
+      return d ? { el: d, to: JSON.parse(d.dataset.drop) } : null;
+    };
+    const light = (target) => {
+      if (s.lit && s.lit !== (target && target.el)) { s.lit.style.outline = ""; s.lit = null; }
+      if (!target || !s.drag) return;
+      const r = s.view ? act(s.drag.from, target.to, s.view) : null;
+      target.el.style.outline = r && r.lines ? `2px solid ${GOLD}` : `1px solid ${RED}`;
+      target.el.style.outlineOffset = "-1px";
+      s.lit = target.el;
+    };
+    window.addEventListener("mousemove", (e) => {
+      if (!s.drag) return;
+      const g = s.dom.ghost;
+      g.style.display = "block";
+      g.style.left = `${e.clientX}px`;
+      g.style.top = `${e.clientY}px`;
+      light(over(e));
+    });
     window.addEventListener("mouseup", (e) => {
       turning = null;
       s.hold = null;
       if (!s.drag) return;
-      const from = s.drag.from;
+      const from = s.drag.from, src = s.drag.el;
       s.drag = null;
       s.dom.ghost.style.display = "none";
+      if (src) src.style.opacity = "";
+      light(null);
       if (!s.open) return;
-      const target = e.target && e.target.closest ? e.target.closest("[data-drop]") : null;
-      let to = null;
-      if (e.target === canvas) to = { kind: "doll" };
-      else if (target) to = JSON.parse(target.dataset.drop === "away" ? '{"kind":"away"}' : target.dataset.drop);
-      if (to && s.handlers.onDrop) s.handlers.onDrop(from, to);
+      const target = over(e);
+      if (target && s.handlers.onDrop) s.handlers.onDrop(from, target.to);
       else uiSound("place"); // (let go nowhere: it goes back)
     });
-    window.addEventListener("mousemove", (e) => {
-      if (!s.drag) return;
-      s.dom.ghost.style.display = "block";
-      s.dom.ghost.style.left = `${e.clientX + 12}px`;
-      s.dom.ghost.style.top = `${e.clientY + 8}px`;
-    });
-    window.addEventListener("resize", () => { s.drawnKey = null; });
+    window.addEventListener("resize", () => { s.drawnKey = null; s.bodyKey = null; });
   }
   const cap = (t) => (t ? t[0].toUpperCase() + t.slice(1) : "");
 
@@ -550,29 +584,82 @@ window.Doll = (() => {
     return words.length ? `${cap(PARTS[part])}: ${words.join("; ")}` : cap(PARTS[part]);
   }
 
-  function slot(s, label, content, drop, from) {
-    const box = el("div", CSS.slot);
+  // An item's picture on a canvas w × h: its own voxels side on, in full
+  // colour (bar.js's Bar.picture; the HUD's are white), whole pixels a voxel
+  function paintItem(canvas, cells, w, h) {
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+    const g = canvas.getContext("2d");
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    const p = window.Bar && cells && cells.length ? window.Bar.picture(cells) : null;
+    if (!p || !p.px.length) return false;
+    const sz = Math.max(1, Math.min(Math.round(4 * dpr), Math.floor(Math.min(canvas.width / p.w, canvas.height / p.h))));
+    const ox = Math.round((canvas.width - p.w * sz) / 2), oy = Math.round((canvas.height - p.h * sz) / 2);
+    g.fillStyle = "rgba(0,0,0,0.4)";
+    for (const q of p.px) g.fillRect(ox + q.u * sz + Math.max(1, sz >> 1), oy + (p.h - 1 - q.v) * sz + Math.max(1, sz >> 1), sz, sz);
+    for (const q of p.px) {
+      // a little lifted, so dark iron reads on the dark screen
+      const c = q.rgb.map((x) => Math.min(255, Math.round(x * 1.12 + 18)));
+      g.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+      g.fillRect(ox + q.u * sz, oy + (p.h - 1 - q.v) * sz, sz, sz);
+    }
+    return true;
+  }
+  // A tile: `label` (a key above it, or none), `thing` ({ name, cells,
+  // swatch, wide, note }) or null for an empty place, where a drop lands
+  // (`drop`) and what a drag from it takes (`from`).
+  function tile(s, label, thing, drop, from, o = {}) {
+    const w = o.w || (thing && thing.wide ? WIDE : T);
+    const box = el("div", CSS.tile + `width:${w}px;${o.css || ""}`);
     if (drop) box.dataset.drop = JSON.stringify(drop);
-    const l = el("span", "opacity:0.6;margin-right:6px;", label);
-    box.append(l);
-    if (content) {
-      const it = el("span", CSS.item, content);
-      if (from) it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from }; s.dom.ghost.textContent = content; });
-      box.append(it);
-    } else box.append(el("span", "opacity:0.35;", "—"));
+    if (label) box.append(el("div", `${KEY}position:absolute;left:4px;top:3px;font-size:9px;line-height:10px;pointer-events:none;`, label));
+    if (thing) {
+      box.style.borderColor = "rgba(255,255,255,0.3)";
+      box.style.background = "rgba(255,255,255,0.07)";
+      const c = el("canvas", "position:absolute;left:3px;right:3px;top:10px;bottom:12px;pointer-events:none;image-rendering:pixelated;");
+      box.append(c);
+      const drawn = paintItem(c, thing.cells, w - 6, T - 22);
+      if (!drawn) {
+        c.remove();
+        box.append(el("div", `position:absolute;left:8px;right:8px;top:14px;bottom:16px;pointer-events:none;background:${thing.swatch || "rgba(236,233,225,0.22)"};${thing.swatch ? "" : "border-radius:50%;"}`));
+      }
+      box.append(el("div", `position:absolute;left:3px;right:3px;bottom:1px;font-size:9px;line-height:11px;color:${TEXT};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;pointer-events:none;`, thing.name));
+      if (thing.note) box.append(el("div", `position:absolute;right:3px;top:2px;font-size:9px;line-height:10px;color:${RED};pointer-events:none;`, thing.note));
+      if (from) {
+        box.style.cursor = "grab";
+        box.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          if (e.button !== 0) return;
+          s.drag = { from, el: box };
+          box.style.opacity = "0.35";
+          const g = s.dom.ghost;
+          g.textContent = "";
+          const copy = tile(s, null, thing, null, null, { w });
+          copy.style.background = "rgba(20,21,24,0.92)";
+          copy.style.borderColor = GOLD;
+          g.append(copy);
+          g.style.left = `${e.clientX}px`; g.style.top = `${e.clientY}px`; g.style.display = "block";
+          uiSound("pick");
+        });
+        box.addEventListener("mouseenter", () => { if (!s.drag) s.dom.tip.textContent = cap(thing.long || thing.name); });
+      }
+    } else if (o.empty) box.append(el("div", `position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:${FAINT};font-size:9px;text-align:center;padding:0 4px;pointer-events:none;`, o.empty));
     return box;
   }
+  const head = (text) => el("div", CSS.head, text);
+  const rowOf = (...kids) => { const r = el("div", `display:flex;flex-wrap:wrap;gap:${GAP}px;`); r.append(...kids); return r; };
 
   function drawBody(s, view, now) {
-    const d = s.dom, g = gear(view);
+    const g = gear(view);
     const hurts = [];
     for (let p = 0; p < 16; p++) { const w = partWords(p, view); if (w.length) hurts.push(`${cap(PARTS[p])}: ${w.join("; ")}.`); }
     // (creatures 1a: a woman's words start with what she is)
     const words = [(view.form === 1 ? ["a woman"] : []).concat(build(view.figures)), state(view.snap, view)];
-    // (the words and lists are made anew only when they change: a drag or
-    // a hover begun on them is kept)
-    const key = JSON.stringify([g, words, hurts, view.busy || null, s.msg || null]);
-    if (key !== s.bodyKey) {
+    // (the words and tiles are made anew only when they change, and never
+    // under a drag: a drag or a hover begun on them is kept)
+    const key = JSON.stringify([g, words, hurts, view.busy || null, s.msg || null, view.wornPack, view.wornQuiver]);
+    if (key !== s.bodyKey && !s.drag) {
       s.bodyKey = key;
       drawLists(s, view, g, words, hurts);
     }
@@ -580,82 +667,87 @@ window.Doll = (() => {
   }
 
   function drawLists(s, view, g, words, hurts) {
-    const d = s.dom;
+    const d = s.dom, pic = (item, weapon) => (s.handlers.pictureOf ? s.handlers.pictureOf(item, weapon) : null) || [];
+    const thingOf = (r, wide = true) => {
+      if (!r || !r.weapon) return null;
+      const name = r.weapon === ROLL ? "bandage" : r.weapon === "quiver" ? "quiver" : weaponWord(r.weapon);
+      return { name, cells: r.weapon === ROLL || r.weapon === "quiver" ? [] : pic(r.item, r.weapon), wide };
+    };
     // left: you, in words
     d.left.textContent = "";
-    d.left.append(el("div", CSS.head, "You"));
-    d.left.append(el("div", "", cap(words[0].join(", ")) + "."));
-    d.left.append(el("div", CSS.head, "Now"));
-    d.left.append(el("div", "", cap(words[1].join(", ")) + "."));
-    d.left.append(el("div", CSS.head, "Where it hurts"));
-    if (!hurts.length) d.left.append(el("div", "opacity:0.6;", "Nowhere."));
+    d.left.append(head("You"), el("div", "", cap(words[0].join(", ")) + "."));
+    d.left.append(head("Now"), el("div", "", cap(words[1].join(", ")) + "."));
+    d.left.append(head("Where it hurts"));
+    if (!hurts.length) d.left.append(el("div", `color:${DIM};`, "Nowhere."));
     for (const h of hurts) d.left.append(el("div", "margin:2px 0;", h));
-    if (view.busy) { d.left.append(el("div", CSS.head, "Doing")); d.left.append(el("div", "color:#f0d9a0;", view.busy)); }
-    // right: hands, sheath, belt, quiver, armour
+    if (view.busy) d.left.append(head("Doing"), el("div", `color:${GOLD};`, view.busy));
+
+    // right, first column: what you wear, laid out as the body
     d.right.textContent = "";
-    d.right.append(el("div", CSS.head, "Hands"));
-    for (const h of g.hands) {
-      const name = h.item ? `${weaponWord(h.weapon)}${h.both ? " (both hands)" : ""}` : null;
-      const box = slot(s, h.hand === 0 ? "Left" : "Right", name, { kind: "hand", hand: h.hand }, h.item ? { kind: "hand", hand: h.hand } : null);
-      if (!h.works) box.append(el("span", "opacity:0.6;margin-left:6px;", "(won't close)"));
-      d.right.append(box);
+    const worn = el("div", "flex:none;");
+    worn.append(head("Worn"));
+    const grid = el("div", `display:grid;grid-template-columns:repeat(4,${T}px);grid-auto-rows:${T}px;gap:${GAP}px;`);
+    for (const [piece, col, row, span] of BODY_GRID) {
+      const a = g.armour.find((x) => x.piece === piece);
+      const t = a ? { name: pieceWord(a.piece, a.suit).replace(/ (left|right) /, " "), long: pieceWord(a.piece, a.suit), cells: a.item !== undefined ? pic(a.item, null) : [], swatch: SUIT_RGB[a.suit] || SUIT_RGB[0] } : null;
+      const box = tile(s, SHORT[piece], t, { kind: "doll" }, a ? { kind: "worn", piece } : null, { w: span * T + (span - 1) * GAP });
+      box.style.gridColumn = `${col} / span ${span}`;
+      box.style.gridRow = `${row}`;
+      grid.append(box);
     }
-    d.right.append(el("div", CSS.head, "Sheath"));
-    d.right.append(slot(s, "Hip", g.sheath ? weaponWord(g.sheath.weapon) : null, { kind: "sheath" }, g.sheath ? { kind: "sheath" } : null));
-    if (g.back) d.right.append(slot(s, "Back", weaponWord(g.back.weapon), { kind: "sheath" }, { kind: "back" }));
-    // (inventory, slice 1: the right hip and the back strap)
-    d.right.append(slot(s, "Right hip", g.hung[0] ? weaponWord(g.hung[0].weapon) : null, { kind: "hung", spot: 0 }, g.hung[0] ? { kind: "hung", spot: 0 } : null));
-    d.right.append(slot(s, "Back strap", g.hung[1] ? weaponWord(g.hung[1].weapon) : null, { kind: "hung", spot: 1 }, g.hung[1] ? { kind: "hung", spot: 1 } : null));
-    d.right.append(el("div", CSS.head, "Belt"));
-    const belt = el("div", CSS.slot);
-    belt.dataset.drop = JSON.stringify({ kind: "belt" });
-    if (!g.belt.length) belt.append(el("span", "opacity:0.35;", "empty pouches"));
-    for (const r of g.belt) {
-      const word = r.weapon === ROLL ? "roll" : weaponWord(r.weapon);
-      const it = el("span", CSS.item + "margin-right:10px;", word);
-      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "belt", slot: r.slot } }; d.ghost.textContent = word; });
-      belt.append(it);
+    worn.append(grid);
+    worn.append(el("div", `color:${FAINT};margin-top:8px;max-width:${4 * T + 3 * GAP}px;`, "Drop a piece from your feet on the body to put it on."));
+
+    // second column: what you carry, by where it hangs
+    const carry = el("div", "flex:1 1 auto;min-width:0;");
+    carry.append(head("Hands"));
+    carry.append(rowOf(...g.hands.map((h) => {
+      const t = h.item ? { ...thingOf(h), note: h.both ? "both" : null } : null;
+      const box = tile(s, h.hand === 0 ? "left" : "right", t, { kind: "hand", hand: h.hand }, h.item ? { kind: "hand", hand: h.hand } : null, { w: WIDE, empty: h.works ? "empty" : "won't close" });
+      return box;
+    })));
+    carry.append(head("On you"));
+    const hungTiles = [tile(s, "hip", thingOf(g.sheath), { kind: "sheath" }, g.sheath ? { kind: "sheath" } : null, { w: WIDE, empty: "—" })];
+    if (g.back) hungTiles.push(tile(s, "back", thingOf(g.back), { kind: "sheath" }, { kind: "back" }, { w: WIDE }));
+    hungTiles.push(tile(s, "right hip", thingOf(g.hung[0]), { kind: "hung", spot: 0 }, g.hung[0] ? { kind: "hung", spot: 0 } : null, { w: WIDE, empty: "—" }));
+    hungTiles.push(tile(s, "back strap", thingOf(g.hung[1]), { kind: "hung", spot: 1 }, g.hung[1] ? { kind: "hung", spot: 1 } : null, { w: WIDE, empty: "—" }));
+    carry.append(rowOf(...hungTiles));
+    carry.append(head("Belt"));
+    const POUCHES = 5;
+    const belt = [];
+    for (let k = 0; k < POUCHES; k++) {
+      const r = g.belt[k] || null;
+      belt.push(tile(s, null, r ? thingOf(r, false) : null, { kind: "belt" }, r ? { kind: "belt", slot: r.slot } : null, { empty: "pouch" }));
     }
-    d.right.append(belt);
-    d.right.append(el("div", CSS.head, "Quiver"));
-    // (inventory, slice 2: the quiver worn, dragged off to your feet)
-    const count = g.quiver <= 0 ? "empty" : g.quiver === 1 ? "an arrow" : g.quiver <= 3 ? "a few arrows" : g.quiver <= 12 ? "some arrows" : g.quiver < 20 ? "many arrows" : "full";
-    if (view.wornQuiver) d.right.append(slot(s, "Worn", `quiver, ${count}`, { kind: "hung", spot: 2 }, { kind: "hung", spot: 2 }));
-    else d.right.append(el("div", CSS.slot, g.quiver > 0 ? `with the bow, ${count}` : "none worn"));
-    // (inventory, slice 3: the pack, worn, and what is in it)
-    d.right.append(el("div", CSS.head, "Pack"));
+    carry.append(rowOf(...belt));
+    // (inventory, slices 2-3: the quiver and the pack, worn; what is in it)
+    carry.append(head("Quiver and pack"));
+    const count = g.quiver <= 0 ? "empty" : g.quiver === 1 ? "1 arrow" : `${g.quiver} arrows`;
+    const qp = [];
+    if (view.wornQuiver) qp.push(tile(s, "quiver", { name: count, long: `quiver, ${count}`, cells: [], swatch: "#7a5a36" }, { kind: "hung", spot: 2 }, { kind: "hung", spot: 2 }));
+    else qp.push(tile(s, "quiver", null, null, null, { empty: g.quiver > 0 ? `${count}, with the bow` : "none worn" }));
+    if (view.wornPack) qp.push(tile(s, "pack", { name: "pack", cells: [], swatch: "#6b5a44" }, { kind: "pack" }, { kind: "hung", spot: PACK_SPOT }));
+    else qp.push(tile(s, "pack", null, null, null, { empty: "none worn" }));
+    carry.append(rowOf(...qp));
     if (view.wornPack) {
-      d.right.append(slot(s, "Worn", "pack", { kind: "pack" }, { kind: "hung", spot: PACK_SPOT }));
-      const inside = el("div", CSS.slot);
-      inside.dataset.drop = JSON.stringify({ kind: "pack" });
-      if (!g.pack.length) inside.append(el("span", "opacity:0.35;", "empty: drop things here"));
-      for (const r of g.pack) {
-        const word = r.weapon === ROLL ? "roll" : r.weapon === "quiver" ? "quiver" : weaponWord(r.weapon);
-        const it = el("span", CSS.item + "margin-right:10px;", word);
-        it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "pack", n: r.n } }; d.ghost.textContent = word; });
-        inside.append(it);
-      }
-      d.right.append(inside);
-    } else d.right.append(el("div", CSS.slot, "none worn"));
-    d.right.append(el("div", CSS.head, "Worn"));
-    if (!g.armour.length) d.right.append(el("div", "opacity:0.6;", "Nothing."));
-    for (const a of g.armour) {
-      const box = el("div", CSS.slot);
-      const it = el("span", CSS.item, cap(pieceWord(a.piece, a.suit)));
-      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "worn", piece: a.piece } }; d.ghost.textContent = pieceWord(a.piece, a.suit); });
-      box.append(it);
-      d.right.append(box);
+      carry.append(head("In the pack"));
+      const inside = g.pack.map((r) => tile(s, null, thingOf(r, false), { kind: "pack" }, { kind: "pack", n: r.n }));
+      inside.push(tile(s, null, null, { kind: "pack" }, null, { empty: "drop here" }));
+      carry.append(rowOf(...inside));
     }
+    d.right.append(worn, carry);
+
     // under the doll: at your feet
     d.feet.textContent = "";
-    d.feet.append(el("span", "opacity:0.6;margin-right:6px;", "At your feet:"));
-    if (!g.feet.length) d.feet.append(el("span", "opacity:0.35;", "drop things here"));
-    for (const f of g.feet) {
-      const word = f.weapon ? weaponWord(f.weapon) : f.quiver ? "quiver" : f.pack ? "pack" : pieceWord(f.piece, f.suit);
-      const it = el("span", CSS.item + "margin-right:10px;", word);
-      it.addEventListener("mousedown", (e) => { e.preventDefault(); s.drag = { from: { kind: "feet", id: f.id, quiver: !!f.quiver, pack: !!f.pack, ...(f.weapon ? { weapon: f.weapon } : {}), ...(f.piece !== undefined ? { piece: f.piece } : {}) } }; d.ghost.textContent = word; });
-      d.feet.append(it);
-    }
+    d.feet.append(head("At your feet"));
+    const feet = g.feet.map((f) => {
+      const t = f.weapon ? { name: weaponWord(f.weapon), cells: pic(null, f.weapon), wide: true } : f.quiver ? { name: "quiver", cells: [], swatch: "#7a5a36" } : f.pack ? { name: "pack", cells: [], swatch: "#6b5a44" } : { name: pieceWord(f.piece, f.suit), swatch: SUIT_RGB[f.suit] || SUIT_RGB[0] };
+      return tile(s, null, t, { kind: "away" }, { kind: "feet", id: f.id, quiver: !!f.quiver, pack: !!f.pack, ...(f.weapon ? { weapon: f.weapon } : {}), ...(f.piece !== undefined ? { piece: f.piece } : {}) });
+    });
+    feet.push(tile(s, null, null, { kind: "away" }, null, { w: g.feet.length ? T : 3 * T + 2 * GAP, empty: g.feet.length ? "drop" : "drop things here" }));
+    const fr = rowOf(...feet);
+    fr.style.justifyContent = "center";
+    d.feet.append(fr);
     d.msg.textContent = s.msg || "";
   }
 
@@ -670,7 +762,7 @@ window.Doll = (() => {
     const p = s.proj;
     if (!p.cells.length) return;
     const tall = p.hi[1] - p.lo[1] + 1, wide = p.hi[0] - p.lo[0] + 1;
-    const px = Math.max(1, Math.floor(Math.min((window.innerHeight - 240) / (tall + 2), (window.innerWidth * 0.42) / (wide + 2))));
+    const px = Math.max(1, Math.floor(Math.min((window.innerHeight - 330) / (tall + 2), (window.innerWidth * 0.28) / (wide + 2))));
     s.px = px;
     const W = (wide + 2) * px, H = (tall + 2) * px;
     const c = d.canvas;
@@ -750,13 +842,16 @@ window.Doll = (() => {
     if (!d || !s.open || !view) return;
     s.view = view;
     const body = s.page === "body";
-    d.tabBody.style.borderColor = body ? "#e8c46a" : "#3a3d44";
-    d.tabFight.style.borderColor = body ? "#3a3d44" : "#e8c46a";
-    for (const e of [d.left, d.mid, d.right]) e.style.display = body ? "" : "none";
+    d.tabBody.style.borderBottomColor = body ? GOLD : "transparent";
+    d.tabFight.style.borderBottomColor = body ? "transparent" : GOLD;
+    d.tabBody.style.color = body ? TEXT : DIM;
+    d.tabFight.style.color = body ? DIM : TEXT;
+    d.left.style.display = body ? "" : "none";
+    d.right.style.display = body ? "flex" : "none";
     d.mid.style.display = body ? "flex" : "none";
     d.fight.style.display = body ? "none" : "block";
     d.hint.textContent = body
-      ? "Hold the mouse on a wound to wrap it, on an arrow to pull it · drag between hands, sheath and belt · drag a worn piece or a held thing to your feet to drop it, a piece at your feet onto the doll to put it on · drag the doll to turn it · TAB or Esc closes"
+      ? "drag a thing to where it should go: gold, it can go there · hold the mouse on a wound to wrap it, on an arrow to pull it · drag the body to turn it · TAB or Esc closes"
       : "TAB or Esc closes";
     if (body) drawBody(s, view, now); else drawFight(s, view);
   }
@@ -771,6 +866,7 @@ window.Doll = (() => {
     if (!s.dom) return;
     s.dom.root.style.display = s.open ? "block" : "none";
     s.dom.ghost.style.display = "none";
+    if (s.lit) { s.lit.style.outline = ""; s.lit = null; }
     if (s.open && document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
   }
 
