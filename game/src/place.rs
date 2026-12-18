@@ -1167,6 +1167,23 @@ pub fn frame(changes: &[(u32, crate::schema::BlockState)]) -> String {
     out
 }
 
+/// (Cached plans) A `place` frame with its `from <path>` line put back as
+/// the plan's text, for a reader with no fetch (the native bots' host);
+/// any other frame, or a path not this server's, as it is.
+pub fn frame_with_plan(frame: &str) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = frame.strip_prefix("place\n") else { return frame.into() };
+    let Some((head, body)) = rest.split_once('\n') else { return frame.into() };
+    let Some((from, tail)) = body.split_once('\n') else { return frame.into() };
+    let Some(path) = from.strip_prefix("from ") else { return frame.into() };
+    match (0..PLACES.len()).find(|i| plan_path(*i) == path) {
+        Some(i) => {
+            let plan = plan_of(i).0;
+            format!("place\n{head}\n{plan}{}{tail}", if plan.ends_with('\n') { "" } else { "\n" }).into()
+        }
+        None => frame.into(),
+    }
+}
+
 /// (Cached plans) The hash of place `i`'s plan text, worked out once.
 fn plan_hash(i: usize) -> u64 {
     static HASH: [OnceLock<u64>; PLACES.len()] = [const { OnceLock::new() }; PLACES.len()];

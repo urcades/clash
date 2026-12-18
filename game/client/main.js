@@ -5696,6 +5696,12 @@ const duelMain = (DM) => {
       }
       return;
     }
+    // (2026-12-18, Ed: Shellshock spawns dropped near the middle) nothing
+    // reported before the place is built: until then the page stands in the
+    // bare room, clamped to its 12 m, and the server took that as where the
+    // body was, so the real spawn (tens of metres off) came back as an
+    // impossible move and was sent back there (`dm-back`)
+    if (!serverPlace) return;
     if (!net || !rig || !playerAngles || !sets.has(PLAYER) || now < dmDue - 6) return;
     try {
       if (net.send(Dm.atLine(Cut.poseWords(Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose)))) dmTimeToSend(now);
