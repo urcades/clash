@@ -134,7 +134,7 @@ window.Render = (() => {
   const EDGE = window.Noise.EDGE.toFixed(2); // a cube face's border, in its face coordinates
   const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: a wall's length and height (Paint's)
   const ATLAS = 4096, ATLAS_ROW = 256, DIR_W = 2048; // (bodies, slice 3) the faces' paint (Paint's)
-  const MATERIALS = 24; // the most material rows the place's shader takes
+  const MATERIALS = 32; // the most material rows the place's shader takes (the Tower: its 24 and the statues' own)
   // (weather and light, slice L1) the shadows and the ambient
   const SHADOW_SIZE = 2048; // texels a side of each cascade
   const CASCADES = [{ half: 8, snap: 1 }, { half: 48, snap: 3 }]; // m: each cascade's half-width, and the step its centre moves by (whole texels)

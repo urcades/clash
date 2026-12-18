@@ -122,7 +122,7 @@ const STYLES = {
 // ------------------------------------------------------------ helpers
 function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
-function Builder() { this.b = []; this.tris = []; this.water = []; this.lights = []; }
+function Builder() { this.b = []; this.tris = []; this.water = []; this.lights = []; this.statues = []; }
 Builder.prototype.box = function (x0, y0, z0, x1, y1, z1, mat, tint = 0.5) {
   if (x1 < x0) [x0, x1] = [x1, x0]; if (y1 < y0) [y0, y1] = [y1, y0]; if (z1 < z0) [z0, z1] = [z1, z0];
   if (x1 - x0 < 1e-4 || y1 - y0 < 1e-4 || z1 - z0 < 1e-4) return;
@@ -567,6 +567,7 @@ function dome(B, cx, y, cz, R, S, far) {
   for (let k = 0; k < n; k++) { const a0 = (k / n) * Math.PI / 2, a1 = ((k + 1) / n) * Math.PI / 2; const r = R * Math.cos(a0); ring(y + 2.45 + R * Math.sin(a0), y + 2.45 + R * Math.sin(a1), r, "copperA"); }
   const top = y + 2.45 + R;
   ring(top - 0.1, top + 1.4, R * 0.22, "trim"); ring(top + 1.4, top + 1.6, R * 0.28, "copperA"); ring(top + 1.6, top + 2.1, R * 0.12, "copperA");
+  if (GAME) { B.statues.push([cx, top + 2.1, cz, "angel", Math.min(2.4, Math.max(1.1, R * 0.32)), Math.round(R * 97) % 360, far ? 1 : 0]); return top + 2.1 + R * 0.6; } // (Clash) a bronze angel on the lantern
   B.box(cx - 0.05, top + 2.1, cz - 0.05, cx + 0.05, top + 3.2, cz + 0.05, S.gild);
   B.box(cx - 0.15, top + 2.6, cz - 0.15, cx + 0.15, top + 2.9, cz + 0.15, S.gild);
   return top + 3.2;
@@ -894,6 +895,10 @@ function bridge(B, cx, S, R) {
 }
 // A robed figure in boxes, holding a jar or a lamp: a statue.
 function figure(B, x, y, z, mat, s, S, R, pour) {
+  if (GAME) { // (Clash) a site: tools/tower-statues.py carves a human statue here, facing +z
+    B.statues.push([x, y, z, pour ? "fountain" : s > 3 ? "colossus" : mat === "bronze" ? "bronze" : "marble", s, 0, 0, pour || 0]); // (its jar's stream too)
+    return;
+  }
   const b = (x0, y0, z0, x1, y1, z1) => B.box(x + x0 * s, y + y0 * s, z + z0 * s, x + x1 * s, y + y1 * s, z + z1 * s, mat);
   b(-0.34, 0, -0.3, 0.34, 0.15, 0.3);
   for (let k = 0; k < 8; k++) { const r = 0.3 - k * 0.012; b(-r, 0.15 + k * 0.14, -r * 0.8, r, 0.29 + k * 0.14, r * 0.8); }

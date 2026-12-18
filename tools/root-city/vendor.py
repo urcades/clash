@@ -160,6 +160,24 @@ guard('''const inn = RING && sx < 0 && first; if (inn) W = 11.6; first = false;'
 guard('''B.rooms.push({ kind: "inn", x0: -27.5, z0: z, x1: -16.5, z1: z + W }); }''', '''B.rooms.push({ kind: "inn", x0: -27.5, z0: z, x1: -16.5, z1: z + W }); }
       if (gsvc) { o.service = gsvc[0]; o.emblem = gsvc[1]; o.awning = false; B.services.push([gsvc[0], sx * 16.5, 4, z + W / 2]); }''')
 
+# ---- (Clash: the city's statues, Ed 2026-12-18) the boxy figures and the
+# domes' gilt crosses become sites (B.statues: [x, y, z, kind, scale, yaw°,
+# far]) that tools/tower-statues.py carves as human statues into their own
+# file, game/models/tower-statues.txt. Other code may push sites too.
+guard('''function Builder() { this.b = []; this.tris = []; this.water = []; this.lights = []; }''',
+      '''function Builder() { this.b = []; this.tris = []; this.water = []; this.lights = []; this.statues = []; }''')
+guard('''function figure(B, x, y, z, mat, s, S, R, pour) {
+''', '''function figure(B, x, y, z, mat, s, S, R, pour) {
+  if (GAME) { // (Clash) a site: tools/tower-statues.py carves a human statue here, facing +z
+    B.statues.push([x, y, z, pour ? "fountain" : s > 3 ? "colossus" : mat === "bronze" ? "bronze" : "marble", s, 0, 0, pour || 0]); // (its jar's stream too)
+    return;
+  }
+''')
+between('function dome(', '\n}\n', '''  B.box(cx - 0.05, top + 2.1, cz - 0.05, cx + 0.05, top + 3.2, cz + 0.05, S.gild);
+  B.box(cx - 0.15, top + 2.6, cz - 0.15, cx + 0.15, top + 2.9, cz + 0.15, S.gild);''',
+        '''  if (GAME) { B.statues.push([cx, top + 2.1, cz, "angel", Math.min(2.4, Math.max(1.1, R * 0.32)), Math.round(R * 97) % 360, far ? 1 : 0]); return top + 2.1 + R * 0.6; } // (Clash) a bronze angel on the lantern
+  B.box(cx - 0.05, top + 2.1, cz - 0.05, cx + 0.05, top + 3.2, cz + 0.05, S.gild);
+  B.box(cx - 0.15, top + 2.6, cz - 0.15, cx + 0.15, top + 2.9, cz + 0.15, S.gild);''')
 # ---- the far city's facades and skyline (tools/root-city/skyline.js): the
 # ring city's houses get facades toward the hub, landmarks on the sight lines
 between('function ringCity(', '\n}\n', '''  const put = (x, z, W, D, H, along) => {
