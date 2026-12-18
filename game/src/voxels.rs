@@ -161,6 +161,9 @@ pub fn fills_for(build: &crate::build::Build) -> std::sync::Arc<[Fill; 16]> {
     } else if key[0] == i32::from(crate::creature::DOG) {
         // (beasts, slice 1: the dog's own sculpt, one shape for every dog)
         Arc::new(crate::dog::fill())
+    } else if key[0] == i32::from(crate::creature::DEER) {
+        // (beasts, slice 5: the deer's, the dog's way)
+        Arc::new(crate::dog::fill_of(crate::creature::DEER))
     } else {
         Arc::new(generate(&build.shape()))
     };
