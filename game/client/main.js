@@ -2933,13 +2933,14 @@ const duelMain = (DM) => {
     }
     noiseAt("blow", at, Noise.blowReach(0, true) * 3, 0, 1, { weapon: f.weapon, material: "stone", charge: 1, ricochet: false }, true);
     if (!own || place !== serverPlace) return;
-    // (the blocks it knocks out, at once; the server cracks the rest)
-    const B = place.blocks, cut = [], r = Gun.BLAST_RADIUS;
+    // (the blocks it knocks out, at once, in its bowl; the server cracks
+    // the rest and sinks the ground)
+    const B = place.blocks, O = place.orig || B, cut = [], r = Gun.BLAST_CUT;
     for (let id = place.groundCount || 0; id < place.count; id++) {
-      if (place.level[id] >= Place.GONE) continue;
+      if (place.level[id] >= Place.GONE || O[7 * id + 1] <= 0) continue;
       const lo = [B[7 * id] / 1000, B[7 * id + 1] / 1000, B[7 * id + 2] / 1000], hi = [B[7 * id + 3] / 1000, B[7 * id + 4] / 1000, B[7 * id + 5] / 1000];
       if (lo[0] > at[0] + r || hi[0] < at[0] - r || lo[2] > at[2] + r || hi[2] < at[2] - r) continue;
-      if (Gun.toBox(at, lo, hi) <= Gun.BLAST_CUT) cut.push(id);
+      if (Gun.inBowl(at, lo, hi)) cut.push(id);
     }
     if (!cut.length) return;
     const list = [...(place.changedIds || [])].map((k) => [k, place.level[k], place.drop[k]]).filter((c) => !cut.includes(c[0]));
@@ -5101,6 +5102,7 @@ const duelMain = (DM) => {
       const byDrop = new Map();
       for (const c of changes) {
         if (!(c.drop > c.was.drop) || c.level >= Place.GONE) continue;
+        if (c.id < b.groundCount || (b.orig || b.blocks)[7 * c.id + 1] <= 0) continue; // (the ground sunk by a burst: it does not fall)
         const d = c.drop - c.was.drop;
         if (!byDrop.has(d)) byDrop.set(d, new Set());
         byDrop.get(d).add(c.id);

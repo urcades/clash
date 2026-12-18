@@ -464,6 +464,16 @@ window.Gun = (() => {
   // within BLAST_RADIUS (the server's blast::CUT_MM, RADIUS_MM); its flash
   // lasts BLAST_FLASH_MS.
   const GRENADE = "grenade", BLAST_CUT = 1.4, BLAST_RADIUS = 3.5, BLAST_FLASH_MS = 220;
+  // (2026-12-18: craters) the bowl it digs: BLAST_CUT round it and over it,
+  // BLAST_CRATER deep under its middle, none at its rim (blast::in_bowl)
+  const BLAST_CRATER = 0.6;
+  const bowlDepth = (dh) => (dh >= BLAST_CUT ? 0 : (BLAST_CRATER * (BLAST_CUT * BLAST_CUT - dh * dh)) / (BLAST_CUT * BLAST_CUT));
+  function inBowl(p, lo, hi) {
+    const q = p.map((c, a) => Math.min(Math.max(c, lo[a]), hi[a]));
+    const dx = q[0] - p[0], dy = q[1] - p[1], dz = q[2] - p[2], dh = Math.hypot(dx, dz);
+    if (dy >= 0) return Math.hypot(dh, dy) <= BLAST_CUT;
+    return dh < BLAST_CUT && -dy < bowlDepth(dh);
+  }
   const bursts = (weapon) => weapon === GRENADE;
   // (slice 4) the flamethrower's fuel: a glob that spills and burns where
   // it lands (the server's blast::douse); drawn as a short flame-coloured
@@ -579,7 +589,7 @@ window.Gun = (() => {
 
   return {
     applyAmmo, refused,
-    NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_FLASH_MS, bursts, toBox,
+    NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_CRATER, BLAST_FLASH_MS, bursts, toBox, inBowl,
     BEAM_PULSE, BEAM_M, BEAM_MS, BEAM_RANGE_MS, BEAM_RGB, BEAM_WIDTH, boxExit,
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, magOf, canReload, roundKg, dragPerM, leaving,
