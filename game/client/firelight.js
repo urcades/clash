@@ -152,9 +152,10 @@ window.FireLight = (() => {
     for (const l of lampList || []) {
       if (l.kind === "brazier") out.push(light(l.p, FLAME, BRAZIER.power * Math.max(BRAZIER.day, share), BRAZIER.reach, t, l.name, null, "brazier"));
       else if (l.kind === "candle") out.push(light(l.p, CANDLE_RGB, CANDLE.power * Math.max(CANDLE.day, share), CANDLE.reach, t, l.name, null, "candle"));
-      else if (share > 0) out.push(light([l.p[0] + l.out[0] * LAMP.off, l.p[1], l.p[2] + l.out[1] * LAMP.off], FLAME, LAMP.power * share, LAMP.reach, t, l.name, null, "lamp"));
+      else if (share > 0) out.push(light([l.p[0] + l.out[0] * LAMP.off, l.p[1], l.p[2] + l.out[1] * LAMP.off], FLAME, LAMP.power * share * (l.n || 1), l.reach || LAMP.reach, t, l.name, null, "lamp"));
       else continue;
       out[out.length - 1].key = l.name; // (a lamp never moves: its shadows kept whatever its flicker)
+      if (l.cell) out[out.length - 1].noShadow = true; // (main.js nearLamps' cell of far lamps: one light for several, no shadow of its own)
     }
     return out.length > MOST ? out.slice(0, MOST) : out;
   }
