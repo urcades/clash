@@ -105,7 +105,7 @@ window.Gun = (() => {
   // tumble out heavy and lie where they land a long while; 20 a purple
   // lump of liver or spleen, 21 grey-pink brain; all four pop underfoot,
   // Gun.squash; 22 a torn scrap of flesh, small, what a pop leaves)
-  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25, 4, 2.5, 0.35, 0.35, 0.35, 4.5, 4.5, 4.5, 4.5, 4.5, 30, 30, 30, 30, 12]; // (s: chips and splinters lie a while)
+  const DEBRIS_MAX = 1200, DEBRIS_S = [3, 3, 1.2, 0.25, 4, 2.5, 0.35, 0.35, 0.35, 4.5, 4.5, 4.5, 4.5, 30, 30, 30, 30, 12]; // (s: chips and splinters lie a while) (wall spatter: the embers 14..17 had five lives, so gut 18 lay only 4.5 s)
   const SHADE = { stone: 5, timber: 6, earth: 7, spark: 8, ceramic: 9, fibre: 10, "plasma-green": 11, "plasma-red": 12, "plasma-blue": 13, ember: 14, gut: 18, offal: 19, purple: 20, brain: 21, scrap: 22 };
   const GIB_FIRST = 18, GIB_LAST = 21; // (the gibs that pop)
   const EMBER = 14, EMBER_STEPS = 4; // (a gib cools through shades 14..17, the last 40% of its life as char)
@@ -133,7 +133,12 @@ window.Gun = (() => {
   }
   // A frame on: each bit falls; one past its life is dropped (the last
   // moved into its place); one on its floor stops there (dust settles).
-  function debrisStep(st, dt) {
+  // (Wall spatter) `wall(p0, p1, v)`, when given: what of the place a gib
+  // (shades GIB_FIRST..SCRAP) flying p0 → p1 this frame meets ({ at,
+  // normal }, Place.segment's) or null; a wall it meets holds it there, a
+  // top it lands on is its floor.
+  const SCRAP = 22, p0 = [0, 0, 0], p1 = [0, 0, 0], v0 = [0, 0, 0];
+  function debrisStep(st, dt, wall = null) {
     for (let i = 0; i < st.count; ) {
       st.age[i] += dt;
       if (st.age[i] > st.life[i]) {
@@ -149,7 +154,19 @@ window.Gun = (() => {
       const plasma = st.shades[i] >= 11 && st.shades[i] <= 13;
       st.vel[o + 1] -= (plasma ? 2 : 9.81) * dt; // (a plasma spark hangs, as burning gas)
       const drag = st.shades[i] === 5 + 2 ? 0.92 : 0.985; // (dust hangs a little)
-      for (let a = 0; a < 3; a++) { st.vel[o + a] *= drag; st.pos[o + a] += st.vel[o + a] * dt; }
+      for (let a = 0; a < 3; a++) st.vel[o + a] *= drag;
+      if (wall && st.shades[i] >= GIB_FIRST && st.shades[i] <= SCRAP && Math.abs(st.vel[o]) + Math.abs(st.vel[o + 1]) + Math.abs(st.vel[o + 2]) > 0.3) {
+        for (let a = 0; a < 3; a++) { p0[a] = st.pos[o + a]; v0[a] = st.vel[o + a]; p1[a] = p0[a] + v0[a] * dt; }
+        const m = wall(p0, p1, v0);
+        if (m) {
+          for (let a = 0; a < 3; a++) st.pos[o + a] = m.at[a] + m.normal[a] * 0.012;
+          st.floor[i] = m.normal[1] > 0.5 ? m.at[1] + 0.012 : st.pos[o + 1]; // (a wall holds it where it struck; a top is its floor)
+          st.vel[o] = st.vel[o + 1] = st.vel[o + 2] = 0;
+          i++;
+          continue;
+        }
+      }
+      for (let a = 0; a < 3; a++) st.pos[o + a] += st.vel[o + a] * dt;
       if (st.pos[o + 1] < st.floor[i]) {
         st.pos[o + 1] = st.floor[i];
         // (expressive gibs: offal lands wet, slides a little, then lies)

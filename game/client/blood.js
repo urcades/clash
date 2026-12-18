@@ -440,7 +440,7 @@ window.Blood = (() => {
   // point p along unit `d` at about `speed` m/s, spread in a cone of
   // `spread` (the sideways share of the speed); at most `cap` drops in the
   // air. Drawn and landed as any other drop.
-  function spray(state, p, d, n, speed, spread, cap) {
+  function spray(state, p, d, n, speed, spread, cap, from = -1) {
     if (!(cap > 0) || !(n > 0)) return;
     const rnd = state.random;
     for (let c = 0; c < n; c++) {
@@ -450,7 +450,7 @@ window.Blood = (() => {
         state.vel[j + k] = d[k] * s + (rnd() - 0.5) * 2 * spread * s;
       }
       state.age[i] = 0;
-      state.from[i] = -1;
+      state.from[i] = from; // (wall spatter: a body's own drops skip it while young)
       state.shade[i] = Math.floor(rnd() * SHADES);
     }
   }

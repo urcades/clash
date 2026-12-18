@@ -2791,7 +2791,7 @@ const duelMain = (DM) => {
         if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; }
         if (f.weapon === Gun.NAPALM) { fuelLands(null, f, at, 0, now, false); return; } // (modern guns, slice 3: seen to burst here too)
         if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) {
-          ghostMet(seg.hit.v.id, at, seg.to.v, now); // (blood on every page) (modern guns: not a bolt's)
+          ghostMet(seg.hit.v.id, at, seg.to.v, now, blowPower(f.kg, Math.hypot(...seg.to.v), f.from, at)); // (blood on every page) (modern guns: not a bolt's)
           ghostOnArmour(f, seg.hit.v, at, seg.to.v, row, reach, now); // (hits that show: sparks off armour on every page)
         }
         if (Gun.sears(f.weapon)) { // (modern guns: it glows where it seared, and what it tore flies off glowing)
@@ -2874,11 +2874,11 @@ const duelMain = (DM) => {
   // within GHOST_MS. A round that only met armour takes no flesh and sprays
   // nothing.
   const GHOST_MS = 600, ghostMets = [], ghostTears = new Map();
-  function ghostMet(body, at, v, now) {
+  function ghostMet(body, at, v, now, power = 0) {
     const sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp);
     const torn = ghostTears.get(body);
-    if (torn && now - torn.t <= GHOST_MS) { ghostTears.delete(body); ghostSpray(body, at, d, torn.n); return; }
-    ghostMets.push({ body, at, d, t: now });
+    if (torn && now - torn.t <= GHOST_MS) { ghostTears.delete(body); ghostSpray(body, at, d, torn.n, power); return; }
+    ghostMets.push({ body, at, d, t: now, power });
     while (ghostMets.length && (ghostMets.length > 32 || now - ghostMets[0].t > GHOST_MS)) ghostMets.shift();
   }
   function ghostTorn(body, changes) {
@@ -2889,12 +2889,12 @@ const duelMain = (DM) => {
     const now = performance.now(), i = ghostMets.findIndex((m) => m.body === body && now - m.t <= GHOST_MS);
     if (i < 0) { ghostTears.set(body, { n, t: now }); if (ghostTears.size > 32) ghostTears.delete(ghostTears.keys().next().value); return; }
     const m = ghostMets.splice(i, 1)[0];
-    ghostSpray(body, m.at, m.d, n);
+    ghostSpray(body, m.at, m.d, n, m.power);
   }
-  function ghostSpray(body, at, d, torn) {
+  function ghostSpray(body, at, d, torn, power = 0) {
     if (body < Pieces.FIRST_LOOSE && fluidOf(body) !== "blood") return;
     const depth = Math.min(0.5, (torn * (voxelMm || 25)) / 1000);
-    roundBlood(at, d, torn, at.map((c, k) => c + d[k] * depth));
+    roundBlood(at, d, torn, at.map((c, k) => c + d[k] * depth), body, power);
   }
   // (Firearms, slice 2) Round `arrow` (flight `f`) met the place (`m`, Bow.meets)
   // in `seg`: the block takes it (`meets`, once a block), a hole is left
@@ -3542,7 +3542,7 @@ const duelMain = (DM) => {
       any = true;
       const v = Gun.leaving(d, row.speed_mm_s / 1000, vel);
       muzzleFlash(from, v, kg, now, body === PLAYER);
-      flying.set(q.round, { s: { p: from.slice(), v }, born: now, done: false, weapon: roundRow, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }), ...(Gun.sears(roundRow) ? { energy: true, over: charged, home: opts && opts.home, beam: roundRow === Gun.BEAM_PULSE } : {}) });
+      flying.set(q.round, { s: { p: from.slice(), v }, from: from.slice(), born: now, done: false, weapon: roundRow, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }), ...(Gun.sears(roundRow) ? { energy: true, over: charged, home: opts && opts.home, beam: roundRow === Gun.BEAM_PULSE } : {}) });
     }
     if (any) Gun.heat(st, row, now);
     return any;
@@ -3819,7 +3819,7 @@ const duelMain = (DM) => {
     const v = f.s.v, sp = Math.hypot(v[0], v[1], v[2]) || 1, d = v.map((x) => x / sp), back = d.map((x) => -x);
     const torn = msg.removed + msg.crushed, through = msg.momentum - msg.absorbed > 0 && msg.stoppedPm < 0;
     const depth = Math.min(0.5, (msg.removed * (voxelMm || 25)) / 1000);
-    roundBlood(f.s.p, d, torn, through ? f.s.p.map((c, k) => c + d[k] * depth) : null);
+    roundBlood(f.s.p, d, torn, through ? f.s.p.map((c, k) => c + d[k] * depth) : null, Number.isFinite(msg.id) ? msg.id : -1, blowPower(f.kg, sp, f.from, f.s.p));
   }
   const GUN_DROPS = 3000; // (the most drops a shot's spray may keep in the air) (hits that show: twice as many, for the bigger sprays)
   // (Hits that show, Ed 2026-12-17: "blood spatter/sprays a little more
@@ -3829,14 +3829,57 @@ const duelMain = (DM) => {
   // it, and, out of `exit` (null: it stayed in), a heavier cone along the
   // way on with its own mist. Drops in the air only: the wounds' bleeding
   // (the server's) is untouched.
-  function roundBlood(at, d, torn, exit) {
+  function roundBlood(at, d, torn, exit, body = -1, power = 0) {
     const cap = Math.max(bloodKnobs.max_drops, GUN_DROPS), back = d.map((x) => -x), lift = [back[0], back[1] + 0.4, back[2]];
     Blood.spray(blood, at, back, Math.min(420, 90 + 4 * torn), 4.2, 0.65, cap);
     Blood.spray(blood, at, lift, Math.min(160, 50 + 2 * torn), 1.6, 1.1, cap); // (the mist)
-    if (!exit) return;
-    Blood.spray(blood, exit, d, Math.min(900, 180 + 8 * torn), 7.5, 0.5, cap);
-    Blood.spray(blood, exit, d, Math.min(220, 60 + 3 * torn), 2.4, 1.2, cap);
+    if (exit) {
+      // (wall spatter: the exit's drops skip their own body a moment, so
+      // they fly on instead of landing on it where they left)
+      Blood.spray(blood, exit, d, Math.min(900, 180 + 8 * torn), 7.5, 0.5, cap, body);
+      Blood.spray(blood, exit, d, Math.min(220, 60 + 3 * torn), 2.4, 1.2, cap, body);
+    }
+    if (power > BLOW.least) blowback(exit || at.map((c, k) => c + d[k] * BLOW.through_m), d, power, body, cap);
   }
+  // (Wall spatter, Ed 2026-12-18: "any shots fired at this range [should]
+  // have painted the wall behind the opponent, like blood spray + gibs sent
+  // onto the wall backwards") A heavy round met close blows out the far
+  // side, whether it came out or not: a fast, tight sheet of blood along
+  // the way on, a slower fan under it, and scraps and lumps of flesh flung
+  // after it; gibs that meet a wall stick there and splat (gibWall).
+  // `power` 0..1: blowPower's. Drops in the air and gibs only: the wound
+  // and its bleeding (the server's) are untouched.
+  const BLOW = { full_j: 3000, near_m: 2.5, far_m: 9, least: 0.03, through_m: 0.22 };
+  // The blow-out of a round of `kg` at `speed` m/s that left the muzzle at
+  // `from` and met a body at `at`: its energy's share of BLOW.full_j (a
+  // slug's ~3.2 kJ, a rifle's), full up to near_m away, none past far_m.
+  function blowPower(kg, speed, from, at) {
+    if (!(kg > 0) || !(speed > 0) || !from || !at) return 0;
+    const dist = Math.hypot(at[0] - from[0], at[1] - from[1], at[2] - from[2]);
+    const near = Math.max(0, Math.min(1, (BLOW.far_m - dist) / (BLOW.far_m - BLOW.near_m)));
+    return Math.min(1, (0.5 * kg * speed * speed) / BLOW.full_j) * near;
+  }
+  function blowback(at, d, power, body, cap) {
+    const out = [d[0], d[1] + 0.06, d[2]];
+    Blood.spray(blood, at, out, Math.round(120 + 680 * power), 9 + 7 * power, 0.16, cap, body);
+    Blood.spray(blood, at, out, Math.round(60 + 240 * power), 5 + 2 * power, 0.45, cap, body);
+    if (HEADLESS) return;
+    const place = Place.current(), g = place ? Place.groundAt(place, at[0], at[2], at[1], 0) : null;
+    const floor = g === null || g === undefined ? -Infinity : g + 0.02;
+    Gun.throwDebris(debris, "scrap", at, out, Math.round(4 + 22 * power), 7 + 6 * power, 0.28, floor);
+    if (power > 0.4) Gun.throwDebris(debris, "offal", at, out, Math.round(1 + 4 * power), 5 + 4 * power, 0.3, floor);
+  }
+  // A gib flying from p0 to p1 this frame that meets the place: where (Place.segment's
+  // { at, normal }), and a splat of blood thrown on along its way to paint it.
+  function gibWall(p0, p1, v) {
+    const place = Place.current();
+    const m = place ? Place.segment(place, p0, p1) : null;
+    if (!m) return null;
+    const sp = Math.hypot(v[0], v[1], v[2]);
+    if (sp > 2) Blood.spray(blood, p0, v.map((x) => x / sp), Math.round(Math.min(40, 6 + 3 * sp)), Math.min(8, sp), 0.35, Math.max(bloodKnobs.max_drops, GUN_DROPS));
+    return m;
+  }
+  window.duelBlowback = (at, d = [0, 0, 1], power = 1) => blowback(at, d, power, -1, Math.max(bloodKnobs.max_drops, GUN_DROPS)); // (browser checks)
 
   // ---- throwing (ranged, part 2, slice 1; throw.js) ----
   // A body's wind-up (body → { hand (0 left, 1 right), since (ms), item,
@@ -5883,7 +5926,7 @@ const duelMain = (DM) => {
       const gun = msg.frag ? null : arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
       const weapon = msg.frag ? Gun.GRENADE : gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
       muzzleFlash(msg.from, msg.v, kg, performance.now());
-      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body, beam: weapon === Gun.BEAM_PULSE });
+      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, from: msg.from.slice(), born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body, beam: weapon === Gun.BEAM_PULSE });
       const t = performance.now(), last = ghostShotAt.get(msg.body) || -Infinity;
       ghostShotAt.set(msg.body, t);
       if (gun && t - last > 30) noiseAt("shot", msg.from, undefined, msg.body, 1, gunShotFacts({ weapon: gun[0], row: gun[1] })); // (a shell's pellets one bang)
@@ -7742,7 +7785,7 @@ const duelMain = (DM) => {
     for (const v of placed) if (v.shell && v.shell.rigid.count) bodies.push({ id: v.shell.id, of: v.id, centre: v.centre, radius: v.radius + 3 * metres, get world() { return shellWorld(v); }, count: v.shell.rigid.count, voxels: v.shell.voxels, stamp: v.placeSeq });
     const hit = Blood.hitter(bodies, metres, bloodGrids, water ? waterLevelAt : null);
     Blood.step(blood, dt, snowy() ? snowHitter(hit) : hit);
-    Gun.debrisStep(debris, dt); // (firearms, slice 2: chips and sparks)
+    Gun.debrisStep(debris, dt, gibWall); // (firearms, slice 2: chips and sparks) (wall spatter: gibs stick to walls)
     // (creatures, slice 2: an undead's wounds ooze, dark, never pulsing,
     // and its drops land dark: Creature.oozeOf, Paint's tacky look)
     // (slice 4: an automaton's drops are oil, near black, and land in
@@ -9203,7 +9246,11 @@ const duelMain = (DM) => {
     // (slice 3) angry: its hips this far off you (its jaw at you), a bite
     // when its front teeth are within `bite` m of you, one each `biteMs`,
     // its lunge `lungeMs` long, at you and `lungeOver` past, `lungeM` at most
-    close: 0.9, bite: 0.7, biteMs: 1100, lungeMs: 260, lungeM: 0.6, lungeOver: 0.15 };
+    close: 0.9, bite: 0.7, biteMs: 1100, lungeMs: 260, lungeM: 0.6, lungeOver: 0.15,
+    // (slice 4) the share of bites that clamp on, when its teeth end
+    // within `latchReach` m of a part of you; held, a shake each
+    // `shakeMs`, let go after `latchMs`, or at a blow with `letGoStruck`
+    latchPm: 0.55, latchReach: 0.32, shakeMs: 650, latchMs: 4500, letGoStruck: 0.35 };
   function dogMind(b, now) {
     const d = b.dog || (b.dog = { goal: null, until: 0, hurtAt: -Infinity, flinch: b.flinch, petAt: -Infinity, home: b.state.pos.slice(), wiggle: 0, biteAt: -Infinity });
     if (b.flinch !== d.flinch) { d.flinch = b.flinch; if (b.flinch) { d.hurtAt = now; d.petAt = -Infinity; } }
@@ -9213,11 +9260,32 @@ const duelMain = (DM) => {
     const pace = beastLegs(b.rec) < 4 ? DOG.lame : 1;
     let out;
     const angry = now - d.hurtAt < DOG.fleeMs && dist < DOG.near + 6;
-    if (angry && pace === 1) {
+    // (slice 4) its jaw's hold (grappling's, the head holding), as the
+    // server says it stands
+    const held = Grapple.holdsBy(grapple, b.id).find((g) => g.by === 0) || null;
+    if (held && !d.latchedOn) { d.latchedOn = now; d.shakeAt = now; d.shakes = 0; d.latchFlinch = b.flinch; latchSay(b, held, "on", now); }
+    if (!held && d.latchedOn) { d.latchedOn = 0; latchSay(b, null, "off", now); d.biteAt = now; }
+    if (held) {
+      // shaking it while it holds; letting go after `latchMs`, at once
+      // on three legs, and perhaps when struck
+      const struck = b.flinch !== d.latchFlinch;
+      d.latchFlinch = b.flinch;
+      const quit = now - d.latchedOn > DOG.latchMs || pace < 1 || (struck && Math.random() < DOG.letGoStruck);
+      if (quit && net && !(now - (d.unlatchAt || -Infinity) < 500)) { d.unlatchAt = now; net.send(`unlatch ${b.id}`); }
+      const shake = !quit && now - d.shakeAt >= DOG.shakeMs;
+      if (shake) { d.shakeAt = now; d.shakes++; }
+      out = { goal: null, face: faceTo(you[0], you[2]), walk: 0, wiggle: 1, shake: shake ? held : null };
+    } else if (angry && pace === 1) {
       const gx = you[0] - (dx / dist) * DOG.close, gz = you[2] - (dz / dist) * DOG.close;
       const tip = b.bones && head >= 0 ? jawOf(b).tip : null, jaw = tip ? Math.hypot(tip[0] - you[0], tip[2] - you[2]) : Infinity;
       const bite = jaw < DOG.bite && !(now - d.biteAt < DOG.biteMs);
-      if (bite) d.biteAt = now;
+      if (bite) { d.biteAt = now; d.latchTry = Math.random() < DOG.latchPm; }
+      // (slice 4: as its lunge ends, its teeth in you, it may clamp on)
+      if (d.latchTry && d.lungeAt && now - d.lungeAt >= DOG.lungeMs) {
+        d.latchTry = false;
+        const part = tip ? nearestPart(tip, PLAYER) : null;
+        if (part && part.d < DOG.latchReach && net) net.send(`latch ${b.id} ${PLAYER} ${part.part}`);
+      }
       out = { goal: [gx, gz], face: faceTo(you[0], you[2]), walk: DOG.run, wiggle: 0, bite };
       d.goal = null;
     } else if (angry) {
@@ -9247,6 +9315,34 @@ const duelMain = (DM) => {
   // server's `bite` (crate::bite: its teeth's blow, timed by the bare
   // fist's light row, the segment as long as that row: its front 90 mm).
   const JAW_BACK = [0, 0.0585, 0.139], JAW_TIP = [0, 0.137, 0.256], BITE_SAMPLES = 5;
+  // (beasts, slice 4) The lower jaw, drawn on its own bone (Rig.jawSkin):
+  // the head's voxels below the mouth's line (`JAW_UP`, the muzzle's up in
+  // the head's frame) from just behind the back of the mouth on, hinged
+  // there (`JAW_HINGE`, m), opened by `jawAngle`.
+  const JAW_ALONG = [0, 0.56, 0.83], JAW_UP = [0, 0.83, -0.56], JAW_HINGE = [0, 0.047, 0.122];
+  function jawPicks(v) {
+    const m = (voxelMm || 20) / 1000, q = [v.x * m - JAW_BACK[0], v.y * m - JAW_BACK[1], v.z * m - JAW_BACK[2]];
+    const along = q[1] * JAW_ALONG[1] + q[2] * JAW_ALONG[2], up = q[1] * JAW_UP[1] + q[2] * JAW_UP[2];
+    return along > -0.04 && up < -0.006;
+  }
+  // How far body `b`'s jaw is open now (rad): wide then snapped shut over
+  // a bite's lunge; clamped round what it holds, worked open and shut as
+  // it shakes; panting a little when it runs; else shut.
+  const JAW_WIDE = 0.62, JAW_CLAMP = 0.22;
+  function jawAngle(b, now) {
+    const d = b.dog;
+    if (!d || !d.on) return 0;
+    if (d.latchedOn) {
+      const shook = d.shakeAt ? (now - d.shakeAt) / DOG.shakeMs : 1;
+      return JAW_CLAMP + (shook < 0.5 ? 0.08 * Math.sin(shook * 2 * Math.PI * 2) : 0);
+    }
+    if (d.lungeAt && now - d.lungeAt < DOG.lungeMs) {
+      const u = (now - d.lungeAt) / DOG.lungeMs;
+      return u < 0.55 ? JAW_WIDE * Math.min(1, u / 0.3) : JAW_WIDE * Math.max(0, 1 - (u - 0.55) / 0.3);
+    }
+    const sp = b.pose ? b.pose.speed || 0 : 0;
+    return sp > 1.5 ? 0.12 + 0.05 * Math.sin(now / 90) : 0;
+  }
   // Body `b`'s jaw in the world as last posed: { back, tip } (metres).
   function jawOf(b) {
     const M = b.bones, o = 16 * head;
@@ -9281,6 +9377,62 @@ const duelMain = (DM) => {
     b.dog.lungeAt = now;
     Readout.push(seenLog, { key: "dog bites", one: `The ${Creature.row(kindOf(b.id)).name} bites!`, many: (n) => `The ${Creature.row(kindOf(b.id)).name} bites again and again!` }, now, readoutKnobs);
     return true;
+  }
+  // (beasts, slice 4) The part of body `id` whose middle (Grapple.partPoint)
+  // is nearest the world point `p`: { part, d (m) }, or null.
+  function nearestPart(p, id) {
+    const bones = id === PLAYER ? playerBones : npcs.has(id) ? npcs.get(id).bones : null;
+    if (!bones || !rig) return null;
+    let best = null;
+    for (let part = 0; part < rig.parts.length; part++) {
+      const at = Grapple.partPoint(rig, bones, part);
+      if (!at) continue;
+      const d = Math.hypot(at[0] - p[0], at[1] - p[1], at[2] - p[2]);
+      if (!best || d < best.d) best = { part, d };
+    }
+    return best;
+  }
+  // (beasts, slice 4) A shake of what body `b`'s jaw holds (`g`, its
+  // hold): its teeth dragged across the held part, side to side by turns,
+  // sent as a bite (crate::bite), its jaw worked (jawAngle).
+  const SHAKE_M = 0.14;
+  function dogShake(b, g, now) {
+    if (!rig || !b.bones || head < 0 || !net) return false;
+    const bones = g.target === PLAYER ? playerBones : npcs.has(g.target) ? npcs.get(g.target).bones : null;
+    const at = bones ? Grapple.partPoint(rig, bones, g.part) : null;
+    if (!at) return false;
+    const jaw = jawOf(b), along = jaw.tip.map((v, i) => v - jaw.back[i]), al = Math.hypot(...along) || 1;
+    const fist = arms && arms.weapons && arms.weapons.fist, len = fist ? Number(fist.length_mm) / 1000 : 0.09;
+    const side = b.dog.shakes % 2 ? 1 : -1, r = [Math.cos(b.state.yaw) * side, 0, -Math.sin(b.state.yaw) * side];
+    const samples = [];
+    for (let k = 0; k < BITE_SAMPLES; k++) {
+      const s = SHAKE_M * (2 * k / (BITE_SAMPLES - 1) - 1);
+      const tip = at.map((v, i) => v + r[i] * s + (along[i] / al) * 0.03);
+      samples.push({ base: tip.map((v, i) => v - (along[i] / al) * len), tip });
+    }
+    const target = g.target === PLAYER ? playerTarget() : null;
+    if (!target) return false;
+    let line;
+    try {
+      line = Respawn.tail(Cut.request(b.id, "fist", "light", "bite", (2 * SHAKE_M) / (DOG.lungeMs / 1000), 0, DOG.lungeMs, samples, [target], undefined, { attacker: windClaim(b.id, now), bodies: [[g.target, windClaim(g.target, now)]] }, null), enemy);
+    } catch (e) {
+      logOnce("dog shake", e);
+      return false;
+    }
+    if (!net.send(line)) return false;
+    Cut.sent(replies, Bout.testTag());
+    latchSay(b, g, "shake", now);
+    return true;
+  }
+  // (beasts, slice 4) What the readout says of a jaw's hold: clamped on,
+  // shaken, let go.
+  function latchSay(b, g, what, now) {
+    const name = Creature.row(kindOf(b.id)).name, part = g ? Grapple.name(g.part) : "";
+    const yours = g && g.target === PLAYER ? `your ${part}` : `its ${part}`;
+    const line = what === "on" ? { key: "latch on", one: `The ${name} clamps its jaws on ${yours}!` }
+      : what === "shake" ? { key: "latch shake", one: `The ${name} shakes ${yours}.`, many: (n) => `The ${name} shakes ${yours} (x${n}).` }
+      : { key: "latch off", one: `The ${name} lets go.` };
+    Readout.push(seenLog, line, now, readoutKnobs);
   }
   // (beasts, slice 2) Holding E by a standing beast's head, nothing nearer
   // to take: it is petted (dogMind). Hurt lately, it shies from the hand.
@@ -10126,7 +10278,7 @@ const duelMain = (DM) => {
       Attack.reachPose(rig, angles, hand, Grapple.toBody(at, root, 0), w[hand]);
     }
   }
-  const grabWord = (id) => (id === CLONE ? "clone's" : "foe's");
+  const grabWord = (id) => (Creature.stance(kindOf(id)) ? `${Creature.row(kindOf(id)).name}'s` : id === CLONE ? "clone's" : "foe's"); // (beasts, slice 4: the dog's)
 
   // This frame of the swap: what the player faces (none while a swing or a
   // charge runs, the panel is open or the socket is closed), and holding E
@@ -10655,7 +10807,7 @@ const duelMain = (DM) => {
       return;
     }
     const w = met.rigid.world;
-    roundBlood(met.at, r.d, take.length, through && last !== null ? [w[3 * last], w[3 * last + 1], w[3 * last + 2]] : null);
+    roundBlood(met.at, r.d, take.length, through && last !== null ? [w[3 * last], w[3 * last + 1], w[3 * last + 2]] : null, met.body, blowPower(r.kg, r.speed, r.f && r.f.from, met.at));
     r.f.sprayed = true; // (the reply's spray not again: gunExit)
   }
   // Power armour's ceramic met: the disc the server shatters round the
@@ -13486,7 +13638,10 @@ const duelMain = (DM) => {
           const m = mortals.get(id);
           if (m && m.legsWait === "voxels") m.legsWait = false; // (remade with the voxels that came)
           const hs = m && skin ? Rig.hinges(rig, m.brk.list, set.voxels.values(), voxelMm || 25, m.brk.hinges) : null;
-          const bodySkin = hs ? Rig.breakSkin(rig, skin, hs) : skin;
+          const bodySkin0 = hs ? Rig.breakSkin(rig, skin, hs) : skin;
+          // (beasts, slice 4: a beast's lower jaw on its own bone, Rig.jawSkin)
+          const jawed = !!hs && Creature.stance(kindOf(id));
+          const bodySkin = jawed ? Rig.jawSkin(rig, bodySkin0, 0, jawPicks) : bodySkin0;
           const rigid = (npcs.has(id) || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
           // (stats and builds, 1b: a standing body's figures shade it)
           // (blood, slice 1: and pales with blood lost, Stage.pallor; slice
@@ -13533,6 +13688,7 @@ const duelMain = (DM) => {
             m.brk.stale = false;
             m.skin = bodySkin;
             m.rest = Rig.breakRest(rig, rest, hs, m.rest || undefined);
+            if (jawed) Rig.jawRest(rig, m.rest, 0, m.rest);
           }
           if (rigid) {
             const instance = HEADLESS ? shownAt : instanceMap(set, exposed), voxels = Array.from(set.voxels.values()), shapeOrigins = origins;
@@ -13936,6 +14092,7 @@ const duelMain = (DM) => {
           const beastWants = beastStill && !cb.f.locked && !Down.limp(cloneDown) && !beastFalls(cb.id, cb.rec) ? dogMind(cb, now) : null;
           if (cb.dog) cb.dog.on = !!beastWants;
           if (beastWants && beastWants.bite) dogBite(cb, now); // (slice 3)
+          if (beastWants && beastWants.shake) dogShake(cb, beastWants.shake, now); // (slice 4)
           const moved = beastStill ? (beastWants ? Clone.step(cb.state, dt, player.p, posture, { goal: beastWants.goal, face: beastWants.face, walk: beastWants.walk, crawl: 0 }) : { yaw: cb.state.yaw, speed: 0, travel: [0, 1] }) : Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
           setWaterHow(cb.id, cb.wind, cb.f.locked, cb.pose.down, now);
           placeClone(cloneFrom, dt, routed && routed.jump);
@@ -14058,6 +14215,7 @@ const duelMain = (DM) => {
           // a fully broken limb hangs from its break (drawn, struck at, bled
           // from and painted so; the pose sent is the one unbroken)
           Rig.hinge(rig, cb.rec.brk.hinges, cb.bones, dt);
+          if (head >= 0 && Creature.stance(kindOf(cb.id))) Rig.jawTurn(rig, cb.bones, head, JAW_HINGE, jawAngle(cb, now)); // (beasts, slice 4)
           if (head >= 0) {
             cb.head = cb.head || [0, 0, 0];
             for (let k = 0; k < 3; k++) cb.head[k] = cb.bones[16 * head + 12 + k];

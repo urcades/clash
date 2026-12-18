@@ -1541,6 +1541,11 @@ pub enum ClientMsg {
     Grab(BodyId, u8, BodyId, crate::schema::PartIx),
     LetGo(BodyId, u8),
     Struggle(BodyId),
+    /// (Beasts, slice 4) `latch <body> <target> <part>`: a beast's jaw
+    /// takes hold of a part of another body (its head the holding part);
+    /// `unlatch <body>`: it lets go.
+    Latch(BodyId, BodyId, crate::schema::PartIx),
+    Unlatch(BodyId),
     /// (Slice 2) `wrestle <body> <hand> <0|1> <x> <z>`: the hold of that
     /// hand worked: 0 the held part's own move (squeeze, strip, wrench), 1
     /// a throw down along (x, z) (any length; the server sets the speed).
@@ -2538,6 +2543,14 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             part.parse().ok().filter(|p: &crate::schema::PartIx| usize::from(*p) < crate::anatomy::PARTS.len()).ok_or("a part is 0 to 15")?,
         )),
         ["letgo", body, hand] => Ok(ClientMsg::LetGo(fighter(body)?, parse_hand(hand)?)),
+        // (beasts, slice 4)
+        ["latch", body, target, part] => Ok(ClientMsg::Latch(
+            fighter(body)?,
+            target.parse().map_err(|_| format!("{target:?} is not a body id"))?,
+            part.parse().ok().filter(|p: &crate::schema::PartIx| usize::from(*p) < crate::anatomy::PARTS.len()).ok_or("a part is 0 to 15")?,
+        )),
+        ["unlatch", body] => Ok(ClientMsg::Unlatch(fighter(body)?)),
+        ["latch" | "unlatch", ..] => Err("a latch line is `latch <body> <target> <part>` or `unlatch <body>`".into()),
         ["struggle", body] => Ok(ClientMsg::Struggle(fighter(body)?)),
         ["wrestle", body, hand, throw, x, z] => Ok(ClientMsg::Wrestle(
             fighter(body)?,

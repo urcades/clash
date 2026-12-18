@@ -288,7 +288,7 @@ window.Rig = (() => {
     const kept = new Map((prev || []).map((h) => [h.key, h]));
     const want = [];
     for (const b of breaks) {
-      if (want.length >= BREAK_BONES) break;
+      if (want.length >= BREAK_BONES - 1) break; // (beasts, slice 4: the last is a jaw's, JAW)
       const owner = ownerOf(rig, b.part, b.segment);
       if (owner < 0 || !Number.isInteger(b.y) || want.some((w) => w.part === b.part && w.segment === b.segment)) continue;
       want.push({ part: b.part, segment: b.segment, y: b.y, owner, sx: 0, sz: 0, count: 0, dz: 0 });
@@ -382,6 +382,47 @@ window.Rig = (() => {
       }
     }
     return { parent, radius, splits };
+  }
+
+  // ---- (beasts, slice 4) A jaw: the lower jaw on a bone of its own ----
+  //
+  // Browser-only, the last break bone (breaks take the others). `jawSkin`
+  // gives it the voxels of `part` (the head) that `test` picks ({ x, y, z }
+  // cells, part-local), a hard split; `jawRest` its rest origin (the
+  // part's); `jawTurn` sets its matrix each frame: the part's turned by
+  // `angle` (rad, + opens it) about the part's x axis through `hinge`
+  // (part-local, m). None of it is in the pose sent to the server, which
+  // hit-tests the head shut (accepted, as a broken limb's hang).
+  const jawBone = (rig) => rig.bones.length + BREAK_BONES - 1;
+  function jawSkin(rig, skin, part, test) {
+    const n = rig.bones.length, jaw = jawBone(rig);
+    const parent = new Int16Array(n + BREAK_BONES), radius = new Float32Array(n + BREAK_BONES);
+    parent.set(skin.parent.subarray(0, Math.min(skin.parent.length, n + BREAK_BONES)));
+    radius.set(skin.radius.subarray(0, Math.min(skin.radius.length, n + BREAK_BONES)));
+    for (let k = skin.parent.length; k < n + BREAK_BONES; k++) parent[k] = -1;
+    parent[jaw] = part;
+    radius[jaw] = 0;
+    return { parent, radius, splits: skin.splits.concat([{ part, bone: jaw, below: Infinity, where: test }]) };
+  }
+  function jawRest(rig, rest, part, out) {
+    out = out || new Float32Array(3 * (rig.bones.length + BREAK_BONES));
+    if (out !== rest) out.set(rest.subarray(0, Math.min(rest.length, out.length)));
+    const jaw = jawBone(rig);
+    for (let k = 0; k < 3; k++) out[3 * jaw + k] = rest[3 * part + k];
+    return out;
+  }
+  function jawTurn(rig, bones, part, hinge, angle) {
+    const o = 16 * part, j = 16 * jawBone(rig);
+    const c = Math.cos(angle), sn = Math.sin(angle);
+    // part-local: p' = H + Rx(angle) (p − H), Rx turning y toward z
+    const [hx, hy, hz] = hinge;
+    const ty = hy - (c * hy - sn * hz), tz = hz - (sn * hy + c * hz);
+    const L = [1, 0, 0, 0, 0, c, sn, 0, 0, -sn, c, 0, 0, ty, tz, 1]; // column-major
+    for (let col = 0; col < 4; col++) for (let row = 0; row < 4; row++) {
+      let v = 0;
+      for (let k = 0; k < 4; k++) v += bones[o + 4 * k + row] * L[4 * col + k];
+      bones[j + 4 * col + row] = v;
+    }
   }
 
   // Rest-pose origins (Rig.rest's `rest`) with the break bones': each its
@@ -631,6 +672,6 @@ window.Rig = (() => {
 
   return {
     build, zero, clamp, matrices, pose, rest, skin, carry, snapshot,
-    BREAK_BONES, breaksOf, breakage, setBreaks, clearBreaks, hinges, breakSkin, breakRest, hinge,
+    BREAK_BONES, breaksOf, breakage, setBreaks, clearBreaks, hinges, breakSkin, breakRest, hinge, jawBone, jawSkin, jawRest, jawTurn,
   };
 })();
