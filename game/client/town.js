@@ -21,6 +21,8 @@
 // goes. Pure: no page, no clock but the dt given.
 //
 //   Town.plan(anchors) → { keepers, browse, routes } from a place's anchors
+//   Town.nearest(T, [x, z], yaw, reach, cone) → { i, f, d } the one to talk to
+//   Town.hold(f, [x, z] | null) one held in talk (stops, turns to the player)
 //     (Map name → [x, y, z, yaw] in mm and mrad), or null without any
 //   Town.create(anchors, seed) → T { folk: [{ kind, x, z, yaw, speed,
 //     stride, look, form, seed, outfit }] } or null
@@ -102,7 +104,7 @@ window.Town = (() => {
       dye: DYES[Math.floor(R() * DYES.length)], trim: DYES[Math.floor(R() * DYES.length)],
       pace: PACE[0] + R() * (PACE[1] - PACE[0]), ...f,
     });
-    for (const k of P.keepers) add({ kind: "keeper", x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(k.name === "keeper-smith" ? { outfit: "peasant", dye: "russet" } : {}) });
+    for (const k of P.keepers) add({ kind: "keeper", name: k.name, x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(k.name === "keeper-smith" ? { outfit: "peasant", dye: "russet" } : {}) });
     // a browser per shop, two in the biggest (the Hall)
     const shops = P.shops.slice().sort((a, b) => b.length - a.length);
     shops.forEach((shop, n) => {
@@ -175,6 +177,14 @@ window.Town = (() => {
     if (!T || !(dt > 0)) return;
     const R = T.rand;
     for (const f of T.folk) {
+      // (talk: one spoken to stops where it is and turns to the speaker)
+      if (f.talk) {
+        pace(f, 0, dt);
+        const want = yawOf(f.talk[0] - f.x, f.talk[1] - f.z);
+        if (f.kind === "keeper") { face(f, f.base, dt * 0.5); f.look = heed(f, f.talk, dt); }
+        else { face(f, want, dt); f.look *= Math.max(0, 1 - dt * 3); }
+        continue;
+      }
       f.wait -= dt;
       if (f.kind === "keeper") {
         if (f.wait <= 0) { f.turn = f.turn ? 0 : (R() - 0.5) * 1.6; f.wait = f.turn ? 2 + R() * 3 : 6 + R() * 10; }
@@ -219,5 +229,25 @@ window.Town = (() => {
     return f.look + (want - f.look) * Math.min(1, dt * 3);
   }
 
-  return { plan, create, step, lanes, GROUP, LANE };
+  // (talk) the one of the folk nearest `player` ([x, z]) within `reach` m
+  // and inside ±`cone` rad of `yaw` (the way the player faces), or null:
+  // { i, f, d }
+  function nearest(T, player, yaw, reach, cone) {
+    if (!T || !player) return null;
+    let best = null;
+    T.folk.forEach((f, i) => {
+      const dx = f.x - player[0], dz = f.z - player[1], d = Math.hypot(dx, dz);
+      if (d > reach || (best && d >= best.d)) return;
+      if (d > 0.4 && Math.abs(wrap(yawOf(dx, dz) - yaw)) > cone) return;
+      best = { i, f, d };
+    });
+    return best;
+  }
+  // (talk) f held in talk with a player at [x, z], or let go (null)
+  function hold(f, at) {
+    if (at) f.talk = [at[0], at[1]];
+    else if (f.talk) { f.talk = null; f.wait = Math.max(f.wait || 0, 1.5); }
+  }
+
+  return { plan, create, step, lanes, nearest, hold, GROUP, LANE };
 })();

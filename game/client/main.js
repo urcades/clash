@@ -526,9 +526,102 @@ const duelMain = (DM) => {
     }
     town.ms += (performance.now() - t0 - town.ms) * 0.05;
   }
+  // (the hub, talk: Ed 2026-12-18) Holding E by one of the townsfolk opens
+  // a talk (Talk) in the box along the bottom (TalkBox). While it is open
+  // the keys are the talk's: 1-4 choose, E, Space or Enter show the rest of
+  // a line at once, Esc ends it; nothing else reaches the game (the keys
+  // are caught before Input sees them), and the one spoken to stops and
+  // turns to the player (Town.hold). `talkFlags` remember what was said
+  // and done (the quests read and set them).
+  const TALK_REACH = 2.4, TALK_CONE = 0.9, talkFlags = {};
+  let talking = null; // { talk, f } while a talk is open
+  function talkEnd() {
+    if (!talking) return;
+    Town.hold(talking.f, null);
+    talking = null;
+    TalkBox.hide();
+  }
+  function talkKey(e) {
+    if (!talking) return;
+    const code = e.code, now = performance.now();
+    e.stopImmediatePropagation();
+    if (code === "Escape") { talkEnd(); return; } // (the pointer lock's own Esc still lets go of the pointer)
+    e.preventDefault();
+    if (e.repeat) return;
+    if (code === "KeyE" || code === "Space" || code === "Enter") { TalkBox.finish(); TalkBox.frame(now); return; }
+    const m = /^Digit([1-9])$/.exec(code);
+    if (!m || !TalkBox.typed()) return;
+    const k = Number(m[1]) - 1, v = Talk.view(talking.talk, talkFlags);
+    if (k >= v.choices.length) return;
+    if (!Talk.choose(talking.talk, k, talkFlags)) talkEnd();
+    else TalkBox.show(Talk.view(talking.talk, talkFlags), now);
+  }
+  if (typeof window !== "undefined" && TOWER) {
+    window.addEventListener("keydown", talkKey, true);
+    window.addEventListener("mousedown", (e) => { if (talking) e.stopImmediatePropagation(); }, true);
+  }
+  function talkFrame(dt, rackTarget) {
+    if (talking) {
+      if (!town || fp.locked || deaths.has(PLAYER)) { talkEnd(); return false; }
+      Town.hold(talking.f, [player.p[0], player.p[2]]);
+      TalkBox.frame(performance.now());
+      swapTarget = null; putOffer = null; swapOffer = null;
+      return true;
+    }
+    if (!town || fp.locked || !Down.allows(downOf(PLAYER).state, "stand")) return false;
+    const near = Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE);
+    if (!near || (rackTarget && rackTarget.d <= near.d)) return false;
+    const key = Talk.scriptFor(near.f), talk = key && Talk.start(key);
+    if (!talk) return false;
+    const who = Talk.view(talk, talkFlags).name;
+    swapTarget = null; putOffer = null;
+    swapOffer = { text: `hold E: talk to ${/^(A|An) /.test(who) ? who.toLowerCase() : who.split(",")[0]}`, take: true };
+    if (!Rack.hold(holdE, input.held.has("KeyE"), dt, true, `talk:${near.i}`, null)) return true;
+    talking = { talk, f: near.f };
+    for (const k of ["KeyW", "KeyA", "KeyS", "KeyD", "KeyE", "ShiftLeft", "ShiftRight", "Space"]) input.held.delete(k);
+    Town.hold(near.f, [player.p[0], player.p[2]]);
+    TalkBox.show(Talk.view(talk, talkFlags), performance.now());
+    return true;
+  }
+  // (the errand: Ed 2026-12-18, "a simple fetch quest... grab a misplaced
+  // delivery from another shop across the canal") The outfitter asks for
+  // her parcel (talkFlags.parcelAsked); it lies by the healer's door
+  // (Talk.PARCEL), drawn until it is picked up with E held (parcelGot);
+  // given to her in a talk it is done (parcelDone). A note in the corner
+  // says what is left to do. Page-local, as the talks are.
+  const PARCEL_ID = 4300000;
+  let parcelSet = null;
+  function drawParcel(bodies) {
+    if (!town || talkFlags.parcelGot || voxelMm === null) return;
+    if (!parcelSet) { parcelSet = Voxels.create(); for (const v of Talk.parcelCells(voxelMm)) Voxels.put(parcelSet, v.part, v.x, v.y, v.z, 0, 0, v.rgb); }
+    if (!showRackModel(PARCEL_ID, "parcel", parcelSet)) return;
+    const m = new Float32Array(16), at = Talk.PARCEL.at;
+    m[0] = Math.cos(0.4); m[2] = -Math.sin(0.4); m[5] = 1; m[8] = Math.sin(0.4); m[10] = Math.cos(0.4); m[15] = 1;
+    m[12] = at[0]; m[13] = at[1]; m[14] = at[2];
+    bodies.push({ id: PARCEL_ID, bones: m, rest: swordRest, hide: NO_HIDE });
+  }
+  function parcelFrame(dt, rackTarget) {
+    if (!town || talkFlags.parcelGot || fp.locked) return false;
+    const at = Talk.PARCEL.at, d = Math.hypot(at[0] - player.p[0], at[2] - player.p[2]);
+    if (d > Talk.PARCEL.reach || Math.abs(at[1] - player.p[1]) > 1.2 || (rackTarget && rackTarget.d <= d)) return false;
+    swapTarget = null; putOffer = null;
+    if (!talkFlags.parcelAsked) { swapOffer = { text: "a parcel in sackcloth, tied with red twine: not yours", take: false }; return true; }
+    swapOffer = { text: "hold E: pick up the outfitter's parcel", take: true };
+    if (!Rack.hold(holdE, input.held.has("KeyE"), dt, true, "parcel", null)) return true;
+    talkFlags.parcelGot = true;
+    Readout.push(seenLog, { key: "parcel", one: "You take up the parcel. It's heavier than it looks." }, performance.now(), readoutKnobs);
+    return true;
+  }
+  function errandFrame() {
+    if (!TOWER) return;
+    TalkBox.note(!town || !talkFlags.parcelAsked || talkFlags.parcelDone ? null
+      : talkFlags.parcelGot ? "Errand: bring the parcel back to Isaura, the outfitter, on the quay row."
+      : "Errand: fetch Isaura's parcel from Sister Maelis, the healer, across the canal.");
+  }
+  window.duelTalk = () => (talking ? { ...Talk.view(talking.talk, talkFlags), flags: { ...talkFlags } } : { flags: { ...talkFlags } }); // (browser checks)
   // (?folk=N: at most N of them, 0 none; for the checks)
   const FOLK_MAX = (() => { const v = typeof location !== "undefined" && new URLSearchParams(location.search).get("folk"); return v === null || v === false || v === "" ? Infinity : Number(v) || 0; })();
-  if (TOWER && !HEADLESS) Place.listen((b) => { dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
+  if (TOWER && !HEADLESS) Place.listen((b) => { talkEnd(); dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
   window.duelTownStats = () => (town ? { ms: +town.ms.toFixed(2), made: town.made.length, makeMs: town.makeMs.slice(0, 30), voxels: town.made.reduce((n, m) => n + m.ids.reduce((k, id) => k + (drawn.get(id) ? drawn.get(id).exposed.count : 0), 0), 0) } : null);
   window.duelTown = () => (town ? town.T.folk.map((f, i) => ({ kind: f.kind, route: f.route, x: +f.x.toFixed(2), z: +f.z.toFixed(2), speed: +f.speed.toFixed(2), made: i < town.made.length })) : null);
   // Pose states, reused every frame (see Motion.angles), each with its
@@ -10458,12 +10551,14 @@ const duelMain = (DM) => {
   // hangs at each place, each with its weapon type's kept stains.
   function drawRack(bodies) {
     if (!rackModels || voxelMm === null) return;
+    if (Rack.shopMode()) { /* (the hub's shop: pegs on its walls, no bars) */ } else {
     if (showRackModel(Rack.BAR, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR, bones: rackBarAt, rest: swordRest, hide: NO_HIDE });
     if (showRackModel(Rack.BAR2, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR2, bones: rackBarAt2, rest: swordRest, hide: NO_HIDE });
     if (showRackModel(Rack.BAR3, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR3, bones: rackBarAt3, rest: swordRest, hide: NO_HIDE });
     if (showRackModel(Rack.BAR4, "rack:bar", rackModels.bar)) bodies.push({ id: Rack.BAR4, bones: rackBarAt4, rest: swordRest, hide: NO_HIDE });
     if (showRackModel(Rack.BAR5, "rack:bar3", rackModels.bar3)) bodies.push({ id: Rack.BAR5, bones: rackBarAt5, rest: swordRest, hide: NO_HIDE });
     if (showRackModel(Rack.BAR6, "rack:bar3", rackModels.bar3)) bodies.push({ id: Rack.BAR6, bones: rackBarAt6, rest: swordRest, hide: NO_HIDE });
+    }
     // (a place whose weapon some hand holds is drawn empty; an emptied
     // place's body is freed)
     const hung = Rack.shown(rack, holds), on = new Set(hung.map((s) => s.body));
@@ -10888,6 +10983,9 @@ const duelMain = (DM) => {
     // (hazards, slice 4) by a lever, a door, the windlass or a hung thing,
     // nothing nearer to take: holding E works it
     if (mechUseFrame(dt, swapTarget)) return;
+    // (the hub, talk) by one of the townsfolk, nothing nearer: holding E talks
+    if (parcelFrame(dt, swapTarget)) return;
+    if (talkFrame(dt, swapTarget)) return;
     // (beasts, slice 2) by the dog's head, nothing nearer: holding E pets it
     if (petFrame(dt, swapTarget)) return;
     // (weapon damage, slice 7) by the anvil, nothing nearer to take:
@@ -14941,6 +15039,7 @@ const duelMain = (DM) => {
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       drawSpills(bodies, posed); // (blood, slice 4)
       drawRack(bodies);
+      drawParcel(bodies); // (the hub's errand)
       drawStands(bodies); // (the armour stand, 6d)
       drawAnvil(bodies); // (weapon damage, slice 7)
       bowFrame(bodies, posed, now, frameMs); // (the bow, ranged slice 1)
@@ -15071,6 +15170,7 @@ const duelMain = (DM) => {
     // a task) without waiting on drawing the old room between slices
     if (placeCover) { ribbons.count = 0; glows.count = 0; return; }
     townFrame(bodies, eye, now); // (the hub's townsfolk)
+    errandFrame();
     Render.draw(renderer, {
       budget: frameBudget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
