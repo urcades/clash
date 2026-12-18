@@ -16,8 +16,9 @@
 //     speed
 //   Storm.light(L, f) → Sky.at's light with the flash added: the ambient,
 //     the sky's colours (the fog and the air take the ambient), and `bolt`
-//     for the renderer (the heaven pass draws it). The key light and its
-//     shadows are left as they are.
+//     for the renderer (the heaven pass draws it). While the strike outshines
+//     the sun or the moon it is the key light: from its direction, low for a
+//     far one, high for a near one, with the key light's shadows.
 window.Storm = (() => {
   const MIN_PM = 150; // rain (per mille) under which there is no lightning
   const EVERY_S = 11; // s between strikes on average in the heaviest rain
@@ -27,6 +28,9 @@ window.Storm = (() => {
   const CLOUD_M = 1400; // the cloud base the bolt comes down from (m)
   const LAST_S = 1.2; // a flash's longest (s)
   const COLOR = [0.78, 0.84, 1.0];
+  const KEY = 2.4; // the strike's key light at glow 1 (the noon sun is 0.62)
+  const KEY_MID = 0.35; // the height on the channel its light seems to come from (share of the cloud base)
+  const KEY_LOW = 0.07; // radians: the lowest the strike's light comes in
 
   const clamp01 = (x) => Math.max(0, Math.min(1, x));
   // a fixed hash of a whole second and a salt → 0..1
@@ -62,17 +66,18 @@ window.Storm = (() => {
     return e * Math.min(1.5, Math.pow(1500 / s.dist, 0.6));
   }
   function flash(t, pm) {
-    if (!(share(pm) > 0) || !Number.isFinite(t)) return { glow: 0, bolt: null };
-    let glow = 0, bolt = null;
+    if (!(share(pm) > 0) || !Number.isFinite(t)) return { glow: 0, bolt: null, key: null };
+    let glow = 0, bolt = null, key = null;
     for (let slot = Math.floor(t - LAST_S) - 1; slot <= Math.floor(t); slot++) {
       const s = strikeIn(slot, pm);
       if (!s) continue;
       const e = envelope(s, t);
       if (!(e > 0.005)) continue;
+      if (e > glow) key = { az: s.az, dist: s.dist, e };
       glow = Math.max(glow, e);
       if (s.dist <= BOLT_M && t >= s.t0 && (!bolt || s.dist < bolt.dist)) bolt = { az: s.az, top: Math.atan2(CLOUD_M, s.dist), seed: s.seed, glow: Math.min(1, e * 1.5), dist: s.dist };
     }
-    return { glow, bolt };
+    return { glow, bolt, key };
   }
   function thunders(from, to, pm) {
     const out = [];
@@ -92,7 +97,25 @@ window.Storm = (() => {
     const dark = 1 - clamp01(lum(L.sky) / 0.5); // (by day a flash shows less)
     const g = f.glow * (0.3 + 0.7 * dark);
     const plus = (c, k) => [c[0] + COLOR[0] * g * k, c[1] + COLOR[1] * g * k, c[2] + COLOR[2] * g * k];
-    return { ...L, sky: plus(L.sky, 0.9), ground: plus(L.ground, 0.25), zenith: plus(L.zenith, 0.55), horizon: plus(L.horizon, 0.45), bolt: f.bolt };
+    const out = { ...L, sky: plus(L.sky, 0.9), ground: plus(L.ground, 0.25), zenith: plus(L.zenith, 0.55), horizon: plus(L.horizon, 0.45), bolt: f.bolt };
+    // (Ed, 2026-12-18: "like mini, thin suns") the strike is the key light
+    // while it outshines the sun or the moon: from its channel's bright
+    // middle, low over a far one, so it rakes through arches and windows
+    // and throws hard shadows (the key light's cascades, and the air's
+    // shafts). Its colour is not dimmed by the overcast: it is under the
+    // clouds.
+    const k = f.key;
+    if (k) {
+      const kg = k.e * KEY * (0.4 + 0.6 * dark);
+      const color = [COLOR[0] * kg, COLOR[1] * kg, COLOR[2] * kg];
+      if (lum(color) > lum(L.color)) {
+        const up = Math.max(KEY_LOW, Math.atan2(CLOUD_M * KEY_MID, k.dist));
+        const c = Math.cos(up);
+        out.key = [Math.cos(k.az) * c, Math.sin(up), Math.sin(k.az) * c];
+        out.color = color;
+      }
+    }
+    return out;
   }
   return { MIN_PM, SOUND_M_S, hash, strikeIn, flash, thunders, light };
 })();
