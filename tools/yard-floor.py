@@ -27,7 +27,7 @@ Run: python3 tools/yard-floor.py > game/models/yard-floor.txt
 import math
 
 M = 1000
-FLOOR = 28                   # Ed's card, 2026-12-18: inside the cloud deck, 2.7 km up
+FLOOR = 20                   # Ed 2026-12-18: the end of the barracks, grazing the cloud deck's bottom (28 is the rootwork's, for later)
 LIFT = FLOOR * 96 * M + 4 * M  # tools/tower-plan.py's level(f)
 R_IN, R_OUT = 76 * M, 82 * M
 RIM = 55 * M                 # the moat's outer rim (yard.txt)

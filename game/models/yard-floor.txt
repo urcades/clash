@@ -2,7 +2,7 @@
 # its doc). Outside the field: seen, never walked.
 material towerstone stone ashlar 162 152 136 9 2400
 matter towerstone 0 0 0 1000 3 0
-anchor tower-floor 0 2692000 82000 0
+anchor tower-floor 0 1924000 82000 0
 box floor-gallery-0 towerstone -12000 0 -76000 12000 1000 -74000 8000 1000 2000 0 0
 box floor-gallery-1 towerstone -21000 0 -74000 21000 1000 -72000 8000 1000 2000 0 0
 box floor-gallery-2 towerstone -27000 0 -72000 27000 1000 -70000 8000 1000 2000 0 0
