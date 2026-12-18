@@ -148,8 +148,9 @@ FU = 'function furnish0(B, R, S) {'
 between(FU, '\n}\n', '''B.box(r.x0, 0.05, r.z0, r.x1, 0.15, r.z1, "i_floor"); for''', '''B.box(r.x0, 0.05, r.z0, r.x1, 0.15, r.z1, "i_floor"); if (GAME) return; for''')
 between(FU, '\n}\n', '''for (let z = r.z0 + 4; z < r.z1 - 3; z += 4)''', '''for (let z = r.z0 + (GAME ? 3 : 4); z < r.z1 - 3; z += 4)''')
 between(FU, '\n}\n', '''lamp(x, 7.5, z);''', '''lamp(x, GAME ? 5.4 : 7.5, z);''')
-guard('''  try { furnish0(B, R, S); } finally''', '''  if (GAME) fitRooms(B);
-  try { furnish0(B, R, S); if (GAME) furnishMore(B, R, S); } finally''')
+guard('''  try { furnish0(B, R, S); } finally { B.box = box0; }''', '''  if (GAME) fitRooms(B);
+  const k0 = B.b.length / 8;
+  try { furnish0(B, R, S); if (GAME) furnishMore(B, R, S); } finally { B.box = box0; if (GAME) (B.kept || (B.kept = [])).push([k0, B.b.length / 8]); }''')
 guard('function furnish(B, R, S) {', open(os.path.join(here, "game-hub.js")).read() + '\nfunction furnish(B, R, S) {')
 
 # (Clash) the buyer and the outfitter face Hall Square in the game: the
