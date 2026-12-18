@@ -317,6 +317,9 @@ window.SoundEvents = (() => {
       // how badly hurt the body already is, 0..1 (strainOf without wind):
       // a cry from a maimed body is a scream
       hurt: unit(d.hurt) ?? 0,
+      // (carry) how weak it has grown from blood lost, 0..1: a bled body's
+      // cries come out thinner and quieter, not louder
+      weak: unit(d.weak) ?? 0,
       breathy: unit(d.breathy) ?? 0,
       light: !!d.light,
       style: DEATH_STYLES.includes(d.style) ? d.style : null,
@@ -1311,6 +1314,32 @@ window.SoundEvents = (() => {
     return { dist, pan, gain, behind };
   }
 
+  // (carry) What stands between a sound at world `pos` and the listener
+  // whose view matrix is `view`, in the built place `b` (Place.current()
+  // when not given): 0 a clear line; 0.5 the straight line is blocked but
+  // one from OVER_M above the sound is clear (a low wall, a rail, a rise of
+  // ground: the sound bends over it); 1 walled off (another room, the
+  // keep's far side, under the floor). A ray a couple of metres at a time,
+  // stopping short of either end; voices are few, so it is cheap enough.
+  const OVER_M = 1.6, PATH_PIECE = 2;
+  function pathOf(pos, view, b) {
+    const P = window.Place, ear = listenerAt(view);
+    const place = b || (P && P.current ? P.current() : null);
+    if (!P || !place || !ear || !Array.isArray(pos)) return 0;
+    const blocked = (from) => {
+      const d = [ear[0] - from[0], ear[1] - from[1], ear[2] - from[2]], len = Math.hypot(d[0], d[1], d[2]);
+      if (len < 1) return false;
+      const u = d.map((v) => v / len), start = from.map((v, k) => v + u[k] * 0.3);
+      try {
+        return !!P.ray(place, start, u, len - 0.6, PATH_PIECE);
+      } catch {
+        return false;
+      }
+    };
+    if (!blocked(pos)) return 0;
+    return blocked([pos[0], pos[1] + OVER_M, pos[2]]) ? 1 : 0.5;
+  }
+
   // (the sound pass, slice 1) Where the listener whose view matrix is
   // `view` stands (the camera's position, world m), or null with no view.
   function listenerAt(view) {
@@ -1338,7 +1367,7 @@ window.SoundEvents = (() => {
   }
 
   return {
-    KINDS, HELD_KINDS, bowKindOf, feedOf, RUN_SPEED, VOICE_GAP_MS, MATERIALS, MATTER, SPEAKERS, FALLS, describe, place, speakerOf, listenerAt, acousticOf,
+    KINDS, HELD_KINDS, bowKindOf, feedOf, RUN_SPEED, VOICE_GAP_MS, MATERIALS, MATTER, SPEAKERS, FALLS, describe, place, speakerOf, listenerAt, acousticOf, pathOf,
     tally, noteChange, notePiece, tissueOf, census, peakOf, partState, momentumOf, cryOf, effortOf, voiceDue,
     stepWeight, partAt, strikingPart, metPart, itemFacts, clashOf, clashMomentum, fleshGrams, fallCause, deathOf,
     lengthOf, // (the sound pass, slice 3: a row's reach, mm, for a swing's whoosh)

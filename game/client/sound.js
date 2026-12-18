@@ -285,8 +285,10 @@ window.Sound = (() => {
   // echo; `dull` (0..1) takes off more of its top. Its nodes are let go
   // once its last part has ended (`v.end`, set by the parts).
   // (slice 1) `echo` false: no send to the echo (a bed).
-  const lpHz = (where, dull) => Math.max(400, (16000 / (1 + where.dist * 0.1)) * (1 - 0.35 * where.behind) * (1 - 0.6 * dull));
-  const sendOf = (where) => ECHO * (0.7 + Math.min(where.dist, 10) * 0.08);
+  // (carry: a voice's `cap`, the top its distance, walls and weather leave
+  // it, and `send`, its echo's share over the plain one)
+  const lpHz = (where, dull) => Math.max(400, Math.min(where.cap || Infinity, (16000 / (1 + where.dist * 0.1)) * (1 - 0.35 * where.behind) * (1 - 0.6 * dull)));
+  const sendOf = (where) => ECHO * (0.7 + Math.min(where.dist, 10) * 0.08) * (where.send || 1);
   function voice(where, dull = 0, near = false, echo = true) {
     const ctx = st.ctx, at = ctx.currentTime + 0.004 + Math.random() * 0.012;
     const input = ctx.createGain();
@@ -1105,12 +1107,15 @@ window.Sound = (() => {
   // long wail; a howl that starts at the top and falls.
   // (SCREAM: the figures to tune by ear. `from`: the pain at which a hit's
   // cry becomes a scream; `hurt`: how much an already maimed body adds)
-  const SCREAM = { from: 0.62, hurt: 0.6, level: [0.055, 0.095], pitch: [3, 4.6] };
+  const SCREAM = { from: 0.62, hurt: 0.6, level: [0.055, 0.095], pitch: [3, 4.6], weak: { level: 0.6, pitch: 0.3, len: 0.35, air: 0.4 } };
   function scream(v, d, throat, p, long, breathy) {
-    const top = (SCREAM.pitch[0] + (SCREAM.pitch[1] - SCREAM.pitch[0]) * p) * vary(0.06) * (long ? 1 : 0.92);
-    const g = (SCREAM.level[0] + (SCREAM.level[1] - SCREAM.level[0]) * p) * (long ? 1 : 0.85) * vary(0.1);
-    const len = (long ? 0.85 + 0.75 * p : 0.32 + 0.35 * p) * vary(0.12);
-    const b = Math.min(1, breathy * 0.3 + 0.12), rough = 0.45 + 0.55 * p, bright = 0.6 + 0.4 * p;
+    // (carry) a body bled weak can't throw its voice so high or so hard,
+    // nor hold it so long: thinner, breathier, shorter
+    const weak = d.weak || 0;
+    const top = (SCREAM.pitch[0] + (SCREAM.pitch[1] - SCREAM.pitch[0]) * p) * vary(0.06) * (long ? 1 : 0.92) * (1 - SCREAM.weak.pitch * weak);
+    const g = (SCREAM.level[0] + (SCREAM.level[1] - SCREAM.level[0]) * p) * (long ? 1 : 0.85) * vary(0.1) * (1 - SCREAM.weak.level * weak);
+    const len = (long ? 0.85 + 0.75 * p : 0.32 + 0.35 * p) * vary(0.12) * (1 - SCREAM.weak.len * weak);
+    const b = Math.min(1, breathy * 0.3 + 0.12 + SCREAM.weak.air * weak), rough = 0.45 + 0.55 * p, bright = 0.6 + 0.4 * p;
     const s = d.shape || 0, o = { throat, breathy: b, rough, bright, vibrato: long ? 0.04 : 0 };
     if (s === 1) {
       // the voice cracks: up to the top, a break above it, back
@@ -3938,13 +3943,57 @@ window.Sound = (() => {
   // What a body makes besides its voice, each kind's loudness over its
   // recipe's own (the voice's is VOICE_LEVEL, in `vocal`).
   const BODY_LEVEL = { breath: 7, heartbeat: 3, rustle: 3, step: 1.8 };
+  // (carry) How a voice carries to the listener: a cry is loud only near.
+  // The plain placing (SoundEvents.place) falls off gently, which suits a
+  // gunshot or a clash of steel; a throat is far weaker than either, so a
+  // voice falls off further, and loses its top with distance (the
+  // scream's piercing band goes first: a far cry is a thin wail). On top:
+  //   walls  a straight line blocked (SoundEvents.pathOf): quieter and
+  //          dull, heard round the corner (more of its echo); over a low
+  //          wall, half that
+  //   room   the listener inside (ring, room): the walls keep it up and the
+  //          echo grows with distance; out in the open the echo stays thin
+  //   rain   masks it, more the further it comes from
+  //   snow   falling and lying snow swallow it, its top first
+  //   wind   a strong wind masks it too
+  // `far` is the distance (m) at which the weather has its full say.
+  // Figures to tune by ear.
+  const CARRY = {
+    falloff: 0.045, from: 3, top: 14000, topEvery: 9,
+    wall: { gain: 0.28, hz: 650, send: 1.6 }, over: { gain: 0.6, hz: 1800, send: 1.25 },
+    inside: { falloff: 0.6, send: 0.05 }, open: { send: 0.7 },
+    far: 30, rain: { gain: 0.55, top: 0.45 }, snow: { gain: 0.35, lying: 0.4, top: 0.5 }, wind: { gain: 0.35 },
+    least: 0.008,
+  };
+  const CARRIES = new Set(["voice"]);
+  function carry(desc, where, view) {
+    if (!CARRIES.has(desc.kind) || own(desc) || desc.own || !view) return where;
+    const d = where.dist, C = CARRY, inside = st.place === "ring" || st.place === "room";
+    let gain = where.gain / (1 + Math.max(0, d - C.from) * C.falloff * (inside ? C.inside.falloff : 1));
+    let cap = C.top / (1 + d / C.topEvery), send = inside ? 1 + Math.min(d, 30) * C.inside.send : C.open.send;
+    const path = d > 2 && window.SoundEvents.pathOf ? window.SoundEvents.pathOf(desc.pos, view) : 0;
+    if (path > 0) {
+      const w = path >= 1 ? C.wall : C.over;
+      gain *= w.gain;
+      cap = Math.min(cap, w.hz);
+      send *= w.send;
+    }
+    // the weather round the listener, by how far the cry comes from
+    const m = Math.min(1, d / C.far);
+    const rain = st.rain && st.rainDesc ? st.rainDesc.strength : 0;
+    const snow = st.snow && st.snowDesc ? st.snowDesc.strength : 0, lying = (1 - (st.snowDamp ?? 1)) / 0.6;
+    const wind = st.gale && st.galeDesc ? Math.min(1, st.galeDesc.speed) : 0;
+    gain *= (1 - C.rain.gain * rain * m) * (1 - (C.snow.gain * snow + C.snow.lying * lying) * m) * (1 - C.wind.gain * wind * wind * m);
+    cap *= (1 - C.rain.top * rain * m) * (1 - C.snow.top * Math.max(snow, lying) * m);
+    return { ...where, gain: Math.max(0, gain), cap, send };
+  }
   function play(desc, view) {
     if (!desc || !st.ctx || st.muted) return false;
     const make = KINDS[desc.kind];
     if (!make || !window.SoundEvents) return false;
     try {
-      const where = window.SoundEvents.place(desc.pos, view);
-      if (where.gain < 0.02) return false;
+      const placed = window.SoundEvents.place(desc.pos, view), where = carry(desc, placed, view);
+      if (where.gain < (where === placed ? 0.02 : CARRY.least)) return false;
       const bg = background(desc);
       if (!admit(where.gain * importance(desc), bg)) return false;
       const v = voice(where, desc.own ? 0.5 : 0, own(desc)); // (into one's own body: closer and duller)
