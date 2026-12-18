@@ -4356,8 +4356,14 @@ const duelMain = (DM) => {
   // fitted at every build; drawn as body OUTFIT + the id, its flush part
   // painted on the skin with the scalp's paint
   const outfits = new Map(), dressed = new Map(), OUTFIT = 8000000;
+  // (a code at or past DRAWN_LOOK is a draw the server made for a new
+  // opponent, build::draw_look: its look rolled from the low 32 bits)
+  const DRAWN_LOOK = 2 ** 39;
   function lookCodeOf(id) {
-    if (bodyLooks.has(id)) return bodyLooks.get(id);
+    if (bodyLooks.has(id)) {
+      const c = bodyLooks.get(id);
+      return c >= DRAWN_LOOK ? Groom.encode(Groom.roll(c % 2 ** 32, formOf(id))) : c;
+    }
     // (drawn from its id and form only: its figures change as it grows
     // and come after its kind, so a look drawn from them changed in play)
     return Groom.encode(Groom.roll(Groom.seedOf(id, formOf(id), null), formOf(id)));
