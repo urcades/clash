@@ -68,10 +68,13 @@ pub const MEADOW_FILE: &str = "game/models/meadow.txt";
 const MEADOW: &str = include_str!("../models/meadow.txt");
 
 /// (The tower greybox) the tower (`game/models/tower.txt`, written by
-/// tools/tower-plan.py): the town and the tower's drum up to the cloud
-/// deck's top, to walk; its own arenas (`{data}/arenas-tower`).
+/// tools/tower-plan.py): the tower's drum up to the cloud deck's top, to
+/// walk; its own arenas (`{data}/arenas-tower`). (The root city, slice 1)
+/// its text runs on into the root city at its foot (`tower-city.txt`,
+/// written by tools/tower-city.mjs from the root city's diorama), which
+/// uses the base's materials.
 pub const TOWER_FILE: &str = "game/models/tower.txt";
-const TOWER: &str = include_str!("../models/tower.txt");
+const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"));
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range, (Shellshock) the yard, (beasts) the
@@ -1527,6 +1530,21 @@ mod tests {
         assert_eq!(b.top(-5000, 0), 8000, "the bridge");
         assert_eq!(b.standing_top(150, -26850, 2000), -4000, "the moat's floor, between its spikes");
         assert_eq!(b.standing_top(0, -27000, 2000), -2200, "a moat spike's top (spikes that kill: 1.8 m)");
+    }
+
+    /// (The root city, slice 1) The tower builds with the city at its
+    /// foot: you start on Hall Square, the portal's wicket is open, floor 1
+    /// stands on the podium.
+    #[test]
+    fn the_tower_builds_with_the_root_city_at_its_foot() {
+        let b = parse(TOWER).and_then(build).unwrap();
+        println!("the tower: {} blocks", b.blocks.len());
+        let start = b.anchor("player").unwrap();
+        assert_eq!(b.ground_at(start[0], start[2], 1000), Some(160), "Hall Square's paving");
+        assert_eq!(b.ground_at(2300, 51500, 10000), Some(8400), "through the portal's wicket");
+        assert_eq!(b.ground_at(0, 10000, 10000), Some(8400), "floor 1, on the podium");
+        assert_eq!(b.ground_at(0, 0, 101000), Some(8400), "under floor 2's deck's middle opening");
+        assert_eq!(b.ground_at(-8000, -30000, 100300), Some(100000), "the floor jump spot on deck 2");
     }
 
     /// (Shellshock) The yard builds, with its levels where its header says.

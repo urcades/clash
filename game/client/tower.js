@@ -6,8 +6,9 @@
 //     with it), Space rises, C sinks, Shift is ten times as fast (25 and
 //     250 m/s). Off again, you fall from where you are.
 //   PageUp / PageDown: up or down a floor, put on that floor's slab inside
-//     the drum by the foot of its stair (from outside: floor 0's).
-//   Home: back to the start, outside the north gate.
+//     the drum clear of its stair (from outside: floor 0's, the root
+//     city's floor 1, in the gate court inside the portal).
+//   Home: back to the start, on Hall Square.
 //
 //   Tower.create() → T; Tower.attach(T, doc) listens for those keys.
 //   Tower.flying(T) → whether it flies.
@@ -16,11 +17,15 @@
 //   Tower.jumps(T, player, start) → whether a floor jump or Home moved it
 //     (start: { pos, yaw } of the place's start; the caller sets the yaw).
 //   Tower.readout(T, p) shows the floor, height and conditions (Vista.weather).
-//   Tower.floorAt(y) → the floor (0..40) at height y m.
+//   Tower.floorAt(y) → the floor (0..40) at height y m; Tower.levelOf(f) →
+//   floor f's level (m): floor 0 is the podium inside the portal (8.4 m),
+//   floor f >= 1 stands at f x 96 m + 4 m (tools/tower-plan.py).
 window.Tower = (() => {
   const FLOOR = 96, FLOORS = 40;
   const SLOW = 25, FAST = 250; // m/s
-  const SPOT = [30, 0]; // a floor's landing spot (x, z m): clear of the stair and its hole
+  const SPOT = [-8, -30]; // a floor's landing spot (x, z m): clear of its stair and the holes and middle openings in the decks
+  const COURT = [0, 30]; // floor 0's: the gate court inside the portal
+  const PODIUM = 8.4, OFFSET = 4;
 
   function create() {
     return { fly: false, held: new Set(), jump: 0, home: false, to: null, look: null, el: null, last: "" };
@@ -49,7 +54,8 @@ window.Tower = (() => {
   }
 
   const flying = (T) => T.fly;
-  const floorAt = (y) => Math.max(0, Math.min(FLOORS, Math.floor((y + 0.5) / FLOOR)));
+  const floorAt = (y) => (y < FLOOR + OFFSET - 0.5 ? 0 : Math.max(0, Math.min(FLOORS, Math.floor((y - OFFSET + 0.5) / FLOOR))));
+  const levelOf = (f) => (f === 0 ? PODIUM : f * FLOOR + OFFSET);
 
   function fly(T, player, input, frameMs) {
     const dt = Math.min(0.1, frameMs / 1000), k = (a, b) => (T.held.has(a) ? 1 : 0) - (T.held.has(b) ? 1 : 0);
@@ -73,9 +79,10 @@ window.Tower = (() => {
     if (T.to) set(T.to);
     else if (T.home) set(start.pos);
     else {
-      const inside = Math.hypot(player.p[0], player.p[2]) < 44;
+      const inside = Math.hypot(player.p[0], player.p[2]) < 48;
       const f = Math.max(0, Math.min(FLOORS, (inside ? floorAt(player.p[1]) : 0) + (inside ? T.jump : Math.max(0, T.jump - 1))));
-      set([SPOT[0], f * FLOOR + 0.05, SPOT[1]]);
+      const at = f === 0 ? COURT : SPOT;
+      set([at[0], levelOf(f) + 0.05, at[1]]);
     }
     T.jump = 0;
     T.home = false;
@@ -90,9 +97,9 @@ window.Tower = (() => {
     const deck = window.Vista ? (y >= Vista.DECK[0] && y < Vista.DECK[1] ? " · in the cloud deck" : y >= Vista.DECK[1] ? " · above the deck" : "") : "";
     const where = inside ? `floor ${f} of ${FLOORS}` : `outside, level with floor ${f}`;
     const cond = w ? ` · ${w.tempC.toFixed(1)} °C · wind ${Math.round(w.windMs)} m/s · ${w.pressure.toFixed(0)} kPa` : "";
-    const text = `${where} · ${Math.round(y).toLocaleString()} m up${cond}${deck}${T.fly ? " · FLYING" : ""}\nL fly (Shift fast, Space/C up/down) · PgUp/PgDn a floor · Home the gate`;
+    const text = `${where} · ${Math.round(y).toLocaleString()} m up${cond}${deck}${T.fly ? " · FLYING" : ""}\nL fly (Shift fast, Space/C up/down) · PgUp/PgDn a floor · Home Hall Square`;
     if (text !== T.last) { T.el.textContent = text; T.last = text; }
   }
 
-  return { create, attach, flying, fly, jumps, readout, floorAt, FLOOR, FLOORS };
+  return { create, attach, flying, fly, jumps, readout, floorAt, levelOf, FLOOR, FLOORS };
 })();

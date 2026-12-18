@@ -1049,6 +1049,41 @@ void main() {
   } else if (pattern == 12) {
     // water and oil (later slices): flat, darker toward the edges
     c *= 0.9 + 0.1 * smoothstep(0.0, 0.2, e);
+  } else if (pattern >= 13 && pattern <= 16) {
+    // (the root city, slice 1) masonry laid across the world, as the root
+    // city's diorama draws it: in the face's plane (m), courses up its sides
+    bool side = abs(vNormalL.y) < 0.5;
+    vec2 g = abs(vNormalL.x) > 0.5 ? vLocal.zy : side ? vLocal.xy : vLocal.xz;
+    float mort = 0.0;
+    if (pattern == 13) {
+      // megaliths: courses over a metre high, blocks two to three metres
+      // long, bevelled edges, a few stones of a warmer bed
+      float hh = side ? 1.15 : 1.6, row = floor(g.y / hh), L = 1.8 + 1.6 * h21(vec2(row, 5.0)), off = h21(vec2(row, 9.0)) * L;
+      float ci = floor((g.x + off) / L), j = h21(vec2(row, ci));
+      float ex = fract((g.x + off) / L) * L, ey = fract(g.y / hh) * hh, ed = min(min(ex, L - ex), min(ey, hh - ey));
+      c *= (0.84 + 0.26 * j) * (0.9 + 0.2 * speck);
+      if (ed < 0.03) mort = 1.0; else if (ed < 0.11) c *= 0.86;
+      if (h21(vec2(row, ci) + 11.0) > 0.9) c = mix(c, vec3(0.62, 0.5, 0.42), 0.35);
+    } else if (pattern == 14) {
+      // brick: 80 mm courses of 260 mm bricks, half-bond
+      float row = floor(g.y / 0.08), off = mod(row, 2.0) * 0.13, j = h21(vec2(row, floor((g.x + off) / 0.26)));
+      c *= 0.8 + 0.36 * j;
+      if (side && (fract(g.y / 0.08) < 0.26 || fract((g.x + off) / 0.26) < 0.08)) mort = 0.8;
+    } else if (pattern == 15) {
+      // roof tiles: rows along the block's longer side, each tile rounded
+      vec2 q = wh.x >= wh.y ? uv.yx : uv;
+      float t = fract(q.x / 0.22), j = h21(vec2(floor(q.x / 0.22), floor(q.y / 0.36 + h21(vec2(floor(q.x / 0.22), 2.0)))));
+      c *= (0.78 + 0.3 * j) * (0.72 + 0.34 * sin(3.1416 * t));
+      if (side) c *= 0.72; else if (t < 0.1) c *= 0.6;
+    } else {
+      // bands: 420 mm courses of the stone, every other one brick
+      float row = floor(vLocal.y / 0.42), L = 0.9 + 0.3 * h21(vec2(row, 1.0)), off = mod(row, 2.0) * 0.45;
+      float j = h21(vec2(row, floor((g.x + off) / L)));
+      if (mod(row, 2.0) > 0.5) c = vec3(0.66, 0.38, 0.28) * tone;
+      c *= 0.9 + 0.18 * j;
+      if (side && (fract(vLocal.y / 0.42) * 0.42 < 0.021 || fract((g.x + off) / L) * L < 0.021)) mort = 1.0;
+    }
+    c *= mix(1.0, 0.6, mort);
   } else {
     // grain: stripes across the timber's length, a dark line at its edges
     float across = wh.x >= wh.y ? uv.y : uv.x;
@@ -2687,7 +2722,7 @@ void main() {
   // (the yard, worn) which patterns take the wear: stone's (flags, cobbles,
   // ashlar, rock); statues and their hollows are carved (no worn edges or
   // streaks, the moss fainter), as any material named `-worn`
-  const WEARS = ["flag", "cobble", "ashlar", "rock"];
+  const WEARS = ["flag", "cobble", "ashlar", "rock", "megalith", "brick", "bands"];
   function placeMaterials(a, materials, field, wear) {
     const colors = new Float32Array(3 * MATERIALS), vary = new Float32Array(MATERIALS), pattern = new Int32Array(MATERIALS), wears = new Int32Array(MATERIALS);
     materials.slice(0, MATERIALS).forEach((mat, i) => {
