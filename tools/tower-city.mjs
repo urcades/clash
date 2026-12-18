@@ -56,6 +56,7 @@ const MAT = {
   leaf: "leaf", flower: "leaf", flower2: "leaf",
   cloth: "cloth", cloth2: "cloth", robe: "cloth", robe2: "cloth", i_cloth: "cloth", fascia: "cloth", fascia2: "cloth",
   stream: "water", skin: null, hair: null, ground: "setts",
+  nightlit: "lit", // (the far city: tools/root-city/skyline.js) lit by night, whatever the draw
 };
 
 const city = City.build("antique", { game: true });
@@ -216,7 +217,7 @@ out.push(`# The root city at the Tower's foot (slice 1), written by
 # far city round it. Don't edit by hand: run it again.
 # Its materials are tower.txt's (tools/tower-plan.py). ${lines.length} boxes.
 `);
-out.push(...lines);
+for (const l of lines) out.push(l);
 // (the hub at night) the diorama's lamps as the place's lights: lanterns,
 // sconces and lamp posts lit at dusk (FireLight's lamp-*); hearths, the
 // forge and the lamps indoors burning day and night (candle-*: small, warm)

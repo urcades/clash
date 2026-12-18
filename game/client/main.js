@@ -4546,6 +4546,7 @@ const duelMain = (DM) => {
     if (run === false && net) net.send(hourLine(lightState.hour));
     Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
   };
+  window.duelHour = (hour, run) => panel.onLight(hour, run); // (browser checks: the hour set, e.g. the Tower's skyline at night)
   panel.onWeather = (line) => { if (net) net.send(`weather ${line}`); };
   Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
   // (weather and light, slice L3) The air (Air): the fog (weather, slice
