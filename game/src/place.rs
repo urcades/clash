@@ -1345,10 +1345,14 @@ impl Built {
     /// highest top there with `clear` mm free over it (a body fits), the
     /// field's bottom over nothing. A respawn's place: not the cellar's
     /// floor under the keep's (the lowest top), and not inside a roof.
+    /// (The Tower's world, 2026-12-18) only tops inside the field: the yard's
+    /// Tower floor has its ceiling 96 m up, over the walkway, and a respawn
+    /// was set down on it.
     pub fn standing_top(&self, x: i32, z: i32, clear: i32) -> i32 {
         let mut tops = Vec::new();
+        let roof = self.plan.field[4];
         self.near(x, z, x, z, |b| {
-            if x >= b[0] && x < b[3] && z >= b[2] && z < b[5] {
+            if x >= b[0] && x < b[3] && z >= b[2] && z < b[5] && b[4] <= roof {
                 tops.push(b[4]);
             }
         });
@@ -1366,10 +1370,10 @@ impl Built {
         self.plan.field[1]
     }
 
-    /// The top of the place under (x, z): the highest top there; the
-    /// field's bottom over nothing.
+    /// The top of the place under (x, z): the highest top there inside the
+    /// field (not a Tower floor's ceiling); the field's bottom over nothing.
     pub fn top(&self, x: i32, z: i32) -> i32 {
-        self.ground_at(x, z, i32::MAX).unwrap_or(self.plan.field[1])
+        self.ground_at(x, z, self.plan.field[4]).unwrap_or(self.plan.field[1])
     }
 
     /// Whether `p` (mm) is inside a block (on its top or bottom is not).
