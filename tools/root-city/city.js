@@ -233,7 +233,7 @@ function stall(F, o, T, wOff, S, rnd) {
   const goods = ["pot", "cloth2", "leaf", "flower2", "pot", "rope", "board", "cloth"];
   for (let u = c0 + 0.08; u < c1 - 0.2;) { const wdt = 0.12 + rnd() * 0.16, h = 0.06 + rnd() * 0.26, m = goods[Math.floor(rnd() * goods.length)]; const w0 = wOff + rnd() * 0.25; F.box(u, u + wdt, 0.95, 0.95 + h, w0, w0 + 0.12 + rnd() * 0.2, m, rnd()); if (m === "pot" && rnd() < 0.6) F.box(u + 0.02, u + wdt - 0.02, 0.95 + h, 0.95 + h + 0.05, w0 + 0.03, w0 + 0.1, "pot", 0.2); u += wdt + 0.04 + rnd() * 0.1; }
   for (let s = 0; s < 6; s++) F.box(o.u0 - 0.05, o.u1 + 0.05, sp - 0.1 + s * 0.07, sp - 0.04 + s * 0.07, wOff + s * 0.18, wOff + (s + 1) * 0.18, "shutter", o.tint ?? 0.3);
-  for (const u of [o.u0 + 0.02, o.u1 - 0.06]) F.box(u, u + 0.04, 0.95, sp + 0.3, wOff + 0.95, wOff + 0.99, "timber");
+  for (const u of [o.u0 + 0.02, o.u1 - 0.06]) F.box(u, u + 0.04, GAME ? 0 : 0.95, sp + 0.3, wOff + 0.95, wOff + 0.99, "timber");
   // things hung from the shutter: bunches, a pan
   for (let u = o.u0 + 0.3; u < o.u1 - 0.2; u += 0.45 + rnd() * 0.3) if (rnd() < 0.6) { const m = rnd() < 0.5 ? "leaf" : rnd() < 0.5 ? "rope" : "iron"; F.box(u, u + 0.01, sp - 0.4, sp, wOff + 0.5, wOff + 0.51, "rope"); F.box(u - 0.07, u + 0.08, sp - 0.65, sp - 0.4, wOff + 0.44, wOff + 0.58, m, rnd()); }
 }
@@ -784,17 +784,18 @@ function build(styleName, opts = {}) {
       if (heal) { o.service = "The healer"; o.emblem = "mortar"; B.services.push(["The healer", x + W / 2, 4, ZS0]); }
       o.floors = [4.8, 4.2, 4.0, 3.8, 3.4].slice(0, (S.old ? 2 : 3) + Math.floor(R() * 3)); o.vane = R() < 0.35; o.secret = S.secret;
       if (R() < (S.towers || 0) && W < 8.5) towerize(o, R);
-      const F = new Frame(B, x, ZS0, 1, 0, 0, 1); // facing +z, u runs +x
-      const r = house(F, o); if (R() < S.domes && !o.vane) belvedere(B, x + W / 2, r.top, ZS0 - 5, S); x += W;
+      const F = new Frame(GAME && x > -5.01 && x < 5 ? new Builder() : B, x, ZS0, 1, 0, 0, 1); // facing +z, u runs +x
+      const r = house(F, o); if (R() < S.domes && !o.vane) belvedere(F.B, x + W / 2, r.top, ZS0 - 5, S); x += W;
     }
     // the gate house over the passage where the bridge lands
     const o = houseCommon("civic"); o.W = 10; o.D = 14; o.kind = "home"; o.arcade = 3.6; o.arcArch = "round"; o.floors = [6.0, 4.4, 4.0, 3.0]; o.noTimber = true; o.noShutters = true; o.jetty = 0;
     o.groundMat = "stone"; o.wallMat = "stone"; o.upperMat = S.civicMat === "bands" ? "bands" : "stone"; o.roof = "hip"; o.eave = 0.6; o.vane = true; o.tint = 0.5; o.doorBay = 9;
-    const F = new Frame(B, -5, ZS0, 1, 0, 0, 1); const r = house(F, o);
+    const F = new Frame(GAME ? new Builder() : B, -5, ZS0, 1, 0, 0, 1); const r = house(F, o);
+    if (GAME) gateHouse(B, ZS0); else { // (Clash) game-gate.js
     // cut through: the passage is the arcade's middle, with a gate of iron
     B.box(-2.3, 0, ZS0 - 14, 2.3, 5.4, ZS0 - 4.3, "dark");
     gate(B, 0, 0, ZS0 - 4.25, 4.2, 5.2, S);
-    if (S.old) rose(B, 0, 8.6, ZS0, 1.15, 1); else clock(B, 0, 8.8, ZS0 + 0.05, S, true);
+    if (S.old) rose(B, 0, 8.6, ZS0, 1.15, 1); else clock(B, 0, 8.8, ZS0 + 0.05, S, true); }
   }
 
   // ---- the aqueduct striding over the canal toward the Tower
@@ -1461,6 +1462,143 @@ function fitRooms(B) {
   for (const r of B.rooms) {
     const t = T[r.kind], i = t && (B.interiors || []).find((q) => q.name === t[0]);
     if (i) Object.assign(r, { x0: i.x0 - t[1], x1: i.x1 + t[1], z0: i.z0 - t[1], z1: i.z1 + t[1] });
+  }
+}
+
+// (Clash) The canal gate, for the game only (tools/root-city/vendor.py
+// splices this file into the copy of city.js; build(..., { game: true })).
+//
+// Where the bridge lands on the south bank, the diorama has a house with a
+// passage cut through its ground floor: a rectilinear hallway. In the game
+// it is the quarter's gate to the Tower Road, so it is a gate of honour:
+// a stone block (10 m wide, as the plot, 14 m deep) pierced by a round arch
+// 6 m wide and 9 m to its crown, a coffered barrel vault through it, and on
+// both faces marble columns with gilded capitals on pedestals, a moulded
+// archivolt with a gilt fillet, a keystone, gilded roundels in the
+// spandrels, an entablature with dentils that breaks forward over the
+// columns, and an attic with a gilt inscription between gilded finials. On
+// the canal face two round-headed niches flank the arch for saints
+// (B.statues, carved by the statues thread). The iron gates stand open
+// against the vault's walls; lanterns light both faces and the vault.
+//
+// z0 is the plot's canal front (the diorama's ZS0); the block runs south to
+// z0 - 14, x -5..5.
+function gateHouse(B, z0) {
+  const HW = 5, D = 14, zb = z0 - D, AW = 3.0, SP = 6.0, CROWN = SP + AW, TOP = 15.0, G = "gold";
+  const NICHE = { a: 3.12, b: 4.37, v0: 0.6, v1: 3.2, deep: 0.6 }; // |x| a..b, sill to head
+  const COLX = 4.68, COLR = 0.34; // the columns' middles (|x|) and radius
+  const inArch = (x, y) => Math.abs(x) < AW && (y < SP || x * x + (y - SP) ** 2 < AW * AW);
+  const inNiche = (x, y) => { const ax = Math.abs(x); return inOpen({ u0: NICHE.a, u1: NICHE.b, v0: NICHE.v0, v1: NICHE.v1, arch: "round" }, ax, y); };
+  // a slab of the block from za to zb2, its cross-section less the arch (and the niches)
+  const slab = (za, zz, niches) => {
+    const nu = Math.round(2 * HW / CELL), nv = Math.round(TOP / CELL), g = new Uint8Array(nu * nv);
+    for (let j = 0; j < nv; j++) { const y = (j + 0.5) * CELL; for (let i = 0; i < nu; i++) { const x = -HW + (i + 0.5) * CELL; if (!inArch(x, y) && !(niches && inNiche(x, y))) g[j * nu + i] = 1; } }
+    greedy(g, nu, nv, (L, i0, j0, i1, j1) => B.box(-HW + i0 * CELL, j0 * CELL, za, -HW + i1 * CELL, j1 * CELL, zz, "stone", 0.45));
+  };
+  slab(z0 - NICHE.deep, z0, true);
+  slab(zb, z0 - NICHE.deep, false);
+
+  // shapes in a face's plane: x across, y up, w outward from the face
+  for (const nz of [1, -1]) {
+    const zf = nz > 0 ? z0 : zb, north = nz > 0;
+    const fb = (x0, x1, y0, y1, w0, w1, m, t) => B.box(x0, y0, zf + nz * w0, x1, y1, zf + nz * w1, m, t);
+    const both = (x0, x1, y0, y1, w0, w1, m, t) => { fb(x0, x1, y0, y1, w0, w1, m, t); fb(-x1, -x0, y0, y1, w0, w1, m, t); };
+    // a ring (r0..r1 round cx, cy; the upper half if `half`) in the face, w0..w1
+    const ring = (cx, cy, r0, r1, w0, w1, m, half) => {
+      const n = Math.round(2 * r1 / CELL), g = new Uint8Array(n * n);
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const dx = (i + 0.5) * CELL - r1, dy = (j + 0.5) * CELL - r1, d = Math.hypot(dx, dy); if (d >= r0 && d < r1 && (!half || dy >= 0)) g[j * n + i] = 1; }
+      greedy(g, n, n, (L, i0, j0, i1, j1) => fb(cx - r1 + i0 * CELL, cx - r1 + i1 * CELL, cy - r1 + j0 * CELL, cy - r1 + j1 * CELL, w0, w1, m));
+    };
+    // a rusticated base course and a plinth moulding
+    both(AW, HW, 0, 1.1, 0, 0.12, "plinth");
+    both(AW, HW, 1.1, 1.25, 0, 0.2, "trim");
+    // the archivolt: two fasciae and a gilt fillet, the arch's own reveal moulded
+    ring(0, SP, AW, AW + 0.45, 0, 0.14, "trim", true);
+    ring(0, SP, AW + 0.45, AW + 0.78, 0, 0.24, "trim", true);
+    ring(0, SP, AW + 0.78, AW + 0.88, 0, 0.3, G, true);
+    ring(0, SP, AW - 0.12, AW, -0.4, 0.06, G, true);
+    both(AW - 0.12, AW, 0.2, SP, -0.4, 0.06, "trim");
+    // the imposts: a moulded band from the arch to the columns at the springing
+    both(AW, COLX - COLR, SP - 0.45, SP - 0.25, 0, 0.18, "trim"); both(AW - 0.1, COLX - COLR, SP - 0.25, SP, 0, 0.28, "trim"); both(AW, COLX - COLR, SP - 0.3, SP - 0.25, 0.18, 0.3, G);
+    // the keystone, its face a gilded boss
+    fb(-0.42, 0.42, CROWN - 0.15, 10.2, 0, 0.42, "marble"); fb(-0.52, 0.52, 9.9, 10.2, 0, 0.5, "trim");
+    fb(-0.22, 0.22, CROWN + 0.15, CROWN + 0.7, 0.42, 0.5, G); fb(-0.12, 0.12, CROWN + 0.25, CROWN + 0.6, 0.5, 0.56, G);
+    // gilded roundels (wreaths) in the spandrels
+    for (const s of [-1, 1]) { ring(s * 2.72, 9.38, 0.28, 0.46, 0, 0.14, G); ring(s * 2.72, 9.38, 0, 0.28, 0, 0.06, "marble"); fb(s * 2.72 - 0.08, s * 2.72 + 0.08, 9.3, 9.46, 0.06, 0.14, G); }
+    // columns: pedestals, marble shafts (half sunk in the piers), gilded bases and capitals
+    for (const s of [-1, 1]) {
+      const c = s * COLX;
+      fb(c - 0.55, c + 0.55, 0, 1.6, 0, 0.9, "stone"); fb(c - 0.62, c + 0.62, 0, 0.22, 0, 0.98, "trim"); fb(c - 0.62, c + 0.62, 1.5, 1.68, 0, 0.98, "trim");
+      fb(c - 0.3, c + 0.3, 0.45, 1.25, 0.9, 0.94, G); // a gilt panel on the pedestal
+      const w = 0.45, shaft = (r, y0, y1, m) => { for (let x = -r; x < r - 1e-6; x += 0.1) { const h = Math.sqrt(Math.max(0, r * r - (x + 0.05) ** 2)); fb(c + x, c + x + 0.1, y0, y1, Math.max(0, w - h), w + h, m); } };
+      shaft(COLR + 0.1, 1.68, 1.84, G); shaft(COLR + 0.04, 1.84, 1.98, "trim");
+      shaft(COLR, 1.98, 9.2, "marble");
+      for (let k = 0; k < 4; k++) fb(c - 0.025 + (k - 1.5) * 0.16, c + 0.025 + (k - 1.5) * 0.16, 2.1, 9.1, w + COLR - 0.04, w + COLR + 0.0, "trim"); // fluting's fillets
+      shaft(COLR + 0.03, 9.2, 9.32, G); shaft(COLR + 0.12, 9.32, 9.62, G); shaft(COLR + 0.22, 9.62, 9.9, G);
+      fb(c - 0.6, c + 0.6, 9.9, 10.2, 0, w + 0.6, "trim");
+    }
+    // niches for saints on the canal face: round heads, gilt conches, sills
+    if (north) for (const s of [-1, 1]) {
+      const a = NICHE.a, b = NICHE.b, m = (a + b) / 2, r = (b - a) / 2, spg = NICHE.v1 - r;
+      ring(s * m, spg, 0, r, -NICHE.deep, -NICHE.deep + 0.06, G, true);
+      ring(s * m, spg, r, r + 0.16, 0, 0.1, "trim", true);
+      fb(s * m - r - 0.16, s * m - r, NICHE.v0, spg, 0, 0.1, "trim"); fb(s * m + r, s * m + r + 0.16, NICHE.v0, spg, 0, 0.1, "trim");
+      fb(s * m - r - 0.2, s * m + r + 0.2, NICHE.v0 - 0.16, NICHE.v0, -NICHE.deep, 0.22, "trim");
+      fb(s * m - 0.3, s * m + 0.3, NICHE.v0 - 0.5, NICHE.v0 - 0.2, 0, 0.08, G); // a gilt tablet under the sill
+      (B.statues || (B.statues = [])).push([s * m, NICHE.v0, z0 - NICHE.deep / 2, "saint", 1.0, 0]);
+    } else for (const s of [-1, 1]) { // a gilt tablet in a moulded frame on each pier of the Tower face
+      const m = (NICHE.a + NICHE.b) / 2; fb(s * m - 0.55, s * m + 0.55, 2.2, 3.9, 0, 0.1, "trim"); fb(s * m - 0.42, s * m + 0.42, 2.33, 3.77, 0.1, 0.14, "marble");
+      for (let y = 2.55; y < 3.6; y += 0.22) fb(s * m - 0.3, s * m + 0.3, y, y + 0.08, 0.14, 0.16, G);
+    }
+    // lanterns on bronze brackets over the niches / tablets
+    for (const s of [-1, 1]) {
+      const x = s * (NICHE.a + NICHE.b) / 2, y = 4.4;
+      fb(x - 0.04, x + 0.04, y - 0.3, y, 0, 0.55, "bronze"); fb(x - 0.04, x + 0.04, y - 0.3, y + 0.05, 0.5, 0.58, "bronze");
+      fb(x - 0.17, x + 0.17, y - 0.75, y - 0.3, 0.37, 0.71, "lamp"); fb(x - 0.2, x + 0.2, y - 0.3, y - 0.22, 0.34, 0.74, G); fb(x - 0.2, x + 0.2, y - 0.83, y - 0.75, 0.34, 0.74, G);
+      B.lights.push([x, y - 0.5, zf + nz * 0.54]);
+    }
+    // the entablature, breaking forward over the columns: architrave, frieze with a gilt band, a dentilled cornice
+    const ent = (x0, x1, f) => {
+      fb(x0, x1, 10.2, 10.62, 0, 0.3 + f, "trim");
+      fb(x0, x1, 10.62, 11.08, 0, 0.24 + f, "stone", 0.3); fb(x0, x1, 10.79, 10.9, 0.24 + f, 0.28 + f, G);
+      fb(x0, x1, 11.08, 11.22, 0, 0.42 + f, "trim");
+      for (let x = x0 + 0.04; x < x1 - 0.1; x += 0.22) fb(x, x + 0.12, 11.22, 11.4, 0.36 + f, 0.52 + f, "trim");
+      fb(x0, x1, 11.22, 11.4, 0, 0.36 + f, "trim");
+      fb(x0, x1, 11.4, 11.62, 0, 0.7 + f, "trim"); fb(x0, x1, 11.62, 11.7, 0, 0.62 + f, G);
+    };
+    ent(-COLX + 0.62, COLX - 0.62, 0); for (const s of [-1, 1]) ent(s > 0 ? COLX - 0.62 : -HW - 0.05, s > 0 ? HW + 0.05 : -COLX + 0.62, 0.6);
+    // the attic: pedestals over the columns, an inscription in gilt letters between them
+    both(COLX - 0.62, HW + 0.05, 11.7, 14.3, 0, 0.6, "stone"); both(COLX - 0.4, HW - 0.15, 12.3, 13.7, 0.6, 0.66, G);
+    fb(-3.0, 3.0, 11.7, 11.95, 0, 0.22, "trim"); fb(-2.9, 2.9, 11.95, 14.0, 0, 0.12, "marble"); fb(-3.0, 3.0, 14.0, 14.3, 0, 0.22, "trim");
+    for (let line = 0; line < 2; line++) { const y = 13.25 - line * 0.72; let x = -2.55; let k = 0; while (x < 2.45) { const w = 0.1 + 0.16 * h1j(k + line * 31 + (north ? 0 : 97), 3.7); if (h1j(k, line + (north ? 1 : 5)) > 0.18) fb(x, Math.min(2.55, x + w), y - 0.42, y, 0.12, 0.16, G); x += w + 0.08; k++; } }
+    // the crowning cornice, a blocking course, gilded finials on the pedestals
+    fb(-HW - 0.05, HW + 0.05, 14.3, 14.5, 0, 0.45, "trim"); both(COLX - 0.62, HW + 0.05, 14.3, 14.5, 0, 1.05, "trim");
+    fb(-HW - 0.05, HW + 0.05, 14.5, 14.75, 0, 0.6, "trim"); both(COLX - 0.62, HW + 0.05, 14.5, 14.75, 0, 1.2, "trim"); fb(-HW - 0.05, HW + 0.05, 14.75, 14.82, 0, 0.5, G);
+    fb(-HW, HW, 15.0, 15.7, -0.4, 0, "stone"); fb(-HW, HW, 15.7, 15.82, -0.45, 0.05, "trim");
+    for (const s of [-1, 1]) { const c = s * COLX, w = 0.3; fb(c - 0.4, c + 0.4, 15.0, 15.35, w - 0.4, w + 0.4, "trim"); fb(c - 0.28, c + 0.28, 15.35, 15.55, w - 0.28, w + 0.28, G); fb(c - 0.2, c + 0.2, 15.55, 16.25, w - 0.2, w + 0.2, G); fb(c - 0.28, c + 0.28, 15.75, 16.05, w - 0.28, w + 0.28, G); fb(c - 0.08, c + 0.08, 16.25, 16.75, w - 0.08, w + 0.08, G); }
+    fb(-0.5, 0.5, 15.82, 16.4, -0.3, 0.1, "trim"); fb(-0.3, 0.3, 16.4, 16.6, -0.2, 0.0, G); // a crest over the keystone
+  }
+  // the roof: a stone terrace inside the parapets
+  B.box(-HW, TOP, zb + 0.4, HW, TOP + 0.3, z0 - 0.4, "stone", 0.5);
+
+  // the vault: moulded transverse ribs on pilaster strips, gilded bosses between them, lamps hung from the crown
+  const RIBS = [z0 - 1.2, z0 - 4.6, z0 - 7.0, z0 - 9.4, zb + 1.2];
+  for (const zr of RIBS) {
+    const n = Math.round(2 * AW / CELL), nv = Math.round(AW / CELL), g = new Uint8Array(n * nv);
+    for (let j = 0; j < nv; j++) for (let i = 0; i < n; i++) { const dx = (i + 0.5) * CELL - AW, dy = (j + 0.5) * CELL, d = Math.hypot(dx, dy); if (d >= AW - 0.16 && d < AW) g[j * n + i] = 1; }
+    greedy(g, n, nv, (L, i0, j0, i1, j1) => B.box(-AW + i0 * CELL, SP + j0 * CELL, zr - 0.25, -AW + i1 * CELL, SP + j1 * CELL, zr + 0.25, "trim"));
+    for (const s of [-1, 1]) { B.box(s * (AW - 0.16), 0, zr - 0.3, s * AW, SP, zr + 0.3, "trim"); B.box(s * (AW - 0.22), SP - 0.3, zr - 0.35, s * AW, SP, zr + 0.35, "trim"); }
+  }
+  for (let k = 0; k < RIBS.length - 1; k++) {
+    const za = RIBS[k + 1] + 0.25, zz = RIBS[k] - 0.25, zm = (za + zz) / 2;
+    for (const a of [Math.PI / 6, Math.PI / 3, Math.PI / 2, Math.PI * 2 / 3, Math.PI * 5 / 6]) { const x = Math.cos(a) * (AW - 0.04), y = SP + Math.sin(a) * (AW - 0.04); for (const z of [zm - (zz - za) / 4, zm + (zz - za) / 4]) B.box(x - 0.09, y - 0.09, z - 0.09, x + 0.09, y + 0.09, z + 0.09, G); }
+    if (k === 1 || k === 2) { B.box(-0.01, CROWN - 2.2, zm - 0.01, 0.01, CROWN - 0.05, zm + 0.01, "iron"); B.box(-0.2, CROWN - 2.75, zm - 0.2, 0.2, CROWN - 2.2, zm + 0.2, "lamp"); B.box(-0.24, CROWN - 2.25, zm - 0.24, 0.24, CROWN - 2.15, zm + 0.24, G); B.box(-0.24, CROWN - 2.82, zm - 0.24, 0.24, CROWN - 2.72, zm + 0.24, G); B.lights.push([0, CROWN - 2.5, zm]); }
+  }
+  // the iron gates, opened back against the vault's walls by the canal mouth, gilt spear heads
+  for (const s of [-1, 1]) {
+    const x = s * (AW - 0.3), za = z0 - 1.55, zz = za - (AW - 0.35);
+    for (let z = za; z > zz; z -= 0.15) { B.box(x - 0.016, 0.05, z - 0.016, x + 0.016, 4.9, z + 0.016, "iron"); B.box(x - 0.035, 4.9, z - 0.035, x + 0.035, 5.1, z + 0.035, G); }
+    for (const y of [0.2, 1.4, 2.6, 4.6]) B.box(x - 0.025, y, zz, x + 0.025, y + 0.06, za, "iron");
   }
 }
 
