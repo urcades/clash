@@ -122,7 +122,7 @@ const STYLES = {
 // ------------------------------------------------------------ helpers
 function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
-function Builder() { this.b = []; this.tris = []; this.water = []; this.lights = []; }
+function Builder() { this.b = []; this.tris = []; this.water = []; this.lights = []; this.statues = []; }
 Builder.prototype.box = function (x0, y0, z0, x1, y1, z1, mat, tint = 0.5) {
   if (x1 < x0) [x0, x1] = [x1, x0]; if (y1 < y0) [y0, y1] = [y1, y0]; if (z1 < z0) [z0, z1] = [z1, z0];
   if (x1 - x0 < 1e-4 || y1 - y0 < 1e-4 || z1 - z0 < 1e-4) return;
@@ -567,6 +567,7 @@ function dome(B, cx, y, cz, R, S, far) {
   for (let k = 0; k < n; k++) { const a0 = (k / n) * Math.PI / 2, a1 = ((k + 1) / n) * Math.PI / 2; const r = R * Math.cos(a0); ring(y + 2.45 + R * Math.sin(a0), y + 2.45 + R * Math.sin(a1), r, "copperA"); }
   const top = y + 2.45 + R;
   ring(top - 0.1, top + 1.4, R * 0.22, "trim"); ring(top + 1.4, top + 1.6, R * 0.28, "copperA"); ring(top + 1.6, top + 2.1, R * 0.12, "copperA");
+  if (GAME) { B.statues.push([cx, top + 2.1, cz, "angel", Math.min(2.4, Math.max(1.1, R * 0.32)), Math.round(R * 97) % 360, far ? 1 : 0]); return top + 2.1 + R * 0.6; } // (Clash) a bronze angel on the lantern
   B.box(cx - 0.05, top + 2.1, cz - 0.05, cx + 0.05, top + 3.2, cz + 0.05, S.gild);
   B.box(cx - 0.15, top + 2.6, cz - 0.15, cx + 0.15, top + 2.9, cz + 0.15, S.gild);
   return top + 3.2;
@@ -894,6 +895,10 @@ function bridge(B, cx, S, R) {
 }
 // A robed figure in boxes, holding a jar or a lamp: a statue.
 function figure(B, x, y, z, mat, s, S, R, pour) {
+  if (GAME) { // (Clash) a site: tools/tower-statues.py carves a human statue here, facing +z
+    B.statues.push([x, y, z, pour ? "fountain" : s > 3 ? "colossus" : mat === "bronze" ? "bronze" : "marble", s, 0, 0, pour || 0]); // (its jar's stream too)
+    return;
+  }
   const b = (x0, y0, z0, x1, y1, z1) => B.box(x + x0 * s, y + y0 * s, z + z0 * s, x + x1 * s, y + y1 * s, z + z1 * s, mat);
   b(-0.34, 0, -0.3, 0.34, 0.15, 0.3);
   for (let k = 0; k < 8; k++) { const r = 0.3 - k * 0.012; b(-r, 0.15 + k * 0.14, -r * 0.8, r, 0.29 + k * 0.14, r * 0.8); }
@@ -1383,7 +1388,7 @@ function keepTower(B, R, S, H) {
 // The house's body behind its front, hollow on the ground floor (house(),
 // in place of its one solid box).
 function hollowBody(F, opt, W, D, T, gh, top, arcade, mat, tint) {
-  const fw = -(arcade || 0) - T * 0.9, ceil = 0.3, in0 = 0.02 + T, in1 = W - 0.02 - T, back = -D + T;
+  const fw = -(arcade || 0) - T * 0.9, ceil = 0.3, in0 = 0.02 + T, in1 = W - 0.02 - T, back = -D + T, i0 = F.B.b.length / 8;
   F.box(0.02, in0, 0, gh, -D, fw, mat, tint);
   F.box(in1, W - 0.02, 0, gh, -D, fw, mat, tint);
   F.box(in0, in1, 0, gh, -D, back, mat, tint);
@@ -1392,6 +1397,9 @@ function hollowBody(F, opt, W, D, T, gh, top, arcade, mat, tint) {
   for (let u = in0 + 0.5; u < in1 - 0.3; u += 1.3) F.box(u, u + 0.24, gh - ceil - 0.3, gh - ceil, back, fw, "timber");
   F.box(0.02, W - 0.02, gh, top, -D, arcade ? -T * 0.9 : fw, mat, tint);
   const a = F.world(in0, 0, fw), b = F.world(in1, 0, back);
+  // (its own boxes, kept when tools/tower-city.mjs clears the room of the
+  // neighbours the diorama let overlap it; so are the furnishings, B.kept)
+  (F.B.kept || (F.B.kept = [])).push([i0, F.B.b.length / 8]);
   (F.B.interiors || (F.B.interiors = [])).push({ name: opt.service || "The Hall", x0: Math.min(a[0], b[0]), z0: Math.min(a[2], b[2]), x1: Math.max(a[0], b[0]), z1: Math.max(a[2], b[2]), out: [F.nx, F.nz], ceil: gh - ceil });
 }
 
@@ -1448,10 +1456,11 @@ function furnishMore(B, R, S) {
       for (let a = 1.5; a < L.len - 0.8; a += 0.5) for (let d = 1.0; d < L.deep - 0.5; d += 1.3) if (R() < 0.5) { L.box(a - 0.005, a + 0.005, r.ceil - 0.9, r.ceil - 0.3, d - 0.005, d + 0.005, "rope"); L.box(a - 0.1, a + 0.1, r.ceil - 1.25, r.ceil - 0.9, d - 0.08, d + 0.08, "leaf", R()); }
       lampAt(L, ta, td, r.ceil - 1.4); lampAt(L, 0.8, L.deep / 2, r.ceil - 1.6);
       B.spots.push(["keeper", r.name, ...L.at(ta, td + 0.8)]);
-    } else if (r.name === "The smith") B.spots.push(["keeper", r.name, ...L.at(L.len / 2, L.deep - 4.0)]);
+    } else if (r.name === "The smith") B.spots.push(["keeper", r.name, ...L.at(L.len / 2 + 1.3, L.deep - 4.0)]);
     else if (r.name === "The inn") { lampAt(L, L.len / 2, L.deep / 2, r.ceil - 1.4); B.spots.push(["keeper", r.name, ...L.at(L.len - 1.9, 3.0)]); }
     else if (r.name === "The Hall") B.spots.push(["keeper", r.name, ...L.at(L.len / 2, L.deep - 3)]);
   }
+  grandLights(B);
 }
 
 // The diorama's rooms (B.rooms: the inn, the smithy, the Hall) laid out
@@ -1465,6 +1474,53 @@ function fitRooms(B) {
   }
 }
 
+// (Ed 2026-12-18: the Tower, "a venerated and ancient center of the
+// kingdom", should be "a lot more brilliantly lit at the base... large
+// torches, grand arrangements of lights... a crown jewel", and its floor
+// grandly lit; the murk kept for the floors above) Fire bowls up the Tower
+// Road and at the stair's foot, beacons in the gate towers' belvederes and
+// along the gate, cressets on the portal's jambs, lamps along its lintel,
+// and fire bowls round the gate court inside. Lights of kind 4 (the game's
+// `brazier-*`: wide pools, day and night). Diorama coordinates (TZ: the
+// Tower's centre).
+function grandLights(B) {
+  const bowl = (x, y, z, k) => { // a fire bowl on a stem and plinth, k its size
+    B.box(x - 0.75 * k, y, z - 0.75 * k, x + 0.75 * k, y + 0.9 * k, z + 0.75 * k, "stone");
+    B.box(x - 0.85 * k, y + 0.9 * k, z - 0.85 * k, x + 0.85 * k, y + 1.05 * k, z + 0.85 * k, "trim");
+    B.box(x - 0.2 * k, y + 1.05 * k, z - 0.2 * k, x + 0.2 * k, y + 2.2 * k, z + 0.2 * k, "iron");
+    B.box(x - 0.55 * k, y + 2.2 * k, z - 0.55 * k, x + 0.55 * k, y + 2.4 * k, z + 0.55 * k, "iron");
+    B.box(x - 1.0 * k, y + 2.4 * k, z - 1.0 * k, x + 1.0 * k, y + 2.85 * k, z + 1.0 * k, "iron");
+    B.box(x - 0.8 * k, y + 2.85 * k, z - 0.8 * k, x + 0.8 * k, y + 2.95 * k, z + 0.8 * k, "lamp");
+    B.lights.push([x, y + 3.5 * k, z, 4]);
+  };
+  const cresset = (x, y, z, out) => { // an iron fire basket on a bracket out from a wall face (out: +1 / -1 along z, or [ox, oz])
+    const [ox, oz] = Array.isArray(out) ? out : [0, out], fx = x + ox * 0.9, fz = z + oz * 0.9;
+    B.box(Math.min(x, fx) - 0.1, y - 0.1, Math.min(z, fz) - 0.1, Math.max(x, fx) + 0.1, y + 0.1, Math.max(z, fz) + 0.1, "iron");
+    B.box(fx - 0.55, y, fz - 0.55, fx + 0.55, y + 0.55, fz + 0.55, "iron");
+    B.box(fx - 0.45, y + 0.5, fz - 0.45, fx + 0.45, y + 0.62, fz + 0.45, "lamp");
+    B.lights.push([fx, y + 1.3, fz, 4]);
+  };
+  // the Tower Road: a fire bowl each side between the colossi and obelisks, inside the kerbs' line
+  for (const zg of [106, 102, 97, 92, 87, 82, 77.5]) for (const sx of [-1, 1]) bowl(sx * 7.0, 0, TZ + zg, 1); // (x 7: clear of the colossi's pedestals, 8 out)
+  // the stair's foot: two great ones
+  for (const sx of [-1, 1]) bowl(sx * 11.6, 0, TZ + 77.5, 1.6);
+  // the gate towers' beacons (their belvederes, 62.8 m up) and fire baskets along the gate's top
+  { const gz = TZ + Math.sqrt(72 * 72 - 20 * 20);
+    for (const sx of [-1, 1]) bowl(sx * 20, 62.8, gz, 1.0); // (under the belvedere's roof, 67 m)
+    for (const x of [-12, -4, 4, 12]) bowl(x, 53, gz, 0.8); }
+  // the portal: cressets up both jambs' faces, lamps along the lintel's cornice
+  { const zf = TZ + 51.5, top = 8.4, face = zf + 2.6;
+    for (const sx of [-1, 1]) for (const y of [top + 4.5, top + 13, top + 21.5]) cresset(sx * 10.5, y, face, 1);
+    for (let x = -14; x <= 14.01; x += 4) { B.box(x - 0.3, top + 29 + 7.3, zf + 3.2, x + 0.3, top + 29 + 8.1, zf + 3.8, "lamp"); B.lights.push([x, top + 29 + 7.8, zf + 4.0]); } }
+  // the gate court inside (floor 0, 8.4 m): cressets down the passage walls, fire bowls by the well
+  { const y = 8.4;
+    for (const sx of [-1, 1]) for (const zg of [41.5, 47.5]) cresset(sx * 7.5, y + 4, TZ + zg, [-sx, 0]);
+    for (const [x, zg] of [[-4.5, 26], [4.5, 26], [-4.5, 18]]) bowl(x, y, TZ + zg, 0.9); // (not at [4.5, 18]: a house's wall)
+    // and tall fire stands down the court's length, their fires high over the street
+    for (const [x, zg] of [[-3.8, 10], [3.8, 10], [-3.5, 34], [3.5, 34]]) {
+      const z = TZ + zg; B.box(x - 0.6, y, z - 0.6, x + 0.6, y + 0.8, z + 0.6, "stone"); B.box(x - 0.16, y + 0.8, z - 0.16, x + 0.16, y + 5.4, z + 0.16, "iron");
+      B.box(x - 0.7, y + 5.4, z - 0.7, x + 0.7, y + 5.8, z + 0.7, "iron"); B.box(x - 0.55, y + 5.8, z - 0.55, x + 0.55, y + 5.9, z + 0.55, "lamp"); B.lights.push([x, y + 6.4, z, 4]); } }
+}
 // (Clash) The canal gate, for the game only (tools/root-city/vendor.py
 // splices this file into the copy of city.js; build(..., { game: true })).
 //
@@ -1622,7 +1678,8 @@ function furnish(B, R, S) {
   const MAPI = { stone: "i_wall", marble: "i_plaster", mosaic: "i_wall", gold: "i_fire", dark: "i_metal", iron: "i_metal", lamp: "i_fire", stream: "i_metal" };
   const box0 = B.box; B.box = function (x0, y0, z0, x1, y1, z1, m, t) { return box0.call(B, x0, y0, z0, x1, y1, z1, MAPI[m] || m, t); };
   if (GAME) fitRooms(B);
-  try { furnish0(B, R, S); if (GAME) furnishMore(B, R, S); } finally { B.box = box0; }
+  const k0 = B.b.length / 8;
+  try { furnish0(B, R, S); if (GAME) furnishMore(B, R, S); } finally { B.box = box0; if (GAME) (B.kept || (B.kept = [])).push([k0, B.b.length / 8]); }
 }
 function furnish0(B, R, S) {
   const table = (x, z, along, len) => { const [hx, hz] = along ? [len / 2, 0.45] : [0.45, len / 2]; B.box(x - hx, 0.74, z - hz, x + hx, 0.8, z + hz, "i_wood"); for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) B.box(x + sx * (hx - 0.15) - 0.05, 0.05, z + sz * (hz - 0.12) - 0.05, x + sx * (hx - 0.15) + 0.05, 0.74, z + sz * (hz - 0.12) + 0.05, "i_wood");

@@ -75,7 +75,7 @@ for (let i = 0; i < B.b.length; i += 8) {
   const name = city.NAMES[B.b[i + 6]], mat = MAT[name];
   if (mat === undefined) throw new Error(`no plan material for the diorama's ${name}`);
   if (mat === null) continue;
-  const b = { x0: B.b[i], y0: B.b[i + 1], z0: B.b[i + 2], x1: B.b[i + 3], y1: B.b[i + 4], z1: B.b[i + 5], mat, src: name };
+  const b = { x0: B.b[i], y0: B.b[i + 1], z0: B.b[i + 2], x1: B.b[i + 3], y1: B.b[i + 4], z1: B.b[i + 5], mat, src: name, i: i / 8 };
   // the street ground: solid down to the canal's bed
   if ((mat === "setts" || mat === "flags") && Math.abs(b.y1) < 1e-6 && Math.abs(b.y0 + 0.2) < 1e-6) b.y0 = BED;
   // (the hub at night) about two windows in five lit from within: whole
@@ -157,9 +157,10 @@ carve({ x0: -2.3, x1: 2.3, y0: 0.2, y1: 5.4, z0: -24, z1: -10.4 });
 const ARCADE = { y0: 0.2, y1: 4.2, z0: -12.4, z1: -9.8 }, inArcade = (x, y, z) => Math.abs(x) > 3 && Math.abs(x) < 5 && y > ARCADE.y0 && y < ARCADE.y1 && z > ARCADE.z0 && z < ARCADE.z1;
 for (const sx of [-1, 1]) carve({ x0: sx > 0 ? 3 : -5, x1: sx > 0 ? 5 : -3, ...ARCADE }, (b) => !["bridge", "flags", "setts", "trim", "iron", "lamp"].includes(b.src));
 // (the hub's interiors) a service's room cleared of the neighbours the
-// diorama let overlap it (a flank house's body through the outfitter's
-// side): whatever stands from the street to over 2 m inside it
-for (const r of B.interiors || []) carve({ x0: r.x0 + 0.01, x1: r.x1 - 0.01, y0: 0.15, y1: r.ceil - 0.01, z0: r.z0 + 0.01, z1: r.z1 - 0.01 }, (b) => !(b.y0 <= 0.05 && b.y1 >= 2.0));
+// diorama let overlap it (a canal-row house's body and shopfront through
+// the outfitter): all but its own walls, beams and furnishings (B.kept)
+const kept = (b) => b.i !== undefined && (B.kept || []).some(([a, z]) => b.i >= a && b.i < z);
+for (const r of B.interiors || []) carve({ x0: r.x0 + 0.01, x1: r.x1 - 0.01, y0: 0.15, y1: r.ceil - 0.01, z0: r.z0 + 0.01, z1: r.z1 - 0.01 }, kept);
 // the wicket door in the portal's bronze doors (zf = TZ + 51.5)
 { const zf = TZ + 51.5, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
 
@@ -227,14 +228,46 @@ out.push(`# The root city at the Tower's foot (slice 1), written by
 for (const l of lines) out.push(l);
 // (the hub at night) the diorama's lamps as the place's lights: lanterns,
 // sconces and lamp posts lit at dusk (FireLight's lamp-*); hearths, the
-// forge and the lamps indoors burning day and night (candle-*: small, warm)
+// forge and the lamps indoors burning day and night (candle-*: small, warm);
+// the Tower precinct's fire bowls and beacons (brazier-*: wide, day and night)
 let lamps = 0;
 for (const [x, y, z, kind] of B.lights) {
   if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z)) continue;
-  out.push(`anchor ${kind === 2 || kind === 3 ? "candle" : "lamp"}-${lamps++} ${mm(x)} ${mm(y)} ${mm(z - TZ)} 0`);
+  // (Ed 2026-12-18: "a gradient of grandiosity to decrepit presentation as
+  // the tower is scaled") past floor 1 (y > 150 m) a lamp is a guttering
+  // candle's light: dim, short, the murk kept
+  const lit = kind === 4 ? "brazier" : kind === 2 || kind === 3 || y > 150 ? "candle" : "lamp";
+  out.push(`anchor ${lit}-${lamps++} ${mm(x)} ${mm(y)} ${mm(z - TZ)} 0`);
 }
-// (the townsfolk) where each shopkeeper stands
-for (const [kind, name, x, z] of B.spots || []) out.push(`anchor ${kind}-${name.replace(/^The /, "").replace(/[^A-Za-z]+/g, "-").toLowerCase()} ${mm(x)} 150 ${mm(z - TZ)} 0`);
+// (the townsfolk, game/client/town.js) where each shopkeeper stands,
+// facing the door (`keeper-<shop>`); where a customer stands at each
+// service, facing in (`browse-<n>`); and the walks the passers-by loop
+// (`walk-<route>-<n>`, in order; each walked out and back)
+const slug = (name) => name.replace(/^The /, "").replace(/[^A-Za-z]+/g, "-").toLowerCase();
+const yawOf = (dx, dz) => Math.round(Math.atan2(-dx, -dz) * 1000); // facing [dx, dz] (yaw 0 faces -z)
+for (const [kind, name, x, z] of B.spots || []) {
+  const r = (B.interiors || []).find((q) => q.name === name);
+  out.push(`anchor ${kind}-${slug(name)} ${mm(x)} 150 ${mm(z - TZ)} ${r ? yawOf(r.out[0], r.out[1]) : 0}`);
+}
+let browse = 0;
+for (const r of B.interiors || []) {
+  const alongX = r.out[1] !== 0, len = alongX ? r.x1 - r.x0 : r.z1 - r.z0;
+  for (const f of r.name === "The Hall" ? [0.35, 0.5, 0.65] : [0.5]) {
+    // inside, a step in from the door side, at the counter's front
+    const a = (alongX ? r.x0 : r.z0) + f * len, d = 1.4;
+    const x = alongX ? a : r.out[0] < 0 ? r.x0 + d : r.x1 - d, z = alongX ? (r.out[1] < 0 ? r.z0 + d : r.z1 - d) : a;
+    out.push(`anchor browse-${browse++} ${mm(x)} 150 ${mm(z - TZ)} ${yawOf(-r.out[0], -r.out[1])}`);
+  }
+}
+const WALKS = {
+  // round Hall Square's fountain, along its shopfronts
+  square: [[-11, 154], [11, 154], [12, 161], [11, 170.1], [-11, 170.1], [-12, 161], [-11, 154]],
+  // Lantern Quay, along the canal
+  quay: [[-44, 146.5], [-20, 146.5], [0, 146.5], [20, 146.5], [44, 146.5]],
+  // over the bridge, through the gate passage, up Tower Road
+  road: [[1, 150], [1, 128], [1, 104], [1, 80]],
+};
+for (const [name, pts] of Object.entries(WALKS)) pts.forEach(([x, z], i) => out.push(`anchor walk-${name}-${i} ${mm(x)} 0 ${mm(z)} 0`));
 for (const c of climbs) out.push(`climb ${c[0]} ${mm(c[1])} ${mm(c[2])} ${mm(c[3] - TZ)} ${mm(c[4])} ${mm(c[5])} ${mm(c[6] - TZ)}`);
 process.stdout.write(out.join("\n") + "\n");
 process.stderr.write(`${lines.length} boxes; ${JSON.stringify(counts)}\n`);

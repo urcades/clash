@@ -134,7 +134,7 @@ window.Render = (() => {
   const EDGE = window.Noise.EDGE.toFixed(2); // a cube face's border, in its face coordinates
   const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: a wall's length and height (Paint's)
   const ATLAS = 4096, ATLAS_ROW = 256, DIR_W = 2048; // (bodies, slice 3) the faces' paint (Paint's)
-  const MATERIALS = 24; // the most material rows the place's shader takes
+  const MATERIALS = 32; // the most material rows the place's shader takes (the Tower: its 24 and the statues' own)
   // (weather and light, slice L1) the shadows and the ambient
   const SHADOW_SIZE = 2048; // texels a side of each cascade
   const CASCADES = [{ half: 8, snap: 1 }, { half: 48, snap: 3 }]; // m: each cascade's half-width, and the step its centre moves by (whole texels)
@@ -184,6 +184,7 @@ window.Render = (() => {
   // (fix 5, 2026-12-09: 32, so every lamp of the ring and the fires with
   // them light wherever the eye is; 16 left the far walls unlit)
   const FLAMES_MAX = 32; // the most flames lighting a frame: the brightest at the eye
+  const FLAME_EDGE = 0.6; // (the last ones fade in over this share of the first left out's rank)
   const FLAME_SHADOWS = 8; // of those, the most casting shadows (the brightest)
   const CUBE_SIZE = 256; // texels a side of each of a flame's six shadow faces
   // (fix 2) 0.5 m: what is nearer a flame than this (its own sconce, the
@@ -312,6 +313,7 @@ uniform highp vec4 uSkyBox; // the sky map's x0, z0 and 1 / its size (m); z 0: n
 uniform highp vec4 uFlame[${FLAMES_MAX}];
 uniform vec4 uFlameColor[${FLAMES_MAX}];
 uniform int uFlames;
+uniform float uFlameKnee; // (the Tower's lamps, 2026-12-18) where bright flame light starts to roll off (0: never, as it was)
 uniform float uShadowLeast; // (deathmatch, slice 6c) FLAME_SHADOW_LEAST (below 0 with r.leastOff: every one looked up)
 uniform highp sampler2DShadow uCube;
 // (L4) darkness hides as fog does (Sight's one measure: Sight.darkSigma):
@@ -477,6 +479,9 @@ vec3 lightAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
   vec3 light = amb + uKeyColor * d * sh;
   vec3 seen = vec3(0.0);
   vec3 fl = uFlames > 0 ? flamesAt(n, f, p, wrap, seen) : vec3(0.0);
+  // (a wall by a lamp not burnt out flat yellow: past uFlameKnee the
+  // flames' light rolls off toward knee + 0.5, the colour kept)
+  if (uFlameKnee > 0.0) { float m = max(fl.r, max(fl.g, fl.b)); if (m > uFlameKnee) fl *= (uFlameKnee + (m - uFlameKnee) / (1.0 + 2.0 * (m - uFlameKnee))) / m; }
   // (L4: what little light is on a thing hides it with distance; fix 5:
   // judged by the light round the point, as Sight.lightOn judges a body's:
   // the flames' unshadowed and every way, counted FLAME_SEEN times, so a
@@ -1171,7 +1176,7 @@ void main() {
   // (the hub at night) a lamp's glass, a fire's coals, a window lit from
   // within: their own warm light as the lamps are lit (uGlow, FireLight's
   // lampShare), the brighter their colour the brighter
-  vec3 glow = pattern == 17 ? vec3(1.0, 0.64, 0.32) * uGlow * (0.45 + 0.9 * dot(uMatColor[m], vec3(0.3, 0.5, 0.2))) : vec3(0.0);
+  vec3 glow = pattern == 17 ? vec3(1.0, 0.64, 0.32) * uGlow * (0.35 + 0.7 * dot(uMatColor[m], vec3(0.3, 0.5, 0.2))) : vec3(0.0);
   outColor = vec4(sensed(min((uPaint > 0.5 ? paintLight(c, shade) : c * shade) + sheen + glow, vec3(1.0)), vPos, edge), 1.0);
 }`;
 
@@ -2378,7 +2383,7 @@ void main() {
       skyAmb: gl.getUniformLocation(prog, "uSkyAmb"), groundAmb: gl.getUniformLocation(prog, "uGroundAmb"),
       shadowUnit: gl.getUniformLocation(prog, "uShadow"), shadowVP: gl.getUniformLocation(prog, "uShadowVP"), shadowInfo: gl.getUniformLocation(prog, "uShadowInfo"),
       skyUnit: gl.getUniformLocation(prog, "uSkyMap"), skyBox: gl.getUniformLocation(prog, "uSkyBox"),
-      flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), shadowLeast: gl.getUniformLocation(prog, "uShadowLeast"), cubeUnit: gl.getUniformLocation(prog, "uCube"), cubeRawUnit: gl.getUniformLocation(prog, "uCubeDepth"),
+      flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), flameKnee: gl.getUniformLocation(prog, "uFlameKnee"), shadowLeast: gl.getUniformLocation(prog, "uShadowLeast"), cubeUnit: gl.getUniformLocation(prog, "uCube"), cubeRawUnit: gl.getUniformLocation(prog, "uCubeDepth"),
       dark: gl.getUniformLocation(prog, "uDark"), darkFull: gl.getUniformLocation(prog, "uDarkFull"),
       paint: gl.getUniformLocation(prog, "uPaint"), // (painted look)
     });
@@ -3400,10 +3405,15 @@ void main() {
     const n = Math.min(FLAMES_MAX, scored.length);
     const cube = r.cube, version = r.arena.version;
     const want = [];
+    // (2026-12-18) with more flames than slots, the last few taken fade
+    // as they near the first left out, so one coming in or going out as
+    // the eye moves is not seen to switch on or off
+    const cut = scored.length > FLAMES_MAX ? scored[FLAMES_MAX].s : 0;
     for (let i = 0; i < n; i++) {
       const { l, lum } = scored[i];
+      const fade = cut > 0 ? Math.min(1, (scored[i].s - cut) / (cut * FLAME_EDGE)) : 1;
       c.pos.set([l.p[0], l.p[1], l.p[2], l.reach], 4 * i);
-      c.color.set([l.color[0], l.color[1], l.color[2], -1], 4 * i);
+      c.color.set([l.color[0] * fade, l.color[1] * fade, l.color[2] * fade, -1], 4 * i);
       if (cube && want.length < (budget ? (budget === 1 ? 2 : 0) : FLAME_SHADOWS) && lum >= FLAME_LEAST_CAST) want.push({ i, l, key: `${l.key}|${version}` });
     }
     c.count = n;
@@ -3862,6 +3872,7 @@ void main() {
       gl.uniform4f(p.dark, eye[12], eye[13], eye[14], Math.max(0, Math.min(1, frame.dazzle || 0))); // (L4)
       gl.uniform1f(p.darkFull, window.Sight ? Sight.adapted(frame.light || null) : 0);
       gl.uniform1i(p.flames, flames.count);
+      gl.uniform1f(p.flameKnee, frame.flameKnee || 0);
       gl.uniform1f(p.paint, paint.look ? 1 : 0); // (painted look)
       gl.uniform1f(p.shadowLeast, r.leastOff ? -1 : FLAME_SHADOW_LEAST); // (deathmatch, slice 6c)
       if (flames.count) {

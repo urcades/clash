@@ -449,6 +449,75 @@ const duelMain = (DM) => {
   const tower = TOWER && !HEADLESS ? Tower.create() : null;
   if (tower) Tower.attach(tower, document);
   const vista = TOWER && !HEADLESS ? Vista.create({ clouds: new URLSearchParams(location.search).get("clouds") !== "0", div: Number(new URLSearchParams(location.search).get("cloudres")) || 2 }) : null;
+  // (the hub's townsfolk, town.js) page-local figures that keep the shops,
+  // browse in them and walk the square, the quay and the road: never sent,
+  // never struck. Bodies made one every TOWN_EVERY ms from the lineup's slight man and
+  // woman with a drawn look (Groom.roll) in plain clothes, posed with the
+  // walk the player has (Motion), drawn only within TOWN_DRAW m.
+  // (2026-12-18, headless swiftshader: about 180 ms to make one, 0.6 ms a
+  // frame to pose all 21; about 185k voxels drawn)
+  const TOWN_ID = 4000000, TOWN_HAIR = 4100000, TOWN_DRESS = 4200000, TOWN_DRAW = 60, TOWN_EVERY = 250;
+  let town = null;
+  function dropTown() {
+    if (!town) return;
+    for (const f of town.made) for (const id of f.ids) { drawn.delete(id); Render.dropBody(renderer, id); }
+    town = null;
+  }
+  // folk `i`'s bodies (its own, its hair, its outfit) made and shown; false while the lineup's bodies have not come
+  function makeTownFolk(i) {
+    const f = town.T.folk[i], offered = Chooser.offered(chooser).filter((b) => b.voxels);
+    // (the lineup's voxels come only when asked: the new-game screens ask, a walk straight in does not)
+    if (!offered.length && !chooser.asked && chooser.bodies.length && net && net.send("lineup")) chooser.asked = true;
+    if (!offered.length || !origins || !rig) return false;
+    const src = offered.find((b) => (b.form === 1 ? 1 : 0) === f.form) || offered[0], form = src.form === 1 ? 1 : 0;
+    const look = { ...Groom.roll(f.seed, form), outfit: f.outfit, kit: f.kit, dye: f.dye, trim: f.trim };
+    const base = Groom.rebase(origins), world = (c) => { const o = base[c.part] || [0, 0, 0]; return { part: c.part, tissue: c.tissue, x: o[0] + c.x, y: o[1] + c.y, z: o[2] + c.z }; };
+    const cells = src.voxels.map(world), set = Voxels.create();
+    for (const v of src.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state || 0, null, v.mark || 0);
+    const dress = Outfit.fit(Outfit.template(look, cells), set, base, new Set());
+    const palette = Groom.palette(look, Voxels.COLORS);
+    const fit = Groom.fit(Groom.template(look, cells, []), set, base, dress.head, (palette || Voxels.COLORS)[0]);
+    const paint = dress.paint.size ? new Map([...fit.paint, ...dress.paint]) : fit.paint;
+    const id = TOWN_ID + i, ids = [id];
+    showBody(id, set, Voxels.exposed(set, origins, skin, undefined, { ...(Voxels.look(src.figures) || {}), palette: palette || undefined, paint }));
+    if (fit.hair && fit.hair.voxels.size) { showBody(TOWN_HAIR + i, fit.hair, Voxels.exposed(fit.hair, origins, skin)); ids.push(TOWN_HAIR + i); }
+    if (dress.set && dress.set.voxels.size) { showBody(TOWN_DRESS + i, dress.set, Voxels.exposed(dress.set, origins, skin)); ids.push(TOWN_DRESS + i); }
+    town.made.push({ i, ids, bones: null, angles: Rig.zero(rig), root: null, y: null,
+      pose: { pos: [f.x, 0, f.z], yaw: f.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0, look: { yaw: 0, pitch: 0 }, travel: [0, 1], feet: Motion.feet() } });
+    return true;
+  }
+  // moves the townsfolk on and adds the ones near the eye to `bodies`
+  function townFrame(bodies, eye, now) {
+    if (!town || !rig || !origins) return;
+    const dt = town.at === null ? 0 : Math.min(0.1, (now - town.at) / 1000);
+    town.at = now;
+    Town.step(town.T, dt, player && player.p ? [player.p[0], player.p[2]] : null);
+    if (town.made.length < town.T.folk.length) {
+      try { const m0 = performance.now(); if (now < (town.tryAt || 0)) { /* (one made every TOWN_EVERY ms: each takes a frame's worth) */ } else if (!makeTownFolk(town.made.length)) town.tryAt = now + 500; else { town.makeMs.push(Math.round(performance.now() - m0)); town.tryAt = now + TOWN_EVERY; } } catch (e) { logOnce("townsfolk", e); town.T.folk.length = town.made.length; }
+    }
+    const b = Place.current(), t = now / 1000, t0 = performance.now(); // (the posing's time: duelTownStats)
+    for (const m of town.made) {
+      const f = town.T.folk[m.i];
+      if (Math.hypot(f.x - eye[0], f.z - eye[2]) > TOWN_DRAW) { m.y = null; continue; }
+      // (on the ground under it, up a step of at most 0.6 m)
+      const g = b ? Place.groundAt(b, f.x, f.z, (m.y === null ? 0.5 : m.y) + 0.6) : null;
+      m.y = g === null ? (m.y === null ? 0 : m.y) : g;
+      const s = m.pose;
+      s.pos[0] = f.x; s.pos[1] = m.y; s.pos[2] = f.z;
+      s.yaw = f.yaw; s.speed = f.speed; s.stride = f.stride; s.t = t + m.i * 7.3; s.look.yaw = f.look;
+      Motion.step(rig, s, dt);
+      Motion.angles(rig, s, m.angles);
+      m.root = Motion.root(s, m.angles, m.root || undefined);
+      m.bones = Rig.matrices(rig, m.root, Rig.clamp(rig, m.angles), m.bones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
+      for (const id of m.ids) bodies.push({ id, bones: m.bones, rest, hide: NO_HIDE });
+    }
+    town.ms += (performance.now() - t0 - town.ms) * 0.05;
+  }
+  // (?folk=N: at most N of them, 0 none; for the checks)
+  const FOLK_MAX = (() => { const v = typeof location !== "undefined" && new URLSearchParams(location.search).get("folk"); return v === null || v === false || v === "" ? Infinity : Number(v) || 0; })();
+  if (TOWER && !HEADLESS) Place.listen((b) => { dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
+  window.duelTownStats = () => (town ? { ms: +town.ms.toFixed(2), made: town.made.length, makeMs: town.makeMs.slice(0, 30), voxels: town.made.reduce((n, m) => n + m.ids.reduce((k, id) => k + (drawn.get(id) ? drawn.get(id).exposed.count : 0), 0), 0) } : null);
+  window.duelTown = () => (town ? town.T.folk.map((f, i) => ({ kind: f.kind, route: f.route, x: +f.x.toFixed(2), z: +f.z.toFixed(2), speed: +f.speed.toFixed(2), made: i < town.made.length })) : null);
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step. Both
   // bodies carry what their damage does to the pose (as the clone's below):
@@ -866,16 +935,29 @@ const duelMain = (DM) => {
   // city: ~150) lights and draws only those nearest the eye: the renderer
   // takes the FLAMES_MAX brightest of FireLight's MOST, which kept the first
   // in the plan's order, not the near ones
-  const LAMPS_NEAR = 36, LAMPS_REACH = 90; // lamps, m
-  let nearOf = { list: null, at: null, out: [] };
-  function nearLamps(list, eye) {
+  // (Ed 2026-12-18: "the lighting in windows and in other contexts is
+  // visible from much further away") those behind the eye past their own
+  // reach light nothing seen, and are left out, so the lamps ahead, out to
+  // LAMPS_REACH, take their places; a brazier (a wide pool) counts as half
+  // as far. Worked out again when the eye moves 2 m or turns 0.2 rad.
+  const LAMPS_NEAR = 40, LAMPS_REACH = 140; // lamps, m
+  let nearOf = { list: null, at: null, yaw: 0, out: [] };
+  function nearLamps(list, eye, yaw = 0) {
     if (!eye || list.length <= LAMPS_NEAR) return list;
-    if (nearOf.list === list && nearOf.at && Math.hypot(eye[0] - nearOf.at[0], eye[1] - nearOf.at[1], eye[2] - nearOf.at[2]) < 2) return nearOf.out;
-    const d2 = (l) => (l.p[0] - eye[0]) ** 2 + (l.p[1] - eye[1]) ** 2 + (l.p[2] - eye[2]) ** 2;
-    const out = list.filter((l) => d2(l) < LAMPS_REACH * LAMPS_REACH).sort((a, b) => d2(a) - d2(b)).slice(0, LAMPS_NEAR);
-    nearOf = { list, at: eye.slice(), out };
+    if (nearOf.list === list && nearOf.at && Math.hypot(eye[0] - nearOf.at[0], eye[1] - nearOf.at[1], eye[2] - nearOf.at[2]) < 2 && Math.abs(wrap(yaw - nearOf.yaw)) < 0.2) return nearOf.out;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw), scored = [];
+    for (const l of list) {
+      const dx = l.p[0] - eye[0], dz = l.p[2] - eye[2], d2 = dx * dx + (l.p[1] - eye[1]) ** 2 + dz * dz;
+      if (d2 > LAMPS_REACH * LAMPS_REACH) continue;
+      const reach = l.kind === "brazier" ? FireLight.BRAZIER.reach : 12;
+      if (dx * fx + dz * fz < -reach && d2 > reach * reach) continue; // (behind, its pool too)
+      scored.push({ l, s: l.kind === "brazier" ? d2 / 4 : d2 });
+    }
+    const out = scored.sort((a, b) => a.s - b.s).slice(0, LAMPS_NEAR).map((e) => e.l);
+    nearOf = { list, at: eye.slice(), yaw, out };
     return out;
   }
+  const BRAZIER_FIRE = [[0, 0, 0.42], [0.38, 0.1, 0.3], [-0.34, 0.2, 0.3], [0.1, -0.38, 0.3], [-0.12, -0.32, 0.26]];
   function fireFrame(bodies, eye, now, light) {
     fireExtra.length = 0;
     litDrawn.length = 0; // (the sound pass, slice 5: the small flames heard)
@@ -924,7 +1006,8 @@ const duelMain = (DM) => {
     const b = Place.current();
     // (weather and light, slice L2) the place's lamps (the ring's torches in
     // their sconces), lit by the hour: drawn as a carried torch is, and heard
-    const lamps = nearLamps(FireLight.lamps(b), eye), share = FireLight.lampShare(light);
+    const lamps = nearLamps(FireLight.lamps(b), eye, input.yaw), share = FireLight.lampShare(light);
+    for (const l of lamps) if (l.kind === "brazier") for (const [ox, oz, sz] of BRAZIER_FIRE) fireExtra.push({ p: [l.p[0] + ox, l.p[1] - 0.45, l.p[2] + oz], size: sz * (0.6 + 0.4 * share) }); // (the precinct's fire bowls: a heap of flames, day and night)
     if (share > 0) for (const l of lamps) {
       if (l.kind !== "lamp") continue;
       fireExtra.push({ p: [l.p[0], l.p[1] - 0.1, l.p[2]], size: 0.22 * share });
@@ -1703,6 +1786,7 @@ const duelMain = (DM) => {
   const shovedAt = new Map(); // (solid bodies, slice 5) body → when it last took a shove (ms)
   window.duelShoves = () => shovesSeen.slice();
   window.duelSend = (line) => !!net && net.send(line); // (browser checks: a line as the page would send it)
+  window.duelHour = (h) => { lightState.hour = lightState.target = h; return !!net && net.send(hourLine(h)); }; // (browser checks: the page's own clock set, as the tower page runs its day)
   window.duelFrag = () => ({ ...frag, pouches: pouches.get(PLAYER) || [], all: [...pouches.keys()], belts: [...belts.keys()], held: Input.grenadeHeld(input), ready: fragReady, slots: [...slots.by] }); // (browser checks: the hand grenades, the quick-switch numbers)
   window.duelSnowCaps = () => ({ fell: snow.fell, onView: snow.onView ? snow.onView.length : 0, caps: snow.caps ? [...snow.caps].map(([id, c]) => [id, c.from]) : [] }); // (fix-ups, browser checks: the snow on things)
   window.duelPut = (x, y, z, pitch) => { player.p = [x, y, z]; player.v = [0, 0, 0]; if (Number.isFinite(pitch)) input.pitch = pitch; }; // (weather, slice 4, browser checks: the player put somewhere, looking up or down)
@@ -14943,6 +15027,7 @@ const duelMain = (DM) => {
     // short, so the page reads the place's frame (megabytes, taken a slice
     // a task) without waiting on drawing the old room between slices
     if (placeCover) { ribbons.count = 0; glows.count = 0; return; }
+    townFrame(bodies, eye, now); // (the hub's townsfolk)
     Render.draw(renderer, {
       budget: frameBudget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
@@ -14951,6 +15036,7 @@ const duelMain = (DM) => {
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, glows, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now, daylight),
       light: daylight, // (weather and light, slice L1: the sun or the moon, the sky, the shadows)
       flameLights, // (slice L2: the flames' light)
+      flameKnee: TOWER ? 0.8 : 0, // (the Tower's lamps and fire bowls: their brightest light eased, Ed 2026-12-18)
       glow: FireLight.lampShare(daylight), // (the hub at night: lamps' glass and windows lit from within, as the lamps are lit)
       air: airFrame(eye), // (slice L3: what is in the air, the light through it)
       dazzle: carriesLight(PLAYER) ? sight.dazzle_pm : 0, // (slice L4: your own torch dims what is far)
