@@ -46,7 +46,7 @@ window.Gun = (() => {
     return {
       reloadMs: num(v["gun.reload_ms"], 2000000) / 1000,
       // (slice 2) J a mm for each kg/m³, by class; the ricochet's cosine and keep
-      mm: { earth: num(v["shot.earth_mj"], 1000) / 1e6, timber: num(v["shot.timber_mj"], 6000) / 1e6, stone: num(v["shot.stone_mj"], 20000) / 1e6 },
+      mm: { earth: num(v["shot.earth_mj"], 6000) / 1e6, timber: num(v["shot.timber_mj"], 6000) / 1e6, stone: num(v["shot.stone_mj"], 20000) / 1e6 },
       ricochetCos: num(v["shot.ricochet_cos_pm"], 340) / 1000,
       ricochetKeep: num(v["shot.ricochet_keep_pm"], 600) / 1000,
     };
@@ -90,6 +90,78 @@ window.Gun = (() => {
     if (bored <= far) return { kind: "stop", face, bored };
     const left = Math.sqrt(Math.max(0, 1 - (far * perM) / energy));
     return { kind: "through", face, v: v.map((c) => c * left), exit: p.map((c, i) => c + d[i] * far), exitFace: 2 * exitAxis + (d[exitAxis] > 0 ? 0 : 1), bored: far };
+  }
+
+  // ---- bites (Ed, 2026-12-18: bullets that really bite into walls) ----
+  // A round that bores into a block carves a crater out of its face, in
+  // the 20 mm cells the paint uses: how deep and how wide by what it bored
+  // (meetBlock's `bored`, from its energy and the material) and the round's
+  // calibre. Stone spalls a cone round a narrow tunnel (a pistol a 3 × 3
+  // chip a cell deep, a rifle a 7 × 7 crater, a sniper's 11 × 11 and 16
+  // cells deep); timber takes a clean hole a cell wide with splinters at
+  // its lip; earth a hole with a soft puff round it; an energy bolt a wide,
+  // shallow seared bowl. `pen` is how deep the round went square to the
+  // face (mm), `seed` makes the ragged edge the same on every page.
+  // Returns [[du, dv, mm], ...]: cells round the one it met and how deep
+  // each is cut (the round's own cell first, `pen` deep).
+  const CAL_MM = { round: 9, "heavy-round": 9, "rifle-round": 7, pellet: 8, "carbine-round": 6, "sniper-round": 13, "cannon-round": 12, slug: 18, cell: 30, overcharge: 60 };
+  const BITE_CELL = 20, BITE_MOUTH_MM = 110;
+  function biteRand(seed, i) {
+    let h = (seed ^ Math.imul(i + 1, 0x9e3779b1)) >>> 0;
+    h ^= h >>> 16; h = Math.imul(h, 0x7feb352d); h ^= h >>> 15; h = Math.imul(h, 0x846ca68b); h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  function biteShape(boredMm, pen, cls, weapon, seed) {
+    const cal = CAL_MM[weapon] ?? 9, out = [[0, 0, pen]];
+    if (!(pen > 1)) return out;
+    const seared = sears(weapon);
+    const R = seared ? cal + 10 + 0.3 * pen
+      : cls === "timber" ? (cal >= 12 || boredMm > 200 ? 24 : 0)
+      : cls === "earth" ? 30
+      : Math.min(BITE_MOUTH_MM, 25 + 0.6 * boredMm);
+    const n = Math.ceil(R / BITE_CELL);
+    let i = 0;
+    for (let du = -n; du <= n; du++) for (let dv = -n; dv <= n; dv++) {
+      if (!du && !dv) continue;
+      const r = BITE_CELL * Math.hypot(du, dv), j = biteRand(seed, i++);
+      if (r > R * (0.8 + 0.4 * j)) continue;
+      const x = Math.max(0, 1 - r / R);
+      let mm;
+      if (seared) mm = Math.max(3, pen * (1 - (r / R) ** 2));
+      else if (cls === "timber") mm = Math.min(pen, 6 + 8 * j);
+      else if (cls === "earth") mm = Math.min(pen * 0.3, 25) * (0.6 + 0.8 * j);
+      else mm = Math.max(pen * x ** 1.5, Math.min(pen, 4 + 0.08 * boredMm) * (1 - (r / R) ** 2)) * (0.6 + 0.8 * j);
+      if (mm >= 2) out.push([du, dv, Math.min(pen, mm)]);
+    }
+    return out;
+  }
+  // The far face's crater when a round came near or out of it (stone
+  // spalls off the back, a scab wider than the way in; timber splinters
+  // out): `left` mm of the block beyond where it stopped (0 when through).
+  function exitShape(boredMm, left, cls, weapon, seed) {
+    if (sears(weapon) || cls === "earth") return left > 0 ? [] : [[0, 0, 1e9]];
+    const through = !(left > 0);
+    if (cls === "timber") {
+      if (!through) return [];
+      const out = [[0, 0, 1e9]];
+      let i = 0;
+      for (let du = -1; du <= 1; du++) for (let dv = -1; dv <= 1; dv++) if (du || dv) { const j = biteRand(seed, 100 + i++); if (j < 0.75) out.push([du, dv, 8 + 22 * j]); }
+      return out;
+    }
+    // stone: a scab only where what is left is thinner than the round bored
+    if (!through && left >= boredMm) return [];
+    const R = Math.min(BITE_MOUTH_MM * 1.4, 1.4 * (25 + 0.6 * boredMm)), n = Math.ceil(R / BITE_CELL);
+    const deep = through ? Math.max(10, 0.4 * boredMm) : Math.max(4, 0.5 * (boredMm - left));
+    const out = [[0, 0, through ? 1e9 : deep]];
+    let i = 0;
+    for (let du = -n; du <= n; du++) for (let dv = -n; dv <= n; dv++) {
+      if (!du && !dv) continue;
+      const r = BITE_CELL * Math.hypot(du, dv), j = biteRand(seed, 200 + i++);
+      if (r > R * (0.75 + 0.5 * j)) continue;
+      const mm = deep * Math.max(0, 1 - r / R) * (0.5 + j);
+      if (mm >= 2) out.push([du, dv, mm]);
+    }
+    return out;
   }
 
   // Debris: chips, dust and splinters thrown off where a round meets the
@@ -614,6 +686,6 @@ window.Gun = (() => {
     auto, reloadMs, SUPPORT_M,
     burstOf, restMs, spinMs, zoomOf, twoHand, triggerNew,
     battery, chargeMs, chargeCells, sears, chargeOf, venting, tap, overheat, steer, HOME_CONE, BOLT_RGB, OVER_RGB,
-    meetBlock, debrisNew, throwDebris, debrisStep, withDebris, squash, DEBRIS_MAX, SHADE,
+    meetBlock, biteShape, exitShape, CAL_MM, debrisNew, throwDebris, debrisStep, withDebris, squash, DEBRIS_MAX, SHADE,
   };
 })();

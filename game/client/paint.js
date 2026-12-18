@@ -477,6 +477,48 @@ window.Paint = (() => {
     setCell(state, id, 3, false, OIL);
     return id;
   }
+  // ---- bites (Ed, 2026-12-18: bullets that really bite into walls) ----
+  // A face cell may be cut into: how deep (BITE_MM a step, up to
+  // BITE_THROUGH − 1 steps), or through the block (BITE_THROUGH). Kept in
+  // the cell's tile beside its paint (`bites`), drawn by Render as a pit
+  // in the face (its bite atlas, the paint's places).
+  const BITE_MM = 5, BITE_THROUGH = 255;
+  // How deep block `block`'s face `face` is cut at world point p (mm;
+  // Infinity: through), 0 where it is whole.
+  function biteAt(state, block, face, p) {
+    let id;
+    try { id = cellAt(state, block, face, p); } catch { return 0; }
+    if (id < 0) return 0;
+    const t = tileOf(state, id, false);
+    const b = t && t.bites ? t.bites[inTile(id)] : 0;
+    return b >= BITE_THROUGH ? Infinity : b * BITE_MM;
+  }
+  // Cuts block `block`'s face `face` round the cell at world point p:
+  // `cells` [[du, dv, mm], ...] (Gun.biteShape), each cell cut at least
+  // that deep; as deep as the block is (`thickMm` along the face's axis)
+  // or more, through. Returns how many cells it cut deeper.
+  function bite(state, block, face, p, cells, thickMm) {
+    if (block === null || block === undefined || block < 0 || face < 0 || face > 5) return 0;
+    let id;
+    try { id = cellAt(state, block, face, p); } catch { return 0; }
+    if (id < 0) return 0;
+    const { u, v } = splitId(id);
+    let n = 0;
+    for (const [du, dv, mm] of cells) {
+      const c = faceCell(state, block, face, u + du, v + dv);
+      if (c < 0) continue;
+      const want = mm >= thickMm ? BITE_THROUGH : Math.min(BITE_THROUGH - 1, Math.max(1, Math.round(mm / BITE_MM)));
+      const t = tileOf(state, c, true);
+      if (!t) continue;
+      if (!t.bites) t.bites = new Uint8Array(TILE * TILE);
+      const k = inTile(c);
+      if (t.bites[k] >= want) continue;
+      t.bites[k] = want;
+      state.dirtyTiles.add(t);
+      n++;
+    }
+    return n;
+  }
   // A drop landed (Blood's landing). `look` (creatures, slice 2): the look
   // it lands with, 0 wet (a man's blood), 1 tacky (the undead's dark
   // blood), (slice 4) 3 oil (an automaton's: it never dries), for the
@@ -617,6 +659,7 @@ window.Paint = (() => {
         const t = state.tiles.get(tileKey(fi, tu, tv));
         if (t) {
           t.cells.fill(0);
+          if (t.bites) t.bites.fill(0);
           state.dirtyTiles.add(t);
           state.tiles.delete(t.key);
         }
@@ -1588,6 +1631,7 @@ window.Paint = (() => {
     takeTints, takeTexels, takeDrips, bodyPaint, OVERLAY, key, unkey, levelOf, LEVELS, BLOOD, LOOKS, POOL_WALK, POOL_FILM, WALL_WALK, WET, DRIP_WET, SIDE, WALL_UP, CELLS, MAX_BATCH, BLADE,
     // (slice 3) faces, drying and washing
     scuff, SCUFF, // (weapon damage, slice 5)
+    bite, biteAt, BITE_MM, BITE_THROUGH, // (bullet bites)
     stain, rainWash, // (weather, slice 7)
     faceLevel, faceLook, wallLook, topLevel, topCell, faceCell, faceOf, centreOf, dropBlock, placeChanged, setBasins, wash, pickup, PICKUP_MAX, KNOBS, TILE, ATLAS, ATLAS_ROW, DIR_W, TILE_DIR,
   };
