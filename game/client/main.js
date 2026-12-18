@@ -5057,9 +5057,21 @@ const duelMain = (DM) => {
   // (weather and light, slice L1) the place's sky map (Sky.map): the
   // ambient's darker corners, under roofs and between walls
   let skyMap = null;
+  // (far chunks drawn simply) a place over LOD_FIELD m across (the Tower)
+  // is cut into LOD_CUBE mm cubes, the far ones drawn as Lod.coarse's
+  // cells; the blocks by cube (Lod.index) found again once blocks change
+  const LOD_FIELD = 256, LOD_CUBE = 64000;
+  let lodIndex = null;
+  function lodOf(b) {
+    const f = b.field;
+    if (!window.Lod || Math.max(f[3] - f[0], f[5] - f[2]) <= LOD_FIELD || new URLSearchParams(location.search).get("lod") === "0") return null; // (`&lod=0`: all drawn whole, to compare)
+    lodIndex = null;
+    return { size: LOD_CUBE, groundCount: b.groundCount, coarse: (box, ground, cell) => Lod.coarse(b, box, ground, cell, lodIndex || (lodIndex = Lod.index(b, LOD_CUBE)), LOD_CUBE) };
+  }
+  window.duelLod = (budget) => { const L = renderer && renderer.arena && renderer.arena.lod; if (L && budget !== undefined) L.budget = budget; return L ? { drawn: Math.round(L.drawn || 0), waiting: L.queue.size, cubes: renderer.arena.chunks.length, made: renderer.arena.chunks.reduce((n, c) => n + (c.lods ? c.lods.filter(Boolean).length : 0), 0) } : null; }; // (far chunks: for the console and the browser checks)
   function usePlace(b) {
     Place.use(b);
-    Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field, b.plan.wear && { ...b.plan.wear, groundCount: b.groundCount });
+    Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field, b.plan.wear && { ...b.plan.wear, groundCount: b.groundCount }, lodOf(b));
     skyMap = Sky.map(b);
     Render.setSkyMap(renderer, skyMap);
     placeBuilt = b;
@@ -5175,7 +5187,7 @@ const duelMain = (DM) => {
   function drawPlaceChunks(keys) {
     const skip = new Set();
     for (const f of fallingPieces) for (const id of f.ids) skip.add(id);
-    if (keys && keys.size) Render.updateChunks(renderer, Place.mesh(serverPlace, { keys, skip }));
+    if (keys && keys.size) { lodIndex = null; Render.updateChunks(renderer, Place.mesh(serverPlace, { keys, skip })); }
     Render.setFalling(renderer, fallingPieces.map((f) => ({ key: f.key, mesh: f.mesh, lift: f.lift })));
     for (const f of fallingPieces) f.mesh = null; // (uploaded once)
   }
