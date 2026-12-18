@@ -1124,7 +1124,7 @@ const duelMain = (DM) => {
       if (f.shown && age > ms || age > 1000 + ms) { flashes.splice(i, 1); continue; }
       f.shown = true;
       const fade = Math.max(0.4, 1 - Math.max(0, age) / ms);
-      fireExtra.push({ p: f.p, size: (f.ms ? 0.5 : 0.05) + 0.07 * f.much * fade, light: "muzzle", much: f.much * fade, key: f.key });
+      fireExtra.push({ p: f.p, size: f.size ? f.size * (0.35 + 0.65 * fade) : (f.ms ? 0.5 : 0.05) + 0.07 * f.much * fade, light: "muzzle", much: f.much * fade, key: f.key }); // (a hand grenade's: its own fireball, Ed 2026-12-18)
     }
     for (let i = embers.length - 1; i >= 0; i--) {
       const e = embers[i], age = now - e.born;
@@ -2933,6 +2933,7 @@ const duelMain = (DM) => {
     const wet = Water.flight(water, now, waterKnobs);
     for (const [arrow, f] of flying) {
       if (f.done) continue;
+      if (f.fuseAt !== undefined && fragFuse(arrow, f, dt, wet, now)) continue; // (a thrown hand grenade: at rest, or its fuse out)
       if (f.ghost) { ghostFlies(f, dt, wet, now); continue; } // (Shellshock: another page's round)
       const { F, bodies, solids } = of(f.by || PLAYER);
       const by = f.by || PLAYER, what = f.round ? "round" : f.bolt ? "bolt" : "arrow"; // (the sound pass, slice 2)
@@ -2965,6 +2966,7 @@ const duelMain = (DM) => {
           fuelLands(arrow, f, at, onBody ? hit.v.id : 0, now, true);
           break;
         }
+        if (f.fuseAt !== undefined && (hit || m)) { fragBounce(f, seg, hit, m); break; } // (Ed 2026-12-18: a thrown hand grenade bounces and rolls till its fuse burns down)
         if (f.weapon === Gun.GRENADE && (hit || m)) { // (modern guns, slice 3: a grenade bursts where it lands, a body or the place)
           const u = hit && (!m || hit.u <= m.u) ? hit.u : m.u, at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
           grenadeBurst(arrow, f, at, hit && (!m || hit.u <= m.u) ? null : m, now, true);
@@ -3006,7 +3008,7 @@ const duelMain = (DM) => {
   // rounds do and stops at the first body or block it meets, telling the
   // server nothing (its own page does).
   function ghostFlies(f, dt, wet, now) {
-    if (now - f.born > 5000) { f.done = true; return; }
+    if (now - f.born > (f.fuseAt !== undefined ? 15000 : 5000)) { f.done = true; return; } // (a hand grenade lies till its fuse is out)
     const row = arms.weapons[f.weapon] || arrowRow, reach = Cut.reach(row, voxelMm || 25, true);
     const bodies = Bout.placed(placedAll(), { id: f.by }, pieceKind).filter((v) => v.placed); // (every body but its shooter's: this page's own too, so it is seen to hit you)
     for (const seg of Bow.flyTouching(f.s, dt, f.c, wet, waterKnobs.arrow, windAt(f.s.p), f.len, bodies, reach)) {
@@ -3016,6 +3018,7 @@ const duelMain = (DM) => {
       if (m && m.u < u) u = m.u;
       if (u <= 1) {
         const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
+        if (f.fuseAt !== undefined) { fragBounce(f, seg, seg.hit && seg.hit.u === u ? seg.hit : null, m && m.u === u ? m : null); return; } // (a thrown hand grenade: bounces; its burst comes with its fuse)
         if (f.weapon === Gun.GRENADE) { grenadeBurst(null, f, at, m && m.u === u ? m : null, now, false); return; }
         if (f.weapon === Gun.NAPALM) { fuelLands(null, f, at, 0, now, false); return; } // (modern guns, slice 3: seen to burst here too)
         if (seg.hit && seg.hit.u === u && seg.hit.v && !Gun.sears(f.weapon)) {
@@ -3145,11 +3148,59 @@ const duelMain = (DM) => {
   // on the place's `m` (Bow.meets) or a body (null). Its own page says so
   // (`burst`, `own`) and knocks out the blocks the server will (its whole
   // list follows); every page sees the flash, the debris, the scorch.
+  // (Ed 2026-12-18: "a small few seconds delay ... right now they just
+  // immediately explode upon contact") A thrown hand grenade (`f.fuseAt`:
+  // when its fuse, lit when the pin came out, burns down) does not burst
+  // where it lands: it bounces off what it meets (FRAG_BOUNCE of its speed
+  // back off the face, FRAG_SLIDE along it; off a body it drops at its
+  // feet) and, slow on a floor, lies there. Its fuse out, it bursts where
+  // it is: its own page says so (`burst`), the others see it.
+  const FRAG_BOUNCE = 0.3, FRAG_SLIDE = 0.55, FRAG_REST = 1.2, FRAG_FLY_DRAW = 940, FRAG_FLY_MAX = 8;
+  function fragBounce(f, seg, hit, m) {
+    const onBody = hit && (!m || hit.u <= m.u), u = onBody ? hit.u : m.u, v = seg.to.v;
+    const at = [0, 1, 2].map((i) => seg.from.p[i] + (seg.to.p[i] - seg.from.p[i]) * u);
+    f.bounces = (f.bounces || 0) + 1;
+    if (onBody) {
+      // (off a body it loses nearly all its way and drops there)
+      const sp = Math.hypot(...v) || 1;
+      f.s = { p: at.map((c, i) => c - (v[i] / sp) * 0.12), v: [-v[0] * 0.12, Math.min(0, v[1]) * 0.1, -v[2] * 0.12] };
+      return;
+    }
+    const n = m.normal, vn = v[0] * n[0] + v[1] * n[1] + v[2] * n[2];
+    const nv = [0, 1, 2].map((i) => (v[i] - vn * n[i]) * FRAG_SLIDE - vn * n[i] * FRAG_BOUNCE);
+    const p = at.map((c, i) => c + n[i] * 0.04);
+    f.lastM = m;
+    if ((n[1] > 0.6 && Math.hypot(...nv) < FRAG_REST) || f.bounces > 14) { f.rest = true; f.s = { p, v: [0, 0, 0] }; return; }
+    f.s = { p, v: nv };
+  }
+  // A thrown hand grenade's frame before it flies on: at rest it waits;
+  // its fuse out, it bursts where it is (true: nothing more this frame).
+  function fragFuse(arrow, f, dt, wet, now) {
+    if (f.done) return true;
+    if (now >= f.fuseAt) { grenadeBurst(f.ghost ? null : arrow, f, f.s.p.slice(), f.rest ? f.lastM || null : null, now, !f.ghost); return true; }
+    return !!f.rest;
+  }
+  // The thrown hand grenades in flight or lying, drawn as the worn ones are
+  // (ids FRAG_FLY_DRAW.., FRAG_FLY_MAX of them), turning as they fly.
+  const fragFlyBones = Array.from({ length: FRAG_FLY_MAX }, () => new Float32Array(16));
+  function drawFlyingFrags(bodies, now) {
+    if (!rig || !models.has(FRAG)) return;
+    let k = 0;
+    for (const f of flying.values()) {
+      if (f.fuseAt === undefined || f.done || !f.s || k >= FRAG_FLY_MAX) continue;
+      const out = fragFlyBones[k], id = FRAG_FLY_DRAW + k++, a = f.rest ? (f.restYaw ??= (now % 6283) / 1000) : (now - f.born) / 60;
+      const c = Math.cos(a), sn = Math.sin(a);
+      out.set([c, 0, -sn, 0, 0, 1, 0, 0, sn, 0, c, 0, f.s.p[0], f.s.p[1] - 0.02, f.s.p[2], 1]);
+      if (showWeapon(id, FRAG, false)) bodies.push({ id, bones: out, rest: swordRest, hide: NO_HIDE });
+    }
+    for (; k < FRAG_FLY_MAX; k++) if (itemShown.has(FRAG_FLY_DRAW + k)) dropSet(FRAG_FLY_DRAW + k);
+  }
   function grenadeBurst(arrow, f, at, m, now, own) {
     f.done = true; f.doneAt = now; f.at = at;
     if (f.trail) Bow.trailPush(f.trail, at.slice(), trailM(f) + 0.1);
     if (own && net) net.send(`burst ${arrow} ${at.map((c) => Math.round(c * 1000)).join(" ")}`);
-    flashes.push({ p: at.slice(), much: 1, born: now, shown: false, key: `b${++flashSeq}`, ms: Gun.BLAST_FLASH_MS });
+    const hand = f.fuseAt !== undefined || f.hand; // (a hand grenade: its case flies apart every way, Ed 2026-12-18)
+    flashes.push({ p: at.slice(), much: hand ? 3 : 1, born: now, shown: false, key: `b${++flashSeq}`, ms: hand ? Gun.BLAST_FLASH_MS * 1.8 : Gun.BLAST_FLASH_MS, size: hand ? 1.7 : 0 });
     const place = Place.current(), ground = Place.groundAt(place, at[0], at[2], at[1] + 0.2, 0), floor = ground === null || ground === undefined ? -Infinity : ground + 0.01;
     const out = m ? at.map((c, i) => c + m.normal[i] * 0.05) : at;
     for (const d of [[0, 1, 0], [1, 0.4, 0], [-1, 0.4, 0], [0, 0.4, 1], [0, 0.4, -1]]) {
@@ -3157,6 +3208,12 @@ const duelMain = (DM) => {
       Gun.throwDebris(debris, "stone", out, d, 10, 8, 0.9, floor);
     }
     Gun.throwDebris(debris, "earth", out, [0, 1, 0], 30, 6, 1.2, floor);
+    if (hand) { // (its fragments: fast sparks and scraps of its case every way, a puff of embers, more stone thrown up)
+      Gun.throwDebris(debris, "spark", out, [0, 0.1, 0], 160, 45, 1, floor);
+      Gun.throwDebris(debris, "scrap", out, [0, 0.2, 0], 60, 25, 1, floor);
+      Gun.throwDebris(debris, "ember", out, [0, 0.6, 0], 40, 5, 0.9, floor);
+      Gun.throwDebris(debris, "stone", out, [0, 1, 0], 40, 12, 0.8, floor);
+    }
     if (m && m.block !== null && m.block !== undefined && m.block >= 0) {
       const ax = Math.abs(m.normal[0]) > 0.5 ? 0 : Math.abs(m.normal[1]) > 0.5 ? 1 : 2;
       Paint.hole(paint, m.block, 2 * ax + (m.normal[ax] < 0 ? 1 : 0), m.at, 2); // (a scorch where it burst)
@@ -3692,6 +3749,9 @@ const duelMain = (DM) => {
   // (browser checks) a plasma bolt from `from` at `v` (m/s): kind "tap", "over" or "beam"; and seared gibs at `at`
   window.duelRound = (from, v, weapon = "round") => { const id = 910000 + flying.size, kg = Gun.roundKg(arms, weapon); flying.set(id, { s: { p: from.slice(), v: v.slice() }, from: from.slice(), born: performance.now(), done: false, weapon, round: true, kg, c: 0, len: 0.015, trail: [from.slice()], ghost: true, by: -1 }); return id; }; // (bullet bites, browser checks: a round of `weapon` flown as another page's, carving what it meets)
   window.duelPlasma = (from, v, kind = "tap") => { const id = 900000 + flying.size; flying.set(id, { s: { p: from.slice(), v: v.slice() }, born: performance.now(), done: false, weapon: kind === "beam" ? Gun.BEAM_PULSE : "cell", round: true, kg: 0.004, c: 0, len: 0.015, trail: [from.slice()], energy: true, over: kind === "over", beam: kind === "beam", by: -1 }); return id; };
+  // (browser checks) a hand grenade thrown from `from` at `v` (m/s), its fuse out in `fuseMs`, seen as another page's; and where it is now
+  window.duelLobFrag = (from, v, fuseMs = 2500) => { const id = 910000 + flying.size; flying.set(id, { s: { p: from.slice(), v: v.slice() }, born: performance.now(), done: false, weapon: Gun.GRENADE, round: true, kg: 0.4, c: Gun.dragPerM(bowKnobs(), 0.4), len: 0.06, trail: null, ghost: true, by: -1, fuseAt: performance.now() + fuseMs }); return id; };
+  window.duelFragAt = (id) => { const f = flying.get(id); return f ? { p: f.s.p.slice(), rest: !!f.rest, done: !!f.done, bounces: f.bounces || 0, flashes: flashes.length } : null; };
   window.duelGibs = (at, d = [0, 0, 1], kind = "tap") => searedGibs(at, d, 60, { beam: kind === "beam", over: kind === "over" });
   // This frame of the bow: the flights, the arrows drawn, the hit mark.
   function bowFrame(bodies, posed, now, frameMs) {
@@ -3699,6 +3759,7 @@ const duelMain = (DM) => {
     gunSettle(Math.min(100, frameMs)); // (firearms, slice 1: the look settles after a kick)
     throwFly(now, Math.min(0.1, frameMs / 1000)); // (throwing, slice 1)
     throwDraw(bodies, posed);
+    drawFlyingFrags(bodies, now); // (Ed 2026-12-18: thrown hand grenades seen flying and lying)
     bowDrawBacks(bodies, posed);
     bowDrawArrows(bodies, posed);
     bowFlightLines(now);
@@ -3759,7 +3820,7 @@ const duelMain = (DM) => {
         if (net && net.send(`lob ${PLAYER} ${frag.item} ${mm(from)} ${u.map((c) => Math.round(c * 1000)).join(" ")} ${mm(player.v || [0, 0, 0])} 0`)) {
           const v = [0, 1, 2].map((k) => u[k] * 14 + Math.max(-2.5, Math.min(2.5, (player.v || [0, 0, 0])[k])));
           const kg = 0.4;
-          flying.set(frag.item, { s: { p: from.slice(), v }, born: now, done: false, weapon: Gun.GRENADE, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.06, trail: HEADLESS ? null : [from.slice()] });
+          flying.set(frag.item, { s: { p: from.slice(), v }, born: now, done: false, weapon: Gun.GRENADE, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.06, trail: null, fuseAt: frag.since + FRAG_COOK_MS });
           frag.sent = true;
           frag.thrown = true;
         }
@@ -6395,14 +6456,15 @@ const duelMain = (DM) => {
     // (crippling, round 2) a hand grenade burst on a body, in a hand or
     // where it was dropped: seen and heard here as any grenade's
     dmBoom(msg) {
-      grenadeBurst(null, { weapon: Gun.GRENADE }, msg.at, null, performance.now(), false);
+      grenadeBurst(null, { weapon: Gun.GRENADE, hand: true }, msg.at, null, performance.now(), false);
     },
     dmFire(msg) {
       if (flying.has(msg.round) || !arms) return;
       const gun = msg.frag ? null : arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
       const weapon = msg.frag ? Gun.GRENADE : gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
       muzzleFlash(msg.from, msg.v, kg, performance.now());
-      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, from: msg.from.slice(), born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body, beam: weapon === Gun.BEAM_PULSE });
+      const fuse = msg.frag ? { fuseAt: performance.now() + (msg.fuseMs ?? FRAG_COOK_MS), trail: null, len: 0.06 } : {}; // (a thrown hand grenade: bounces till its fuse is out)
+      flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, from: msg.from.slice(), born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body, beam: weapon === Gun.BEAM_PULSE, ...fuse });
       const t = performance.now(), last = ghostShotAt.get(msg.body) || -Infinity;
       ghostShotAt.set(msg.body, t);
       if (gun && t - last > 30) noiseAt("shot", msg.from, undefined, msg.body, 1, gunShotFacts({ weapon: gun[0], row: gun[1] })); // (a shell's pellets one bang)

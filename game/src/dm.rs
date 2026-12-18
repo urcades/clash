@@ -2174,9 +2174,10 @@ impl Match {
 
     /// (Crippling, round 2) A hand grenade thrown on page `conn`, to every
     /// other page as [`Match::fired`]'s tracer, marked a grenade (a last
-    /// `1`): it bursts where it lands there too.
-    pub fn lobbed(&self, conn: u64, body: BodyId, item: ItemId, from: [i32; 3], vel: [i32; 3]) {
-        let line = format!("dm-fire\n{body} {item} {} {} {} {} {} {} 1", from[0], from[1], from[2], vel[0], vel[1], vel[2]);
+    /// `1`) and the ms `fuse_ms` left on its fuse: it bounces there too, and
+    /// bursts when its fuse is out.
+    pub fn lobbed(&self, conn: u64, body: BodyId, item: ItemId, from: [i32; 3], vel: [i32; 3], fuse_ms: u64) {
+        let line = format!("dm-fire\n{body} {item} {} {} {} {} {} {} 1 {fuse_ms}", from[0], from[1], from[2], vel[0], vel[1], vel[2]);
         let mut inner = self.lock();
         inner.outs.retain(|(c, _, out)| *c == conn || out.text(&line));
     }

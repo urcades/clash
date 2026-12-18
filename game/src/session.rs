@@ -1960,7 +1960,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                     && let Some(seat) = &seat
                     && let Ok(Some(l)) = db.read(|r| r.loosed.get(&item))
                 {
-                    seat.m.lobbed(seat.conn, body, item, l.from, l.vel);
+                    seat.m.lobbed(seat.conn, body, item, l.from, l.vel, crate::grenade::fuse_left(item, at_ms).unwrap_or(crate::grenade::COOK_MS));
                 }
             }),
             Ok(ClientMsg::CookOff(body)) => crate::grenade::cook_off(&db, body, now_ms()).map(|_| ()),
@@ -2097,7 +2097,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             Ok(ClientMsg::Land(arrow, at)) => crate::throw::land(&db, arrow, at, false, now_ms()),
             // (modern guns, slice 3: a grenade bursts; counted with the meetings)
             Ok(ClientMsg::Burst(item, at)) => {
-                if meets_rate.allow(came) {
+                if crate::grenade::too_early(item, now_ms()) {
+                    Err(format!("grenade {item}'s fuse is not out yet"))
+                } else if meets_rate.allow(came) {
                     crate::blast::burst(&db, item, at, now_ms()).map(|_| crate::grenade::thrown_burst(&db, item, at, now_ms()))
                 } else {
                     Err("slow down".into())
