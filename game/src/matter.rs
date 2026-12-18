@@ -104,12 +104,14 @@ pub fn touching(b: &Built, ch: &Changes, bx: &[i32; 6], not: u32) -> Vec<(u32, [
     out
 }
 
-/// Whether block `id` (its box now `bx`) stands on the ground by itself: a
-/// ground column, or a block built at or under the floor's level (y 0)
-/// that has not fallen. (One touching a ground column is held through it.)
-fn footed(b: &Built, ch: &Changes, id: u32, bx: &[i32; 6]) -> bool {
-    (id as usize) < b.ground_count || (bx[1] <= 0 && ch.get(&id).is_none_or(|s| s.drop_mm == 0))
+/// Whether block `id` stands on the ground by itself: a ground column, or a
+/// block built at or under the floor's level (y 0). (One touching a ground
+/// column is held through it.) Such a block never falls (a piece holding
+/// one is held), so its drop, if any, is a burst's sinking it (`sink`).
+pub fn grounded(b: &Built, id: u32) -> bool {
+    (id as usize) < b.ground_count || b.block(id).is_some_and(|k| k[1] <= 0)
 }
+
 
 /// The levels a meeting takes a block of row `m` by: `force` (thousandths
 /// of momentum) with `want` leading, the block `depth_mm` deep along the
@@ -155,6 +157,26 @@ pub fn axis_of(surface: u8) -> usize {
         3 | 4 => 2,
         _ => 1,
     }
+}
+
+/// (Grenades, 2026-12-18: craters) A burst's bowl reached block `id`,
+/// ground (see [`grounded`]): its top sinks to `top` (mm), cut into (one
+/// level short of gone), never further than `most` mm under where it was
+/// built. It stays standing in the ground, so nothing it held falls.
+pub fn sink(tx: &mut ArenaWrite<'_>, id: u32, top: i32, most: i32, now_ms: u64) -> fold3::Result<()> {
+    let b = crate::place::get();
+    let Some(k) = b.block(id) else { return Ok(()) };
+    let ch = read(&tx.read())?;
+    let cur = ch.get(&id).copied().unwrap_or_default();
+    if cur.level >= BlockState::GONE {
+        return Ok(());
+    }
+    let drop = (k[4] - top).clamp(cur.drop_mm, most.max(cur.drop_mm));
+    let level = cur.level.max(BlockState::GONE - 1);
+    if drop == cur.drop_mm && level == cur.level {
+        return Ok(());
+    }
+    tx.place_changes.upsert(id, BlockState { level, drop_mm: drop, since_ms: now_ms })
 }
 
 /// Block `id` met by `want` at `force` (thousandths) across the face
@@ -313,7 +335,22 @@ pub fn blast_block(tx: &mut ArenaWrite<'_>, id: u32, near: bool, now_ms: u64) ->
     if cur.level >= BlockState::GONE {
         return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
     }
-    let most = if (id as usize) < b.ground_count { BlockState::GONE - 1 } else { BlockState::GONE };
+    // (2026-12-18) what no blow marks (iron: a row whose most is 0) the
+    // blast's reach does not crack either: a chain is not worn away link by
+    // link by bursts round it
+    if !near && b.block(id).and_then(|k| b.matter(k[6])).is_some_and(|m| m.most == 0) {
+        return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
+    }
+    // (2026-12-18) the blast's reach past its bowl cracks (never past the
+    // material's most, never knocking out: only the bowl does), so bursts
+    // near one another no longer wear away every block within 3.5 m of each
+    let most = if (id as usize) < b.ground_count {
+        BlockState::GONE - 1
+    } else if near {
+        BlockState::GONE
+    } else {
+        b.block(id).and_then(|k| b.matter(k[6])).map_or(BlockState::GONE - 1, |m| m.most.min(BlockState::GONE - 1))
+    };
     let add = if near { BlockState::GONE } else { 2 };
     let hit = raise(tx, b, ch, id, cur, add, most, now_ms)?;
     if hit.now < BlockState::GONE {
@@ -338,7 +375,7 @@ pub fn settle(tx: &mut ArenaWrite<'_>, b: &Built, ch: &mut Changes, bx: &[i32; 6
         let mut queue = VecDeque::from([(start, sb)]);
         let mut grounded = false;
         while let Some((id, at)) = queue.pop_front() {
-            if footed(b, ch, id, &at) || held.contains(&id) || seen.len() > SEARCH_MOST {
+            if self::grounded(b, id) || held.contains(&id) || seen.len() > SEARCH_MOST {
                 grounded = true;
                 break;
             }

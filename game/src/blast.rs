@@ -4,9 +4,16 @@
 //! says so: `burst <grenade> <x y z mm>`. The server holds that to the
 //! grenade's flight (in flight, no further from where it left than it
 //! could have flown since) and, in one transaction, takes the grenade out
-//! of the world and breaks the place round the point: each block within
-//! [`CUT_MM`] is knocked out (a ground column only cratered), each further
-//! off within [`RADIUS_MM`] cracked two levels, what they held falls
+//! of the world and breaks the place round the point: it digs a bowl
+//! (Ed, 2026-12-18: "the floor, when damaged, more or less turns into a
+//! crater of additional stone"): [`CUT_MM`] across round the point and over
+//! it, [`CRATER_MM`] deep under its middle, shallowing to none at its rim
+//! ([`in_bowl`]). Each block the bowl meets is knocked out, but the ground
+//! (a ground column, or a block standing in it) sinks instead: its top
+//! goes down to the bowl's floor there ([`floor_at`]), never more than
+//! [`SINK_MOST_MM`] in all, so the stone under the deck shows in a crater
+//! and no burst opens a hole into the air under it. Each block further
+//! off within [`RADIUS_MM`] is cracked two levels; what they held falls
 //! (`matter::settle`), and what burns there catches (the blast sears).
 //! Then each fighter whose middle is within [`RADIUS_MM`] is struck by the
 //! blast, a strike of its own: a wide blunt face driven into the side that
@@ -20,8 +27,17 @@ use crate::pose::Pose;
 use crate::schema::{Arena, BodyId, ItemId, Place};
 use crate::strike::{Ground, Sample};
 
-/// mm: blocks this near the burst are knocked out.
+/// mm: the bowl's reach round the burst (and over it): blocks it meets are
+/// knocked out (the ground sunk).
 pub const CUT_MM: i64 = 1400;
+/// mm: how deep the bowl reaches under the burst at its middle (none at its
+/// rim): a floor thicker than this (the yard's high floors on their beds,
+/// tools/yard-beds.py) takes a crater, not a hole, from one burst.
+pub const CRATER_MM: i64 = 600;
+/// mm: the most the ground sinks under bursts, all of them together.
+pub const SINK_MOST_MM: i32 = 1800;
+/// mm: a sunk top is rounded down to this (the ground's heights are).
+const SINK_Q: i32 = 25;
 /// mm: the blast's reach: blocks cracked, bodies struck.
 pub const RADIUS_MM: i64 = 3500;
 /// N·s: the blast's push on a body at the point (none at the reach).
@@ -40,6 +56,45 @@ fn to_box(p: [i32; 3], bx: &[i32; 6]) -> i64 {
         d2 += i64::from(v) * i64::from(v);
     }
     (d2 as f64).sqrt() as i64
+}
+
+/// mm: how deep the bowl reaches under the burst `dh` mm across from it.
+pub fn bowl_depth(dh: i64) -> i64 {
+    if dh >= CUT_MM { 0 } else { CRATER_MM * (CUT_MM * CUT_MM - dh * dh) / (CUT_MM * CUT_MM) }
+}
+
+/// Whether the bowl of a burst at `p` meets box `bx` (mm): its nearest
+/// point within [`CUT_MM`] of the burst at or over the burst's height, or
+/// under it by less than the bowl's depth there.
+pub fn in_bowl(p: [i32; 3], bx: &[i32; 6]) -> bool {
+    let q: Vec<i64> = (0..3).map(|a| i64::from(p[a].clamp(bx[a], bx[3 + a]))).collect();
+    let (dx, dy, dz) = (q[0] - i64::from(p[0]), q[1] - i64::from(p[1]), q[2] - i64::from(p[2]));
+    let dh2 = dx * dx + dz * dz;
+    if dy >= 0 {
+        return dh2 + dy * dy <= CUT_MM * CUT_MM;
+    }
+    let dh = (dh2 as f64).sqrt() as i64;
+    dh < CUT_MM && -dy < bowl_depth(dh)
+}
+
+/// The bowl's floor (mm) under the middle of box `bx` (its x, z): where a
+/// sinking top goes, rounded down to [`SINK_Q`].
+pub fn floor_at(p: [i32; 3], bx: &[i32; 6]) -> i32 {
+    let (mx, mz) = (i64::from(bx[0] + bx[3]) / 2, i64::from(bx[2] + bx[5]) / 2);
+    let dh = (((mx - i64::from(p[0])).pow(2) + (mz - i64::from(p[2])).pow(2)) as f64).sqrt() as i64;
+    let y = i64::from(p[1]) - bowl_depth(dh);
+    (y.div_euclid(i64::from(SINK_Q)) * i64::from(SINK_Q)) as i32
+}
+
+/// What a burst does to one block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cut {
+    /// Knocked out.
+    Out,
+    /// (the ground) its top sunk to this (mm).
+    Sink(i32),
+    /// Cracked.
+    Crack,
 }
 
 /// Grenade `item` bursts at `at` (mm), seen by its page at `now_ms` (see
@@ -95,17 +150,35 @@ pub fn explode(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64, check: i
             b.near_ids(at[0] - reach, at[2] - reach, at[0] + reach, at[2] + reach, |id| ids.push(id));
             ids.sort_unstable();
             ids.dedup();
-            let mut hits: Vec<(u32, bool)> = Vec::new();
+            let mut hits: Vec<(u32, Cut)> = Vec::new();
             for id in ids {
                 let Some(bx) = crate::matter::box_of(b, &ch, id) else { continue };
-                let d = to_box(at, &bx);
-                if d <= RADIUS_MM {
-                    hits.push((id, d <= CUT_MM));
+                if to_box(at, &bx) > RADIUS_MM {
+                    continue;
                 }
+                let cut = if !in_bowl(at, &bx) {
+                    Cut::Crack
+                } else if crate::matter::grounded(b, id) && floor_at(at, &bx) > bx[1] {
+                    // (the ground, or what stands in it, deeper than the
+                    // bowl: it sinks to the bowl's floor there)
+                    Cut::Sink(floor_at(at, &bx))
+                } else if (id as usize) < b.ground_count {
+                    Cut::Sink(bx[1])
+                } else {
+                    Cut::Out
+                };
+                hits.push((id, cut));
             }
-            // (the nearest first: what they held falls before the rest is reached)
-            for (id, near) in hits {
-                crate::matter::blast_block(tx, id, near, now_ms)?;
+            for (id, cut) in hits {
+                match cut {
+                    Cut::Out => {
+                        crate::matter::blast_block(tx, id, true, now_ms)?;
+                    }
+                    Cut::Crack => {
+                        crate::matter::blast_block(tx, id, false, now_ms)?;
+                    }
+                    Cut::Sink(top) => crate::matter::sink(tx, id, top, SINK_MOST_MM, now_ms)?,
+                }
             }
             Ok(bodies)
         })
@@ -272,6 +345,79 @@ mod tests {
     }
 
     #[test]
+    fn in_the_yard_a_grenade_craters_the_walkway_and_the_court_and_drops_the_cage_whose_bridge_it_breaks() {
+        let _here = crate::place::Here::set(crate::place::index_of("yard").unwrap());
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned_without_shield(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let b = crate::place::get();
+        let fly = |item: ItemId, at: [i32; 3]| {
+            db.write(|tx| {
+                let row = tx.items.get(&item)?.unwrap();
+                tx.items.upsert(item, ItemRow { weapon: crate::gun::GRENADE.into(), at: Place::Flying { by: PLAYER }, ..row })?;
+                tx.loosed.upsert(item, Loosed { by: PLAYER, at_ms: T0 - 1000, speed_mm_s: 75_000, from: [at[0], at[1], at[2] - 20_000], vel: [0, 0, 75_000] })
+            })
+            .unwrap();
+            burst(&db, item, at, T0).unwrap();
+        };
+        let ch = || db.read(|r| crate::matter::read(r)).unwrap();
+        // what is solid under a point now: the tops of the blocks there, highest first
+        let column = |x: i32, z: i32, ch: &crate::matter::Changes| {
+            let mut tops = Vec::new();
+            b.near_ids(x, z, x, z, |id| {
+                if let Some(k) = crate::matter::box_of(b, ch, id)
+                    && x >= k[0] && x < k[3] && z >= k[2] && z < k[5]
+                {
+                    tops.push((k[4], k[1]));
+                }
+            });
+            tops.sort_unstable_by(|a, c| c.cmp(a));
+            tops.dedup();
+            tops
+        };
+        // (on the south walkway, 4 m up, between two piers: a crater in its
+        // bed, not a hole into the air under it)
+        fly(3, [-39_000, 4000, -46_000]);
+        let c = ch();
+        let under = column(-39_000, -46_000, &c);
+        let top = under.first().copied().unwrap();
+        assert!(top.0 < 4000 && top.0 >= 3000, "a crater in the walkway: {under:?}");
+        // (on the court: the ground sinks into a bowl)
+        fly(1, [-20_000, -350, -10_000]);
+        let c = ch();
+        let mid = column(-20_000, -10_000, &c)[0].0;
+        let rim = column(-21_250, -10_000, &c)[0].0;
+        assert!(mid <= -350 - 500 && rim > mid && rim < -350, "a bowl in the court: middle {mid}, rim {rim}");
+        // (on the ring bridge over chain-1 and its cage: they fall, together)
+        let cage: Vec<u32> = (0..b.blocks.len() as u32)
+            .filter(|&id| b.block(id).is_some_and(|k| k[0] >= -15_400 && k[3] <= -14_600 && k[2] >= -34_400 && k[5] <= -33_600 && k[4] < 4_200 && k[1] > 2_500))
+            .collect();
+        assert!(cage.len() > 50, "the cage: {}", cage.len());
+        db.write(|tx| {
+            let row = tx.items.get(&2)?.unwrap();
+            tx.items.upsert(2, ItemRow { weapon: crate::gun::GRENADE.into(), at: Place::Flying { by: PLAYER }, ..row })?;
+            tx.loosed.upsert(2, Loosed { by: PLAYER, at_ms: T0 - 1000, speed_mm_s: 75_000, from: [-15_000, 8000, -54_000], vel: [0, 0, 75_000] })
+        })
+        .unwrap();
+        // (twice: the first craters the ring's bed, the second breaks through)
+        burst(&db, 2, [-15_000, 8050, -34_000], T0).unwrap();
+        let c = ch();
+        let dropped = cage.iter().filter(|id| c.get(id).is_some_and(|s| s.drop_mm > 0)).count();
+        assert_eq!(dropped, 0, "one burst leaves the ring's bed whole over the chain");
+        let low = column(-15_000, -34_000, &c).into_iter().find(|t| t.0 > 6_000).unwrap().0;
+        db.write(|tx| {
+            let row = tx.items.get(&4)?.unwrap();
+            tx.items.upsert(4, ItemRow { weapon: crate::gun::GRENADE.into(), at: Place::Flying { by: PLAYER }, ..row })?;
+            tx.loosed.upsert(4, Loosed { by: PLAYER, at_ms: T0 - 1000, speed_mm_s: 75_000, from: [-15_000, low, -54_000], vel: [0, 0, 75_000] })
+        })
+        .unwrap();
+        burst(&db, 4, [-15_000, low + 50, -34_000], T0).unwrap();
+        let c = ch();
+        let fell: Vec<i32> = cage.iter().filter_map(|id| c.get(id).filter(|s| s.level < crate::schema::BlockState::GONE).map(|s| s.drop_mm)).collect();
+        assert!(!fell.is_empty() && fell.iter().all(|&d| d > 1000 && d == fell[0]), "the cage falls whole: {:?}", &fell[..fell.len().min(8)]);
+    }
+
+    #[test]
     fn fuel_spills_and_burns_where_it_lands_and_sets_a_body_alight() {
         let db = crate::schema::memory();
         crate::bodies::ensure_spawned_without_shield(&db).unwrap();
@@ -298,3 +444,4 @@ mod tests {
         assert!(f.aflame != 0 && f.oiled_ms == T0, "the clone is oiled and alight");
     }
 }
+

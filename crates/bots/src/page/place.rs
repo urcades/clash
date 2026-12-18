@@ -847,10 +847,12 @@ impl Built {
         if i < 0 || j < 0 || i >= g.w || j >= g.d {
             return true;
         }
-        match self.heights[(j * g.w + i) as usize] {
-            None => true,
-            Some(h) => h as f64 / 1000.0 >= p[1],
+        // (a column as it is now: a burst sinks it)
+        let n = g.index[(j * g.w + i) as usize];
+        if n < 0 {
+            return true;
         }
+        self.core.level[n as usize] < GONE && f64::from(self.core.blocks[7 * n as usize + 4]) / 1000.0 >= p[1]
     }
 
     /// exit(b, id, p): p's shallowest way out of block `id` (depth, outward normal).

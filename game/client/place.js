@@ -672,8 +672,9 @@ window.Place = (() => {
     if (k === 1) return side < 0;
     const g = b.ground, c = b.groundCell[id], i = (c % g.w) + (k === 0 ? side : 0), j = Math.floor(c / g.w) + (k === 2 ? side : 0);
     if (i < 0 || j < 0 || i >= g.w || j >= g.d) return true;
-    const h = g.heights[j * g.w + i];
-    return h === null || h / 1000 >= p[1];
+    const n = g.index[j * g.w + i];
+    if (n < 0) return true;
+    return b.level[n] < GONE && b.blocks[7 * n + 4] / 1000 >= p[1]; // (a column as it is now: a burst sinks it)
   }
   function exit(b, id, p) {
     let depth = Infinity, normal = null;
@@ -909,16 +910,28 @@ window.Place = (() => {
       return base;
     };
     // ground columns (only those of the chunks asked for)
+    // (grenades, 2026-12-18: craters) a column's top as it is now (a burst
+    // sinks it); a cell a part stands in, once the place has changed, by
+    // what is left there (a collar sunk or knocked out shows the ground's
+    // side, not a hole into nothing)
+    const changed = !!(b.changedIds && b.changedIds.size);
+    const cellTop = (i, j) => {
+      const nid = g.index[j * g.w + i];
+      if (nid >= 0) return b.level[nid] >= GONE ? null : B[7 * nid + 4];
+      if (!changed) return null;
+      const top = groundAt(b, (g.x0 + (i + 0.5) * g.cell) / 1000, (g.z0 + (j + 0.5) * g.cell) / 1000, Infinity, 0);
+      return top === null ? g.bottom : Math.round(top * 1000);
+    };
     const column = (i, j) => {
       const id = g.index[j * g.w + i];
       if (id < 0 || b.level[id] >= GONE) return;
-      const h = g.heights[j * g.w + i];
+      const h = B[7 * id + 4];
       face(id, 1, 1);
       for (const [k, side, ni, nj] of [[0, 1, i + 1, j], [0, -1, i - 1, j], [2, 1, i, j + 1], [2, -1, i, j - 1]]) {
         if (ni < 0 || nj < 0 || ni >= g.w || nj >= g.d) continue;
-        const nh = g.heights[nj * g.w + ni];
+        const nh = cellTop(ni, nj);
         if (nh === null || nh >= h) continue;
-        face(id, k, side, nh, h);
+        face(id, k, side, Math.max(nh, B[7 * id + 1]), h);
       }
     };
     if (only) {
