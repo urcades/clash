@@ -5054,6 +5054,18 @@ const duelMain = (DM) => {
   // the old room. A new place is drawn (in chunks, once) and the player
   // put at its start.
   let placeBuilt = null;
+  // (2026-12-18: every mode flashed the old room, a bare square box, for
+  // a second or two before its own map) Until the server's place comes the
+  // page draws over the world a plain cover saying it is loading, so the
+  // first place seen is the mode's own. Taken away once the place is built
+  // and drawn (the `place` frame's).
+  let placeCover = null;
+  if (!HEADLESS && typeof document !== "undefined") {
+    placeCover = document.createElement("div");
+    placeCover.style.cssText = "position:fixed;inset:0;z-index:24;background:#14161b;color:#ccc;font:16px Georgia,serif;display:flex;align-items:center;justify-content:center;pointer-events:none";
+    placeCover.textContent = "Loading the place\u2026";
+    document.body.appendChild(placeCover);
+  }
   // (weather and light, slice L1) the place's sky map (Sky.map): the
   // ambient's darker corners, under roofs and between walls
   let skyMap = null;
@@ -5450,7 +5462,7 @@ const duelMain = (DM) => {
   const handlers = {
     place(msg) {
       let b;
-      try { b = Place.build(Place.parse(msg.plan)); } catch (e) { console.error("place: the plan does not build", e); return; }
+      try { b = Place.build(Place.parse(msg.plan)); } catch (e) { console.error("place: the plan does not build", e); if (placeCover) placeCover.textContent = "The place did not load (see the console)"; return; }
       if (b.count !== msg.blocks || b.digest !== msg.digest) console.error(`place: built ${b.count} blocks (digest ${b.digest}), the server ${msg.blocks} (${msg.digest})`);
       // (slices 4-5: what a fight has changed of it, made so at once, no
       // fall drawn: it fell before this page saw it)
@@ -5464,6 +5476,7 @@ const duelMain = (DM) => {
       if (TOWER && net && !lightState.target) { net.send("weather set 0 0 300"); lightState.hour = lightState.target = 15.5; net.send(hourLine(15.5)); }
       placeChanged(msg.changes, performance.now(), false);
       toStart();
+      if (placeCover) { placeCover.remove(); placeCover = null; }
     },
     // (the arena, slices 4-5) every change a fight has made to the place,
     // whole, whenever one more is made
@@ -14738,6 +14751,10 @@ const duelMain = (DM) => {
     // (perf/arena-latency) in a match, sustained slow frames lower the
     // pixel ratio and shadow work; sustained headroom brings them back
     if (DM) Dm.frameBudget(frameBudget, frameMs);
+    // (2026-12-18) under the loading cover nothing is drawn: the frame is
+    // short, so the page reads the place's frame (megabytes, taken a slice
+    // a task) without waiting on drawing the old room between slices
+    if (placeCover) { ribbons.count = 0; glows.count = 0; return; }
     Render.draw(renderer, {
       budget: frameBudget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
