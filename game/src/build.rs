@@ -631,6 +631,20 @@ pub fn set_look(db: &Db<Arena>, body: BodyId, code: i64) -> Result<(), String> {
     db.write(|tx| tx.tuning.upsert(key(body, "look"), code)).map_err(|e| e.to_string())
 }
 
+/// A look code at or above this is not a chosen look but a draw: the
+/// browser rolls the body's look from its low 32 bits (`Groom.roll`, as
+/// it rolls an unchosen body's look from its id), so each new opponent
+/// can wear a face and hair of its own.
+pub const DRAWN_LOOK: i64 = 1 << 39;
+
+/// Give a new `body` a look drawn from `seed` (each opponent its own
+/// look: before, the clone's was rolled from its id and form only, so
+/// every man it came as wore the one face and hair, and every woman
+/// the other).
+pub fn draw_look(db: &Db<Arena>, body: BodyId, seed: u64) -> Result<(), String> {
+    set_look(db, body, DRAWN_LOOK | ((seed >> 32) & 0xffff_ffff) as i64)
+}
+
 /// Every fighter's kept look (body cosmetics), in body order.
 pub fn look_rows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(BodyId, i64)>> {
     let mut out = Vec::new();

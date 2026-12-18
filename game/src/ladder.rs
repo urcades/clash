@@ -75,6 +75,9 @@ pub const SPARED: &str = "ladder.spared";
 pub const RETURNED: &str = "ladder.returned";
 /// `ladder.wait.<piece>`: the rung a waiting spared body comes back on.
 pub const WAIT: &str = "ladder.wait.";
+/// A waiting piece's look (`ladder.look.<piece>`), kept from the clone
+/// it was, so it comes back wearing it.
+pub const LOOK: &str = "ladder.look.";
 /// At most this many wait; one more and the longest waiting comes back next.
 pub const WAITING_MAX: usize = 3;
 /// mm past the square's face (north) a spared opponent is through its gate.
@@ -178,6 +181,9 @@ pub fn waiting(r: &ArenaRead<'_>) -> fold3::Result<Vec<(crate::schema::BodyId, u
 pub fn wait(tx: &mut crate::schema::ArenaWrite<'_>, id: crate::schema::BodyId, rung: u32, seed: u64) -> fold3::Result<()> {
     let back = rung + 1 + (seed % 3) as u32;
     tx.tuning.upsert(format!("{WAIT}{id}"), i64::from(back))?;
+    if let Some(look) = tx.read().tuning.get(&format!("body.{}.look", crate::bodies::CLONE))? {
+        tx.tuning.upsert(format!("{LOOK}{id}"), look)?;
+    }
     let all = waiting(&tx.read())?;
     if all.len() > WAITING_MAX
         && let Some(&(old, _)) = all.first()
@@ -226,6 +232,11 @@ pub fn bring_back(db: &Db<Arena>, id: crate::schema::BodyId) -> Result<(), Strin
     db.write(|tx| {
         crate::respawn::take_body(tx, id)?;
         unset(tx, &format!("{WAIT}{id}"))?;
+        // (its look, as it left)
+        if let Some(look) = tx.read().tuning.get(&format!("{LOOK}{id}"))? {
+            tx.tuning.upsert(format!("body.{}.look", crate::bodies::CLONE), look)?;
+            unset(tx, &format!("{LOOK}{id}"))?;
+        }
         let n = tx.read().tuning.get(&RETURNED.to_string())?.unwrap_or(0);
         tx.tuning.upsert(RETURNED.to_string(), n + 1)
     })
@@ -328,7 +339,7 @@ pub fn clear(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
         .tuning
         .iter()
         .filter_map(|row| match row {
-            Ok((k, _)) if k.starts_with(WAIT) => Some(Ok(k)),
+            Ok((k, _)) if k.starts_with(WAIT) || k.starts_with(LOOK) => Some(Ok(k)),
             Ok(_) => None,
             Err(e) => Some(Err(e)),
         })
