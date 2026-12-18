@@ -1748,8 +1748,9 @@ mod tests {
             assert_eq!(r.kind_materials.get(&(orc, Muscle)).unwrap(), Some(crate::creature::ORC_MUSCLE));
             assert_eq!(r.kind_materials.get(&(orc, Artery)).unwrap(), Some(crate::creature::ORC_MUSCLE));
             assert_eq!(r.kind_materials.get(&(orc, Bone)).unwrap(), None);
-            // (slice 4: the automaton's own matter, every slot it has: 10 rows)
-            assert_eq!(r.kind_materials.iter().count(), 3 + 10);
+            // (slice 4: the automaton's own matter, every slot it has: 10 rows;
+            // beasts: the dog's hide and, slice 5, the deer's)
+            assert_eq!(r.kind_materials.iter().count(), 3 + 10 + 2);
         });
     }
 

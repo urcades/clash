@@ -62,7 +62,7 @@
 //     Creature.a(kind, form) → the same with its article ("You face an
 //     orc.", the death screen's killer)
 window.Creature = (() => {
-  const HUMAN = 0, ORC = 1, UNDEAD = 2, SKELETON = 3, AUTOMATON = 4, DOG = 5;
+  const HUMAN = 0, ORC = 1, UNDEAD = 2, SKELETON = 3, AUTOMATON = 4, DOG = 5, DEER = 6;
   // tissue slots (the server's Tissue order, Voxels.COLORS')
   const SKIN = 0, MUSCLE = 2, BONE = 3, NERVE = 4, BRAIN = 5, HEART = 6, LUNG = 7, GUT = 8, EYE_LEFT = 10, EYE_RIGHT = 11, ARTERY = 12;
   // a living body's flags
@@ -111,10 +111,14 @@ window.Creature = (() => {
     // (beasts, slice 1) a dog: a man's living flags, its coat a grizzled
     // grey-brown and its eyes dark; no hands, so no bandages, and nothing
     // made for a man to wear; held in its stance (`stance`)
-    [DOG]: { kind: DOG, name: "dog", a: "a dog", hide: true, skin: [124, 108, 88], eyes: [44, 32, 24], scar: [168, 150, 128], ...LIVING, bandages: false, dresses: false, beast: true,
+    [DOG]: { kind: DOG, name: "dog", a: "a dog", hide: true, skin: [124, 108, 88], eyes: [44, 32, 24], scar: [168, 150, 128], ...LIVING, bandages: false, dresses: false, beast: true, bites: true,
+      words: { [SKIN]: "coat" } },
+    // (beasts, slice 5) a deer: the dog's flags, a tawny coat; prey, it
+    // has no bite (`bites` unset), held in the same stance
+    [DEER]: { kind: DEER, name: "deer", a: "a deer", hide: true, skin: [158, 116, 72], eyes: [30, 22, 16], scar: [186, 150, 112], ...LIVING, bandages: false, dresses: false, beast: true,
       words: { [SKIN]: "coat" } },
   };
-  const KINDS = [[HUMAN, "man"], [ORC, "orc"], [UNDEAD, "undead"], [SKELETON, "skeleton"], [AUTOMATON, "automaton"], [DOG, "dog"]];
+  const KINDS = [[HUMAN, "man"], [ORC, "orc"], [UNDEAD, "undead"], [SKELETON, "skeleton"], [AUTOMATON, "automaton"], [DOG, "dog"], [DEER, "deer"]];
   // (beasts, slice 1) The dog's stance: the server's `dog::STANCE`, the
   // same numbers (degrees here, centidegrees there), the root tipped face
   // down a quarter turn (`pitch`, rad) and lifted onto its paws (`lift`,
@@ -130,10 +134,11 @@ window.Creature = (() => {
     pitch: 1.571, lift: 0.74,
   };
   // The stance a body of `kind` is held in, or null (it moves as a man).
-  const stance = (kind) => (row(kind).kind === DOG ? DOG_STANCE : null);
+  const stance = (kind) => (row(kind).kind === DOG || row(kind).kind === DEER ? DOG_STANCE : null); // (slice 5: the deer's sculpt is on the dog's stance)
   // Holds the angle set `a` (Rig.zero's) in `kind`'s stance; false for a
   // kind with none. (slice 2) `gait`, when given: { stride (m walked),
-  // speed (m/s), wiggle (0..1: glad), t (s), lunge (0..1: a bite's) }
+  // speed (m/s), wiggle (0..1: glad), t (s), lunge (0..1: a bite's),
+  // feed (0..1: its head down, slice 5) }
   // moves the stance with it.
   function hold(kind, a, gait) {
     const st = stance(kind);
@@ -156,6 +161,7 @@ window.Creature = (() => {
   // as it comes. A front paw comes up by its elbow (Rig's "forearm swings
   // forward"). Glad (`wiggle`), the waist's side bend (about the body's z,
   // up in the world) swings its hind end.
+  const FEED_NECK_DEG = 35, FEED_HEAD_DEG = 60, FEED_FRONT_DEG = 14, FEED_DROP = 0.1;
   const LUNGE_DEG = 18, LUNGE_DROP = 0.06, STRIDE_M = 1.1, FRONT_DEG = 22, HIND_DEG = 18, ELBOW_DEG = 30, KNEE_DEG = 30, WIGGLE_DEG = 12;
   function trot(a, g) {
     const amount = Math.min(1, Math.max(0, (g.speed || 0) / 1.6));
@@ -176,6 +182,16 @@ window.Creature = (() => {
     if (l > 0) {
       for (const side of ["left", "right"]) if (a[`upper-${side}-arm`]) a[`upper-${side}-arm`][0] += l * LUNGE_DEG;
       a.lift -= l * LUNGE_DROP;
+    }
+    // (slice 5) feeding: its head down to what lies before it, the neck
+    // and head bowed to their limits, its forelegs spread a little and
+    // its front dropped
+    const fd = Math.min(1, Math.max(0, g.feed || 0));
+    if (fd > 0) {
+      if (a.neck) a.neck[1] -= fd * FEED_NECK_DEG;
+      if (a.head) a.head[1] -= fd * FEED_HEAD_DEG;
+      for (const side of ["left", "right"]) if (a[`upper-${side}-arm`]) a[`upper-${side}-arm`][0] += fd * FEED_FRONT_DEG;
+      a.lift -= fd * FEED_DROP;
     }
     const w = Math.min(1, Math.max(0, g.wiggle || 0));
     if (w > 0 && a.torso) a.torso[2] += w * WIGGLE_DEG * Math.sin((g.t || 0) * 2 * Math.PI * 2.5);
@@ -227,5 +243,5 @@ window.Creature = (() => {
   const who = (kind, form = 0) => (form === 1 ? (row(kind).kind === UNDEAD ? "undead woman" : "woman") : row(kind).name);
   const a = (kind, form = 0) => { const w = who(kind, form); return `${/^[aeiou]/.test(w) ? "an" : "a"} ${w}`; };
   const word = (kind, slot) => (row(kind).words && row(kind).words[slot]) || null;
-  return { HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON, DOG, KINDS, stance, hold, row, palette, scar, oozeOf, glow, slowOf, mind, word, who, a };
+  return { HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON, DOG, DEER, KINDS, stance, hold, row, palette, scar, oozeOf, glow, slowOf, mind, word, who, a };
 })();

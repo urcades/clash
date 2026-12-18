@@ -9250,16 +9250,41 @@ const duelMain = (DM) => {
     // (slice 4) the share of bites that clamp on, when its teeth end
     // within `latchReach` m of a part of you; held, a shake each
     // `shakeMs`, let go after `latchMs`, or at a blow with `letGoStruck`
-    latchPm: 0.55, latchReach: 0.32, shakeMs: 650, latchMs: 4500, letGoStruck: 0.35 };
+    latchPm: 0.55, latchReach: 0.32, shakeMs: 650, latchMs: 4500, letGoStruck: 0.35,
+    // (slice 5) the pack: a dog hurt riles every packmate within `pack` m.
+    // Feeding: the dead (yours, or another kind's) within `smell` m drawn
+    // to, its hips `feedStand` m off the part it eats (its head down), a
+    // gnaw each `gnawMs`, the teeth torn `ripM` back toward it; left when
+    // what is left of the body is under `leftPm` of what it found; the
+    // living you within `growl` m warned off, within `guard` m bitten
+    // (`guardMs` of anger)
+    pack: 18, smell: 30, feedStand: 0.72, gnawMs: 1300, ripM: 0.16, leftPm: 0.3, growl: 4, guard: 2, guardMs: 8000,
+    // (slice 5) hunger: 0..1, full to starving over `hungerS` s, each gnaw
+    // `gnawFeeds` of it; past `hungry` it hunts the nearest living deer
+    // within `hunt` m, and a packmate hunting within `pack` m draws it in
+    hungerS: 150, gnawFeeds: 0.05, hungry: 0.6, hunt: 40 };
+  // (beasts, slice 5) A deer's mind: it grazes (its head down, standing a
+  // while, then a few steps to fresh grass) and flees what it fears: you
+  // within `wary` m (`scared` m once you have hurt it), a dog within `dogs`
+  // m (`hunted` m when it hunts); away from the nearest, `run` m/s, held
+  // inside the field's edge, so a pack can corner it.
+  const DEER = { wary: 10, scared: 30, dogs: 12, hunted: 28, run: 6, amble: 0.7, graze: [4000, 9000], roam: 5, hurtMs: 30000 };
   function dogMind(b, now) {
     const d = b.dog || (b.dog = { goal: null, until: 0, hurtAt: -Infinity, flinch: b.flinch, petAt: -Infinity, home: b.state.pos.slice(), wiggle: 0, biteAt: -Infinity });
-    if (b.flinch !== d.flinch) { d.flinch = b.flinch; if (b.flinch) { d.hurtAt = now; d.petAt = -Infinity; } }
-    const me = b.state.pos, you = player.p, dx = you[0] - me[0], dz = you[2] - me[2], dist = Math.hypot(dx, dz) || 1e-6;
+    if (b.flinch !== d.flinch) { d.flinch = b.flinch; if (b.flinch) { d.hurtAt = now; d.petAt = -Infinity; rilePack(b, now); } }
+    // (slice 5: a beast's body lies ahead of its place: its middle, the
+    // torso's and hips' between)
+    const mid = Creature.stance(kindOf(PLAYER)) && rig && playerBones ? beastMiddle(playerBones) : null;
+    const me = b.state.pos, you = mid || player.p, dx = you[0] - me[0], dz = you[2] - me[2], dist = Math.hypot(dx, dz) || 1e-6;
+    const youLive = !deaths.has(PLAYER);
     const faceTo = (x, z) => Math.atan2(-(x - me[0]), -(z - me[2])); // (forward is [-sin yaw, -cos yaw])
     const edge = (v) => Math.max(-DOG.edge, Math.min(DOG.edge, v));
     const pace = beastLegs(b.rec) < 4 ? DOG.lame : 1;
     let out;
-    const angry = now - d.hurtAt < DOG.fleeMs && dist < DOG.near + 6;
+    const angry = youLive && ((now - d.hurtAt < DOG.fleeMs && dist < DOG.near + 6) || (preyOf && d.hunting === PLAYER));
+    // (slice 5) the dead it would eat, and whether it is at them
+    const food = !angry ? foodNow(b, now) : null;
+    if (!food && d.feeding) { d.feeding = null; }
     // (slice 4) its jaw's hold (grappling's, the head holding), as the
     // server says it stands
     const held = Grapple.holdsBy(grapple, b.id).find((g) => g.by === 0) || null;
@@ -9277,7 +9302,8 @@ const duelMain = (DM) => {
       out = { goal: null, face: faceTo(you[0], you[2]), walk: 0, wiggle: 1, shake: shake ? held : null };
     } else if (angry && pace === 1) {
       const gx = you[0] - (dx / dist) * DOG.close, gz = you[2] - (dz / dist) * DOG.close;
-      const tip = b.bones && head >= 0 ? jawOf(b).tip : null, jaw = tip ? Math.hypot(tip[0] - you[0], tip[2] - you[2]) : Infinity;
+      const tip = b.bones && head >= 0 ? jawOf(b).tip : null, np = tip && Creature.stance(kindOf(PLAYER)) ? nearestPart(tip, PLAYER) : null;
+      const jaw = np ? np.d : tip ? Math.hypot(tip[0] - you[0], tip[2] - you[2]) : Infinity;
       const bite = jaw < DOG.bite && !(now - d.biteAt < DOG.biteMs);
       if (bite) { d.biteAt = now; d.latchTry = Math.random() < DOG.latchPm; }
       // (slice 4: as its lunge ends, its teeth in you, it may clamp on)
@@ -9291,6 +9317,19 @@ const duelMain = (DM) => {
     } else if (angry) {
       const gx = edge(me[0] - (dx / dist) * 8), gz = edge(me[2] - (dz / dist) * 8);
       out = { goal: [gx, gz], face: faceTo(gx, gz), walk: DOG.run * pace, wiggle: 0 };
+      d.goal = null;
+    } else if (food) {
+      // (slice 5) to the body and down at it, gnawing and tearing; you,
+      // living and near, warned off and then bitten
+      const at = food.at, fx = at[0] - me[0], fz = at[2] - me[2], fd = Math.hypot(fx, fz) || 1e-6;
+      const gx = at[0] - (fx / fd) * DOG.feedStand, gz = at[2] - (fz / fd) * DOG.feedStand;
+      const there = Math.hypot(gx - me[0], gz - me[2]) < 0.3;
+      if (!d.feeding || d.feeding.id !== food.id) d.feeding = { id: food.id, gnaws: 0, gnawAt: now };
+      d.feeding.down = there;
+      if (there && now - d.feeding.gnawAt >= DOG.gnawMs) { d.feeding.gnawAt = now; if (dogGnaw(b, food, now)) { d.feeding.gnaws++; d.hunger = Math.max(0, (d.hunger || 0) - DOG.gnawFeeds); } }
+      if (youLive && dist < DOG.guard && pace === 1) { d.hurtAt = now - DOG.fleeMs + DOG.guardMs; d.feeding = null; feedSay(b, null, "guard", now); }
+      else if (youLive && dist < DOG.growl) feedSay(b, null, "growl", now);
+      out = { goal: there ? null : [gx, gz], face: faceTo(at[0], at[2]), walk: (fd > 4 ? DOG.trot : DOG.walk) * pace, wiggle: 0 };
       d.goal = null;
     } else if (now - d.petAt < DOG.petMs) {
       out = { goal: null, face: faceTo(you[0], you[2]), walk: 0, wiggle: 1 };
@@ -9336,6 +9375,11 @@ const duelMain = (DM) => {
       const shook = d.shakeAt ? (now - d.shakeAt) / DOG.shakeMs : 1;
       return JAW_CLAMP + (shook < 0.5 ? 0.08 * Math.sin(shook * 2 * Math.PI * 2) : 0);
     }
+    if (d.feeding && d.feeding.down) {
+      // (slice 5) gnawing: wide as it bites in, worked as it tears
+      const u = (now - d.feeding.gnawAt) / DOG.gnawMs;
+      return u < 0.35 ? JAW_WIDE * 0.8 * Math.sin(Math.PI * u / 0.35) + 0.08 : 0.08 + 0.12 * Math.abs(Math.sin(u * Math.PI * 3));
+    }
     if (d.lungeAt && now - d.lungeAt < DOG.lungeMs) {
       const u = (now - d.lungeAt) / DOG.lungeMs;
       return u < 0.55 ? JAW_WIDE * Math.min(1, u / 0.3) : JAW_WIDE * Math.max(0, 1 - (u - 0.55) / 0.3);
@@ -9357,7 +9401,10 @@ const duelMain = (DM) => {
     const base = tip.map((v, i) => v + ((back[i] - v) * len) / span);
     // (toward your middle at its jaw's height, held to your body's, and
     // `DOG.lungeOver` past it; no further than `DOG.lungeM`)
-    const you = [player.p[0], Math.min(player.p[1] + 1.3, Math.max(player.p[1] + 0.3, tip[1])), player.p[2]];
+    // (slice 5: a beast's body lies ahead of its place, so at the middle
+    // of its part nearest the teeth)
+    const np = Creature.stance(kindOf(PLAYER)) ? nearestPart(tip, PLAYER) : null;
+    const you = np ? np.at : [player.p[0], Math.min(player.p[1] + 1.3, Math.max(player.p[1] + 0.3, tip[1])), player.p[2]];
     const to = you.map((v, i) => v - tip[i]), far = Math.hypot(to[0], to[1], to[2]) || 1;
     const reach = Math.min(DOG.lungeM, far + DOG.lungeOver), f = to.map((v) => v / far);
     const samples = [];
@@ -9375,7 +9422,8 @@ const duelMain = (DM) => {
     if (!net.send(line)) return false;
     Cut.sent(replies, Bout.testTag());
     b.dog.lungeAt = now;
-    Readout.push(seenLog, { key: "dog bites", one: `The ${Creature.row(kindOf(b.id)).name} bites!`, many: (n) => `The ${Creature.row(kindOf(b.id)).name} bites again and again!` }, now, readoutKnobs);
+    const at = preyOf ? ` the ${Creature.row(kindOf(preyOf.id)).name}` : "";
+    Readout.push(seenLog, { key: preyOf ? `dog bites ${preyOf.id}` : "dog bites", one: `The ${Creature.row(kindOf(b.id)).name} bites${at}!`, many: (n) => `The ${Creature.row(kindOf(b.id)).name} bites${at} again and again!` }, now, readoutKnobs);
     return true;
   }
   // (beasts, slice 4) The part of body `id` whose middle (Grapple.partPoint)
@@ -9388,7 +9436,7 @@ const duelMain = (DM) => {
       const at = Grapple.partPoint(rig, bones, part);
       if (!at) continue;
       const d = Math.hypot(at[0] - p[0], at[1] - p[1], at[2] - p[2]);
-      if (!best || d < best.d) best = { part, d };
+      if (!best || d < best.d) best = { part, d, at };
     }
     return best;
   }
@@ -9410,7 +9458,7 @@ const duelMain = (DM) => {
       const tip = at.map((v, i) => v + r[i] * s + (along[i] / al) * 0.03);
       samples.push({ base: tip.map((v, i) => v - (along[i] / al) * len), tip });
     }
-    const target = g.target === PLAYER ? playerTarget() : null;
+    const tn = npcs.get(g.target), target = g.target === PLAYER ? playerTarget() : tn ? Clone.target(tn.state, tn.angles, tn.root, tn.id) : null; // (slice 5: a deer held too)
     if (!target) return false;
     let line;
     try {
@@ -9428,17 +9476,212 @@ const duelMain = (DM) => {
   // shaken, let go.
   function latchSay(b, g, what, now) {
     const name = Creature.row(kindOf(b.id)).name, part = g ? Grapple.name(g.part) : "";
-    const yours = g && g.target === PLAYER ? `your ${part}` : `its ${part}`;
+    const yours = g && g.target === youId() ? `your ${part}` : g && npcs.has(g.target) ? `the ${Creature.row(kindOf(g.target)).name}'s ${part}` : `its ${part}`;
     const line = what === "on" ? { key: "latch on", one: `The ${name} clamps its jaws on ${yours}!` }
       : what === "shake" ? { key: "latch shake", one: `The ${name} shakes ${yours}.`, many: (n) => `The ${name} shakes ${yours} (x${n}).` }
       : { key: "latch off", one: `The ${name} lets go.` };
+    Readout.push(seenLog, line, now, readoutKnobs);
+  }
+  // (beasts, slice 5) The deer a hungry dog hunts: the nearest living
+  // deer within `DOG.hunt` m when it is past `DOG.hungry` or a packmate
+  // near it hunts; none while it is angry with you, petted, or eating.
+  // Its hunger grows here, frame by frame. The deer's npc, or null.
+  function preyFor(b, now) {
+    const d = b.dog;
+    if (!d) return null;
+    if (d.hungerAt === undefined) { d.hungerAt = now; d.hunger = d.hunger ?? Math.random() * 0.4; }
+    d.hunger = Math.min(1, d.hunger + (now - d.hungerAt) / 1000 / DOG.hungerS);
+    d.hungerAt = now;
+    const me = b.state.pos, near = (n, m) => Math.hypot(n.state.pos[0] - me[0], n.state.pos[2] - me[2]) < m;
+    const riled = !deaths.has(PLAYER) && now - d.hurtAt < DOG.fleeMs, petted = now - d.petAt < DOG.petMs;
+    const eating = d.feeding && d.feeding.down && d.hunger > 0.1;
+    let pack = false;
+    for (const n of npcs.values()) if (n !== b && n.dog && n.dog.hunting && kindOf(n.id) === kindOf(b.id) && near(n, DOG.pack)) pack = true;
+    if (riled || petted || eating || !(d.hunger > DOG.hungry || pack)) { d.hunting = null; return null; }
+    let best = null, bd = DOG.hunt;
+    for (const n of npcs.values()) {
+      if (n === b || deaths.has(n.id) || n.f.locked || Creature.row(kindOf(n.id)).bites || !Creature.stance(kindOf(n.id))) continue;
+      const dd = Math.hypot(n.state.pos[0] - me[0], n.state.pos[2] - me[2]);
+      if (dd < bd) { bd = dd; best = n; }
+    }
+    if (best && d.hunting !== best.id) Readout.push(seenLog, { key: `hunt ${best.id}`, one: `The dogs give chase to the ${Creature.row(kindOf(best.id)).name}!` }, now, readoutKnobs);
+    d.hunting = best ? best.id : null;
+    return best;
+  }
+  // A beast's middle (world m) by its bones: between its torso's and its
+  // hips' middles (Grapple.partPoint); null without them.
+  function beastMiddle(bones) {
+    const ti = anatomyParts ? anatomyParts.findIndex((p) => p.id === "torso") : -1, hi = anatomyParts ? anatomyParts.findIndex((p) => p.id === "hips") : -1;
+    const t = ti >= 0 ? Grapple.partPoint(rig, bones, ti) : null, h = hi >= 0 ? Grapple.partPoint(rig, bones, hi) : null;
+    return t && h ? [(t[0] + h[0]) / 2, (t[1] + h[1]) / 2, (t[2] + h[2]) / 2] : t || h;
+  }
+  // `fn` run with the deer `prey` as the player (asFoe's swap: every rule
+  // a dog's mind and bite read of "you" reads the deer), `preyOf` set so
+  // the readout names it.
+  let preyOf = null;
+  function asPrey(prey, fn) {
+    const was = preyOf;
+    preyOf = { id: prey.id, you: was ? was.you : PLAYER };
+    try { return asFoe({ foe: prey.id }, fn); } finally { preyOf = was; }
+  }
+  // Your own body (the player's, also inside asPrey).
+  const youId = () => (preyOf ? preyOf.you : PLAYER);
+  function deerMind(b, now) {
+    const d = b.dog || (b.dog = { goal: null, until: 0, hurtAt: -Infinity, flinch: b.flinch, petAt: -Infinity, home: b.state.pos.slice(), wiggle: 0, biteAt: -Infinity, grazing: false, grazeUntil: 0 });
+    if (b.flinch !== d.flinch) { d.flinch = b.flinch; if (b.flinch) d.hurtAt = now; }
+    const me = b.state.pos, pace = beastLegs(b.rec) < 4 ? DOG.lame : 1;
+    const edge = (v) => Math.max(-DOG.edge, Math.min(DOG.edge, v));
+    const faceTo = (x, z) => Math.atan2(-(x - me[0]), -(z - me[2]));
+    // what it fears, each pushing it away the nearer it is
+    let fx = 0, fz = 0, feared = false;
+    const fear = (p, within) => {
+      const dx = me[0] - p[0], dz = me[2] - p[2], dd = Math.hypot(dx, dz) || 1e-6;
+      if (dd > within) return;
+      feared = true;
+      fx += (dx / dd) * (within - dd) / within;
+      fz += (dz / dd) * (within - dd) / within;
+    };
+    if (!deaths.has(PLAYER)) fear(player.p, now - d.hurtAt < DEER.hurtMs ? DEER.scared : DEER.wary);
+    for (const n of npcs.values()) {
+      if (n === b || deaths.has(n.id) || n.f.locked || !Creature.row(kindOf(n.id)).bites) continue;
+      fear(n.state.pos, n.dog && n.dog.hunting === b.id ? DEER.hunted : DEER.dogs);
+    }
+    let out;
+    if (feared) {
+      const fl = Math.hypot(fx, fz) || 1;
+      let gx = edge(me[0] + (fx / fl) * 10), gz = edge(me[2] + (fz / fl) * 10);
+      // (at the edge: along it, not into it)
+      if (Math.hypot(gx - me[0], gz - me[2]) < 3) { gx = edge(me[0] - (fz / fl) * 10); gz = edge(me[2] + (fx / fl) * 10); }
+      out = { goal: [gx, gz], face: faceTo(gx, gz), walk: DEER.run * pace, wiggle: 0 };
+      d.grazing = false; d.goal = null;
+    } else {
+      if (d.grazing && now > d.grazeUntil) { d.grazing = false; const a = Math.random() * 2 * Math.PI, r = 1 + Math.random() * DEER.roam; d.goal = [edge(me[0] + Math.cos(a) * r), edge(me[2] + Math.sin(a) * r)]; d.until = now + 8000; }
+      if (!d.grazing && (!d.goal || now > d.until || Math.hypot(d.goal[0] - me[0], d.goal[1] - me[2]) < 0.4)) { d.grazing = true; d.goal = null; d.grazeUntil = now + DEER.graze[0] + Math.random() * (DEER.graze[1] - DEER.graze[0]); }
+      out = d.grazing ? { goal: null, face: b.state.yaw, walk: 0, wiggle: 0 } : { goal: d.goal, face: faceTo(d.goal[0], d.goal[1]), walk: DEER.amble * pace, wiggle: 0 };
+    }
+    return out;
+  }
+  // (beasts, slice 5) The meadow's beasts kept: one dead and laid down (or
+  // never made), a new one asked for (`fighter`: the server makes it the
+  // kind its id is, meadow::kind_at) each `KEEP_MS`.
+  const KEEP_MS = 45000;
+  let keptAt = performance.now();
+  function keepMeadow(now) {
+    if (!MEADOW || !net) return;
+    if (now - keptAt < KEEP_MS) return;
+    keptAt = now;
+    if (npcs.size < MAX_FIGHTERS - 1) net.send("fighter");
+  }
+  // (beasts, slice 5) The pack riled: every other beast of `b`'s kind
+  // within `DOG.pack` m of it angry with it (as if hurt, so a lame one
+  // runs), unless it is angrier already.
+  function rilePack(b, now) {
+    for (const n of npcs.values()) {
+      if (n === b || !n.dog || kindOf(n.id) !== kindOf(b.id) || deaths.has(n.id)) continue;
+      if (Math.hypot(n.state.pos[0] - b.state.pos[0], n.state.pos[2] - b.state.pos[2]) > DOG.pack) continue;
+      if (n.dog.hurtAt < now) { n.dog.hurtAt = now; n.dog.petAt = -Infinity; }
+    }
+  }
+  // (beasts, slice 5) The dead body beast `b` would eat now: you dead, a
+  // dead npc or a corpse (a `pieces` body) of another kind, the nearest
+  // within `DOG.smell` m with enough of it left (`DOG.leftPm` of what
+  // there was when first found, by its voxels); its part nearest `b`'s
+  // head and that part's middle: { id, part, at, bones, target }, or null.
+  const foodFound = new Map(); // body -> its voxel count when first found
+  function foodFor(b, now) {
+    if (!rig) return null;
+    const kind = kindOf(b.id), me = b.state.pos, from = b.head || me;
+    let best = null;
+    const consider = (id, bones, target) => {
+      if (!bones || kindOf(id) === kind) return;
+      const entry = id === PLAYER ? playerBody : cuttable.get(id);
+      const count = entry && entry.voxels ? entry.voxels.length : 0;
+      if (!count) return;
+      if (!foodFound.has(id)) foodFound.set(id, count);
+      if (count < DOG.leftPm * foodFound.get(id)) return;
+      let near = null;
+      for (let part = 0; part < rig.parts.length; part++) {
+        const at = Grapple.partPoint(rig, bones, part);
+        if (!at) continue;
+        const d = Math.hypot(at[0] - from[0], at[2] - from[2]);
+        if (!near || d < near.d) near = { part, at, d };
+      }
+      if (!near) return;
+      const d = Math.hypot(near.at[0] - me[0], near.at[2] - me[2]);
+      if (d > DOG.smell || (best && d >= best.d)) return;
+      // (keep to the body it eats: another a little nearer does not pull it off)
+      best = { id, part: near.part, at: near.at, bones, target, d: b.dog && b.dog.feeding && b.dog.feeding.id === id ? d - 2 : d };
+    };
+    if (deaths.has(PLAYER) && playerBones) consider(PLAYER, playerBones, () => playerTarget());
+    for (const n of npcs.values()) if (n !== b && deaths.has(n.id) && n.bones) consider(n.id, n.bones, () => Clone.target(n.state, n.angles, n.root, n.id));
+    for (const [id, rec] of pieces.pieces) {
+      if (rec.kind !== Pieces.BODY || !rec.shape) continue;
+      let bones;
+      try { bones = rec.foodBones = Pieces.bones(rig, rec, rec.foodBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES))); } catch (e) { logOnce("food bones", e); continue; }
+      consider(id, bones, () => ({ body: id, ...Pieces.target(rec) }));
+    }
+    return best;
+  }
+  // foodFor, looked again each `FOOD_MS` a beast (the corpses' bones are
+  // not free)
+  const FOOD_MS = 300;
+  function foodNow(b, now) {
+    const d = b.dog;
+    if (d.foodAt !== undefined && now - d.foodAt < FOOD_MS) return d.food;
+    d.foodAt = now;
+    return (d.food = foodFor(b, now));
+  }
+  // (beasts, slice 5) A gnaw at the dead: `b`'s teeth sunk in the middle
+  // of `food`'s part and torn back toward it (`DOG.ripM`), sent as a bite
+  // (crate::bite) on the body; what the readout says of it.
+  function dogGnaw(b, food, now) {
+    if (!net) return false;
+    let target;
+    try { target = food.target(); } catch (e) { logOnce("dog gnaw target", e); return false; }
+    if (!target) return false;
+    const at = food.at, me = b.state.pos, bx = me[0] - at[0], bz = me[2] - at[2], bl = Math.hypot(bx, bz) || 1;
+    // (the teeth come down from its side, through the part's middle and a
+    // little past, dragged sideways by turns as they go: the tear. A
+    // sweep begun inside the flesh meets none of it)
+    const bn = Math.hypot(bx / bl, 0.6, bz / bl), back = [bx / bl / bn, 0.6 / bn, bz / bl / bn];
+    const fist = arms && arms.weapons && arms.weapons.fist, len = fist ? Number(fist.length_mm) / 1000 : 0.09;
+    const side = (b.dog.feeding && b.dog.feeding.gnaws % 2) ? 1 : -1, r = [-back[2] * side, 0, back[0] * side];
+    const samples = [];
+    for (let k = 0; k < BITE_SAMPLES; k++) {
+      const u = k / (BITE_SAMPLES - 1), s = DOG.ripM * (1 - u) - 0.05 * u;
+      const tip = at.map((v, i) => v + back[i] * s + r[i] * (u - 0.5) * DOG.ripM * 0.6);
+      samples.push({ base: tip.map((v, i) => v + back[i] * len), tip });
+    }
+    let line;
+    try {
+      line = Respawn.tail(Cut.request(b.id, "fist", "light", "bite", (DOG.ripM + 0.05) / (DOG.lungeMs / 1000), 0, DOG.lungeMs, samples, [target], undefined, { attacker: windClaim(b.id, now), bodies: food.id === PLAYER || npcs.has(food.id) ? [[food.id, windClaim(food.id, now)]] : [] }, null), enemy);
+    } catch (e) {
+      logOnce("dog gnaw", e);
+      return false;
+    }
+    if (!net.send(line)) return false;
+    Cut.sent(replies, Bout.testTag());
+    feedSay(b, food, "gnaw", now);
+    return true;
+  }
+  // (beasts, slice 5) What the readout says of a beast at the dead: its
+  // gnawing, its growl over its meal, its turning on you for it.
+  function feedSay(b, food, what, now) {
+    const name = Creature.row(kindOf(b.id)).name;
+    const whose = !food ? "" : food.id === youId() ? "your body" : npcs.has(food.id) ? `the dead ${Creature.row(kindOf(food.id)).name}` : "the corpse";
+    const part = food ? Grapple.name(food.part) : "";
+    const line = what === "gnaw" ? { key: `gnaw ${food.id}`, one: `The ${name} tears at ${whose}'s ${part}.`, many: (n) => `The ${name}s are eating ${whose}.` }
+      : what === "growl" ? { key: `growl ${b.id}`, one: `The ${name} growls over its meal.` }
+      : { key: `guard ${b.id}`, one: `The ${name} turns on you, guarding its meal!` };
     Readout.push(seenLog, line, now, readoutKnobs);
   }
   // (beasts, slice 2) Holding E by a standing beast's head, nothing nearer
   // to take: it is petted (dogMind). Hurt lately, it shies from the hand.
   // Whether it had E this frame.
   function petFrame(dt, rackTarget) {
-    const b = cb;
+    // (slice 5: the nearest beast's head of the pack)
+    let b = null;
+    for (const n of npcs.values()) if (n.head && Creature.row(kindOf(n.id)).bites && (!b || Math.hypot(n.head[0] - player.p[0], n.head[2] - player.p[2]) < Math.hypot(b.head[0] - player.p[0], b.head[2] - player.p[2]))) b = n;
     if (!b || !b.head || !Creature.stance(kindOf(b.id)) || fp.locked || b.f.locked || deaths.has(b.id)) return false;
     if (!Down.allows(downOf(PLAYER).state, "reach") || Down.limp(downOf(b.id)) || beastFalls(b.id, b.rec)) return false;
     const d = Math.hypot(b.head[0] - player.p[0], b.head[2] - player.p[2]);
@@ -13549,6 +13792,7 @@ const duelMain = (DM) => {
     chooseFoes(now); // (deathmatch, slice 4: on the bots' host, each bot's foe)
     for (const n of npcs.values()) if (!n.puppet) drive(n, npcThink); // (deathmatch, slice 3: a puppet is thought for by its own page)
     corpsesFrame(now); // (deathmatch, slice 2: the dead extra fighters laid down)
+    keepMeadow(now); // (beasts, slice 5)
     dmFrame(now); // (deathmatch, slice 3: the board and its nearest foe)
     // (slice 3: each body's effort this frame, for growth)
     {
@@ -13640,7 +13884,7 @@ const duelMain = (DM) => {
           const hs = m && skin ? Rig.hinges(rig, m.brk.list, set.voxels.values(), voxelMm || 25, m.brk.hinges) : null;
           const bodySkin0 = hs ? Rig.breakSkin(rig, skin, hs) : skin;
           // (beasts, slice 4: a beast's lower jaw on its own bone, Rig.jawSkin)
-          const jawed = !!hs && Creature.stance(kindOf(id));
+          const jawed = !!hs && !!Creature.stance(kindOf(id)) && !!Creature.row(kindOf(id)).bites;
           const bodySkin = jawed ? Rig.jawSkin(rig, bodySkin0, 0, jawPicks) : bodySkin0;
           const rigid = (npcs.has(id) || id === PLAYER || id >= Pieces.FIRST_LOOSE) && skin ? Cut.rigid(set, bodySkin, (voxelMm || 25) / 1000) : null;
           // (stats and builds, 1b: a standing body's figures shade it)
@@ -14089,9 +14333,13 @@ const duelMain = (DM) => {
           // slice 2: unless its mind walks it, beastWants)
           const beastStill = !!Creature.stance(kindOf(cb.id));
           // (slice 2: on its feet, its own mind walks it, dogMind)
-          const beastWants = beastStill && !cb.f.locked && !Down.limp(cloneDown) && !beastFalls(cb.id, cb.rec) ? dogMind(cb, now) : null;
+          // (slice 5: a deer's own mind; a hungry dog's, with the deer it
+          // hunts as its foe, asPrey)
+          const beastMoves = beastStill && !cb.f.locked && !Down.limp(cloneDown) && !beastFalls(cb.id, cb.rec);
+          const prey = beastMoves && Creature.row(kindOf(cb.id)).bites ? preyFor(cb, now) : null;
+          const beastWants = !beastMoves ? null : !Creature.row(kindOf(cb.id)).bites ? deerMind(cb, now) : prey ? asPrey(prey, () => dogMind(cb, now)) : dogMind(cb, now);
           if (cb.dog) cb.dog.on = !!beastWants;
-          if (beastWants && beastWants.bite) dogBite(cb, now); // (slice 3)
+          if (beastWants && beastWants.bite) (prey ? asPrey(prey, () => dogBite(cb, now)) : dogBite(cb, now)); // (slice 3)
           if (beastWants && beastWants.shake) dogShake(cb, beastWants.shake, now); // (slice 4)
           const moved = beastStill ? (beastWants ? Clone.step(cb.state, dt, player.p, posture, { goal: beastWants.goal, face: beastWants.face, walk: beastWants.walk, crawl: 0 }) : { yaw: cb.state.yaw, speed: 0, travel: [0, 1] }) : Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
           setWaterHow(cb.id, cb.wind, cb.f.locked, cb.pose.down, now);
@@ -14196,7 +14444,8 @@ const duelMain = (DM) => {
             if (fighting && !cb.f.swing) Cower.pose(rig, cb.angles, cb.cower, { works: cb.pose.armsWork, held: [0, 1].map((n) => !!(holds && holds.get(`${cb.id}:${n}`))), lying: lies || cb.f.locked, t });
             // (beasts, slice 1: a dog is held in its stance, the pose its
             // voxels were sculpted in; drawn, struck and cut so)
-            Creature.hold(kindOf(cb.id), cb.angles, cb.dog && cb.dog.on ? { stride: cb.state.stride, speed: cb.pose.speed, wiggle: cb.dog.wiggle, t: now / 1000, lunge: cb.dog.lungeAt ? Math.max(0, Math.sin(Math.PI * Math.min(1, (now - cb.dog.lungeAt) / DOG.lungeMs))) : 0 } : null);
+            if (cb.dog) cb.dog.feedA = (cb.dog.feedA || 0) + ((cb.dog.on && ((cb.dog.feeding && cb.dog.feeding.down) || cb.dog.grazing) ? 1 : 0) - (cb.dog.feedA || 0)) * Math.min(1, dt * 4);
+            Creature.hold(kindOf(cb.id), cb.angles, cb.dog && cb.dog.on ? { stride: cb.state.stride, speed: cb.pose.speed, wiggle: cb.dog.wiggle, feed: cb.dog.feedA, t: now / 1000, lunge: cb.dog.lungeAt ? Math.max(0, Math.sin(Math.PI * Math.min(1, (now - cb.dog.lungeAt) / DOG.lungeMs))) : 0 } : null);
           }
           // drawn (and struck, cut and bled from) where its posture puts it
           Motion.root(cb.pose, cb.angles, cb.root);
@@ -14215,7 +14464,7 @@ const duelMain = (DM) => {
           // a fully broken limb hangs from its break (drawn, struck at, bled
           // from and painted so; the pose sent is the one unbroken)
           Rig.hinge(rig, cb.rec.brk.hinges, cb.bones, dt);
-          if (head >= 0 && Creature.stance(kindOf(cb.id))) Rig.jawTurn(rig, cb.bones, head, JAW_HINGE, jawAngle(cb, now)); // (beasts, slice 4)
+          if (head >= 0 && Creature.stance(kindOf(cb.id)) && Creature.row(kindOf(cb.id)).bites) Rig.jawTurn(rig, cb.bones, head, JAW_HINGE, jawAngle(cb, now)); // (beasts, slice 4)
           if (head >= 0) {
             cb.head = cb.head || [0, 0, 0];
             for (let k = 0; k < 3; k++) cb.head[k] = cb.bones[16 * head + 12 + k];
