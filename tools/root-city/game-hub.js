@@ -15,7 +15,7 @@
 // The house's body behind its front, hollow on the ground floor (house(),
 // in place of its one solid box).
 function hollowBody(F, opt, W, D, T, gh, top, arcade, mat, tint) {
-  const fw = -(arcade || 0) - T * 0.9, ceil = 0.3, in0 = 0.02 + T, in1 = W - 0.02 - T, back = -D + T;
+  const fw = -(arcade || 0) - T * 0.9, ceil = 0.3, in0 = 0.02 + T, in1 = W - 0.02 - T, back = -D + T, i0 = F.B.b.length / 8;
   F.box(0.02, in0, 0, gh, -D, fw, mat, tint);
   F.box(in1, W - 0.02, 0, gh, -D, fw, mat, tint);
   F.box(in0, in1, 0, gh, -D, back, mat, tint);
@@ -24,6 +24,9 @@ function hollowBody(F, opt, W, D, T, gh, top, arcade, mat, tint) {
   for (let u = in0 + 0.5; u < in1 - 0.3; u += 1.3) F.box(u, u + 0.24, gh - ceil - 0.3, gh - ceil, back, fw, "timber");
   F.box(0.02, W - 0.02, gh, top, -D, arcade ? -T * 0.9 : fw, mat, tint);
   const a = F.world(in0, 0, fw), b = F.world(in1, 0, back);
+  // (its own boxes, kept when tools/tower-city.mjs clears the room of the
+  // neighbours the diorama let overlap it; so are the furnishings, B.kept)
+  (F.B.kept || (F.B.kept = [])).push([i0, F.B.b.length / 8]);
   (F.B.interiors || (F.B.interiors = [])).push({ name: opt.service || "The Hall", x0: Math.min(a[0], b[0]), z0: Math.min(a[2], b[2]), x1: Math.max(a[0], b[0]), z1: Math.max(a[2], b[2]), out: [F.nx, F.nz], ceil: gh - ceil });
 }
 
@@ -80,7 +83,7 @@ function furnishMore(B, R, S) {
       for (let a = 1.5; a < L.len - 0.8; a += 0.5) for (let d = 1.0; d < L.deep - 0.5; d += 1.3) if (R() < 0.5) { L.box(a - 0.005, a + 0.005, r.ceil - 0.9, r.ceil - 0.3, d - 0.005, d + 0.005, "rope"); L.box(a - 0.1, a + 0.1, r.ceil - 1.25, r.ceil - 0.9, d - 0.08, d + 0.08, "leaf", R()); }
       lampAt(L, ta, td, r.ceil - 1.4); lampAt(L, 0.8, L.deep / 2, r.ceil - 1.6);
       B.spots.push(["keeper", r.name, ...L.at(ta, td + 0.8)]);
-    } else if (r.name === "The smith") B.spots.push(["keeper", r.name, ...L.at(L.len / 2, L.deep - 4.0)]);
+    } else if (r.name === "The smith") B.spots.push(["keeper", r.name, ...L.at(L.len / 2 + 1.3, L.deep - 4.0)]);
     else if (r.name === "The inn") { lampAt(L, L.len / 2, L.deep / 2, r.ceil - 1.4); B.spots.push(["keeper", r.name, ...L.at(L.len - 1.9, 3.0)]); }
     else if (r.name === "The Hall") B.spots.push(["keeper", r.name, ...L.at(L.len / 2, L.deep - 3)]);
   }

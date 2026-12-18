@@ -1,0 +1,223 @@
+// The hub's townsfolk (the Tower level's Hall Square quarter, 2026-12-18):
+// passive figures that keep the shops, browse in them and walk loops
+// through the square, along the quay and up the road. Page-local: the
+// server knows nothing of them, they never fight, and nothing strikes
+// them. Only on the tower's page, from the place's anchors
+// (tools/tower-city.mjs):
+//
+//   keeper-<shop> x y z yaw   a shopkeeper, standing at the counter facing
+//                             out; turns now and then, and looks at the
+//                             player who comes near
+//   browse-<n> x y z yaw      a spot inside a shop facing its wares; spots
+//                             within GROUP m of each other make one shop,
+//                             and a browser there moves between them
+//   walk-<route>-<i> x 0 z 0  a route's points in order; a route whose last
+//                             point is its first is walked round, one way;
+//                             the rest out and back, each way on its own
+//                             side (LANE m right of the line)
+//
+// The bodies, their looks and their gait are main.js's (townFrame); this
+// file only says where each one is, which way it faces and how fast it
+// goes. Pure: no page, no clock but the dt given.
+//
+//   Town.plan(anchors) → { keepers, browse, routes } from a place's anchors
+//     (Map name → [x, y, z, yaw] in mm and mrad), or null without any
+//   Town.create(anchors, seed) → T { folk: [{ kind, x, z, yaw, speed,
+//     stride, look, form, seed, outfit }] } or null
+//   Town.step(T, dt, player) moves them on dt s; player: [x, z] or null
+//   Town.lanes(route, name) → the lines walked on a route ([[x, z], ...] each),
+//     for the checks
+window.Town = (() => {
+  const GROUP = 6; // m: browse spots this close are one shop
+  const LANE = 0.4; // m: an out-and-back walker keeps this far right of the line
+  const LANES = { quay: 0.25, road: 0.5 }; // (narrower or wider where the way is)
+  const PACE = [1.0, 1.35]; // m/s: a walker's own pace, drawn
+  const ACCEL = 1.6; // m/s²
+  const TURN = 3.2; // rad/s at most
+  const STOP = 1.2; // m: someone this close ahead stops a walker
+  const HEED = 3.5; // m: a keeper looks at a player this close
+  const ARRIVE = 0.25; // m
+  const HOLD = 3; // s
+  const WALKERS = { square: 3, quay: 3, road: 2 }; // per route (others: 1)
+  const SHOP_OUTFITS = ["peasant", "chiton", "nomad", "druid"];
+  const DYES = ["madder", "woad", "weld", "green", "linen", "black", "murrey", "russet"];
+
+  function rng(seed) {
+    let s = (Number(seed) >>> 0) || 1;
+    return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
+  }
+  const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
+  // yaw that faces along (dx, dz): front = [−sin yaw, 0, −cos yaw]
+  const yawOf = (dx, dz) => Math.atan2(-dx, -dz);
+
+  function plan(anchors) {
+    if (!anchors) return null;
+    const keepers = [], browse = [], routes = {};
+    for (const [name, a] of anchors) {
+      const at = { x: a[0] / 1000, z: a[2] / 1000, yaw: a[3] / 1000, name };
+      if (name.startsWith("keeper-")) keepers.push(at);
+      else if (name.startsWith("browse-")) browse.push(at);
+      else if (name.startsWith("walk-")) {
+        const m = /^walk-(.+)-(\d+)$/.exec(name);
+        if (m) (routes[m[1]] || (routes[m[1]] = []))[Number(m[2])] = [at.x, at.z];
+      }
+    }
+    for (const r of Object.keys(routes)) { routes[r] = routes[r].filter(Boolean); if (routes[r].length < 2) delete routes[r]; }
+    if (!keepers.length && !browse.length && !Object.keys(routes).length) return null;
+    // browse spots grouped into shops
+    const shops = [];
+    for (const s of browse) {
+      const shop = shops.find((g) => g.some((o) => Math.hypot(o.x - s.x, o.z - s.z) < GROUP));
+      if (shop) shop.push(s); else shops.push([s]);
+    }
+    return { keepers, browse, shops, routes };
+  }
+
+  const closed = (pts) => pts.length > 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 0.01;
+  // a line moved `off` m to the right of its travel (right of facing
+  // [dx, dz] is [−dz, dx]... in this world's handedness: x east, z south,
+  // looking −z the right hand is +x, so right of (dx, dz) is (−dz, dx))
+  function offset(pts, off) {
+    if (!off) return pts.map((p) => p.slice());
+    return pts.map((p, i) => {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)];
+      const dx = b[0] - a[0], dz = b[1] - a[1], l = Math.hypot(dx, dz) || 1;
+      return [p[0] - (dz / l) * off, p[1] + (dx / l) * off];
+    });
+  }
+  function lanes(pts, name) {
+    if (closed(pts)) return [pts.map((p) => p.slice())];
+    const off = LANES[name] ?? LANE;
+    return [offset(pts, off), offset(pts.slice().reverse(), off)];
+  }
+
+  function create(anchors, seed) {
+    const P = plan(anchors);
+    if (!P) return null;
+    const R = rng(seed || 1), folk = [];
+    const add = (f) => folk.push({
+      yaw: 0, speed: 0, stride: 0, look: 0, turn: 0, wait: 2 + R() * 6,
+      form: R() < 0.5 ? 0 : 1, seed: (R() * 4294967296) >>> 0,
+      outfit: SHOP_OUTFITS[Math.floor(R() * SHOP_OUTFITS.length)], kit: R() < 0.5 ? "none" : "light",
+      dye: DYES[Math.floor(R() * DYES.length)], trim: DYES[Math.floor(R() * DYES.length)],
+      pace: PACE[0] + R() * (PACE[1] - PACE[0]), ...f,
+    });
+    for (const k of P.keepers) add({ kind: "keeper", x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(k.name === "keeper-smith" ? { outfit: "peasant", dye: "russet" } : {}) });
+    // a browser per shop, two in the biggest (the Hall)
+    const shops = P.shops.slice().sort((a, b) => b.length - a.length);
+    shops.forEach((shop, n) => {
+      const count = n === 0 && shop.length > 2 ? 2 : 1;
+      for (let i = 0; i < count; i++) {
+        const s = shop[(i * 2) % shop.length];
+        add({ kind: "browse", shop, spot: shop.indexOf(s), x: s.x, z: s.z, yaw: s.yaw, base: s.yaw, wait: 4 + R() * 10 });
+      }
+    });
+    for (const [name, pts] of Object.entries(P.routes)) {
+      const ways = lanes(pts, name), loop = ways.length === 1, n = WALKERS[name] || 1;
+      const total = length(ways[0]);
+      for (let i = 0; i < n; i++) {
+        const way = loop ? 0 : i % 2, at = ((i + 0.5) / n) * total;
+        const p = along(ways[way], at);
+        add({ kind: "walk", route: name, ways, way, loop, next: p.next, x: p.x, z: p.z, yaw: p.yaw, wait: R() < 0.5 ? 0 : R() * 3 });
+      }
+    }
+    return { folk, rand: R, plan: P };
+  }
+  function length(pts) { let l = 0; for (let i = 1; i < pts.length; i++) l += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return l; }
+  // the point `at` m along a line: { x, z, yaw, next (index of the point ahead) }
+  function along(pts, at) {
+    for (let i = 1; i < pts.length; i++) {
+      const dx = pts[i][0] - pts[i - 1][0], dz = pts[i][1] - pts[i - 1][1], l = Math.hypot(dx, dz);
+      if (at <= l || i === pts.length - 1) { const t = l ? Math.min(1, at / l) : 0; return { x: pts[i - 1][0] + dx * t, z: pts[i - 1][1] + dz * t, yaw: yawOf(dx, dz), next: i }; }
+      at -= l;
+    }
+    return { x: pts[0][0], z: pts[0][1], yaw: 0, next: 1 };
+  }
+
+  // eases f's yaw toward `want`; returns how far off it still is
+  function face(f, want, dt) {
+    const d = wrap(want - f.yaw), s = Math.min(Math.abs(d), TURN * dt);
+    f.yaw = wrap(f.yaw + Math.sign(d) * s);
+    return Math.abs(d) - s;
+  }
+  function pace(f, want, dt) {
+    f.speed += Math.max(-ACCEL * dt * 2, Math.min(ACCEL * dt, want - f.speed));
+    if (f.speed < 0.01 && want === 0) f.speed = 0;
+  }
+  // whether someone (the player, or another of the folk) stands within STOP
+  // m ahead of f, inside ±50° of its facing
+  function blocked(T, f, player, folkToo) {
+    const fx = -Math.sin(f.yaw), fz = -Math.cos(f.yaw);
+    const ahead = (x, z) => { const dx = x - f.x, dz = z - f.z, d = Math.hypot(dx, dz); return d > 0.05 && d < STOP && (dx * fx + dz * fz) > d * 0.64; };
+    if (player && ahead(player[0], player[1])) return true;
+    if (folkToo) for (const o of T.folk) if (o !== f && ahead(o.x, o.z)) return true;
+    return false;
+  }
+  // moves f toward (x, z) at its pace; true once there
+  function walkTo(T, f, x, z, dt, player, want) {
+    const dx = x - f.x, dz = z - f.z, d = Math.hypot(dx, dz);
+    if (d < ARRIVE) return true;
+    const off = face(f, yawOf(dx, dz), dt);
+    // (two that wait on each other for HOLD s, face to face at a turn or
+    // in a shop's aisle, give way: the one held passes by for a moment)
+    f.ghost = Math.max(0, (f.ghost || 0) - dt);
+    const held = blocked(T, f, player, !f.ghost);
+    f.held = held ? (f.held || 0) + dt : 0;
+    if (f.held > HOLD) { f.ghost = 2.5; f.held = 0; }
+    pace(f, off > 0.6 || held ? 0 : want, dt);
+    const s = Math.min(d, f.speed * dt);
+    f.x += (dx / d) * s; f.z += (dz / d) * s;
+    f.stride += s;
+    return false;
+  }
+
+  function step(T, dt, player) {
+    if (!T || !(dt > 0)) return;
+    const R = T.rand;
+    for (const f of T.folk) {
+      f.wait -= dt;
+      if (f.kind === "keeper") {
+        if (f.wait <= 0) { f.turn = f.turn ? 0 : (R() - 0.5) * 1.6; f.wait = f.turn ? 2 + R() * 3 : 6 + R() * 10; }
+        face(f, f.base + f.turn, dt * 0.5);
+        f.look = heed(f, player, dt);
+        pace(f, 0, dt);
+      } else if (f.kind === "browse") {
+        const s = f.shop[f.spot];
+        if (f.going) {
+          if (walkTo(T, f, s.x, s.z, dt, player, 0.8)) { f.going = false; f.wait = 5 + R() * 9; }
+        } else {
+          pace(f, 0, dt);
+          face(f, s.yaw + f.turn, dt * 0.6);
+          if (f.wait <= 0) {
+            const free = f.shop.map((o, i) => i).filter((i) => i !== f.spot && !T.folk.some((o) => o !== f && o.shop === f.shop && o.spot === i));
+            if (free.length && R() < 0.7) { f.spot = free[Math.floor(R() * free.length)]; f.going = true; f.turn = 0; }
+            else { f.turn = f.turn ? 0 : (R() - 0.5) * 1.2; f.wait = 3 + R() * 7; }
+          }
+        }
+        f.look = Math.max(-0.6, Math.min(0.6, f.look + (Math.sin(f.wait * 0.7) * 0.4 - f.look) * Math.min(1, dt)));
+      } else {
+        if (f.wait > 0) { pace(f, 0, dt); f.look = Math.sin(f.wait * 1.3) * 0.5; continue; }
+        f.look *= Math.max(0, 1 - dt * 2);
+        const pts = f.ways[f.way], p = pts[f.next];
+        if (walkTo(T, f, p[0], p[1], dt, player, f.pace)) {
+          f.next++;
+          if (f.next >= pts.length) {
+            if (f.loop) f.next = 1;
+            else { f.way = 1 - f.way; f.next = 1; f.wait = 2 + R() * 4; }
+          } else if (R() < 0.12) f.wait = 2 + R() * 4; // (a pause to look about)
+        }
+      }
+    }
+  }
+  // a keeper's head turned toward a player close by (radians, ±1.1), else back
+  function heed(f, player, dt) {
+    let want = 0;
+    if (player) {
+      const dx = player[0] - f.x, dz = player[1] - f.z, d = Math.hypot(dx, dz);
+      if (d < HEED && d > 0.1) want = Math.max(-1.1, Math.min(1.1, wrap(yawOf(dx, dz) - f.yaw)));
+    }
+    return f.look + (want - f.look) * Math.min(1, dt * 3);
+  }
+
+  return { plan, create, step, lanes, GROUP, LANE };
+})();
