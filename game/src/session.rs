@@ -1638,6 +1638,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                                 let rung = db.read(|r| crate::ladder::rung(r)).map_err(|e| format!("could not read the ladder: {e}"))?;
                                 let (gun, grip, suit, outfit) = crate::ladder::range_kit(rung, seed);
                                 crate::respawn::spawn_suited(&db, &spawn, &[], &build, &suit, now_ms())?;
+                                crate::build::draw_look(&db, bodies::CLONE, seed)?;
                                 // (shellshock's modern armour, as its bots wear it)
                                 if let Some(fit) = outfit.and_then(crate::outfits::outfit) {
                                     db.write(|tx| crate::outfits::wear(tx, bodies::CLONE, fit, &build)).map_err(|e| format!("could not dress the opponent: {e}"))?;
@@ -1658,6 +1659,11 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                                 .read(|r| crate::respawn::random_loadout_for(r, seed, &build))
                                 .map_err(|e| format!("could not draw a loadout: {e}"))?;
                             crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())?;
+                            // (a look of its own; a spared one that
+                            // returns keeps the look it left with)
+                            if back.is_none() {
+                                crate::build::draw_look(&db, bodies::CLONE, seed)?;
+                            }
                             if let Some(id) = back {
                                 crate::ladder::bring_back(&db, id)?;
                             }
@@ -1694,6 +1700,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                             // clone.stand is on, as it dresses at its stand)
                             let suit = db.read(|r| crate::armour::spawn_suit(r, seed)).map_err(|e| format!("could not read clone.stand: {e}"))?;
                             crate::respawn::spawn_suited(&db, &spawn, &loadout, &build, &suit, now_ms())?;
+                            // (and a look of its own, from the same draw)
+                            crate::build::draw_look(&db, bodies::CLONE, seed)?;
                             // (weather, slice 9: a new bout)
                             crate::weather::next_bout(&db)
                         })
