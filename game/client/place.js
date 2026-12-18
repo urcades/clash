@@ -101,10 +101,19 @@ window.Place = (() => {
   }
 
   // ---- the plan ----
-  function parse(text) {
+  // (load in the background) parse and build are generators that yield
+  // now and then (every few thousand lines, ground rows, parts), so the
+  // page can spread a big place over its frames (`later`); parse(text)
+  // and build(plan) run them through at once, as before.
+  function done(g) {
+    for (;;) { const r = g.next(); if (r.done) return r.value; }
+  }
+  const parse = (text) => done(parseSteps(text));
+  const build = (plan) => done(buildSteps(plan));
+  function* parseSteps(text) {
     const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], climbs: [], catches: [], burn: [], rooms: [], lit: [], soft: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
-    String(text).split("\n").forEach((raw, n) => {
+    const each = (raw, n) => {
       const line = raw.replace(/#.*/, "").trim();
       if (!line) return;
       const w = line.split(/\s+/), bad = (why) => { throw new Error(`place line ${n + 1}: ${why}`); };
@@ -289,7 +298,9 @@ window.Place = (() => {
         }
         default: bad(`unknown line ${w[0]}`);
       }
-    });
+    };
+    const lines = String(text).split("\n");
+    for (let n = 0; n < lines.length; n++) { each(lines[n], n); if (n % 1000 === 999) yield; }
     if (plan.version === null || !plan.field || !plan.ground || !plan.materials.length) throw new Error("place: a plan needs plan, field, material and ground lines");
     for (const r of plan.rooms) {
       if (r.upName === "-") continue;
@@ -327,7 +338,7 @@ window.Place = (() => {
   }
 
   // ---- building ----
-  function build(plan) {
+  function* buildSteps(plan) {
     const [fx0, , fz0, fx1, , fz1] = plan.field, G = plan.ground, cell = G.cell;
     const gw = (fx1 - fx0) / cell, gd = (fz1 - fz0) / cell;
     if (!Number.isInteger(gw) || !Number.isInteger(gd)) throw new Error("place: the field must be whole ground cells");
@@ -337,6 +348,7 @@ window.Place = (() => {
     // the ground: heights (mm, or null where a part stands in it)
     const heights = new Array(gw * gd).fill(null), groundIndex = new Int32Array(gw * gd).fill(-1);
     for (let j = 0; j < gd; j++) {
+      if (j % 2 === 1) yield;
       for (let i = 0; i < gw; i++) {
         const cx = fx0 + i * cell + cell / 2, cz = fz0 + j * cell + cell / 2;
         if (cuts.some((b) => cx >= b[0] && cx < b[3] && cz >= b[2] && cz < b[5])) continue;
@@ -353,8 +365,11 @@ window.Place = (() => {
       }
     }
     const groundCount = owner.length;
-    plan.parts.forEach((part, pi) => {
-      const [bx, by, bz] = part.block;
+    yield;
+    let since = owner.length;
+    for (let pi = 0; pi < plan.parts.length; pi++) {
+      if (pi % 400 === 399 || owner.length - since > 4000) { since = owner.length; yield; }
+      const part = plan.parts[pi], [bx, by, bz] = part.block;
       for (const box of boxesOf(part)) {
         const id = boxes.length;
         boxes.push({ box, part: pi });
@@ -367,7 +382,8 @@ window.Place = (() => {
           });
         });
       }
-    });
+    }
+    yield;
     const blocks = Int32Array.from(list), count = owner.length;
     let digest = 2166136261;
     for (let k = 0; k < blocks.length; k++) digest = Math.imul((digest ^ blocks[k]) >>> 0, 16777619) >>> 0;
@@ -386,22 +402,29 @@ window.Place = (() => {
       const c0 = floorDiv(blocks[7 * b + 2], COL) - cz0, c1 = floorDiv(blocks[7 * b + 5] - 1, COL) - cz0;
       for (let c = c0; c <= c1; c++) for (let a = a0; a <= a1; a++) f(c * cw + a);
     };
+    yield;
     const soft = new Set(plan.soft), hard = (b) => !soft.has(blocks[7 * b + 6]);
-    for (let b = groundCount; b < count; b++) if (hard(b)) each(b, (k) => fill[k + 1]++);
+    for (let b = groundCount; b < count; b++) { if ((b & 4095) === 0) yield; if (hard(b)) each(b, (k) => fill[k + 1]++); }
     for (let k = 1; k <= cw * cd; k++) fill[k] += fill[k - 1];
     const at = fill.slice(), ids = new Int32Array(fill[cw * cd]), colTop = new Float64Array(cw * cd).fill(-Infinity);
-    for (let b = groundCount; b < count; b++) if (hard(b)) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
+    for (let b = groundCount; b < count; b++) {
+      if ((b & 4095) === 0) yield;
+      if (hard(b)) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
+    }
     const groundTop = Float64Array.from(heights, (h) => (h === null ? -Infinity : h));
     const anchors = new Map([...plan.anchors].map(([k, v]) => [k, v.slice()]));
     // (hazards, slice 4) each part's blocks by name; each block's mechanism
     // (−1 none); each mechanism's, use's, hold's and plate's blocks
+    yield;
     const byPart = new Map();
     for (let id = groundCount; id < count; id++) {
+      if (id % 16384 === 16383) yield;
       const name = plan.parts[boxes[owner[id]].part].name;
       if (!byPart.has(name)) byPart.set(name, []);
       byPart.get(name).push(id);
     }
     const partBlocks = (name) => { if (!byPart.has(name)) throw new Error(`place: no part ${name}`); return byPart.get(name); };
+    yield;
     const mechOf = new Int16Array(count).fill(-1);
     const mechBlocks = plan.mechs.map((m, i) => {
       const ids = [];
@@ -1160,6 +1183,52 @@ window.Place = (() => {
     return out;
   }
 
+  // (load in the background) Place.later(text) → task: the plan parsed and
+  // built a slice at a time. task.step(ms) runs it on for about `ms` and
+  // says whether it is done; then task.value is the built place (as
+  // build(parse(text))), or task.error what stopped it; task.ms the time
+  // it took in all.
+  function later(text) {
+    const task = { done: false, value: null, error: null, ms: 0 };
+    const g = (function* () { const plan = yield* parseSteps(text); return yield* buildSteps(plan); })();
+    task.step = (ms) => {
+      if (task.done) return true;
+      const t0 = performance.now();
+      try {
+        for (;;) {
+          const r = g.next();
+          if (r.done) { task.done = true; task.value = r.value; break; }
+          if (performance.now() - t0 >= ms) break;
+        }
+      } catch (e) { task.done = true; task.error = e; }
+      task.ms += performance.now() - t0;
+      return task.done;
+    };
+    return task;
+  }
+
+  // (load in the background) A mesh's chunk packed as the renderer uploads
+  // it (render.js's uploadChunk): `data` 28 bytes a corner (position, 3
+  // floats; uv, 4 u16; info, 4 u8; block, u32), its `index`, and its bounds
+  // (`lo`, `hi`, m). Done by the place's worker (place-worker.js) for a
+  // new place, so the page only hands the buffers to the GPU.
+  function pack(m) {
+    const n = m.pos.length / 3, data = new ArrayBuffer(28 * n), f = new Float32Array(data), u = new Uint16Array(data), b = new Uint8Array(data), w = new Uint32Array(data);
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n; i++) {
+      for (let k = 0; k < 3; k++) {
+        const v = m.pos[3 * i + k];
+        f[7 * i + k] = v;
+        if (v < lo[k]) lo[k] = v;
+        if (v > hi[k]) hi[k] = v;
+      }
+      for (let k = 0; k < 4; k++) u[14 * i + 6 + k] = m.uv[4 * i + k];
+      for (let k = 0; k < 4; k++) b[28 * i + 20 + k] = m.info[4 * i + k];
+      w[7 * i + 6] = m.block ? m.block[i] : 0;
+    }
+    return { key: m.key, data, index: m.index, faces: m.faces, lo, hi };
+  }
+
   // ---- the old room ----
   const FLAT_TEXT = [
     "plan 0",
@@ -1190,8 +1259,8 @@ window.Place = (() => {
 
   return {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
-    hash, noise, tile, parse, boxesOf, build, flat, current, use, listen, mesh, CHUNK,
+    hash, noise, tile, parse, boxesOf, build, later, flat, current, use, listen, mesh, CHUNK,
     near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, climbAt, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
-    apply, chunkKey, touching, redraw,
+    apply, chunkKey, chunkMm, touching, redraw, pack,
   };
 })();

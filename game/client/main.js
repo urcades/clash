@@ -4549,7 +4549,22 @@ const duelMain = (DM) => {
   // (weather, slice 5) the fog's test aid: its density for the grid (a
   // `fog <pm>` line, until slice 9's draw), and whether its banks drift
   // (this page's own)
-  panel.onFog = (amount) => { if (net) net.send(`fog ${Math.max(0, Math.min(1000, Math.round(Number(amount) * 1000) || 0))}`); };
+  panel.onFog = (amount) => {
+    const pm = Math.max(0, Math.min(1000, Math.round(Number(amount) * 1000) || 0));
+    if (towerFog) { towerFog.base = pm; towerFog.sent = pm; towerFog.at = performance.now(); } // (the tower: a new baseline, still ebbing)
+    if (net) net.send(`fog ${pm}`);
+  };
+  // (the tower, Ed 2026-12-18) the fog ebbing about its baseline
+  // (Tower.fogAt): sent as a `fog` line when it has moved a little, at most
+  // every few seconds (the pages ease toward it). `duelTowerFog.on = false`
+  // holds it.
+  const towerFog = TOWER ? { on: true, started: false, base: Tower.FOG.base, seed: Math.random() * 100, t0: performance.now(), sent: -1, at: -Infinity } : null;
+  if (towerFog) window.duelTowerFog = towerFog;
+  function towerFogFrame(now) {
+    if (!towerFog || !towerFog.on || !towerFog.started || !net || now - towerFog.at < 3000) return;
+    const pm = Tower.fogAt(lightState.hour, (now - towerFog.t0) / 1000, towerFog.base, towerFog.seed);
+    if (Math.abs(pm - towerFog.sent) >= 8 && net.send(`fog ${pm}`)) { towerFog.sent = pm; towerFog.at = now; }
+  }
   panel.onFogDrift = (on) => {
     Fog.setDrift(fogState, on);
     try { localStorage.setItem("duel.fogDrift", on ? "1" : "0"); } catch { /* (not kept) */ }
@@ -4861,6 +4876,7 @@ const duelMain = (DM) => {
     const t0 = performance.now();
     const dt = fogAt ? (now - fogAt) / 1000 : 0;
     fogAt = now;
+    towerFogFrame(now);
     if (fogPlace !== Place.current()) { fogPlace = Place.current(); Fog.place(fogState, fogPlace); }
     Fog.frame(fogState, grid ? Grid.fogOf(grid) : 0, grid ? Grid.timeOf(grid, now) : null, grid ? Grid.windOf(grid) : null, dt, fogKnobs, galeKnobs.speed);
     Air.setFog(air, Fog.amount(fogState));
@@ -4876,7 +4892,7 @@ const duelMain = (DM) => {
   }
   function daylightFrame(now) {
     if (lightState.run && lightState.at) {
-      lightState.hour = (lightState.hour + (LIGHT_RUN * Math.min(100, now - lightState.at)) / 1000) % 24;
+      lightState.hour = (lightState.hour + ((lightState.rate || LIGHT_RUN) * Math.min(100, now - lightState.at)) / 1000) % 24; // (the tower: its own, slower day)
       if (Math.floor(now / 250) !== Math.floor(lightState.at / 250)) Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
       if (net && now - lightState.sentAt >= LIGHT_SEND_MS && net.send(hourLine(lightState.hour))) lightState.sentAt = now;
     } else if (lightState.target !== null && lightState.at && lightState.hour !== lightState.target) {
@@ -5069,12 +5085,26 @@ const duelMain = (DM) => {
   // the old room. A new place is drawn (in chunks, once) and the player
   // put at its start.
   let placeBuilt = null;
+  // (2026-12-18: every mode flashed the old room, a bare square box, for
+  // a second or two before its own map) Until the server's place comes the
+  // page draws over the world a plain cover saying it is loading, so the
+  // first place seen is the mode's own. Taken away once the place is built
+  // and drawn (the `place` frame's).
+  let placeCover = null;
+  if (!HEADLESS && typeof document !== "undefined") {
+    placeCover = document.createElement("div");
+    placeCover.style.cssText = "position:fixed;inset:0;z-index:24;background:#14161b;color:#ccc;font:16px Georgia,serif;display:flex;align-items:center;justify-content:center;pointer-events:none";
+    placeCover.textContent = "Loading the place\u2026";
+    document.body.appendChild(placeCover);
+  }
   // (weather and light, slice L1) the place's sky map (Sky.map): the
   // ambient's darker corners, under roofs and between walls
   let skyMap = null;
-  function usePlace(b) {
+  // (load in the background: `meshes`, the chunks drawn so far; the rest
+  // come from the place's worker, placeLoadFrame)
+  function usePlace(b, meshes = Place.mesh(b)) {
     Place.use(b);
-    Render.setPlace(renderer, Place.mesh(b), b.plan.materials, b.field, b.plan.wear && { ...b.plan.wear, groundCount: b.groundCount });
+    Render.setPlace(renderer, meshes, b.plan.materials, b.field, b.plan.wear && { ...b.plan.wear, groundCount: b.groundCount });
     skyMap = Sky.map(b);
     Render.setSkyMap(renderer, skyMap);
     placeBuilt = b;
@@ -5191,9 +5221,126 @@ const duelMain = (DM) => {
       stuckBy.delete(id);
     }
   }
+  // Load in the background (2026-12-18). A new place (the `place` frame)
+  // is built here a slice at a time, PLACE_SLICE_MS a frame (Place.later),
+  // while the place's worker (/place-worker.js) builds it too and draws its
+  // chunks, nearest the player first; they are put on the GPU a few at a
+  // frame (PLACE_UPLOAD_FACES) as they come. Until it is built the page
+  // stays in the place it had (the `blocks` frames kept for it); then it
+  // is used with the chunks come so far, the rest following. A chunk drawn
+  // here meanwhile (a change: drawPlaceChunks) is not replaced by the
+  // worker's. Where no worker can be made, or it fails, or headless, the
+  // place is drawn here at once, as before.
+  // (`placeLoad`: { id, msg, task, b (once built), changes (the `blocks`
+  // frames come while building), came (the worker's chunks not yet uploaded),
+  // local (keys drawn here), done (the worker has sent all), t0 })
+  const PLACE_SLICE_MS = 8, PLACE_UPLOAD_FACES = 60000;
+  let placeLoad = null, placeWorker = null, placeJobs = 0;
+  const placeWorkerUrl = () => gridWorkerUrl().replace("/grid-worker.js", "/place-worker.js");
+  function placeWorkerOf() {
+    if (placeWorker !== null) return placeWorker || null;
+    placeWorker = false;
+    if (HEADLESS || typeof Worker !== "function") return null;
+    try { placeWorker = new Worker(placeWorkerUrl()); } catch { placeWorker = false; return null; }
+    placeWorker.onmessage = (e) => placeWorkerSaid(e.data);
+    placeWorker.onerror = (e) => {
+      if (e && e.preventDefault) e.preventDefault();
+      console.warn("place worker failed: drawn here");
+      placeWorker.terminate();
+      placeWorker = false;
+      if (placeLoad) placeWorkerSaid({ t: "error", id: placeLoad.id, message: "the worker failed" });
+    };
+    return placeWorker;
+  }
+  function loadPlace(msg) {
+    // (the same place still being built: its changes the newer)
+    if (placeLoad && !placeLoad.b && placeLoad.msg.digest === msg.digest && placeLoad.msg.blocks === msg.blocks) { placeLoad.msg = msg; placeLoad.changes = []; return; }
+    if (placeLoad && placeWorker) placeWorker.postMessage({ t: "stop", id: placeLoad.id });
+    const w = placeWorkerOf();
+    if (!w) {
+      // (no worker: built and drawn here at once, as before)
+      placeLoad = null;
+      let b;
+      try { b = Place.build(Place.parse(msg.plan)); } catch (e) { console.error("place: the plan does not build", e); if (placeCover) placeCover.textContent = "The place did not load (see the console)"; return; }
+      takePlace(msg, b, Place.mesh(b), []);
+      return;
+    }
+    placeLoad = { id: ++placeJobs, msg, task: Place.later(msg.plan), b: null, changes: [], came: [], local: new Set(), done: false, t0: performance.now() };
+    w.postMessage({ t: "build", id: placeLoad.id, text: msg.plan, focus: DM && DM.pos ? [DM.pos[0], DM.pos[2]] : null });
+  }
+  // the built place `b` used: the server's, drawn with `meshes` (the rest
+  // to come), the fight's changes made so (`msg`'s, then `later`'s)
+  function takePlace(msg, b, meshes, later) {
+    if (b.count !== msg.blocks || b.digest !== msg.digest) console.error(`place: built ${b.count} blocks (digest ${b.digest}), the server ${msg.blocks} (${msg.digest})`);
+    serverPlace = b;
+    usePlace(b, meshes);
+    // (the tower greybox, Ed 2026-12-18: it opens mid-morning in his thick
+    // fog, ebbing: towerFog; and the hours run, a day in Tower.FOG.dayMin
+    // minutes; the ` menu's weather and hour still change it)
+    if (TOWER && net && !towerFog.started) {
+      const F = Tower.FOG;
+      towerFog.started = true;
+      net.send(`weather set 3 ${towerFog.base} ${F.wind}`);
+      net.send(`gale ${F.wind} ${F.toward} ${F.gust}`);
+      lightState.hour = lightState.target = F.opens; net.send(hourLine(F.opens));
+      lightState.rate = 24 / (F.dayMin * 60); lightState.run = true;
+      towerFog.sent = towerFog.base; towerFog.at = performance.now();
+      Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
+    }
+    placeChanged(msg.changes, performance.now(), false);
+    for (const m of later) blocksFrame(m, false);
+    toStart();
+    if (placeCover) { placeCover.remove(); placeCover = null; }
+  }
+  function placeWorkerSaid(m) {
+    const L = placeLoad;
+    if (!L || m.id !== L.id) return;
+    if (m.t === "chunks") { for (const c of m.chunks) L.came.push(c); return; }
+    if (m.t === "done") { L.done = true; L.workerMs = m.ms; return; }
+    if (m.t === "error") {
+      // (drawn here instead: at once once built)
+      console.warn("place worker:", m.message);
+      L.failed = true;
+      if (L.b) { L.came = []; L.done = true; Render.setPlace(renderer, Place.mesh(L.b), L.b.plan.materials, L.b.field, L.b.plan.wear && { ...L.b.plan.wear, groundCount: L.b.groundCount }); }
+    }
+  }
+  // a frame of the load: the place built on a slice, then the chunks
+  // come uploaded, a few at a time
+  function placeLoadFrame() {
+    const L = placeLoad;
+    if (!L) return;
+    if (!L.b) {
+      if (!L.task.step(PLACE_SLICE_MS)) return;
+      if (L.task.error) { console.error("place: the plan does not build", L.task.error); if (placeCover) placeCover.textContent = "The place did not load (see the console)"; placeLoad = null; if (placeWorker) placeWorker.postMessage({ t: "stop", id: L.id }); return; }
+      L.b = L.task.value;
+      L.builtMs = performance.now() - L.t0;
+      const failed = L.failed, take = failed ? Place.mesh(L.b) : L.came.splice(0, L.came.length);
+      if (failed) L.done = true;
+      takePlace(L.msg, L.b, take, L.changes);
+      L.changes = [];
+      if (placeWorker && !L.done) placeWorker.postMessage({ t: "focus", id: L.id, at: [player.p[0], player.p[2]] });
+      return;
+    }
+    if (L.came.length) {
+      const up = [];
+      let faces = 0;
+      while (L.came.length && (faces < PLACE_UPLOAD_FACES || !up.length)) {
+        const c = L.came.shift();
+        if (L.local.has(c.key)) continue;
+        up.push(c);
+        faces += c.faces;
+      }
+      Render.addChunks(renderer, up);
+    }
+    if (L.done && !L.came.length) {
+      console.log(`place: ${L.b.count} blocks built in ${Math.round(L.task.ms)} ms of frames (${Math.round(L.builtMs)} ms), all drawn ${Math.round(performance.now() - L.t0)} ms after it came`);
+      placeLoad = null;
+    }
+  }
   // The place's chunks `keys` built again (a piece still falling is drawn
   // by itself), and the falling pieces handed to the renderer.
   function drawPlaceChunks(keys) {
+    if (placeLoad && placeLoad.b && keys) for (const k of keys) placeLoad.local.add(k); // (load in the background: the worker's not put over it)
     const skip = new Set();
     for (const f of fallingPieces) for (const id of f.ids) skip.add(id);
     if (keys && keys.size) Render.updateChunks(renderer, Place.mesh(serverPlace, { keys, skip }));
@@ -5468,44 +5615,41 @@ const duelMain = (DM) => {
     for (const k of itemModels.keys()) if (k.startsWith(`${item}:`)) itemModels.delete(k);
   }
 
-  const handlers = {
-    place(msg) {
-      let b;
-      try { b = Place.build(Place.parse(msg.plan)); } catch (e) { console.error("place: the plan does not build", e); return; }
-      if (b.count !== msg.blocks || b.digest !== msg.digest) console.error(`place: built ${b.count} blocks (digest ${b.digest}), the server ${msg.blocks} (${msg.digest})`);
-      // (slices 4-5: what a fight has changed of it, made so at once, no
-      // fall drawn: it fell before this page saw it)
+  // a `blocks` frame made so (`animate`: its falls drawn)
+  function blocksFrame(msg, animate) {
+    if (!msg.partial) {
       serverBlocks = new Map(msg.changes.map(([id, level, drop]) => [id, [level, drop]]));
       guessedBlocks.clear();
-      if (placeBuilt && placeBuilt === serverPlace && placeBuilt.digest === b.digest && placeBuilt.count === b.count) { placeChanged(msg.changes, performance.now(), false); return; }
-      serverPlace = b;
-      usePlace(b);
-      // (the tower greybox: it opens in the afternoon, the sun over the sea;
-      // the test aid's hour still moves it)
-      // (and clear, a light wind, so the first look is at the whole of it;
-      // the ` menu's weather still changes it)
-      if (TOWER && net && !lightState.target) { net.send("weather set 0 0 300"); lightState.hour = lightState.target = 15.5; net.send(hourLine(15.5)); }
-      placeChanged(msg.changes, performance.now(), false);
-      toStart();
+      placeChanged(msg.changes, performance.now(), animate);
+      return;
+    }
+    const list = msg.changes.slice(), named = new Set();
+    for (const [id, level, drop] of list) {
+      named.add(id);
+      if (level > 0 || drop !== 0) serverBlocks.set(id, [level, drop]);
+      else serverBlocks.delete(id);
+    }
+    for (const id of guessedBlocks) if (!named.has(id)) list.push([id, ...(serverBlocks.get(id) || [0, 0])]);
+    guessedBlocks.clear();
+    placeChanged(list, performance.now(), animate, true);
+  }
+
+  const handlers = {
+    place(msg) {
+      // (slices 4-5: the same place again, a reconnect: what a fight has
+      // changed of it, made so at once, no fall drawn: it fell before this
+      // page saw it)
+      serverBlocks = new Map(msg.changes.map(([id, level, drop]) => [id, [level, drop]]));
+      guessedBlocks.clear();
+      if (placeBuilt && placeBuilt === serverPlace && placeBuilt.digest === msg.digest && placeBuilt.count === msg.blocks) { placeChanged(msg.changes, performance.now(), false); return; }
+      loadPlace(msg);
     },
     // (the arena, slices 4-5) every change a fight has made to the place,
-    // whole, or (`partial`) only those since the last
+    // whole, or (`partial`) only those since the last (load in the
+    // background: kept for a place still being built, blocksFrame)
     blocks(msg) {
-      if (!msg.partial) {
-        serverBlocks = new Map(msg.changes.map(([id, level, drop]) => [id, [level, drop]]));
-        guessedBlocks.clear();
-        placeChanged(msg.changes, performance.now(), true);
-        return;
-      }
-      const list = msg.changes.slice(), named = new Set();
-      for (const [id, level, drop] of list) {
-        named.add(id);
-        if (level > 0 || drop !== 0) serverBlocks.set(id, [level, drop]);
-        else serverBlocks.delete(id);
-      }
-      for (const id of guessedBlocks) if (!named.has(id)) list.push([id, ...(serverBlocks.get(id) || [0, 0])]);
-      guessedBlocks.clear();
-      placeChanged(list, performance.now(), true, true);
+      if (placeLoad && !placeLoad.b) { placeLoad.changes.push(msg); return; }
+      blocksFrame(msg, true);
     },
     scale(msg) {
       if (fullNote) { fullNote.remove(); fullNote = null; }
@@ -13111,6 +13255,7 @@ const duelMain = (DM) => {
   }
   function frameOnce(now) {
     burdenMemo.clear();
+    placeLoadFrame(); // (load in the background: the new place built and drawn, a slice a frame)
     if (nav && !nav.done) Nav.grow(nav, NAV_MS); // (the arena, slice 3: its map, a few ms a frame)
     fallingFrame(now); // (the arena, slice 5: pieces falling)
     mechFrame(now); // (hazards, slice 4: the mechanisms)
@@ -14775,6 +14920,10 @@ const duelMain = (DM) => {
     // (perf/arena-latency) in a match, sustained slow frames lower the
     // pixel ratio and shadow work; sustained headroom brings them back
     if (DM) Dm.frameBudget(frameBudget, frameMs);
+    // (2026-12-18) under the loading cover nothing is drawn: the frame is
+    // short, so the page reads the place's frame (megabytes, taken a slice
+    // a task) without waiting on drawing the old room between slices
+    if (placeCover) { ribbons.count = 0; glows.count = 0; return; }
     Render.draw(renderer, {
       budget: frameBudget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
