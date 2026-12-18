@@ -273,6 +273,10 @@ pub fn arenas_app_places(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
 /// The weapon lab, slice 2: its page and what it asks of the server, or
 /// `None` for a path that is not the lab's.
 fn lab_route(req: &Request) -> Option<Response> {
+    // (cached plans: each place's plan as a file, by its hash)
+    if let Some(r) = place::plan_file(&req.path, req.param("h")) {
+        return Some(r);
+    }
     Some(match req.path.as_str() {
         "/lab" => page::lab_page(),
         "/lab.js" => page::lab_js(),
