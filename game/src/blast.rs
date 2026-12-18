@@ -100,19 +100,23 @@ enum Cut {
 /// Grenade `item` bursts at `at` (mm), seen by its page at `now_ms` (see
 /// the module). Returns the blocks it changed and the bodies it struck.
 pub fn burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
-    explode(db, item, at, now_ms, |r| {
-        let Some(row) = r.items.get(&item)? else { return Ok(Some(format!("there is no item {item}"))) };
-        if row.weapon != crate::gun::GRENADE || !matches!(row.at, Place::Flying { .. }) {
-            return Ok(Some(format!("item {item} is not a grenade in flight")));
-        }
-        let Some(l) = r.loosed.get(&item)? else { return Ok(Some(format!("item {item} is not in flight"))) };
-        let flown = i64::from(l.speed_mm_s.max(0)) * i64::try_from(now_ms.saturating_sub(l.at_ms)).unwrap_or(i64::MAX / 1_000_000) / 1000;
-        let off = (0..3).map(|a| i64::from(at[a] - l.from[a]).pow(2)).sum::<i64>();
-        if (off as f64).sqrt() as i64 > flown + SLACK_MM {
-            return Ok(Some(format!("grenade {item} could not have flown so far")));
-        }
-        Ok(None)
-    })
+    explode(db, item, at, now_ms, |r| flight_check(r, item, at, now_ms))
+}
+
+/// Why grenade `item` may not burst at `at` (mm) at `now_ms`: not in
+/// flight, or further than it could have flown.
+fn flight_check(r: &crate::schema::ArenaRead<'_>, item: ItemId, at: [i32; 3], now_ms: u64) -> fold3::Result<Option<String>> {
+    let Some(row) = r.items.get(&item)? else { return Ok(Some(format!("there is no item {item}"))) };
+    if row.weapon != crate::gun::GRENADE || !matches!(row.at, Place::Flying { .. }) {
+        return Ok(Some(format!("item {item} is not a grenade in flight")));
+    }
+    let Some(l) = r.loosed.get(&item)? else { return Ok(Some(format!("item {item} is not in flight"))) };
+    let flown = i64::from(l.speed_mm_s.max(0)) * i64::try_from(now_ms.saturating_sub(l.at_ms)).unwrap_or(i64::MAX / 1_000_000) / 1000;
+    let off = (0..3).map(|a| i64::from(at[a] - l.from[a]).pow(2)).sum::<i64>();
+    if (off as f64).sqrt() as i64 > flown + SLACK_MM {
+        return Ok(Some(format!("grenade {item} could not have flown so far")));
+    }
+    Ok(None)
 }
 
 /// Item `item` bursts at `at` (mm) as a grenade does ([`burst`]), once
@@ -120,6 +124,25 @@ pub fn burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<
 /// (`Some(why)`): the launcher's grenade landing, or (crippling, round 2)
 /// a hand grenade set off on a body or in a hand.
 pub fn explode(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64, check: impl Fn(&crate::schema::ArenaRead<'_>) -> fold3::Result<Option<String>>) -> Result<(usize, usize), String> {
+    let (blocks, near) = break_place(db, item, at, now_ms, check)?;
+    Ok((blocks, blows(db, &near, at, now_ms)))
+}
+
+/// The bodies a burst's blast reaches: (body, as it stood, its middle's
+/// distance, mm).
+pub type Near = Vec<(BodyId, crate::schema::Stance, i64)>;
+
+/// [`burst`]'s first half: the grenade gone and the place round it broken,
+/// once `check` allows; the blocks changed and the bodies the blast will
+/// reach ([`blows`]). (Ed, 2026-12-18: a hand grenade's fragments strike
+/// between the two, so the hits come before the blast's slower push.)
+pub fn burst_place(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, Near), String> {
+    break_place(db, item, at, now_ms, |r| flight_check(r, item, at, now_ms))
+}
+
+/// [`explode`]'s first half, once `check` (reading the arena) allows: see
+/// [`burst_place`].
+pub fn break_place(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64, check: impl Fn(&crate::schema::ArenaRead<'_>) -> fold3::Result<Option<String>>) -> Result<(usize, Near), String> {
     let refuse = |why: String| -> fold3::Result<_> { Err(fold3::Error::reject(Refused(why))) };
     let near: Vec<(BodyId, crate::schema::Stance, i64)> = db
         .write(|tx| {
@@ -184,13 +207,13 @@ pub fn explode(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64, check: i
         })
         .map_err(crate::matter::refusal)?;
     let blocks = db.read(|r| r.place_changes.len()).unwrap_or(0) as usize;
-    let mut struck = 0;
-    for (body, s, d) in near {
-        if blow(db, body, &s, at, d, now_ms).is_ok() {
-            struck += 1;
-        }
-    }
-    Ok((blocks, struck))
+    Ok((blocks, near))
+}
+
+/// [`burst`]'s second half: the blast strikes each body `near` it. The
+/// bodies struck.
+pub fn blows(db: &Db<Arena>, near: &Near, at: [i32; 3], now_ms: u64) -> usize {
+    near.iter().filter(|(body, s, d)| blow(db, *body, s, at, *d, now_ms).is_ok()).count()
 }
 
 /// The blast strikes `body` (standing as `s`, its middle `d` mm from the

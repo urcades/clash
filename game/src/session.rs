@@ -2100,7 +2100,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 if crate::grenade::too_early(item, now_ms()) {
                     Err(format!("grenade {item}'s fuse is not out yet"))
                 } else if meets_rate.allow(came) {
-                    crate::blast::burst(&db, item, at, now_ms()).map(|_| crate::grenade::thrown_burst(&db, item, at, now_ms()))
+                    crate::grenade::burst(&db, item, at, now_ms()).map(|_| ())
                 } else {
                     Err("slow down".into())
                 }
