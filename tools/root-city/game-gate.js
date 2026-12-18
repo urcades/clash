@@ -23,13 +23,29 @@ function gateHouse(B, z0) {
   const inArch = (x, y) => Math.abs(x) < AW && (y < SP || x * x + (y - SP) ** 2 < AW * AW);
   const inNiche = (x, y) => { const ax = Math.abs(x); return inOpen({ u0: NICHE.a, u1: NICHE.b, v0: NICHE.v0, v1: NICHE.v1, arch: "round" }, ax, y); };
   // a slab of the block from za to zb2, its cross-section less the arch (and the niches)
-  const slab = (za, zz, niches) => {
+  const slab = (za, zz, niches, noPiers) => {
     const nu = Math.round(2 * HW / CELL), nv = Math.round(TOP / CELL), g = new Uint8Array(nu * nv);
-    for (let j = 0; j < nv; j++) { const y = (j + 0.5) * CELL; for (let i = 0; i < nu; i++) { const x = -HW + (i + 0.5) * CELL; if (!inArch(x, y) && !(niches && inNiche(x, y))) g[j * nu + i] = 1; } }
+    for (let j = 0; j < nv; j++) { const y = (j + 0.5) * CELL; for (let i = 0; i < nu; i++) { const x = -HW + (i + 0.5) * CELL; if (!inArch(x, y) && !(niches && inNiche(x, y)) && !(noPiers && Math.abs(x) >= AW)) g[j * nu + i] = 1; } }
     greedy(g, nu, nv, (L, i0, j0, i1, j1) => B.box(-HW + i0 * CELL, j0 * CELL, za, -HW + i1 * CELL, j1 * CELL, zz, "stone", 0.45));
   };
+  // the quay's arcade (the south row's houses stand back 3.6 m behind open
+  // arches) goes on through both piers: a round-headed passage 2.6 m wide
+  // and 4.2 m high, crossing the vault, from z0 - 0.9 to z0 - 3.5
+  const ARC = { z0: z0 - 3.5, z1: z0 - 0.9, top: 4.2 }, arcO = { u0: ARC.z0, u1: ARC.z1, v0: 0, v1: ARC.top, arch: "round" };
   slab(z0 - NICHE.deep, z0, true);
-  slab(zb, z0 - NICHE.deep, false);
+  slab(ARC.z1, z0 - NICHE.deep, false);
+  slab(ARC.z0, ARC.z1, false, true);
+  { // the piers over that z span, their passage cut (a grid across z and y, run along x)
+    const nu = Math.round((ARC.z1 - ARC.z0) / CELL), nv = Math.round(TOP / CELL), g = new Uint8Array(nu * nv);
+    for (let j = 0; j < nv; j++) { const y = (j + 0.5) * CELL; for (let i = 0; i < nu; i++) if (!inOpen(arcO, ARC.z0 + (i + 0.5) * CELL, y)) g[j * nu + i] = 1; }
+    greedy(g, nu, nv, (L, i0, j0, i1, j1) => { for (const s of [-1, 1]) B.box(s * AW, j0 * CELL, ARC.z0 + i0 * CELL, s * HW, j1 * CELL, ARC.z0 + i1 * CELL, "stone", 0.45); });
+    // a moulded ring round each mouth, on the vault's walls and the piers' outer ends
+    const r = (ARC.z1 - ARC.z0) / 2, zc = (ARC.z0 + ARC.z1) / 2, spg = ARC.top - r, n = Math.round(2 * (r + 0.2) / CELL), m = Math.round((r + 0.2) / CELL), h = new Uint8Array(n * m);
+    for (let j = 0; j < m; j++) for (let i = 0; i < n; i++) { const dz = (i + 0.5) * CELL - r - 0.2, dy = (j + 0.5) * CELL, d = Math.hypot(dz, dy); if (d >= r && d < r + 0.2) h[j * n + i] = 1; }
+    greedy(h, n, m, (L, i0, j0, i1, j1) => { for (const s of [-1, 1]) B.box(s * (AW - 0.08), spg + j0 * CELL, zc - r - 0.2 + i0 * CELL, s * AW, spg + j1 * CELL, zc - r - 0.2 + i1 * CELL, "trim"); });
+    for (const s of [-1, 1]) for (const zz of [ARC.z0 - 0.2, ARC.z1]) B.box(s * (AW - 0.08), 0, zz, s * AW, spg, zz + 0.2, "trim");
+  }
+  slab(zb, ARC.z0, false);
 
   // shapes in a face's plane: x across, y up, w outward from the face
   for (const nz of [1, -1]) {
@@ -115,7 +131,7 @@ function gateHouse(B, z0) {
   B.box(-HW, TOP, zb + 0.4, HW, TOP + 0.3, z0 - 0.4, "stone", 0.5);
 
   // the vault: moulded transverse ribs on pilaster strips, gilded bosses between them, lamps hung from the crown
-  const RIBS = [z0 - 1.2, z0 - 4.6, z0 - 7.0, z0 - 9.4, zb + 1.2];
+  const RIBS = [z0 - 4.6, z0 - 7.0, z0 - 9.4, zb + 1.2];
   for (const zr of RIBS) {
     const n = Math.round(2 * AW / CELL), nv = Math.round(AW / CELL), g = new Uint8Array(n * nv);
     for (let j = 0; j < nv; j++) for (let i = 0; i < n; i++) { const dx = (i + 0.5) * CELL - AW, dy = (j + 0.5) * CELL, d = Math.hypot(dx, dy); if (d >= AW - 0.16 && d < AW) g[j * n + i] = 1; }
@@ -129,7 +145,7 @@ function gateHouse(B, z0) {
   }
   // the iron gates, opened back against the vault's walls by the canal mouth, gilt spear heads
   for (const s of [-1, 1]) {
-    const x = s * (AW - 0.3), za = z0 - 1.55, zz = za - (AW - 0.35);
+    const x = s * (AW - 0.3), za = z0 - 3.75, zz = za - (AW - 0.35);
     for (let z = za; z > zz; z -= 0.15) { B.box(x - 0.016, 0.05, z - 0.016, x + 0.016, 4.9, z + 0.016, "iron"); B.box(x - 0.035, 4.9, z - 0.035, x + 0.035, 5.1, z + 0.035, G); }
     for (const y of [0.2, 1.4, 2.6, 4.6]) B.box(x - 0.025, y, zz, x + 0.025, y + 0.06, za, "iron");
   }
