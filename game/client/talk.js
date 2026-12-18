@@ -213,18 +213,25 @@ window.Talk = (() => {
 //   TalkBox.frame(now) types on; TalkBox.typed() → whether all is shown
 //   TalkBox.finish() shows the rest at once
 window.TalkBox = (() => {
+  // (Ed, 2026-12-18: the look of the HUD's bar, bar.js, and the match-over
+  // card: no panel, its 11 px type with the dark shadow, 22 px rows with a
+  // faint rule under each, keys small, upper case and dim; set above the
+  // bar's rows so it covers none of them)
   const CPS = 55; // letters a second
+  const FONT = "ui-monospace,Menlo,Consolas,monospace", TEXT = "#ece9e1", DIM = "rgba(236,233,225,0.55)", GOLD = "#e8c46a";
+  const RULE = "rgba(255,255,255,0.28)", SHADOW = "0 1px 2px rgba(0,0,0,0.85),0 0 6px rgba(0,0,0,0.45)";
+  const ROW = 22, BOTTOM = 22 + 5 * ROW; // (px) the bar's edge and its rows, and a row's gap
+  const KEY = `font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:${DIM};`;
   let el = null, nameEl = null, textEl = null, listEl = null, shown = null, at = 0, done = true;
   function build() {
     if (el || typeof document === "undefined") return;
     el = document.createElement("div");
-    el.style.cssText = "position:fixed;left:50%;bottom:17%;transform:translateX(-50%);width:min(760px,86vw);box-sizing:border-box;padding:18px 22px 16px;background:rgba(12,10,8,0.84);border:1px solid rgba(214,186,130,0.45);border-radius:3px;color:#ece4d4;font:15px/1.5 ui-monospace,Menlo,Consolas,monospace;z-index:20;pointer-events:none;display:none;box-shadow:0 6px 30px rgba(0,0,0,0.5)";
+    el.style.cssText = `position:fixed;left:50%;bottom:${BOTTOM}px;transform:translateX(-50%);width:min(520px,70vw);z-index:15;pointer-events:none;display:none;font:11px/16px ${FONT};color:${TEXT};text-shadow:${SHADOW}`;
     nameEl = document.createElement("div");
-    nameEl.style.cssText = "color:#d6ba82;font-size:12px;letter-spacing:1.5px;text-transform:uppercase;margin-bottom:8px";
+    nameEl.style.cssText = `height:${ROW}px;display:flex;align-items:center;border-bottom:1px solid ${RULE};${KEY}color:${GOLD};`;
     textEl = document.createElement("div");
-    textEl.style.cssText = "min-height:3em;white-space:pre-wrap";
+    textEl.style.cssText = `padding:3px 0 5px;min-height:32px;white-space:pre-wrap;border-bottom:1px solid ${RULE};`;
     listEl = document.createElement("div");
-    listEl.style.cssText = "margin-top:12px;display:flex;flex-direction:column;gap:3px";
     el.append(nameEl, textEl, listEl);
     document.body.appendChild(el);
   }
@@ -235,9 +242,12 @@ window.TalkBox = (() => {
     shown = view;
     nameEl.textContent = view.name;
     listEl.replaceChildren(...view.choices.map((c, i) => {
-      const d = document.createElement("div");
-      d.textContent = `${i + 1}  ${c}`;
-      d.style.cssText = "color:#bfb6a4";
+      const d = document.createElement("div"), k = document.createElement("span"), t = document.createElement("span");
+      d.style.cssText = `height:${ROW}px;display:flex;align-items:center;border-bottom:1px solid ${RULE};white-space:nowrap;overflow:hidden;`;
+      k.style.cssText = `${KEY}width:22px;flex:none;`;
+      k.textContent = String(i + 1);
+      t.textContent = c;
+      d.append(k, t);
       return d;
     }));
     el.style.display = "block";
@@ -259,12 +269,18 @@ window.TalkBox = (() => {
     if (typeof document === "undefined") return;
     if (!noteEl && text) {
       noteEl = document.createElement("div");
-      noteEl.style.cssText = "position:fixed;right:18px;top:64px;max-width:300px;padding:8px 12px;background:rgba(12,10,8,0.6);border-left:2px solid rgba(214,186,130,0.7);color:#ece4d4;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;z-index:19;pointer-events:none";
+      noteEl.style.cssText = `position:fixed;right:22px;top:66px;width:260px;z-index:15;pointer-events:none;font:11px/16px ${FONT};color:${TEXT};text-shadow:${SHADOW}`;
+      const k = document.createElement("div"), t = document.createElement("div");
+      k.style.cssText = `height:${ROW}px;display:flex;align-items:center;border-bottom:1px solid ${RULE};${KEY}`;
+      k.textContent = "errand";
+      t.style.cssText = `padding:3px 0 5px;border-bottom:1px solid ${RULE};`;
+      noteEl.append(k, t);
       document.body.appendChild(noteEl);
     }
     if (!noteEl) return;
     noteEl.style.display = text ? "block" : "none";
-    if (text && noteEl.textContent !== text) noteEl.textContent = text;
+    const t = noteEl.lastChild;
+    if (text && t.textContent !== text) t.textContent = text;
   }
   return { show, frame, hide, finish, typed, note };
 })();

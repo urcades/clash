@@ -615,8 +615,8 @@ const duelMain = (DM) => {
   function errandFrame() {
     if (!TOWER) return;
     TalkBox.note(!town || !talkFlags.parcelAsked || talkFlags.parcelDone ? null
-      : talkFlags.parcelGot ? "Errand: bring the parcel back to Isaura, the outfitter, on the quay row."
-      : "Errand: fetch Isaura's parcel from Sister Maelis, the healer, across the canal.");
+      : talkFlags.parcelGot ? "Bring the parcel back to Isaura, the outfitter, on the quay row."
+      : "Fetch Isaura's parcel from Sister Maelis, the healer, across the canal.");
   }
   window.duelTalk = () => (talking ? { ...Talk.view(talking.talk, talkFlags), flags: { ...talkFlags } } : { flags: { ...talkFlags } }); // (browser checks)
   // (?folk=N: at most N of them, 0 none; for the checks)
