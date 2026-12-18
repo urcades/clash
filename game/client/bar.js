@@ -39,8 +39,11 @@ window.Bar = (() => {
   //   magRounds(item) → rounds in a magazine; magCap(weapon) → its size
   //   quiver: arrows in the quiver worn (or null); pack: things in the
   //     pack worn (or null)
+  //   slots: Map key → 1..9 (Slots.assign's: the quick-switch numbers);
+  //     grenade: "ready" | "pin out" (one readied in the hand) or null
   function model(v) {
     const out = { run: null, figures: null, hands: [], body: [], belt: [] };
+    const num = (key) => (v.slots && v.slots.get(key)) || null;
     if (v.run) {
       const r = v.run, won = r.state >= 2;
       out.run = {
@@ -61,7 +64,7 @@ window.Bar = (() => {
     if (r && r.weapon) items.push({ hand: l && l.item === r.item ? "both hands" : "right", ...r });
     if (l && l.weapon && !(r && r.item === l.item)) items.push({ hand: "left", ...l });
     for (const h of items) {
-      const card = { hand: h.hand, item: h.item, weapon: h.weapon, name: nameOf(h.weapon), count: null, of: null, pips: [], note: null, reload: null };
+      const card = { hand: h.hand, item: h.item, weapon: h.weapon, name: nameOf(h.weapon), count: null, of: null, pips: [], note: null, reload: null, n: num(`item:${h.item}`) };
       if (v.gun && v.gun.item === h.item) {
         const g = v.gun, per = Math.max(1, g.per || 1), sh = (k) => Math.ceil(k / per);
         card.count = String(sh(g.loaded));
@@ -82,7 +85,7 @@ window.Bar = (() => {
     }
     if (!out.hands.length) out.hands.push({ hand: "hands", item: null, weapon: null, name: "bare hands", count: null, of: null, pips: [], note: null, reload: null });
     // on the body, to draw
-    const put = (place, x) => { if (x && x.weapon) out.body.push({ place: PLACES[place], item: x.item, weapon: x.weapon, name: nameOf(x.weapon) }); };
+    const put = (place, x) => { if (x && x.weapon) out.body.push({ place: PLACES[place], item: x.item, weapon: x.weapon, name: nameOf(x.weapon), n: num(`item:${x.item}`) }); };
     put("sheath", v.stowed);
     put("back", v.back);
     for (const h of v.hung || []) if (h.spot === 0) put("hip", h); else if (h.spot === 1) put("strap", h);
@@ -94,7 +97,10 @@ window.Bar = (() => {
       if (/-mag$/.test(p.weapon)) mags.push(p);
       else small.set(p.weapon, (small.get(p.weapon) || []).concat(p));
     }
-    for (const [w, list] of small) out.belt.push({ item: list[0].item, weapon: w, name: nameOf(w), n: list.length });
+    for (const [w, list] of small) {
+      const ready = w === "frag" ? v.grenade || null : null;
+      out.belt.push({ item: list[0].item, weapon: w, name: nameOf(w), n: list.length, slot: num(w === "frag" ? "frag" : `pouch:${w}`), held: !!ready, note: ready });
+    }
     if (mags.length) {
       const by = new Map();
       for (const m of mags) by.set(m.weapon, (by.get(m.weapon) || []).concat(m));
@@ -169,12 +175,12 @@ window.Bar = (() => {
   }
   const BASE = `position:fixed;bottom:${EDGE}px;z-index:15;pointer-events:none;font:11px/1 ${FONT};color:${TEXT};text-shadow:${SHADOW};white-space:nowrap;`;
   // the right's columns: mark, place, name, count, of, picture
-  const RIGHT_COLS = `10px 56px 1fr 34px 38px ${PIC_W}px`;
+  const RIGHT_COLS = `18px 56px 1fr 34px 38px ${PIC_W}px`; // (the mark: the quick-switch number)
   // the left's: body, then three label/value pairs
   const LEFT_COLS = `${BODY_W + 12}px repeat(3, 56px 44px)`;
 
   function mount() {
-    const right = el("div", `${BASE}right:${EDGE}px;width:380px;display:grid;grid-template-columns:${RIGHT_COLS};grid-auto-rows:${ROW}px;align-items:center;`);
+    const right = el("div", `${BASE}right:${EDGE}px;width:388px;display:grid;grid-template-columns:${RIGHT_COLS};grid-auto-rows:${ROW}px;align-items:center;`);
     const left = el("div", `${BASE}left:${EDGE}px;display:grid;grid-template-columns:${LEFT_COLS};grid-auto-rows:${ROW}px;align-items:center;align-content:end;`);
     document.body.appendChild(right); document.body.appendChild(left);
     const body = el("canvas", "position:absolute;left:0;bottom:2px;display:block;image-rendering:pixelated;", left);
@@ -208,11 +214,11 @@ window.Bar = (() => {
   function rightRows(m) {
     const rows = [];
     const place = { right: "R", left: "L", "both hands": "2H", hands: "" };
-    for (const h of m.hands) rows.push({ held: h.item !== null, key: place[h.hand] ?? h.hand, name: h.name, count: h.count, of: h.of, note: h.note === "reloading" || (h.note && !h.pips.length && !/^\d+ mags?/.test(h.note)) ? h.note : null, pips: null, empty: h.empty, reload: h.reload, item: h.item, weapon: h.weapon });
-    for (const b of m.body) rows.push({ key: b.place, name: b.name, item: b.item, weapon: b.weapon, dim: true });
+    for (const h of m.hands) rows.push({ held: h.item !== null, num: h.n, key: place[h.hand] ?? h.hand, name: h.name, count: h.count, of: h.of, note: h.note === "reloading" || (h.note && !h.pips.length && !/^\d+ mags?/.test(h.note)) ? h.note : null, pips: null, empty: h.empty, reload: h.reload, item: h.item, weapon: h.weapon });
+    for (const b of m.body) rows.push({ num: b.n, key: b.place, name: b.name, item: b.item, weapon: b.weapon, dim: true });
     for (const b of m.belt) {
       const key = b.weapon === "roll" ? "belt" : /-mag$/.test(b.weapon) ? "rig" : b.weapon === "quiver" || b.weapon === "pack" ? "worn" : "pouch";
-      rows.push({ key, name: b.name, count: b.pips ? null : `${b.unit ? "" : "×"}${b.n}`, pips: b.pips, item: b.item, weapon: b.weapon, dim: true });
+      rows.push({ num: b.slot || null, held: !!b.held, note: b.note || null, key, name: b.name, count: b.pips ? null : `${b.unit ? "" : "×"}${b.n}`, pips: b.pips, item: b.item, weapon: b.weapon, dim: !b.held });
     }
     return rows;
   }
@@ -279,10 +285,11 @@ window.Bar = (() => {
       if (!x) return;
       const lit = x.held ? GOLD : RULE, tone = x.dim ? DIM : TEXT;
       css(r.mark, `border-bottom:1px solid ${lit};height:${ROW}px;box-sizing:border-box;display:flex;align-items:center;`);
-      text(r.mark, ""); r.mark.style.background = "";
+      text(r.mark, x.num ? String(x.num) : ""); r.mark.style.background = "";
+      r.mark.style.color = x.held ? GOLD : DIM; r.mark.style.fontSize = "12px"; r.mark.style.fontWeight = "600";
       css(r.name, `border-bottom:1px solid ${lit};height:${ROW}px;box-sizing:border-box;display:flex;align-items:center;color:${tone};`);
       for (const c of [r.key, r.count, r.of, r.pic]) c.style.borderBottomColor = lit;
-      if (x.held) r.mark.style.cssText += `background:linear-gradient(${GOLD},${GOLD}) center/2px 12px no-repeat;`;
+      if (x.held && !x.num) r.mark.style.cssText += `background:linear-gradient(${GOLD},${GOLD}) center/2px 12px no-repeat;`;
       text(r.key, x.key); text(r.name, x.note ? `${x.name} · ${x.note}` : x.name);
       text(r.count, x.count);
       r.count.style.color = x.empty ? "#ff8a70" : tone;

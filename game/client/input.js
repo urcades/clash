@@ -56,6 +56,11 @@
 // (`takeSheathe`: "left" or "right", one-shot), never an attack (E held
 // wins: a take). A plain Q, let go with no hand pressed, asks for the
 // other grip (`takeGrip`), on its release.
+// 1-9 (quick-switch, Ed 2026-12-18) ask for what carries that number in
+// the lower right corner (`takeSlot`: 1..9, one-shot; main.js and slots.js
+// say what it does). While a grenade is readied (`setGrenade`), a hand's
+// button is not an attack: it is held (`attackHeld`) to pull the pin and
+// let go to throw (`grenadeHeld`).
 // None of these (the hands, X, F, C and B included) counts with Ctrl, Meta
 // or Alt held (the browser's undo, cut, find, copy, reload and the like) or
 // with the panel open. Losing focus or the pointer lock, or opening the
@@ -75,12 +80,12 @@ window.Input = (() => {
   const HEAVY_KEY = "KeyX"; // held as a press goes down: the press is heavy
   const HELD_KEYS = new Set(["Space", "KeyJ", "KeyE", "ShiftLeft", "ShiftRight", "KeyF", "KeyC", "KeyB", "KeyO", "KeyI", HEAVY_KEY]); // tracked while down (I: the deathmatch's scoreboard, slice 5; J: the joint demo; E: hold to swap weapons, Rack, and a press then takes; Shift: run; F: block; C: crouch; B: the clone's test guard; X: heavy)
   // the held keys taken only plainly and with the panel closed
-  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB", "KeyO", "KeyY", "KeyU", "Digit4", HEAVY_KEY]); // (4: hold to pull a grenade's pin, let go to throw it: crippling, round 2) // (U: hold to hone on the whetstone, weapon damage slice 7) // (O: hold to wrap a wound, blood slice 2) (Y: held with a hand's button, a throw: throwing, slice 1)
+  const GAME_HELD = new Set(["KeyF", "KeyC", "KeyB", "KeyO", "KeyY", "KeyU", HEAVY_KEY]); // (U: hold to hone on the whetstone, weapon damage slice 7) // (O: hold to wrap a wound, blood slice 2) (Y: held with a hand's button, a throw: throwing, slice 1)
 
   const create = () => ({
     yaw: 0, pitch: 0, view: "first", third: false, cursor: { x: 0, y: 0, known: false }, panel: false, locked: false,
     held: new Set(), boost: null, taps: taps(),
-    attack: null, attackLook: null, take: null, sheathe: null, qAlone: false, reload: false, menu: null, lockLostAt: -1e9, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
+    attack: null, attackLook: null, slot: null, grenade: false, take: null, sheathe: null, qAlone: false, reload: false, menu: null, lockLostAt: -1e9, eye: null, test: null, cloneDash: false, loadout: false, grip: false, mode: false,
     down: new Set(), cancel: false, // the hand keys and buttons held as attacks (their codes, `mouse<button>`)
     close: false, // (bodies, slice 4: Escape or TAB, to close the after-fight report)
     tab: false, // (bodies, slice 5: the paper doll is open)
@@ -141,6 +146,8 @@ window.Input = (() => {
   function press(i, hand, code) {
     if (i.held.has("KeyE")) { i.take = hand; return; }
     if (i.held.has("KeyQ")) { i.sheathe = hand; i.qAlone = false; return; }
+    // (quick-switch: a grenade readied, the button pulls its pin)
+    if (i.grenade) { i.down.add(code); return; }
     // A flick can continue past the click before the next animation frame.
     // Keep the direction at that edge separate from the live camera.
     i.attackLook = over(i) ? null : { yaw: i.yaw, pitch: i.pitch, view: i.view };
@@ -158,6 +165,7 @@ window.Input = (() => {
       if (!i.panel && !i.tab && !modified) press(i, HAND_KEYS[code], code);
     }
     else if (code === "KeyQ") { if (!i.panel && !modified) { i.held.add(code); i.qAlone = true; } }
+    else if (/^Digit[1-9]$/.test(code)) { if (!i.panel && !i.tab && !modified) i.slot = Number(code.slice(5)); }
     else if (code === "KeyP") { if (!i.panel && !modified) i.mode = true; }
     else if (code === "KeyR") { if (!i.panel && !i.tab && !modified) i.reload = true; }
     else if (code === "Escape" || code === "Tab") {
@@ -258,6 +266,22 @@ window.Input = (() => {
     i.sheathe = null;
     return h;
   }
+
+  // The number (1..9) pressed since the last call, or null (quick-switch).
+  function takeSlot(i) {
+    const n = i.slot;
+    i.slot = null;
+    return n;
+  }
+  // A grenade readied in the hand (or not): the hands' buttons pull its pin.
+  function setGrenade(i, on) {
+    if (on === i.grenade) return;
+    i.grenade = on;
+    if (on && i.down.size) { i.cancel = true; i.down.clear(); }
+    i.attack = null;
+  }
+  // Whether a hand's button is held with a grenade readied.
+  const grenadeHeld = (i) => i.grenade && i.down.size > 0;
 
   // Whether N asked for the clone's next loadout since the last call (a
   // testing aid, 3D-1 call 16).
@@ -368,6 +392,7 @@ window.Input = (() => {
     i.attackLook = null;
     i.take = null;
     i.sheathe = null;
+    i.slot = null;
     i.qAlone = false;
     i.boost = null;
     i.taps = taps();
@@ -453,5 +478,5 @@ window.Input = (() => {
     });
   }
 
-  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeReload, takeMenu, setMenu, takeClose, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, setTab, mouse, lookDir, rangedDirection, releaseAll, sample, attach };
+  return { HEAVY_KEY, HAND_KEYS, HAND_BUTTONS, create, keyDown, keyUp, mouseDown, mouseUp, over, cursorAt, cursorLost, attackHeld, heavyHeld, blockHeld, throwHeld, crouchHeld, cloneGuardHeld, takeAttack, takeHand, takeSheathe, takeSlot, setGrenade, grenadeHeld, takeReload, takeMenu, setMenu, takeClose, takeEye, takeTest, takeCloneDash, takeLoadout, takeGrip, takeMode, takeCancel, setTab, mouse, lookDir, rangedDirection, releaseAll, sample, attach };
 })();
