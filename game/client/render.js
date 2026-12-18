@@ -3414,7 +3414,7 @@ void main() {
       const fade = cut > 0 ? Math.min(1, (scored[i].s - cut) / (cut * FLAME_EDGE)) : 1;
       c.pos.set([l.p[0], l.p[1], l.p[2], l.reach], 4 * i);
       c.color.set([l.color[0] * fade, l.color[1] * fade, l.color[2] * fade, -1], 4 * i);
-      if (cube && want.length < (budget ? (budget === 1 ? 2 : 0) : FLAME_SHADOWS) && lum >= FLAME_LEAST_CAST) want.push({ i, l, key: `${l.key}|${version}` });
+      if (cube && !l.noShadow && want.length < (budget ? (budget === 1 ? 2 : 0) : FLAME_SHADOWS) && lum >= FLAME_LEAST_CAST) want.push({ i, l, key: `${l.key}|${version}` });
     }
     c.count = n;
     if (!want.length) return c;

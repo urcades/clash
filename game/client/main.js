@@ -949,27 +949,51 @@ const duelMain = (DM) => {
   // takes the FLAMES_MAX brightest of FireLight's MOST, which kept the first
   // in the plan's order, not the near ones
   // (Ed 2026-12-18: "the lighting in windows and in other contexts is
-  // visible from much further away") those behind the eye past their own
-  // reach light nothing seen, and are left out, so the lamps ahead, out to
-  // LAMPS_REACH, take their places; a brazier (a wide pool) counts as half
-  // as far. Worked out again when the eye moves 2 m or turns 0.2 rad.
-  const LAMPS_NEAR = 40, LAMPS_REACH = 140; // lamps, m
+  // visible from much further away"; then: "visible for about as large an
+  // area as the main hub... the distance from the vault to the canalside
+  // arch-gate", ~90 m, ~75 lamps) Those behind the eye past their own reach
+  // light nothing seen and are left out. Within LAMPS_WHOLE m each lamp is
+  // its own light; past it lamps are gathered by cells (LAMPS_CELL m, twice
+  // that past LAMPS_FAR m), each cell one light at its lamps' middle,
+  // as strong as all of them and reaching over the cell (n, reach, no
+  // shadow, no flame of its own drawn); candles past CANDLES_FAR m are left
+  // out: the renderer's 32 then cover the
+  // whole tract. A brazier counts as half as far. Worked out again when the
+  // eye moves 2 m or turns 0.2 rad.
+  const LAMPS_NEAR = 40, LAMPS_REACH = 160, LAMPS_WHOLE = 14, LAMPS_CELL = 14, LAMPS_FAR = 40, CANDLES_FAR = 24; // lamps, m
   let nearOf = { list: null, at: null, yaw: 0, out: [] };
   function nearLamps(list, eye, yaw = 0) {
     if (!eye || list.length <= LAMPS_NEAR) return list;
     if (nearOf.list === list && nearOf.at && Math.hypot(eye[0] - nearOf.at[0], eye[1] - nearOf.at[1], eye[2] - nearOf.at[2]) < 2 && Math.abs(wrap(yaw - nearOf.yaw)) < 0.2) return nearOf.out;
-    const fx = -Math.sin(yaw), fz = -Math.cos(yaw), scored = [];
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw), scored = [], cells = new Map();
     for (const l of list) {
       const dx = l.p[0] - eye[0], dz = l.p[2] - eye[2], d2 = dx * dx + (l.p[1] - eye[1]) ** 2 + dz * dz;
       if (d2 > LAMPS_REACH * LAMPS_REACH) continue;
       const reach = l.kind === "brazier" ? FireLight.BRAZIER.reach : 12;
       if (dx * fx + dz * fz < -reach && d2 > reach * reach) continue; // (behind, its pool too)
-      scored.push({ l, s: l.kind === "brazier" ? d2 / 4 : d2 });
+      const d = Math.sqrt(d2);
+      if (l.kind === "candle" && d > CANDLES_FAR) continue; // (an indoor lamp or a hearth: a small pool, behind walls from out here)
+      if (d <= LAMPS_WHOLE || l.kind !== "lamp") { scored.push({ l, s: l.kind === "brazier" ? d2 / 4 : d2 }); continue; }
+      const size = d > LAMPS_FAR ? 2 * LAMPS_CELL : LAMPS_CELL;
+      const key = `${size}:${Math.floor(l.p[0] / size)}:${Math.floor(l.p[1] / size)}:${Math.floor(l.p[2] / size)}`;
+      let c = cells.get(key);
+      if (!c) cells.set(key, (c = { lamps: [], size }));
+      c.lamps.push(l);
+    }
+    for (const [key, c] of cells) {
+      if (c.lamps.length === 1) { const l = c.lamps[0]; scored.push({ l, s: (l.p[0] - eye[0]) ** 2 + (l.p[1] - eye[1]) ** 2 + (l.p[2] - eye[2]) ** 2 }); continue; }
+      const p = [0, 0, 0];
+      for (const l of c.lamps) for (let k = 0; k < 3; k++) p[k] += l.p[k] / c.lamps.length;
+      let spread = 0;
+      for (const l of c.lamps) spread = Math.max(spread, Math.hypot(l.p[0] - p[0], l.p[2] - p[2]));
+      const g = { name: `cell:${key}`, p, out: [0, 0], kind: "lamp", n: c.lamps.length, reach: FireLight.LAMP.reach + spread, cell: true };
+      scored.push({ l: g, s: (p[0] - eye[0]) ** 2 + (p[1] - eye[1]) ** 2 + (p[2] - eye[2]) ** 2 });
     }
     const out = scored.sort((a, b) => a.s - b.s).slice(0, LAMPS_NEAR).map((e) => e.l);
     nearOf = { list, at: eye.slice(), yaw, out };
     return out;
   }
+  window.duelLamps = () => nearOf.out.map((l) => ({ name: l.name, n: l.n || 1, d: nearOf.at ? Math.round(Math.hypot(l.p[0] - nearOf.at[0], l.p[2] - nearOf.at[2])) : null })); // (for the checks: the lamps lighting now)
   const BRAZIER_FIRE = [[0, 0, 0.42], [0.38, 0.1, 0.3], [-0.34, 0.2, 0.3], [0.1, -0.38, 0.3], [-0.12, -0.32, 0.26]];
   function fireFrame(bodies, eye, now, light) {
     fireExtra.length = 0;
@@ -1022,7 +1046,7 @@ const duelMain = (DM) => {
     const lamps = nearLamps(FireLight.lamps(b), eye, input.yaw), share = FireLight.lampShare(light);
     for (const l of lamps) if (l.kind === "brazier") for (const [ox, oz, sz] of BRAZIER_FIRE) fireExtra.push({ p: [l.p[0] + ox, l.p[1] - 0.45, l.p[2] + oz], size: sz * (0.6 + 0.4 * share) }); // (the precinct's fire bowls: a heap of flames, day and night)
     if (share > 0) for (const l of lamps) {
-      if (l.kind !== "lamp") continue;
+      if (l.kind !== "lamp" || l.cell) continue; // (a cell of far lamps: their own flames not drawn, too far to see)
       fireExtra.push({ p: [l.p[0], l.p[1] - 0.1, l.p[2]], size: 0.22 * share });
       if (share > 0.5) litDrawn.push({ id: l.name, p: l.p, lit: true });
     }
