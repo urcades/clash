@@ -20,6 +20,12 @@
 //     default), clouds (false: none), div (the clouds marched at 1 / div of
 //     the screen's size, 2 by default) }; its programs are made on the first
 //     pass (Vista.far or near), on that gl.
+//     (the Tower's world, 2026-12-18) opts.lift (m): the place stands this
+//     high up the Tower (a floor of it, as Shellshock's yard): the land and
+//     the clouds drawn as if the eye were that much higher; opts.drum
+//     ({ r, below, above } m): the Tower's drum round that floor, drawn
+//     from the land up to the top but for the floor's own band (from
+//     `below` under the place's 0 to `above` over it).
 //   Vista.DECK: [bottom, top] m, the deck's slab; Vista.weather(y) → the
 //     conditions at height y m ({ tempC, windMs, pressure (kPa) }: the real
 //     lapse rate from a 16 °C day at the foot, the wind rising with height).
@@ -130,7 +136,7 @@ precision highp float;
 in vec2 q;
 uniform mat4 uIV; uniform vec3 uEye, uSun, uKey, uHor, uZen;
 uniform sampler2D uDepth;
-uniform float uCover, uTime, uY0, uY1;
+uniform float uCover, uTime, uY0, uY1, uLift, uDrum;
 out vec4 o;
 float hash3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float n3(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
@@ -148,9 +154,9 @@ float h2(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453)
 void main() {
   vec2 uv = q * 0.5 + 0.5;
   vec4 a = uIV * vec4(q, -1.0, 1.0), b = uIV * vec4(q, 1.0, 1.0);
-  vec3 ro = uEye, rd = normalize(b.xyz / b.w - a.xyz / a.w);
+  vec3 ro = uEye + vec3(0.0, uLift, 0.0), rd = normalize(b.xyz / b.w - a.xyz / a.w); // (the Tower's world: the eye as high as the floor)
   float dz = texture(uDepth, uv).r, tS = 1e9;
-  if (dz < 1.0) { vec4 w = uIV * vec4(q, dz * 2.0 - 1.0, 1.0); tS = length(w.xyz / w.w - ro); }
+  if (dz < 1.0) { vec4 w = uIV * vec4(q, dz * 2.0 - 1.0, 1.0); tS = length(w.xyz / w.w - uEye); }
   float jit = h2(gl_FragCoord.xy);
   vec3 acc = vec3(0.0); float T = 1.0;
   // the haze over what is solid: the place far off fades into the air
@@ -162,6 +168,15 @@ void main() {
   float t0, t1;
   if (abs(rd.y) < 1e-4) { t0 = 0.0; t1 = (ro.y > uY0 && ro.y < uY1) ? 120000.0 : -1.0; }
   else { float ta = (uY0 - ro.y) / rd.y, tb = (uY1 - ro.y) / rd.y; t0 = max(min(ta, tb), 0.0); t1 = max(ta, tb); }
+  // (the Tower's world) a floor inside the drum: no cloud inside it, the
+  // march begins where the ray leaves the drum's ring (it never does going
+  // straight up its shaft)
+  if (uDrum > 0.0) {
+    vec2 o2 = uEye.xz, d2 = rd.xz; float a2 = dot(d2, d2), b2 = dot(o2, d2), c2 = dot(o2, o2) - uDrum * uDrum;
+    float disc = b2 * b2 - a2 * c2;
+    float tx = (a2 > 1e-8 && disc >= 0.0) ? (-b2 + sqrt(disc)) / a2 : 1e9;
+    t0 = max(t0, tx);
+  }
   t1 = min(min(t1, tS), t0 + 100000.0);
   if (t1 > t0) {
     const int N = 56;
@@ -217,6 +232,27 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     return { prog: p, u };
   }
 
+  // (the Tower's world) the land's mesh with the drum added: a ring of
+  // stone R m round the middle from the land to the Tower's top, open over
+  // the floor's band (lift - below .. lift + above), in the land's frame
+  const TOP = 41 * FLOOR;
+  function withDrum(m, d, lift) {
+    const pos = Array.from(m.pos), col = Array.from(m.col), ix = Array.from(m.ix), N = 96;
+    const bands = [[-10, lift - d.below], [lift + d.above, TOP]];
+    for (const [y0, y1] of bands) {
+      if (y1 <= y0) continue;
+      const base = pos.length / 3;
+      for (let i = 0; i <= N; i++) {
+        const a = (i / N) * Math.PI * 2, x = Math.cos(a) * d.r, z = Math.sin(a) * d.r;
+        const shade = 0.85 + 0.15 * Math.sin(i * 1.7) * Math.sin(i * 0.37);
+        pos.push(x, y0, z, x, y1, z);
+        for (let k = 0; k < 2; k++) col.push(Math.round(150 * shade), Math.round(140 * shade), Math.round(124 * shade), 0);
+      }
+      for (let i = 0; i < N; i++) { const a = base + i * 2; ix.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
+    }
+    return { pos: new Float32Array(pos), col: new Uint8Array(col), ix: new Uint32Array(ix) };
+  }
+
   function make(V, gl) {
     if (V.gl === gl) return !V.failed;
     V.gl = gl;
@@ -224,7 +260,7 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
       V.land = compile(gl, LAND_VS, LAND_FS, ["aPos", "aCol"]);
       V.cloud = compile(gl, FULL_VS, CLOUD_FS);
       V.join = compile(gl, FULL_VS, JOIN_FS);
-      const m = land();
+      const m = V.drum ? withDrum(land(), V.drum, V.lift) : land();
       V.vao = gl.createVertexArray();
       gl.bindVertexArray(V.vao);
       const pb = gl.createBuffer();
@@ -251,7 +287,7 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
   }
 
   function create(opts = {}) {
-    return { gl: null, failed: false, cover: opts.cover ?? HEAVY, clouds: opts.clouds !== false, div: Math.max(1, Math.min(4, opts.div || 2)), low: null };
+    return { gl: null, failed: false, cover: opts.cover ?? HEAVY, clouds: opts.clouds !== false, div: Math.max(1, Math.min(4, opts.div || 2)), low: null, lift: opts.lift || 0, drum: opts.drum || null };
   }
 
   const lightOf = (light) => ({ sun: light.sun, key: light.color, sky: light.sky, hor: light.horizon, zen: light.zenith });
@@ -263,11 +299,13 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     const P = new Float32Array(p);
     P[10] = (farM + near) / (near - farM);
     P[14] = (2 * farM * near) / (near - farM);
-    const vp = window.Mat.multiply(P, f.view);
+    // (the Tower's world) the eye lifted: the land moved down under it
+    const T = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -V.lift, 0, 1]);
+    const vp = window.Mat.multiply(P, V.lift ? window.Mat.multiply(f.view, T) : f.view);
     const L = lightOf(f.light), u = V.land.u;
     gl.useProgram(V.land.prog);
     gl.uniformMatrix4fv(u.uVP, false, vp);
-    gl.uniform3fv(u.uEye, f.eye);
+    gl.uniform3fv(u.uEye, [f.eye[0], f.eye[1] + V.lift, f.eye[2]]);
     gl.uniform3fv(u.uSun, L.sun);
     gl.uniform3fv(u.uKey, L.key);
     gl.uniform3fv(u.uSky, L.sky);
@@ -318,6 +356,8 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     gl.uniform1f(u.uTime, f.t || 0);
     gl.uniform1f(u.uY0, DECK[0]);
     gl.uniform1f(u.uY1, DECK[1]);
+    gl.uniform1f(u.uLift, V.lift);
+    gl.uniform1f(u.uDrum, V.drum ? V.drum.r : 0);
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.disable(gl.BLEND);

@@ -1369,6 +1369,22 @@ window.Grid = (() => {
   // chunks are all drawn sent whole: [{ key (its first chunk), x0, z0
   // (its corner, field columns), data (Uint8Array, SNOW_BYTES a vertex) or
   // null (none) }]
+  // (the Tower's town) A field of more than SNOW_ALL_CHUNKS chunks (the
+  // Tower's 1.28 km: 409,600) is drawn only within SNOW_NEAR_M of the eye
+  // (about 5 ms a chunk there: the nearest 16 m in a couple of seconds),
+  // nearest first, and a region past SNOW_NEAR_M + SNOW_DROP_M is dropped:
+  // sorting every chunk a call took the whole budget, so none was ever
+  // drawn. A chunk is drawn again when it changed (snowDirty) or the snow
+  // was all marked anew (G.snowGen, its own in snowMade).
+  const SNOW_ALL_CHUNKS = 16384, SNOW_NEAR_M = 64, SNOW_DROP_M = 16;
+  let snowRing = null; // chunk offsets within SNOW_NEAR_M, nearest first
+  function snowNear() {
+    if (snowRing) return snowRing;
+    const r = Math.ceil((SNOW_NEAR_M * 1000) / (CHUNK * VOXEL_MM)), ring = [];
+    for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) if (dx * dx + dz * dz <= r * r) ring.push([dx, dz, dx * dx + dz * dz]);
+    ring.sort((a, b) => a[2] - b[2]);
+    return (snowRing = ring);
+  }
   function snowMesh(G, eye) {
     const out = [];
     if (!G.snowOn) {
@@ -1381,22 +1397,60 @@ window.Grid = (() => {
       G.snowOn = true;
       G.snowAll = true;
     }
-    const cd = ceilDiv(G.d, CHUNK);
+    const cd = ceilDiv(G.d, CHUNK), all = G.cw * cd <= SNOW_ALL_CHUNKS;
     // (slice 4) under a wind the lee shares are drawn, for the octant the snow drifts toward
     const lee = G.wind > 0 || G.drifted > 0 ? `on ${G.driftOct}` : "";
     if (lee !== G.leeDrawn) { G.leeDrawn = lee; G.snowAll = true; }
-    if (G.snowAll) { G.snowAll = false; for (let ck = 0; ck < G.cw * cd; ck++) G.snowDirty.add(ck); }
-    if (G.snowDirty.size) {
-      const t0 = performance.now();
-      const ex = eye ? Math.floor((eye[0] * 1000 - G.fx0) / VOXEL_MM / CHUNK) : 0, ez = eye ? Math.floor((eye[2] * 1000 - G.fz0) / VOXEL_MM / CHUNK) : 0;
+    if (!G.snowMade) { G.snowMade = new Map(); G.snowGen = 0; }
+    if (G.snowAll) {
+      G.snowAll = false;
+      if (all) for (let ck = 0; ck < G.cw * cd; ck++) G.snowDirty.add(ck);
+      else G.snowGen++;
+    }
+    const stale = (ck) => G.snowDirty.has(ck) || (!all && G.snowMade.get(ck) !== G.snowGen);
+    const ex = eye ? Math.floor((eye[0] * 1000 - G.fx0) / VOXEL_MM / CHUNK) : 0, ez = eye ? Math.floor((eye[2] * 1000 - G.fz0) / VOXEL_MM / CHUNK) : 0;
+    const remesh = (ck) => {
+      G.snowDirty.delete(ck);
+      const m = snowChunkMesh(G, ck);
+      if (m && m.length) G.snowMeshes.set(ck, m); else G.snowMeshes.delete(ck);
+      if (!all) G.snowMade.set(ck, G.snowGen);
+      G.snowRegions.add(regionOf(G, ck));
+    };
+    const t0 = performance.now();
+    if (all && G.snowDirty.size) {
       const todo = [...G.snowDirty].sort((p, q) => Math.hypot((p % G.cw) - ex, Math.floor(p / G.cw) - ez) - Math.hypot((q % G.cw) - ex, Math.floor(q / G.cw) - ez));
       for (const ck of todo) {
         if (performance.now() - t0 > SNOW_MESH_MS) break;
-        G.snowDirty.delete(ck);
-        if (ck < 0 || ck >= G.cw * cd) continue;
-        const m = snowChunkMesh(G, ck);
-        if (m && m.length) G.snowMeshes.set(ck, m); else G.snowMeshes.delete(ck);
-        G.snowRegions.add(regionOf(G, ck));
+        if (ck < 0 || ck >= G.cw * cd) { G.snowDirty.delete(ck); continue; }
+        remesh(ck);
+      }
+    } else if (!all) {
+      // the chunks near the eye, nearest first; each region they fill is
+      // sent once all its chunks are drawn
+      let spent = false;
+      for (const [dx, dz] of snowNear()) {
+        if (spent) break;
+        const cx = ex + dx, cz = ez + dz;
+        if (cx < 0 || cz < 0 || cx >= G.cw || cz >= cd) continue;
+        const rx = cx - (cx % SNOW_REGION), rz = cz - (cz % SNOW_REGION);
+        for (let a = 0; a < SNOW_REGION; a++) for (let c = 0; c < SNOW_REGION; c++) {
+          const x = rx + c, z = rz + a;
+          if (x >= G.cw || z >= cd) continue;
+          const ck = z * G.cw + x;
+          if (!stale(ck)) continue;
+          if (performance.now() - t0 > SNOW_MESH_MS) { spent = true; break; }
+          remesh(ck);
+        }
+      }
+      // the regions left far behind dropped (drawn again when near)
+      const far = ((SNOW_NEAR_M + SNOW_DROP_M) * 1000) / (CHUNK * VOXEL_MM) + SNOW_REGION;
+      for (const key of [...(G.snowRegionsSent || [])]) {
+        const rx = key % G.cw, rz = Math.floor(key / G.cw);
+        if (Math.hypot(rx + SNOW_REGION / 2 - ex, rz + SNOW_REGION / 2 - ez) <= far) continue;
+        G.snowRegionsSent.delete(key);
+        G.snowRegions.delete(key);
+        out.push({ key, data: null });
+        for (let a = 0; a < SNOW_REGION; a++) for (let c = 0; c < SNOW_REGION; c++) { const ck = (rz + a) * G.cw + rx + c; G.snowMeshes.delete(ck); G.snowMade.delete(ck); }
       }
     }
     if (!G.snowRegionsSent) G.snowRegionsSent = new Set();
@@ -1406,7 +1460,7 @@ window.Grid = (() => {
       for (let dz = 0; dz < SNOW_REGION; dz++) for (let dx = 0; dx < SNOW_REGION; dx++) {
         if (rx + dx >= G.cw || rz + dz >= cd) continue;
         const ck = (rz + dz) * G.cw + rx + dx;
-        if (G.snowDirty.has(ck)) waits = true;
+        if (stale(ck)) waits = true;
         const m = G.snowMeshes.get(ck);
         if (m) { parts.push(m); n += m.length; }
       }
