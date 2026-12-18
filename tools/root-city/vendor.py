@@ -159,5 +159,35 @@ guard('''const inn = RING && sx < 0 && first; if (inn) W = 11.6; first = false;'
 guard('''B.rooms.push({ kind: "inn", x0: -27.5, z0: z, x1: -16.5, z1: z + W }); }''', '''B.rooms.push({ kind: "inn", x0: -27.5, z0: z, x1: -16.5, z1: z + W }); }
       if (gsvc) { o.service = gsvc[0]; o.emblem = gsvc[1]; o.awning = false; B.services.push([gsvc[0], sx * 16.5, 4, z + W / 2]); }''')
 
+# ---- (Clash) the canal gate (tools/root-city/game-gate.js): the gate house
+# where the bridge lands drawn as an arched, moulded, gilded gate of honour.
+# The diorama's house is still built, into a scratch Builder, so the random
+# stream (and so the rest of the city) stays as it was.
+guard('''    const F = new Frame(B, -5, ZS0, 1, 0, 0, 1); const r = house(F, o);
+    // cut through: the passage is the arcade's middle, with a gate of iron
+    B.box(-2.3, 0, ZS0 - 14, 2.3, 5.4, ZS0 - 4.3, "dark");
+    gate(B, 0, 0, ZS0 - 4.25, 4.2, 5.2, S);
+    if (S.old) rose(B, 0, 8.6, ZS0, 1.15, 1); else clock(B, 0, 8.8, ZS0 + 0.05, S, true);''', '''    const F = new Frame(GAME ? new Builder() : B, -5, ZS0, 1, 0, 0, 1); const r = house(F, o);
+    if (GAME) gateHouse(B, ZS0); else { // (Clash) game-gate.js
+    // cut through: the passage is the arcade's middle, with a gate of iron
+    B.box(-2.3, 0, ZS0 - 14, 2.3, 5.4, ZS0 - 4.3, "dark");
+    gate(B, 0, 0, ZS0 - 4.25, 4.2, 5.2, S);
+    if (S.old) rose(B, 0, 8.6, ZS0, 1.15, 1); else clock(B, 0, 8.8, ZS0 + 0.05, S, true); }''')
+guard('function furnish(B, R, S) {', open(os.path.join(here, "game-gate.js")).read() + '\nfunction furnish(B, R, S) {')
+
+# The south row's plots skip x -5..5 for the gate, but a plot that ends at
+# exactly -5 lets the next start there: an 8 m house stood inside the gate
+# (its ground floor, carved, was the old passage's brick hallway). In the
+# game it is built into a scratch Builder, the random stream kept.
+guard('''      const F = new Frame(B, x, ZS0, 1, 0, 0, 1); // facing +z, u runs +x
+      const r = house(F, o); if (R() < S.domes && !o.vane) belvedere(B, x + W / 2, r.top, ZS0 - 5, S); x += W;''',
+      '''      const F = new Frame(GAME && x > -5.01 && x < 5 ? new Builder() : B, x, ZS0, 1, 0, 0, 1); // facing +z, u runs +x
+      const r = house(F, o); if (R() < S.domes && !o.vane) belvedere(F.B, x + W / 2, r.top, ZS0 - 5, S); x += W;''')
+
+# ---- (Clash) the open stalls' shutter props stand on the street (the
+# diorama starts them at the counter's height, out past the counter's edge)
+between('function stall(F, o, T, wOff, S, rnd) {', '\n}\n', '''F.box(u, u + 0.04, 0.95, sp + 0.3, wOff + 0.95, wOff + 0.99, "timber");''',
+        '''F.box(u, u + 0.04, GAME ? 0 : 0.95, sp + 0.3, wOff + 0.95, wOff + 0.99, "timber");''')
+
 open(os.path.join(here, "city.js"), "w").write(s)
 print(f"vendor.py: tools/root-city/city.js from {src}", file=sys.stderr)
