@@ -739,7 +739,9 @@ pub const KNOBS: &[Knob] = &[
     // cobble: 48); a ricochet off stone: at most this cosine (per mille)
     // between the flight and the face's normal, keeping this share of its
     // speed
-    knob("shot.earth_mj", 1000, 1, 1000000),
+    // (bullet bites, 2026-12-18) earth stiffer: 1000 let a rifle round bore
+    // 2.5 m into packed earth; at 6000 it is ~0.4 m, a pistol's ~50 mm
+    knob("shot.earth_mj", 6000, 1, 1000000),
     knob("shot.timber_mj", 6000, 1, 1000000),
     knob("shot.stone_mj", 20000, 1, 1000000),
     knob("shot.ricochet_cos_pm", 340, 0, 1000),

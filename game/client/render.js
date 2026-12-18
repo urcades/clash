@@ -893,6 +893,7 @@ flat in uint vFace;
 uniform sampler2D uAtlas;
 uniform highp usampler2D uDir;
 uniform sampler2D uWallPaint;
+uniform sampler2D uBite; // (bullet bites) how deep each face cell is cut (5 mm a step; 255 through)
 uniform vec3 uMatColor[${MATERIALS}];
 uniform float uMatVary[${MATERIALS}];
 uniform int uMatPattern[${MATERIALS}];
@@ -1007,6 +1008,56 @@ int paintAt() {
   ivec2 at = ivec2(int(slot % ${ATLAS_ROW}u) * 16, int(slot / ${ATLAS_ROW}u) * 16) + (c - t * 16);
   return int(texelFetch(uAtlas, at, 0).r * 255.0 + 0.5);
 }
+// (bullet bites, Ed 2026-12-18) how deep this face's cell c (20 mm cells
+// from its low corner) is cut, mm (1e4: through the block; 0: whole or
+// off the face)
+float biteMm(ivec2 c) {
+  int wmm = int(vUV.z * 1000.0 + 0.5), hmm = int(vUV.w * 1000.0 + 0.5);
+  if (c.x < 0 || c.y < 0 || c.x >= (wmm + 19) / 20 || c.y >= (hmm + 19) / 20) return 0.0;
+  uint base = dirAt(vFace);
+  if (base == 0u) return 0.0;
+  int nv = (hmm + 319) / 320;
+  ivec2 t = c / 16;
+  uint slot = dirAt(base - 1u + uint(t.x * nv + t.y));
+  if (slot == 0u) return 0.0;
+  ivec2 at = ivec2(int(slot % ${ATLAS_ROW}u) * 16, int(slot / ${ATLAS_ROW}u) * 16) + (c - t * 16);
+  float b = floor(texelFetch(uBite, at, 0).r * 255.0 + 0.5);
+  return b >= 255.0 ? 1e4 : b * 5.0;
+}
+// The crater seen at this point of the face, when its cell is cut: the
+// eye's ray followed into the face cell by cell until it meets a cell's
+// floor or the wall of a shallower one (a voxel's pit, drawn without
+// geometry). x: how deep it met (mm), yzw: the face it met's normal
+// (local); x < 0: nothing cut here; x >= 1e4: down a hole through.
+vec4 biteSeen() {
+  ivec2 cell = ivec2(floor(vUV.xy * 50.0));
+  float h = biteMm(cell);
+  if (h <= 0.0) return vec4(-1.0, vNormalL);
+  if (h >= 1e4) return vec4(1e4, vNormalL);
+  highp vec3 rd = normalize(vPos - uDark.xyz);
+  bool kx = abs(vNormalL.x) > 0.5, ky = abs(vNormalL.y) > 0.5;
+  vec2 dir = kx ? rd.zy : ky ? rd.xz : rd.xy;
+  vec3 ua = kx ? vec3(0, 0, 1) : vec3(1, 0, 0), va = ky ? vec3(0, 0, 1) : vec3(0, 1, 0);
+  float dz = max(-dot(rd, vNormalL), 0.02);
+  vec2 q = vUV.xy * 1000.0;
+  float z = 0.0;
+  for (int i = 0; i < 40; i++) {
+    vec2 lo = vec2(cell) * 20.0, hi = lo + 20.0;
+    float tx = dir.x > 1e-5 ? (hi.x - q.x) / dir.x : dir.x < -1e-5 ? (lo.x - q.x) / dir.x : 1e9;
+    float ty = dir.y > 1e-5 ? (hi.y - q.y) / dir.y : dir.y < -1e-5 ? (lo.y - q.y) / dir.y : 1e9;
+    float tz = (h - z) / dz, tm = max(min(tx, ty), 0.0);
+    if (tz <= tm) return vec4(h, vNormalL);
+    q += dir * tm;
+    z += dz * tm;
+    ivec2 st = tx < ty ? ivec2(dir.x > 0.0 ? 1 : -1, 0) : ivec2(0, dir.y > 0.0 ? 1 : -1);
+    float nh = biteMm(cell + st);
+    if (nh < z) return vec4(z, -(float(st.x) * ua + float(st.y) * va));
+    cell += st;
+    h = nh;
+    if (h >= 1e4) return vec4(1e4, vNormalL);
+  }
+  return vec4(h, vNormalL);
+}
 void main() {
   int m = int(min(vMat, ${MATERIALS - 1}u));
   vec3 base = uMatColor[m];
@@ -1120,6 +1171,20 @@ void main() {
     float line = abs(fract(q.x + 0.6 * sin(q.y * 1.7) + vShade * 3.0) - 0.5);
     float cracked = h21(floor(q * 0.5)) < 0.22 * vHurt ? 1.0 - smoothstep(0.0, 0.05, line) : 0.0;
     c *= (1.0 - 0.1 * vHurt) * (1.0 - 0.55 * cracked);
+  }
+  // (bullet bites) a cut cell: the crater's floor or wall where the eye
+  // meets it, darker the deeper (the light falls off into it), its walls
+  // lit by the way they face; down a hole through, near black
+  vec4 bite = biteSeen();
+  float biteLight = 1.0;
+  if (bite.x >= 1e4) {
+    c *= 0.04;
+  } else if (bite.x > 0.0) {
+    bool wall = abs(dot(bite.yzw, vNormalL)) < 0.5;
+    vec3 bn = bite.yzw; // (the place is drawn unturned: local is the world)
+    c = mix(c, c * 1.08 + 0.025, 0.6); // (fresh broken stone, paler than its weathered face)
+    biteLight = mix(0.16, 0.85, exp(-bite.x / 28.0)) * (wall ? 0.45 + 0.55 * max(dot(bn, uKey), 0.0) : 1.0);
+    c *= biteLight;
   }
   // (weather, slice 2) wet with rain where the sky is open over it (a
   // side: the column just out from it): darker (stone and earth drink it,
@@ -2320,6 +2385,11 @@ void main() {
     gl.bindTexture(gl.TEXTURE_2D, atlas);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, ATLAS, ATLAS);
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    // (bullet bites) how deep each face cell is cut, in the atlas's places
+    const biteAtlas = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, biteAtlas);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, ATLAS, ATLAS);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
     const wallPaint = paintTex(PAINT_SIDE, 4 * PAINT_UP);
     // (slice 3) the water's dye: linear, so the tint is smooth
     const dyeTex = gl.createTexture();
@@ -2451,7 +2521,7 @@ void main() {
       murkSky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
         ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], visible: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
-        atlas, dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
+        atlas, biteAtlas, biteUnit: gl.getUniformLocation(walls, "uBite"), dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
         matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), wear: gl.getUniformLocation(walls, "uWear"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
         materials: null, fieldBox: [-12, -12, 12, 12],
@@ -2946,10 +3016,24 @@ void main() {
       const zero = new Uint8Array(ATLAS * 256);
       for (let y = 0; y < ATLAS; y += 256) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, ATLAS, 256, gl.RED, gl.UNSIGNED_BYTE, zero);
       bytes += ATLAS * ATLAS;
+      if (a.biteAtlas) {
+        gl.bindTexture(gl.TEXTURE_2D, a.biteAtlas);
+        for (let y = 0; y < ATLAS; y += 256) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y, ATLAS, 256, gl.RED, gl.UNSIGNED_BYTE, zero);
+        gl.bindTexture(gl.TEXTURE_2D, a.atlas);
+      }
     }
     for (const t of texels.tiles || []) {
       gl.texSubImage2D(gl.TEXTURE_2D, 0, (t.slot % ATLAS_ROW) * 16, Math.floor(t.slot / ATLAS_ROW) * 16, 16, 16, gl.RED, gl.UNSIGNED_BYTE, t.cells || ZERO_TILE);
       bytes += 256;
+    }
+    // (bullet bites) each tile's cuts, where it has any (or had: zeroed)
+    if (a.biteAtlas) {
+      gl.bindTexture(gl.TEXTURE_2D, a.biteAtlas);
+      for (const t of texels.tiles || []) {
+        if (!t.bites && !texels.full) continue;
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, (t.slot % ATLAS_ROW) * 16, Math.floor(t.slot / ATLAS_ROW) * 16, 16, 16, gl.RED, gl.UNSIGNED_BYTE, t.bites || ZERO_TILE);
+        bytes += 256;
+      }
     }
     return bytes;
   }
@@ -3997,7 +4081,10 @@ void main() {
     gl.bindTexture(gl.TEXTURE_2D, r.arena.wallPaint);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, r.arena.dir || r.arena.emptyDir || (r.arena.emptyDir = emptyDir(gl)));
+    gl.activeTexture(gl.TEXTURE10); // (bullet bites)
+    gl.bindTexture(gl.TEXTURE_2D, r.arena.biteAtlas);
     gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(r.arena.biteUnit, 10);
     gl.uniform1i(r.arena.atlasUnit, 0);
     gl.uniform1i(r.arena.wallUnit, 1);
     gl.uniform1i(r.arena.dirUnit, 2);
