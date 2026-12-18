@@ -3,7 +3,7 @@
 
 use kit::http::{Response, fnv};
 
-const FILES: [&str; 104] = [
+const FILES: [&str; 105] = [
     // (Rust core, slice 1: first, so the place's queries find it)
     include_str!("../client/core.js"),
     include_str!("../client/place.js"),
@@ -72,6 +72,7 @@ const FILES: [&str; 104] = [
     include_str!("../client/readout.js"),
     include_str!("../client/doll.js"),
     include_str!("../client/bar.js"),
+    include_str!("../client/slots.js"),
     include_str!("../client/crouch.js"),
     include_str!("../client/wind.js"),
     include_str!("../client/stage.js"),
