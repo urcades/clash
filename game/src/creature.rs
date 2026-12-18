@@ -45,6 +45,8 @@ pub const AUTOMATON: u8 = 4;
 /// Beasts, slice 1 (docs/superpowers/specs/2026-12-17-beasts-design.md):
 /// a dog on a man's 16 parts, held in its stance (`dog.rs`).
 pub const DOG: u8 = 5;
+/// Beasts, slice 5: a deer, the dog's way (`dog.rs`).
+pub const DEER: u8 = 6;
 
 /// What `spawn.pin` asks for: 0 the mix; 1 a man; 2 a woman; 3 an orc;
 /// 4 (slice 2) an undead; 5 (slice 3) a skeleton; 6 (slice 4) an
@@ -207,7 +209,7 @@ const LIVING: (bool, bool, bool, bool, bool, &[Tissue], bool) =
     (true, true, true, true, true, &[Tissue::Brain, Tissue::Heart], true);
 
 /// The kinds' rows, by kind number.
-pub const ROWS: [KindRow; 6] = [
+pub const ROWS: [KindRow; 7] = [
     KindRow {
         kind: HUMAN,
         name: "man",
@@ -444,6 +446,45 @@ pub const ROWS: [KindRow; 6] = [
         kind: DOG,
         name: "dog",
         fill: DOG,
+        forms: false,
+        builds: &[],
+        grit: ("pain.grit_min_pm", "pain.grit_top_pm"),
+        materials: &[(Tissue::Skin, DOG_HIDE)],
+        densities: &[],
+        faints: LIVING.0,
+        dries: LIVING.1,
+        clots: true,
+        feels: LIVING.3,
+        breathes: LIVING.4,
+        vitals: LIVING.5,
+        halved_ends: LIVING.6,
+        ooze: None,
+        speed: None,
+        head_ends: true,
+        fluid: true,
+        signal: Tissue::Nerve,
+        holds_by: None,
+        muscle: None,
+        fat: None,
+        frame: None,
+        held_speed: None,
+        pool: None,
+        refills: true,
+        chars: true,
+        oily: false,
+        slows: None,
+        suit: None,
+        bolted: false,
+        jams: false,
+        foot: "foot",
+    },
+    // (beasts, slice 5) a deer: the dog's way (`dog.rs`, its own sculpt
+    // on the same stance: slight, long-legged, antlered), prey, no jaw to
+    // bite with (`bite::bites`)
+    KindRow {
+        kind: DEER,
+        name: "deer",
+        fill: DEER,
         forms: false,
         builds: &[],
         grit: ("pain.grit_min_pm", "pain.grit_top_pm"),

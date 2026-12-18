@@ -1705,7 +1705,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             // only to this page)
             Ok(ClientMsg::Fighter) => {
                 if fighter_rate.allow(came) {
-                    crate::fighters::add(&db, rolls.next_u64()).map(|(body, stance)| {
+                    crate::fighters::add(&db, rolls.next_u64()).and_then(|(body, stance)| crate::meadow::beast(&db, body).map(|()| (body, stance)).map_err(|e| e.to_string())).map(|(body, stance)| {
                         postures.forget(Some(body));
                         held.forget(Some(body));
                         placed_anew(&db, &motion, &falls, body, at_ms);

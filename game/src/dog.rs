@@ -173,7 +173,12 @@ fn seg_dist(p: P, a: P, b: P) -> f64 {
 }
 
 impl Dog {
-    fn new(m: &[[f32; 16]; rig::BONES]) -> Dog {
+    /// (slice 5) `deer`: the deer's sculpt on the same stance, the dog's
+    /// changed: a slighter, deeper trunk, thin legs on small hooves, a
+    /// slim neck, a long narrow muzzle, big ears, antlers, a short tail.
+    fn new(m: &[[f32; 16]; rig::BONES], deer: bool) -> Dog {
+        // (trunk radii, leg radii, neck radii: the dog's × these)
+        let (tw, tl, nk) = if deer { (0.8, 0.75, 0.75) } else { (1.0, 1.0, 1.0) };
         let j = |b: usize, l: P| apply(&m[b], l);
         let o = [0.0; 3];
         let waist = j(TORSO as usize, o);
@@ -184,9 +189,9 @@ impl Dog {
         // (the stance faces world −z: the dog's front is −z, its left +x
         // by the yaw's half turn mirrored, so the shapes are written
         // mirror-symmetric in x)
-        shapes.push((Shape::Ellipsoid([0.0, -85.0, -1320.0], [150.0, 170.0, 215.0]), TRUNK, Zone::Any));
-        shapes.push((Shape::Ellipsoid([0.0, -45.0, -1080.0], [115.0, 115.0, 215.0]), TRUNK, Zone::Any));
-        shapes.push((Shape::Ellipsoid([0.0, -20.0, -1450.0], [120.0, 120.0, 120.0]), TRUNK, Zone::Any));
+        shapes.push((Shape::Ellipsoid([0.0, -85.0, -1320.0], [150.0 * tw, 170.0, 215.0]), TRUNK, Zone::Any));
+        shapes.push((Shape::Ellipsoid([0.0, -45.0, -1080.0], [115.0 * tw, 115.0, 215.0]), TRUNK, Zone::Any));
+        shapes.push((Shape::Ellipsoid([0.0, -20.0, -1450.0], [120.0 * tw, 120.0, 120.0]), TRUNK, Zone::Any));
         let sides: [(PartIx, PartIx, PartIx, PartIx, PartIx, PartIx, usize); 2] = [
             (UPPER_LEFT_ARM, LOWER_LEFT_ARM, LEFT_HAND, LEFT_FINGERS, LEFT_LEG, LEFT_FOOT, LEFT_SHIN),
             (UPPER_RIGHT_ARM, LOWER_RIGHT_ARM, RIGHT_HAND, RIGHT_FINGERS, RIGHT_LEG, RIGHT_FOOT, RIGHT_SHIN),
@@ -202,16 +207,18 @@ impl Dog {
             let ank = j(foot as usize, o);
             let paw = j(foot as usize, [0.0, 0.0, 125.0]);
             let sx = hip[0].signum();
-            shapes.push((Shape::Ellipsoid([sx * 92.0, -70.0, -930.0], [80.0, 135.0, 135.0]), HIPS, Zone::Any));
-            shapes.push((Shape::Capsule(sh, el, 62.0, 46.0), ua, Zone::Any));
-            shapes.push((Shape::Capsule(el, wr, 38.0, 28.0), la, Zone::Any));
-            shapes.push((Shape::Capsule(wr, kn, 27.0, 25.0), hand, Zone::Any));
-            shapes.push((Shape::Capsule(kn, tip, 25.0, 24.0), fingers, Zone::Any));
-            shapes.push((Shape::Ellipsoid(add(tip, [0.0, 8.0, -22.0]), [34.0, 22.0, 46.0]), fingers, Zone::Any));
-            shapes.push((Shape::Capsule(hip, knee, 70.0, 48.0), leg, Zone::Thigh));
-            shapes.push((Shape::Capsule(knee, ank, 36.0, 28.0), leg, Zone::Shin));
-            shapes.push((Shape::Capsule(ank, paw, 26.0, 26.0), foot, Zone::Any));
-            shapes.push((Shape::Ellipsoid(add(paw, [0.0, 8.0, -22.0]), [34.0, 22.0, 46.0]), foot, Zone::Any));
+            // (a deer's hoof: small and narrow, not a paw)
+            let hoof: P = if deer { [22.0, 20.0, 30.0] } else { [34.0, 22.0, 46.0] };
+            shapes.push((Shape::Ellipsoid([sx * 92.0 * tw, -70.0, -930.0], [80.0 * tw, 135.0, 135.0]), HIPS, Zone::Any));
+            shapes.push((Shape::Capsule(sh, el, 62.0 * tw, 46.0 * tl), ua, Zone::Any));
+            shapes.push((Shape::Capsule(el, wr, 38.0 * tl, 28.0 * tl), la, Zone::Any));
+            shapes.push((Shape::Capsule(wr, kn, 27.0 * tl.max(0.8), 25.0 * tl.max(0.8)), hand, Zone::Any));
+            shapes.push((Shape::Capsule(kn, tip, 25.0 * tl.max(0.8), 24.0 * tl.max(0.8)), fingers, Zone::Any));
+            shapes.push((Shape::Ellipsoid(add(tip, [0.0, 8.0, -22.0]), hoof), fingers, Zone::Any));
+            shapes.push((Shape::Capsule(hip, knee, 70.0 * tw, 48.0 * tl), leg, Zone::Thigh));
+            shapes.push((Shape::Capsule(knee, ank, 36.0 * tl, 28.0 * tl), leg, Zone::Shin));
+            shapes.push((Shape::Capsule(ank, paw, 26.0 * tl.max(0.8), 26.0 * tl.max(0.8)), foot, Zone::Any));
+            shapes.push((Shape::Ellipsoid(add(paw, [0.0, 8.0, -22.0]), hoof), foot, Zone::Any));
             bones.extend([(sh, el, 22.0), (el, wr, 16.0), (wr, kn, 13.0), (kn, tip, 12.0)]);
             bones.extend([(hip, knee, 24.0), (knee, ank, 17.0), (ank, paw, 13.0)]);
             // (the nerves run behind the bones, the arteries in front)
@@ -222,16 +229,34 @@ impl Dog {
             arteries.extend([(add(hip, [-sx * 30.0, 0.0, -30.0]), add(knee, [-sx * 20.0, 0.0, -24.0]))]);
         }
         // the neck and head
-        shapes.push((Shape::Capsule([0.0, -20.0, -1440.0], [0.0, 55.0, -1600.0], 95.0, 72.0), NECK, Zone::Any));
-        shapes.push((Shape::Ellipsoid([0.0, 75.0, -1665.0], [80.0, 72.0, 100.0]), HEAD, Zone::Any));
-        shapes.push((Shape::Capsule([0.0, 45.0, -1700.0], [0.0, 10.0, -1850.0], 48.0, 30.0), HEAD, Zone::Any));
-        shapes.push((Shape::Ellipsoid([0.0, 10.0, -1735.0], [48.0, 40.0, 70.0]), HEAD, Zone::Any));
-        for sx in [-1.0, 1.0] {
-            shapes.push((Shape::Ellipsoid([sx * 55.0, 140.0, -1635.0], [22.0, 48.0, 16.0]), HEAD, Zone::Any));
-            arteries.push(([sx * 38.0, -45.0, -1440.0], [sx * 32.0, 15.0, -1590.0]));
+        shapes.push((Shape::Capsule([0.0, -20.0, -1440.0], [0.0, 55.0, -1600.0], 95.0 * nk, 72.0 * nk), NECK, Zone::Any));
+        if deer {
+            // a narrow skull and a long, slim muzzle; big ears out to the
+            // sides; antlers up and back off the crown, a tine forward
+            shapes.push((Shape::Ellipsoid([0.0, 75.0, -1665.0], [66.0, 66.0, 92.0]), HEAD, Zone::Any));
+            shapes.push((Shape::Capsule([0.0, 45.0, -1700.0], [0.0, 0.0, -1870.0], 40.0, 22.0), HEAD, Zone::Any));
+            for sx in [-1.0, 1.0] {
+                shapes.push((Shape::Ellipsoid([sx * 78.0, 135.0, -1625.0], [42.0, 22.0, 18.0]), HEAD, Zone::Any));
+                let base = [sx * 34.0, 130.0, -1640.0];
+                let top = [sx * 95.0, 300.0, -1560.0];
+                shapes.push((Shape::Capsule(base, top, 17.0, 14.0), HEAD, Zone::Any));
+                shapes.push((Shape::Capsule([sx * 62.0, 210.0, -1600.0], [sx * 70.0, 270.0, -1680.0], 14.0, 13.0), HEAD, Zone::Any));
+                shapes.push((Shape::Capsule(top, [sx * 120.0, 330.0, -1500.0], 14.0, 13.0), HEAD, Zone::Any));
+                arteries.push(([sx * 30.0, -45.0, -1440.0], [sx * 26.0, 15.0, -1590.0]));
+            }
+            // a short tail
+            shapes.push((Shape::Capsule([0.0, 20.0, -880.0], [0.0, 70.0, -800.0], 30.0, 22.0), HIPS, Zone::Any));
+        } else {
+            shapes.push((Shape::Ellipsoid([0.0, 75.0, -1665.0], [80.0, 72.0, 100.0]), HEAD, Zone::Any));
+            shapes.push((Shape::Capsule([0.0, 45.0, -1700.0], [0.0, 10.0, -1850.0], 48.0, 30.0), HEAD, Zone::Any));
+            shapes.push((Shape::Ellipsoid([0.0, 10.0, -1735.0], [48.0, 40.0, 70.0]), HEAD, Zone::Any));
+            for sx in [-1.0, 1.0] {
+                shapes.push((Shape::Ellipsoid([sx * 55.0, 140.0, -1635.0], [22.0, 48.0, 16.0]), HEAD, Zone::Any));
+                arteries.push(([sx * 38.0, -45.0, -1440.0], [sx * 32.0, 15.0, -1590.0]));
+            }
+            // a stub of a tail
+            shapes.push((Shape::Capsule([0.0, 10.0, -880.0], [0.0, 90.0, -720.0], 28.0, 18.0), HIPS, Zone::Any));
         }
-        // a stub of a tail
-        shapes.push((Shape::Capsule([0.0, 10.0, -880.0], [0.0, 90.0, -720.0], 28.0, 18.0), HIPS, Zone::Any));
         // the spine: from the skull's base along the back's top to the tail
         let spine = vec![[0.0, 70.0, -1600.0], [0.0, -15.0, -1450.0], [0.0, 20.0, -1300.0], [0.0, 20.0, -1100.0], [0.0, 10.0, -900.0]];
         Dog { shapes, waist_z: waist[2], bones, nerves, arteries, spine }
@@ -335,8 +360,14 @@ fn step(c: Cell, d: Cell) -> Cell {
 /// The dog's voxels, part by part in `PARTS` order, in each part's own
 /// frame. Deterministic; made once (`voxels::fills_for`).
 pub fn fill() -> [Fill; 16] {
+    fill_of(crate::creature::DOG)
+}
+
+/// (Slice 5) The voxels of a beast of `kind` sculpted the dog's way, on
+/// the dog's stance: the deer's, else the dog's.
+pub fn fill_of(kind: u8) -> [Fill; 16] {
     let m = rig::matrices(&stance());
-    let dog = Dog::new(&m);
+    let dog = Dog::new(&m, kind == crate::creature::DEER);
     let v = f64::from(VOXEL_MM);
     // where each part's posed cells may be: the world box of the dog,
     // sampled coarsely, each part's inside points taken back to its frame
@@ -344,7 +375,7 @@ pub fn fill() -> [Fill; 16] {
     let mut x = -340.0;
     while x <= 340.0 {
         let mut y = -800.0;
-        while y <= 300.0 {
+        while y <= 380.0 {
             let mut z = -1960.0;
             while z <= -620.0 {
                 let p = [x, y, z];
@@ -516,8 +547,8 @@ fn join_flesh(rest: &mut BTreeMap<Cell, (PartIx, Cell, Tissue)>) {
             None => true,
             Some(e) => e.0 == part,
         };
-        let path = shortest(g, |c| FACES.iter().any(|&d| main.contains(&step(*c, d))), |c| passable(c, rest), 30)
-            .expect("a dog's part lies within 30 cells of its trunk");
+        let path = shortest(g, |c| FACES.iter().any(|&d| main.contains(&step(*c, d))), |c| passable(c, rest), 60)
+            .expect("a dog's part lies within 60 cells of its trunk");
         let o = cell_of(body_pivot(part));
         for c in path {
             let local = [c[0] - o[0], c[1] - o[1], c[2] - o[2]];
@@ -667,7 +698,16 @@ mod tests {
     /// part that holds nerve.
     #[test]
     fn the_dog_is_whole_and_wired() {
-        let f = fill();
+        whole_and_wired(&fill());
+    }
+
+    /// (Slice 5) The deer, sculpted the dog's way, the same.
+    #[test]
+    fn the_deer_is_whole_and_wired() {
+        whole_and_wired(&fill_of(crate::creature::DEER));
+    }
+
+    fn whole_and_wired(f: &[Fill; 16]) {
         let n: usize = f.iter().map(Vec::len).sum();
         let count = |t: Tissue| f.iter().flatten().filter(|(_, x)| *x == t).count();
         eprintln!("dog voxels {n}: per part {:?}", f.iter().map(Vec::len).collect::<Vec<_>>());
