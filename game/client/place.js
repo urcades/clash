@@ -1023,39 +1023,63 @@ window.Place = (() => {
     }
     return true;
   }
-  // (EXPERIMENT, not for play: flat-run merging, to show Ed how it looks)
-  // Faces of one chunk in the same plane, facing the same way, of the same
-  // material and hurt level, merged greedily into bigger rectangles (rows
-  // along u, then rows of those along v). The merged face takes its first
-  // block's number and shade and spans its whole rectangle (so a joint, a
-  // worn edge and paint by face go by the merged face, not the blocks).
-  // MERGE.mode: null (off), "all", or "plain" (only materials whose look
-  // has no joints: earth, grass, rock, coal, cloth, ice, water, and no wear).
-  const MERGE = { mode: null };
+  // (Level loading, 2026-12-18: flat runs merged) Faces of one chunk in
+  // the same plane, facing the same way, of the same material and hurt
+  // level, merged greedily into bigger rectangles (rows along u, then rows
+  // of those along v), none over MERGE_MOST mm a side (uv is 16 bits). The
+  // merged face takes its first block's number and shade and spans its
+  // whole rectangle: a joint and a worn edge go by the merged face. Paint
+  // is kept by block face, so a face with paint on it is never merged:
+  // `b.unmerged` (a Set of block × 6 + face), which the page fills as paint
+  // first lands on a face, and draws that chunk again (main.js paintFrame).
+  // MERGE.mode: null (off: Ed, 2026-12-18, ship only for a sizable gain;
+  // it is 12-19% fewer faces but no fewer pixels shaded), "all", or
+  // "plain" (only materials whose look has no joints and no wear).
+  const MERGE = { mode: null }, MERGE_MOST = 32000;
   const PLAIN_PATTERNS = new Set([0, 1, 5, 7, 10, 11, 12]);
   function mergeFlat(b, c, mode) {
-    const mats = b.plan.materials, groups = new Map(), keep = [];
-    const wearOn = !!b.plan.wear;
-    for (let q = 0; q < c.faces; q++) {
-      const i0 = 16 * q, n = c.info[i0], m = c.info[i0 + 1], shade = c.info[i0 + 2], level = c.info[i0 + 3], id = c.block[4 * q];
-      const k = n >> 1, ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
-      if (id >= b.count) { keep.push(q); continue; } // (a grate's bars)
+    const mats = b.plan.materials, wearOn = !!b.plan.wear, N = c.faces;
+    // each face: normal, plane, material, level, u0 u1 v0 v1 (mm), block, shade
+    const F = new Int32Array(10 * N), take = [], keep = [];
+    for (let q = 0; q < N; q++) {
+      const i0 = 16 * q, n = c.info[i0], m = c.info[i0 + 1], id = c.block[4 * q];
+      if (id >= b.count || (b.unmerged && b.unmerged.has(6 * id + n))) { keep.push(q); continue; } // (a grate's bars; a face with paint)
       if (mode === "plain") {
         const pat = mats[m].patternIndex;
-        const worn = wearOn && (pat === 2 || pat === 3 || pat === 4 || pat === 5);
-        if (!PLAIN_PATTERNS.has(pat) || worn) { keep.push(q); continue; }
+        if (!PLAIN_PATTERNS.has(pat) || (wearOn && pat >= 2 && pat <= 5)) { keep.push(q); continue; }
       }
+      const k = n >> 1, ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1, P = c.pos, o = 12 * q;
       let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
       for (let r = 0; r < 4; r++) {
-        const u = Math.round(c.pos[12 * q + 3 * r + ua] * 1000), v = Math.round(c.pos[12 * q + 3 * r + va] * 1000);
-        u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v);
+        const u = Math.round(P[o + 3 * r + ua] * 1000), v = Math.round(P[o + 3 * r + va] * 1000);
+        if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
       }
-      const plane = Math.round(c.pos[12 * q + k] * 1000);
-      const key = `${n}|${plane}|${m}|${level}`;
-      let g = groups.get(key);
-      if (!g) groups.set(key, (g = { n, plane, m, level, rects: [] }));
-      g.rects.push([u0, u1, v0, v1, id, shade]);
+      const f = 10 * q;
+      F[f] = n; F[f + 1] = Math.round(P[o + k] * 1000); F[f + 2] = m; F[f + 3] = c.info[i0 + 3];
+      F[f + 4] = u0; F[f + 5] = u1; F[f + 6] = v0; F[f + 7] = v1; F[f + 8] = id; F[f + 9] = c.info[i0 + 2];
+      take.push(q);
     }
+    if (take.length < 2) return;
+    // rows along u (same plane etc., same v span, touching), then rows of
+    // those along v (same u span, touching); A is the span merged along
+    const same = (x, y) => F[x] === F[y] && F[x + 1] === F[y + 1] && F[x + 2] === F[y + 2] && F[x + 3] === F[y + 3];
+    const pass = (list, A) => {
+      const B = A === 4 ? 6 : 4;
+      list.sort((x, y) => {
+        const fx = 10 * x, fy = 10 * y;
+        return F[fx] - F[fy] || F[fx + 1] - F[fy + 1] || F[fx + 2] - F[fy + 2] || F[fx + 3] - F[fy + 3] || F[fx + B] - F[fy + B] || F[fx + B + 1] - F[fy + B + 1] || F[fx + A] - F[fy + A];
+      });
+      const out = [];
+      let last = -1;
+      for (const q of list) {
+        const f = 10 * q, l = 10 * last;
+        if (last >= 0 && same(l, f) && F[l + B] === F[f + B] && F[l + B + 1] === F[f + B + 1] && F[l + A + 1] === F[f + A] && F[f + A + 1] - F[l + A] <= MERGE_MOST) F[l + A + 1] = F[f + A + 1];
+        else { out.push(q); last = q; }
+      }
+      return out;
+    };
+    const merged = pass(pass(take, 4), 6);
+    if (merged.length === take.length) return;
     const old = { pos: c.pos, uv: c.uv, info: c.info, block: c.block };
     c.pos = []; c.uv = []; c.info = []; c.block = []; c.faces = 0;
     for (const q of keep) {
@@ -1064,32 +1088,19 @@ window.Place = (() => {
       for (let t = 0; t < 4; t++) c.block.push(old.block[4 * q + t]);
       c.faces++;
     }
-    const run = (rects, a0, a1, b0, b1) => {
-      rects.sort((x, y) => x[b0] - y[b0] || x[b1] - y[b1] || x[a0] - y[a0]);
-      const out = [];
-      for (const r of rects) {
-        const last = out[out.length - 1];
-        if (last && last[b0] === r[b0] && last[b1] === r[b1] && last[a1] === r[a0]) last[a1] = r[a1];
-        else out.push(r.slice());
+    for (const q of merged) {
+      const f = 10 * q, n = F[f], plane = F[f + 1] / 1000, lu = F[f + 4], hu = F[f + 5], lv = F[f + 6], hv = F[f + 7];
+      const k = n >> 1, side = n & 1 ? -1 : 1, flip = k === 2 ? side < 0 : side > 0;
+      for (let t = 0; t < 4; t++) {
+        const r = flip ? 3 - t : t, cu = r === 1 || r === 2 ? hu : lu, cv = r >= 2 ? hv : lv;
+        if (k === 0) c.pos.push(plane, cv / 1000, cu / 1000);
+        else if (k === 1) c.pos.push(cu / 1000, plane, cv / 1000);
+        else c.pos.push(cu / 1000, cv / 1000, plane);
+        c.uv.push(cu - lu, cv - lv, hu - lu, hv - lv);
+        c.info.push(n, F[f + 2], F[f + 9], F[f + 3]);
+        c.block.push(F[f + 8]);
       }
-      return out;
-    };
-    for (const g of groups.values()) {
-      const rects = run(run(g.rects, 0, 1, 2, 3), 2, 3, 0, 1);
-      const k = g.n >> 1, side = g.n & 1 ? -1 : 1, ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
-      const flip = k === 2 ? side < 0 : side > 0;
-      for (const [lu, hu, lv, hv, id, shade] of rects) {
-        for (let q = 0; q < 4; q++) {
-          const r = flip ? 3 - q : q, cu = r === 1 || r === 2 ? hu : lu, cv = r >= 2 ? hv : lv;
-          const p = [0, 0, 0];
-          p[k] = g.plane; p[ua] = cu; p[va] = cv;
-          c.pos.push(p[0] / 1000, p[1] / 1000, p[2] / 1000);
-          c.uv.push(cu - lu, cv - lv, hu - lu, hv - lv);
-          c.info.push(g.n, g.m, shade, g.level);
-          c.block.push(id);
-        }
-        c.faces++;
-      }
+      c.faces++;
     }
   }
   function mesh(b, opts = {}) {
