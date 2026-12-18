@@ -564,7 +564,7 @@ window.Place = (() => {
   }
   function groundAt(b, x, z, y = Infinity, reach = 0) {
     let best = null;
-    const lim = y + reach;
+    const lim = Math.min(y, b.field ? b.field[4] : Infinity) + reach; // (the Tower's world: never a Tower floor's ceiling, out over the field)
     const test = (id) => {
       if (!(x >= lo(b, id, 0) && x < hi(b, id, 0) && z >= lo(b, id, 2) && z < hi(b, id, 2))) return;
       const top = hi(b, id, 1);
