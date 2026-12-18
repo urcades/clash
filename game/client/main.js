@@ -935,16 +935,29 @@ const duelMain = (DM) => {
   // city: ~150) lights and draws only those nearest the eye: the renderer
   // takes the FLAMES_MAX brightest of FireLight's MOST, which kept the first
   // in the plan's order, not the near ones
-  const LAMPS_NEAR = 36, LAMPS_REACH = 90; // lamps, m
-  let nearOf = { list: null, at: null, out: [] };
-  function nearLamps(list, eye) {
+  // (Ed 2026-12-18: "the lighting in windows and in other contexts is
+  // visible from much further away") those behind the eye past their own
+  // reach light nothing seen, and are left out, so the lamps ahead, out to
+  // LAMPS_REACH, take their places; a brazier (a wide pool) counts as half
+  // as far. Worked out again when the eye moves 2 m or turns 0.2 rad.
+  const LAMPS_NEAR = 40, LAMPS_REACH = 140; // lamps, m
+  let nearOf = { list: null, at: null, yaw: 0, out: [] };
+  function nearLamps(list, eye, yaw = 0) {
     if (!eye || list.length <= LAMPS_NEAR) return list;
-    if (nearOf.list === list && nearOf.at && Math.hypot(eye[0] - nearOf.at[0], eye[1] - nearOf.at[1], eye[2] - nearOf.at[2]) < 2) return nearOf.out;
-    const d2 = (l) => (l.p[0] - eye[0]) ** 2 + (l.p[1] - eye[1]) ** 2 + (l.p[2] - eye[2]) ** 2;
-    const out = list.filter((l) => d2(l) < LAMPS_REACH * LAMPS_REACH).sort((a, b) => d2(a) - d2(b)).slice(0, LAMPS_NEAR);
-    nearOf = { list, at: eye.slice(), out };
+    if (nearOf.list === list && nearOf.at && Math.hypot(eye[0] - nearOf.at[0], eye[1] - nearOf.at[1], eye[2] - nearOf.at[2]) < 2 && Math.abs(wrap(yaw - nearOf.yaw)) < 0.2) return nearOf.out;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw), scored = [];
+    for (const l of list) {
+      const dx = l.p[0] - eye[0], dz = l.p[2] - eye[2], d2 = dx * dx + (l.p[1] - eye[1]) ** 2 + dz * dz;
+      if (d2 > LAMPS_REACH * LAMPS_REACH) continue;
+      const reach = l.kind === "brazier" ? FireLight.BRAZIER.reach : 12;
+      if (dx * fx + dz * fz < -reach && d2 > reach * reach) continue; // (behind, its pool too)
+      scored.push({ l, s: l.kind === "brazier" ? d2 / 4 : d2 });
+    }
+    const out = scored.sort((a, b) => a.s - b.s).slice(0, LAMPS_NEAR).map((e) => e.l);
+    nearOf = { list, at: eye.slice(), yaw, out };
     return out;
   }
+  const BRAZIER_FIRE = [[0, 0, 0.42], [0.38, 0.1, 0.3], [-0.34, 0.2, 0.3], [0.1, -0.38, 0.3], [-0.12, -0.32, 0.26]];
   function fireFrame(bodies, eye, now, light) {
     fireExtra.length = 0;
     litDrawn.length = 0; // (the sound pass, slice 5: the small flames heard)
@@ -993,7 +1006,8 @@ const duelMain = (DM) => {
     const b = Place.current();
     // (weather and light, slice L2) the place's lamps (the ring's torches in
     // their sconces), lit by the hour: drawn as a carried torch is, and heard
-    const lamps = nearLamps(FireLight.lamps(b), eye), share = FireLight.lampShare(light);
+    const lamps = nearLamps(FireLight.lamps(b), eye, input.yaw), share = FireLight.lampShare(light);
+    for (const l of lamps) if (l.kind === "brazier") for (const [ox, oz, sz] of BRAZIER_FIRE) fireExtra.push({ p: [l.p[0] + ox, l.p[1] - 0.45, l.p[2] + oz], size: sz * (0.6 + 0.4 * share) }); // (the precinct's fire bowls: a heap of flames, day and night)
     if (share > 0) for (const l of lamps) {
       if (l.kind !== "lamp") continue;
       fireExtra.push({ p: [l.p[0], l.p[1] - 0.1, l.p[2]], size: 0.22 * share });
@@ -1772,6 +1786,7 @@ const duelMain = (DM) => {
   const shovedAt = new Map(); // (solid bodies, slice 5) body → when it last took a shove (ms)
   window.duelShoves = () => shovesSeen.slice();
   window.duelSend = (line) => !!net && net.send(line); // (browser checks: a line as the page would send it)
+  window.duelHour = (h) => { lightState.hour = lightState.target = h; return !!net && net.send(hourLine(h)); }; // (browser checks: the page's own clock set, as the tower page runs its day)
   window.duelFrag = () => ({ ...frag, pouches: pouches.get(PLAYER) || [], all: [...pouches.keys()], belts: [...belts.keys()], held: Input.grenadeHeld(input), ready: fragReady, slots: [...slots.by] }); // (browser checks: the hand grenades, the quick-switch numbers)
   window.duelSnowCaps = () => ({ fell: snow.fell, onView: snow.onView ? snow.onView.length : 0, caps: snow.caps ? [...snow.caps].map(([id, c]) => [id, c.from]) : [] }); // (fix-ups, browser checks: the snow on things)
   window.duelPut = (x, y, z, pitch) => { player.p = [x, y, z]; player.v = [0, 0, 0]; if (Number.isFinite(pitch)) input.pitch = pitch; }; // (weather, slice 4, browser checks: the player put somewhere, looking up or down)
@@ -15020,6 +15035,7 @@ const duelMain = (DM) => {
       floor: floorPath(aim.samples), floorAlpha: reach ? 0.6 : 0.35, blind, noise: heard, ribbons, glows, water: waterFrame(eye, now), fire: fireFrame(bodies, eye, now, daylight),
       light: daylight, // (weather and light, slice L1: the sun or the moon, the sky, the shadows)
       flameLights, // (slice L2: the flames' light)
+      flameKnee: TOWER ? 0.8 : 0, // (the Tower's lamps and fire bowls: their brightest light eased, Ed 2026-12-18)
       glow: FireLight.lampShare(daylight), // (the hub at night: lamps' glass and windows lit from within, as the lamps are lit)
       air: airFrame(eye), // (slice L3: what is in the air, the light through it)
       dazzle: carriesLight(PLAYER) ? sight.dazzle_pm : 0, // (slice L4: your own torch dims what is far)

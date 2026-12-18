@@ -1168,6 +1168,7 @@ function furnishMore(B, R, S) {
     else if (r.name === "The inn") { lampAt(L, L.len / 2, L.deep / 2, r.ceil - 1.4); B.spots.push(["keeper", r.name, ...L.at(L.len - 1.9, 3.0)]); }
     else if (r.name === "The Hall") B.spots.push(["keeper", r.name, ...L.at(L.len / 2, L.deep - 3)]);
   }
+  grandLights(B);
 }
 
 // The diorama's rooms (B.rooms: the inn, the smithy, the Hall) laid out
@@ -1181,6 +1182,53 @@ function fitRooms(B) {
   }
 }
 
+// (Ed 2026-12-18: the Tower, "a venerated and ancient center of the
+// kingdom", should be "a lot more brilliantly lit at the base... large
+// torches, grand arrangements of lights... a crown jewel", and its floor
+// grandly lit; the murk kept for the floors above) Fire bowls up the Tower
+// Road and at the stair's foot, beacons in the gate towers' belvederes and
+// along the gate, cressets on the portal's jambs, lamps along its lintel,
+// and fire bowls round the gate court inside. Lights of kind 4 (the game's
+// `brazier-*`: wide pools, day and night). Diorama coordinates (TZ: the
+// Tower's centre).
+function grandLights(B) {
+  const bowl = (x, y, z, k) => { // a fire bowl on a stem and plinth, k its size
+    B.box(x - 0.75 * k, y, z - 0.75 * k, x + 0.75 * k, y + 0.9 * k, z + 0.75 * k, "stone");
+    B.box(x - 0.85 * k, y + 0.9 * k, z - 0.85 * k, x + 0.85 * k, y + 1.05 * k, z + 0.85 * k, "trim");
+    B.box(x - 0.2 * k, y + 1.05 * k, z - 0.2 * k, x + 0.2 * k, y + 2.2 * k, z + 0.2 * k, "iron");
+    B.box(x - 0.55 * k, y + 2.2 * k, z - 0.55 * k, x + 0.55 * k, y + 2.4 * k, z + 0.55 * k, "iron");
+    B.box(x - 1.0 * k, y + 2.4 * k, z - 1.0 * k, x + 1.0 * k, y + 2.85 * k, z + 1.0 * k, "iron");
+    B.box(x - 0.8 * k, y + 2.85 * k, z - 0.8 * k, x + 0.8 * k, y + 2.95 * k, z + 0.8 * k, "lamp");
+    B.lights.push([x, y + 3.5 * k, z, 4]);
+  };
+  const cresset = (x, y, z, out) => { // an iron fire basket on a bracket out from a wall face (out: +1 / -1 along z, or [ox, oz])
+    const [ox, oz] = Array.isArray(out) ? out : [0, out], fx = x + ox * 0.9, fz = z + oz * 0.9;
+    B.box(Math.min(x, fx) - 0.1, y - 0.1, Math.min(z, fz) - 0.1, Math.max(x, fx) + 0.1, y + 0.1, Math.max(z, fz) + 0.1, "iron");
+    B.box(fx - 0.55, y, fz - 0.55, fx + 0.55, y + 0.55, fz + 0.55, "iron");
+    B.box(fx - 0.45, y + 0.5, fz - 0.45, fx + 0.45, y + 0.62, fz + 0.45, "lamp");
+    B.lights.push([fx, y + 1.3, fz, 4]);
+  };
+  // the Tower Road: a fire bowl each side between the colossi and obelisks, inside the kerbs' line
+  for (const zg of [106, 102, 97, 92, 87, 82, 77.5]) for (const sx of [-1, 1]) bowl(sx * 7.25, 0, TZ + zg, 1);
+  // the stair's foot: two great ones
+  for (const sx of [-1, 1]) bowl(sx * 11.6, 0, TZ + 77.5, 1.6);
+  // the gate towers' beacons (their belvederes, 62.8 m up) and fire baskets along the gate's top
+  { const gz = TZ + Math.sqrt(72 * 72 - 20 * 20);
+    for (const sx of [-1, 1]) bowl(sx * 20, 62.8, gz, 1.3);
+    for (const x of [-12, -4, 4, 12]) bowl(x, 53, gz, 0.8); }
+  // the portal: cressets up both jambs' faces, lamps along the lintel's cornice
+  { const zf = TZ + 51.5, top = 8.4, face = zf + 2.6;
+    for (const sx of [-1, 1]) for (const y of [top + 4.5, top + 13, top + 21.5]) cresset(sx * 10.5, y, face, 1);
+    for (let x = -14; x <= 14.01; x += 4) { B.box(x - 0.3, top + 29 + 7.3, zf + 3.2, x + 0.3, top + 29 + 8.1, zf + 3.8, "lamp"); B.lights.push([x, top + 29 + 7.8, zf + 4.0]); } }
+  // the gate court inside (floor 0, 8.4 m): cressets down the passage walls, fire bowls by the well
+  { const y = 8.4;
+    for (const sx of [-1, 1]) for (const zg of [41.5, 47.5]) cresset(sx * 7.5, y + 4, TZ + zg, [-sx, 0]);
+    for (const [x, zg] of [[-4.5, 26], [4.5, 26], [-4.5, 18], [4.5, 18]]) bowl(x, y, TZ + zg, 0.9);
+    // and tall fire stands down the court's length, their fires high over the street
+    for (const [x, zg] of [[-3.8, 10], [3.8, 10], [-3.5, 34], [3.5, 34]]) {
+      const z = TZ + zg; B.box(x - 0.6, y, z - 0.6, x + 0.6, y + 0.8, z + 0.6, "stone"); B.box(x - 0.16, y + 0.8, z - 0.16, x + 0.16, y + 5.4, z + 0.16, "iron");
+      B.box(x - 0.7, y + 5.4, z - 0.7, x + 0.7, y + 5.8, z + 0.7, "iron"); B.box(x - 0.55, y + 5.8, z - 0.55, x + 0.55, y + 5.9, z + 0.55, "lamp"); B.lights.push([x, y + 6.4, z, 4]); } }
+}
 function furnish(B, R, S) {
   const MAPI = { stone: "i_wall", marble: "i_plaster", mosaic: "i_wall", gold: "i_fire", dark: "i_metal", iron: "i_metal", lamp: "i_fire", stream: "i_metal" };
   const box0 = B.box; B.box = function (x0, y0, z0, x1, y1, z1, m, t) { return box0.call(B, x0, y0, z0, x1, y1, z1, MAPI[m] || m, t); };

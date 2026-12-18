@@ -220,11 +220,16 @@ out.push(`# The root city at the Tower's foot (slice 1), written by
 out.push(...lines);
 // (the hub at night) the diorama's lamps as the place's lights: lanterns,
 // sconces and lamp posts lit at dusk (FireLight's lamp-*); hearths, the
-// forge and the lamps indoors burning day and night (candle-*: small, warm)
+// forge and the lamps indoors burning day and night (candle-*: small, warm);
+// the Tower precinct's fire bowls and beacons (brazier-*: wide, day and night)
 let lamps = 0;
 for (const [x, y, z, kind] of B.lights) {
   if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE) continue;
-  out.push(`anchor ${kind === 2 || kind === 3 ? "candle" : "lamp"}-${lamps++} ${mm(x)} ${mm(y)} ${mm(z - TZ)} 0`);
+  // (Ed 2026-12-18: "a gradient of grandiosity to decrepit presentation as
+  // the tower is scaled") past floor 1 (y > 150 m) a lamp is a guttering
+  // candle's light: dim, short, the murk kept
+  const lit = kind === 4 ? "brazier" : kind === 2 || kind === 3 || y > 150 ? "candle" : "lamp";
+  out.push(`anchor ${lit}-${lamps++} ${mm(x)} ${mm(y)} ${mm(z - TZ)} 0`);
 }
 // (the townsfolk, game/client/town.js) where each shopkeeper stands,
 // facing the door (`keeper-<shop>`); where a customer stands at each
