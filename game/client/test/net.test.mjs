@@ -462,6 +462,11 @@ test("(the arena, slices 4-5) the place frame's changes and the blocks frame: bl
   const p = Net.decode("place\n2 10 99\nplan 2\nchanges\n61000 4 0\n61001 0 2700\n");
   assert.deepEqual(p.changes, [[61000, 4, 0], [61001, 0, 2700]]);
   assert.equal(p.plan, "plan 2\n");
+  // (cached plans) a `from` line: the plan is fetched from that file
+  const f = Net.decode("place\n2 10 99\nfrom /place/yard.txt?h=00ff\nchanges\n5 2 0\n");
+  assert.equal(f.from, "/place/yard.txt?h=00ff");
+  assert.equal(f.plan, null);
+  assert.deepEqual(f.changes, [[5, 2, 0]]);
   assert.deepEqual(Net.decode("blocks\n5 2 0\n"), { type: "blocks", changes: [[5, 2, 0]] });
   assert.deepEqual(Net.decode("blocks\n"), { type: "blocks", changes: [] });
   assert.deepEqual(Net.decode("blocks~\n5 0 0\n7 4 0\n"), { type: "blocks", changes: [[5, 0, 0], [7, 4, 0]], partial: true });
