@@ -1187,7 +1187,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "give-in" | "prime" | "lob" | "cook-off" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend" | "yield" | "spared" | "grab" | "letgo" | "struggle" | "wrestle"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend" | "yield" | "spared" | "grab" | "letgo" | "struggle" | "wrestle" | "latch" | "unlatch"),
             ) => Some(word),
             _ => None,
         };
@@ -2002,6 +2002,15 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 }
             }
             Ok(ClientMsg::LetGo(body, hand)) => crate::grapple::let_go(&db, body, crate::grapple::hand_part(hand)),
+            // (beasts, slice 4: a jaw's hold, the head holding; counted as a grab)
+            Ok(ClientMsg::Latch(body, target, part)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    crate::bite::latch(&db, body, target, part, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Unlatch(body)) => crate::grapple::let_go(&db, body, crate::anatomy::HEAD),
             // (grappling, slice 2: a hold worked; a throw that wins shoves
             // the body held down, as a blow past its balance does)
             Ok(ClientMsg::Wrestle(body, hand, throw, way)) => {
