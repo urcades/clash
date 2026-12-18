@@ -448,7 +448,20 @@ const duelMain = (DM) => {
   // (the tower greybox: its fly and floor keys, its readout; its far view)
   const tower = TOWER && !HEADLESS ? Tower.create() : null;
   if (tower) Tower.attach(tower, document);
-  const vista = TOWER && !HEADLESS ? Vista.create({ clouds: new URLSearchParams(location.search).get("clouds") !== "0", div: Number(new URLSearchParams(location.search).get("cloudres")) || 2 }) : null;
+  const vistaOpts = () => ({ clouds: new URLSearchParams(location.search).get("clouds") !== "0", div: Number(new URLSearchParams(location.search).get("cloudres")) || 2 });
+  let vista = TOWER && !HEADLESS ? Vista.create(vistaOpts()) : null;
+  // (the Tower's world, Ed 2026-12-18) a place that is a floor of the Tower
+  // (Shellshock's yard) says so by its `tower-floor` anchor: x, its height
+  // up the Tower (mm) as y, the drum's radius (mm) as z: the land, the
+  // clouds and the drum round it drawn as from that high
+  let towerFloor = null;
+  Place.listen((b) => {
+    const a = b.anchors && b.anchors.get("tower-floor");
+    const asked = typeof location !== "undefined" ? Number(new URLSearchParams(location.search).get("floor")) : 0; // (`&floor=20`: try another height up the Tower)
+    towerFloor = a ? { lift: asked > 0 ? asked * 96 + 4 : a[1] / 1000, r: a[2] / 1000 } : null;
+    if (TOWER || HEADLESS) return;
+    vista = towerFloor ? Vista.create({ ...vistaOpts(), lift: towerFloor.lift, drum: { r: towerFloor.r, below: 3, above: 102 } }) : null;
+  });
   // (the hub's townsfolk, town.js) page-local figures that keep the shops,
   // browse in them and walk the square, the quay and the road: never sent,
   // never struck. Bodies made one every TOWN_EVERY ms from the lineup's slight man and
@@ -14960,7 +14973,7 @@ const duelMain = (DM) => {
     const size = viewSize(), aspect = size.width / size.height;
     const proj = Input.over(input)
       ? Mat.perspective(cam.over_fov_deg * DEG, aspect, 1, 200)
-      : Mat.perspective(aimFov() * DEG, aspect, TOWER ? 0.1 : 0.05, TOWER ? 9000 : 100); // (ranged aiming: zoomed while F is held) (the tower greybox: out to its top, 3.9 km up)
+      : Mat.perspective(aimFov() * DEG, aspect, TOWER ? 0.1 : 0.05, TOWER ? 9000 : towerFloor ? 400 : 100); // (the Tower's world: a floor sees out to its arches and past them) (ranged aiming: zoomed while F is held) (the tower greybox: out to its top, 3.9 km up)
     // (blood, slice 1: woozy, the player's first-person view sways)
     const playerWoozy = woozyOf(PLAYER);
     // (slice 3: and trembles with pain's wear, Pain.shake)

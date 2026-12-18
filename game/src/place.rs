@@ -51,14 +51,18 @@ pub const YARD_FILE: &str = "game/models/yard.txt";
 /// garden under the court; the colonnade's vaults and the iron work; the
 /// statues (written by tools/yard-statues.py); the votive candles (written
 /// by tools/yard-candles.mjs: wax, and the `candle-*` / `wick-*` anchors
-/// the page lights).
+/// the page lights). (The Tower's world, 2026-12-18) last, the Tower's
+/// floor round it all (written by tools/yard-floor.py): the gallery, the
+/// arched wall and the torn ceiling, outside the field, and the
+/// `tower-floor` anchor the page draws the land and the drum by.
 const YARD: &str = concat!(
     include_str!("../models/yard.txt"),
     include_str!("../models/yard-columns.txt"),
     include_str!("../models/yard-garden.txt"),
     include_str!("../models/yard-vaults.txt"),
     include_str!("../models/yard-statues.txt"),
-    include_str!("../models/yard-candles.txt")
+    include_str!("../models/yard-candles.txt"),
+    include_str!("../models/yard-floor.txt")
 );
 
 /// (Beasts, slice 1) the meadow (`game/models/meadow.txt`): an open field
