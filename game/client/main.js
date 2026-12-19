@@ -10946,6 +10946,53 @@ const duelMain = (DM) => {
     }
     return out;
   }
+  // (loot: Ed 2026-12-19, "I can finally pick up anything that happens to
+  // rest on the ground") Every thing lying that the player may take up:
+  // floorItems' and, past weapons, magazines and ammo boxes, a bandage
+  // roll, a hand grenade, a pack, a rucksack, a quiver, the parcel, a piece
+  // of loose armour (shedBy), any other item a server row names.
+  function lootItems() {
+    const out = [];
+    for (const piece of Pieces.list(pieces)) {
+      if (piece.kind !== Pieces.ITEM || piece.placed === false || !piece.item || !piece.at) continue;
+      if (!floorItem || !floorItem.has(piece.id)) continue;
+      if (piece.item === "debris") continue; // (weapon damage, slice 6: taken up as a weapon only by swap: floorItems(true))
+      out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at, moving: !!piece.sim && !piece.sim.asleep });
+    }
+    for (const it of floorItems(true)) if (it.weapon === "debris") out.push(it);
+    return out;
+  }
+  // (loot) What a lying thing that is no weapon is called, and where hold E
+  // sends it: a roll to the belt, a grenade to its loops, a pack or quiver
+  // put on (when none is worn), anything else into the carried slots
+  // (`stash`, which the server sends to its belt place first).
+  const LOOT_WORDS = { roll: "bandage roll", frag: "hand grenade", quiver: "quiver", pack: "pack", rucksack: "rucksack", parcel: "parcel" };
+  function lootOffer(target) {
+    if (!target || target.kind !== "floor" || !arms) return null;
+    const w = target.weapon;
+    if (arms.weapons[w] || Rack.isMag(w) || w === Rack.AMMO_BOX || w === "debris") return null;
+    const item = floorItem.get(target.id), shed = item !== undefined && shedBy.has(item);
+    const what = shed ? Doll.pieceWord(shedBy.get(item), Math.max(0, Doll.SUITS.indexOf(w))) : LOOT_WORDS[w] || w.replace(/-/g, " ");
+    if (w === QUIVER_ITEM) return wornQuiver(PLAYER) === null ? { text: `hold E: put on the ${what}`, line: `gear 1 ${target.id}` } : { text: `a ${what}: you wear one already`, line: null };
+    if (isPackItem(w)) return wornPack(PLAYER) === null ? { text: `hold E: put on the ${what}`, line: `gear 1 ${target.id}` } : { text: `hold E: put on the ${what} (open TAB to swap packs)`, line: null };
+    const where = w === "roll" ? "to your belt" : w === "frag" ? "to your belt" : "into your inventory";
+    return { text: `hold E: take the ${what} ${where}`, line: `stash 1 ${target.id}` };
+  }
+  let lootSent = -Infinity;
+  window.duelLoot = () => ({ lying: lootItems().map((x) => [x.id, x.weapon, x.pos.map((v) => +v.toFixed(1))]), at: player.p.map((v) => +v.toFixed(1)), target: swapTarget, offer: swapOffer && swapOffer.text, belt: (belts.get(PLAYER) || []).length, carried: carried.get(PLAYER) || [], hands: [0, 1].map((h) => holds && holds.get(`${PLAYER}:${h}`)) }); // (browser checks)
+  function lootFrame(dt) {
+    const o = lootOffer(swapTarget);
+    if (!o) return false;
+    swapOffer = { text: o.text, take: !!o.line };
+    putOffer = null;
+    if (!o.line) return true;
+    if (!Rack.hold(holdE, !fp.locked && input.held.has("KeyE"), dt, true, `loot:${swapTarget.id}`, null)) return true;
+    const now = performance.now();
+    if (now - lootSent < 700) return true;
+    lootSent = now;
+    dollQueue.push({ line: o.line, at: now });
+    return true;
+  }
   // Weapon damage, slice 7: the whetstone and the anvil (the server's
   // hone.rs). The anvil stands by the player's rack (hone::anvil: 7.5 m
   // along its wall, 1 m out), drawn as a dark iron anvil on a stump.
@@ -11189,7 +11236,7 @@ const duelMain = (DM) => {
     // hand reaches on the floor, not the rack; rolling, crawling, rising, nothing)
     const st = downOf(PLAYER).state;
     const can = !fp.locked && Down.allows(st, "reach") && (fp.grasp.left || fp.grasp.right) && Rack.allowed(input.panel, !!fp.swing, !!net && net.connected());
-    swapTarget = can ? Rack.nearest(player.p, bodyYaw(), Down.allows(st, "stand") ? rack : null, floorItems(true)) : null;
+    swapTarget = can ? Rack.nearest(player.p, bodyYaw(), Down.allows(st, "stand") ? rack : null, lootItems()) : null;
     // (creatures, slice 4: an automaton's plate under the look, pried with
     // E held, when nothing on the rack or the floor is nearer)
     if (pryFrame(swapTarget)) return;
@@ -11213,14 +11260,9 @@ const duelMain = (DM) => {
     // (hazards, slice 3) by a fire, with a torch, a bow or a weapon in hand
     // and nothing nearer to take: holding E lights or heats it
     if (can && lightFrame(dt, swapTarget)) return;
-    // (blood, slice 2) a roll on the floor: holding E picks it up to the belt
-    if (swapTarget && swapTarget.weapon === Belt.ROLL) {
-      const eHeldRoll = !fp.locked && input.held.has("KeyE");
-      swapOffer = null;
-      putOffer = null;
-      if (Rack.hold(holdE, eHeldRoll, dt, true, `pick:${swapTarget.id}`, null) && net) net.send(`pick 1 ${swapTarget.id}`);
-      return;
-    }
+    // (blood, slice 2: a roll on the floor picked up to the belt) (loot:
+    // any lying thing that is no weapon, taken where it belongs: lootFrame)
+    if (lootFrame(dt)) return;
     swapOffer = Rack.offer(swapTarget, arms.weapons, graspNow(), arms.attacks, arms.materials, Weapons.grips(arms, swapTarget && swapTarget.weapon, PLAYER).includes(1)) || reloadHint; // (the spear offered to one hand: its one-handed rows; the weight from the materials) (R: the reload's hint where nothing is offered)
     const ask = can && !!swapOffer && swapOffer.take && Rack.mayRequest({ target: swapTarget, panel: input.panel, swinging: !!fp.swing, connected: !!net && net.connected() });
     const eHeld = !fp.locked && input.held.has("KeyE");
@@ -13519,9 +13561,9 @@ const duelMain = (DM) => {
       // (slice 4: and a weapon lying, taken up from here: looting)
       const isQuiver = piece.item === QUIVER_ITEM, isPack = isPackItem(piece.item), isParcel = piece.item === PARCEL_ITEM;
       const isWeapon = item !== undefined && !shedBy.has(item) && !!(arms && arms.weapons[piece.item]);
-      if (item === undefined || !(shedBy.has(item) || isQuiver || isPack || isWeapon || isParcel) || !at) continue;
+      if (item === undefined || piece.item === "debris" || !at) continue; // (loot: every lying thing)
       if (Math.hypot(at[0] - player.p[0], at[2] - player.p[2]) > Rack.ITEM_REACH) continue;
-      feet.push(isWeapon ? { id: piece.id, weapon: piece.item } : isPack ? { id: piece.id, pack: piece.item } : isParcel ? { id: piece.id, stash: piece.item } : isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
+      feet.push(isWeapon ? { id: piece.id, weapon: piece.item } : isPack ? { id: piece.id, pack: piece.item } : isParcel || !(shedBy.has(item) || isQuiver) ? { id: piece.id, stash: piece.item } : isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
     }
     const caps = playerRec.caps;
     const busy = strapState.since !== null ? (strapState.what === Doll.STRIP ? "Taking armour off…" : "Putting armour on…")
