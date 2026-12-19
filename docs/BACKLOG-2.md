@@ -950,9 +950,11 @@ each says what kind of work it is.
   place: the Pit at (0, -272), tools/tower-pit.py, 18 brick terraces down
   to the ring at -8.6 m with the ring's own walls and gates, a broken
   arcade, the bronze king fallen, the cistern house; tower-city.mjs carves
-  the basin. Bouts are fought there now: New Game goes to
-  `/?tower=1&at=pit` (body, look and kit chosen there, then you stand on
-  the Pit's north rim, `pit-start`); body 2 is your opponent at the ring's
+  the basin. Bouts are fought there now. New Game enters the Tower town
+  (`/?tower=1&new=1`, body, look and kit chosen there, on Hall Square):
+  the Pit is found while playing, not pointed to (Ed 2026-12-19: every
+  mode built into the Tower's world leaves the title, the Tower is the
+  entry point; `&at=pit` still starts a check on its rim); body 2 is your opponent at the ring's
   far gate (the tower's `clone` mark; no longer a dog at the hub's gate)
   and fights while you are inside the ring's square. The old ring place
   is retired from the title (still the server's default place). Left: the

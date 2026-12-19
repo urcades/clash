@@ -627,9 +627,11 @@ const duelMain = (DM) => {
   // is fought in the Pit, the ring sunk into the town's south quarter
   // (tools/tower-pit.py): body 2 stands at its far gate (the plan's `clone`
   // mark), passive; walk down the terraces and into the ring's square and
-  // it fights; step out and it stands down. New Game (`/?tower=1&at=pit`)
-  // starts you on the Pit's rim (`pit-start`).
+  // it fights; step out and it stands down. (`&at=pit`: a check's start on
+  // the Pit's rim, `pit-start`; New Game, `&new=1`, starts on Hall Square:
+  // the Pit is found, not pointed to)
   const PIT_START = TOWER && typeof location !== "undefined" && new URLSearchParams(location.search).get("at") === "pit";
+  const NEW_GAME = TOWER && typeof location !== "undefined" && (new URLSearchParams(location.search).has("new") || PIT_START);
   const pit = { in: false, startDue: null };
   function pitFrame(now) {
     if (!TOWER || !serverPlace) return;
@@ -1541,8 +1543,8 @@ const duelMain = (DM) => {
     chooserFighting = fighting;
     fighting = false;
     Chooser.setOpen(chooser, true, origins || null);
-    // (the Tower's world: New Game's `/?tower=1&at=pit` goes straight to the body)
-    if (TOWER && PIT_START && chooser.step === "title") { Chooser.key(chooser, "Enter"); Chooser.draw(chooser); }
+    // (the Tower's world: New Game's `/?tower=1&new=1` goes straight to the body)
+    if (TOWER && NEW_GAME && chooser.step === "title") { Chooser.key(chooser, "Enter"); Chooser.draw(chooser); }
     barUp = false; Bar.setShown(barDom, false); // (the new-game screens: the bar hides while they are open)
     Sound.ui("open"); // (the sound pass, slice 6)
     if (!Chooser.ready(chooser) && net && net.send("lineup")) chooser.asked = true;
