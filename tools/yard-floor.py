@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 """The yard as a floor of the Tower (game/models/yard-floor.txt).
 
-Ed, 2026-12-18: the Tower is the game's world, and Shellshock's yard (the
-worn temple in a spiked moat) is one of its floors: a round floor ringed
-by the Tower's arched wall, the land far below seen through the arches
-and the sun coming in through them. The island, its moat and everything
-on it stay as they are (yard.txt and the other yard files); this file
-adds what is round them, all of it outside the field, to be seen, never
-walked:
+Ed, 2026-12-18: the Tower is the game's world, and Shellshock's yard is one
+of its floors: a round floor ringed by the Tower's arched wall, the land
+far below seen through the arches and the sun coming in through them.
+2026-12-19: the floor itself is the wheel (tools/yard-wheel.py,
+yard-wheel.txt) out to the wall; this file is what rings it:
 
-  the gallery: the floor of the Tower from the moat's rim (55 m out) to
-    the wall, its top at the rim's (1 m)
   the wall: R_IN to R_OUT round the middle, from the moat's floor to the
     ceiling, BAYS great arches (ARCH wide, springing at SPRING, round
     heads) and over them a clerestory of small arches between the bays
@@ -31,7 +27,7 @@ FLOOR = 20                   # Ed 2026-12-18: the end of the barracks, grazing t
 LIFT = FLOOR * 96 * M + 4 * M  # tools/tower-plan.py's level(f)
 R_IN, R_OUT = 76 * M, 82 * M
 RIM = 55 * M                 # the moat's outer rim (yard.txt)
-GAL = 1000                   # the gallery's top: the rim's
+GAL = 3000                   # the arches' sill: the wheel's outer gallery (yard-wheel.py)
 BOTTOM = -4000               # the moat's floor
 BAYS = 16
 ARCH, SPRING = 20 * M, 30 * M
@@ -124,13 +120,12 @@ bands += [CEIL]
 bands = sorted(set(bands))
 
 out.append("# The yard as a floor of the Tower (written by tools/yard-floor.py; see")
-out.append("# its doc). Outside the field: seen, never walked.")
+out.append("# its doc). The wall and the ceiling round the wheel (yard-wheel.txt).")
 out.append("material towerstone stone ashlar 162 152 136 9 2400")
 out.append("matter towerstone 0 0 0 1000 3 0")
 out.append(f"anchor tower-floor 0 {LIFT} {R_OUT} 0")
 
-# the gallery: the Tower's floor round the moat
-rows(lambda x, z: math.hypot(x, z) < R_IN and (abs(x) >= RIM or abs(z) >= RIM), GAL - 1000, GAL, "floor-gallery", "towerstone", by=1000)
+# (2026-12-19, the wheel: the floor itself is yard-wheel.txt's, out to the wall)
 
 for i in range(len(bands) - 1):
     y0, y1 = bands[i], bands[i + 1]

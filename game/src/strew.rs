@@ -2,8 +2,10 @@
 //! 2026-12-17: "more ammo strewn about the level, weapons themselves
 //! randomly placed when a new round starts"): [`GUNS`] guns, loaded with
 //! their spares, and [`BOXES`] ammo boxes, each at a spot drawn afresh
-//! every round, on the court, the walkway, the keep's floor or up on the
-//! towers, bridges and the keep's roof. An ammo box taken (`rack::swap`)
+//! every round, over the wheel (2026-12-19): the field and the sunk garden,
+//! the decks 3 m up (gallery, cloister, spokes, plinth) and the keep's
+//! first roof. And at each perch's tip (`prize-<n>` anchors) a prize: a
+//! sniper rifle or a gatling ([`PRIZES`]), out over the drop. An ammo box taken (`rack::swap`)
 //! makes the held gun's spares whole ([`crate::gun::top_up`]).
 //!
 //! What a round strewed lies as loose item bodies, cleared with the
@@ -25,15 +27,16 @@ pub const AMMO_BOX: &str = "ammo-box";
 /// Guns and ammo boxes strewn each round.
 pub const GUNS: usize = 10;
 pub const BOXES: usize = 28;
-/// How far out from the middle a spot is drawn, mm (inside the walkway's
-/// parapet: the island is ±48 m).
-const HALF_MM: i32 = 47_000;
+/// How far out from the middle a spot is drawn, mm (inside the gallery's
+/// arcade: the Tower's wall is 76 m out).
+const RADIUS_MM: i32 = 68_000;
 /// The heights a spot is dropped from, mm, and the tops it may come to
-/// rest on (the court and terrace about the deck; the walkway and the
-/// keep's floor at 4 m; the towers' roofs, the bridges and the keep's roof
-/// at 8 m): a spot resting anywhere else (a block, a low wall, a parapet,
-/// a rail) is drawn again.
-const LEVELS: [(i32, i32, i32); 3] = [(500, -700, 300), (4_500, 3_700, 4_300), (8_500, 7_700, 8_300)];
+/// rest on (the field and the sunk garden; the decks 3 m up; the keep's
+/// first roof at 33 m): a spot resting anywhere else (a block, a low wall,
+/// a step, a rail) is drawn again.
+const LEVELS: [(i32, i32, i32); 3] = [(500, -3_600, 300), (3_500, 2_900, 3_300), (34_000, 32_900, 33_300)];
+/// The guns laid at the perches' tips (`prize-1` ..), in turn.
+pub const PRIZES: [&str; 2] = [gun::SNIPER, gun::GATLING];
 /// The nearest two strewn things lie, mm.
 const APART_MM: i64 = 3_000;
 /// Draws for one spot before it gives up (and lies nearer another).
@@ -57,18 +60,21 @@ fn splitmix(s: &mut u64) -> u64 {
 pub fn spots(n: usize, seed: u64) -> Vec<[i32; 3]> {
     let mut s = seed ^ 0x57e3_57e3;
     let mut out: Vec<[i32; 3]> = Vec::new();
-    let span = 2 * i64::from(HALF_MM) + 1;
+    let span = 2 * i64::from(RADIUS_MM) + 1;
     for i in 0..n {
         // (the court is the most room: half go there)
-        let level = match i % 6 {
-            0..=2 => 0,
-            3 | 4 => 1,
+        let level = match i % 12 {
+            0..=5 => 0,
+            6..=10 => 1,
             _ => 2,
         };
         let mut best: Option<([i32; 3], i64)> = None;
         for _ in 0..TRIES {
-            let x = (splitmix(&mut s) as i64).rem_euclid(span) as i32 - HALF_MM;
-            let z = (splitmix(&mut s) as i64).rem_euclid(span) as i32 - HALF_MM;
+            let x = (splitmix(&mut s) as i64).rem_euclid(span) as i32 - RADIUS_MM;
+            let z = (splitmix(&mut s) as i64).rem_euclid(span) as i32 - RADIUS_MM;
+            if i64::from(x).pow(2) + i64::from(z).pow(2) > i64::from(RADIUS_MM).pow(2) {
+                continue;
+            }
             let (from, lo, hi) = LEVELS[level];
             let (x, y, z) = crate::place::rest_on(x, z, from);
             if !(lo..=hi).contains(&y) {
@@ -91,6 +97,12 @@ pub fn spots(n: usize, seed: u64) -> Vec<[i32; 3]> {
 
 /// The guns strewn: those in play, in an order drawn with `seed`, again
 /// from the first when [`GUNS`] is more than there are.
+/// The perches' tips (`prize-1` ..), where the prizes are laid.
+pub fn prize_spots() -> Vec<[i32; 3]> {
+    let b = crate::place::get();
+    (1..).map_while(|i| b.anchor(&format!("prize-{i}"))).map(|a| [a[0], a[1], a[2]]).collect()
+}
+
 fn guns_drawn(seed: u64) -> Vec<&'static str> {
     let mut all: Vec<&'static str> = gun::GUNS.iter().map(|(w, _)| *w).filter(|w| !gun::out_of_play(w)).collect();
     let mut s = seed ^ 0x6a75_6e73;
@@ -169,8 +181,13 @@ pub fn strew(db: &Db<Arena>, seed: u64, now_ms: u64) -> fold3::Result<usize> {
             Ok(())
         })?;
     }
-    let at = spots(GUNS + BOXES, seed);
-    let guns = guns_drawn(seed);
+    let mut at = spots(GUNS + BOXES, seed);
+    let mut guns = guns_drawn(seed);
+    // the prizes first, at the perches' tips
+    for (i, p) in prize_spots().iter().enumerate().rev() {
+        at.insert(0, *p);
+        guns.insert(0, PRIZES[i % PRIZES.len()]);
+    }
     db.write(|tx| {
         let last = tx.read().items.range(KIT_FIRST..crate::hurl::FIRST).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<Vec<_>>>()?.into_iter().max();
         let mut next = last.map_or(KIT_FIRST, |l| l + 1);
@@ -235,7 +252,9 @@ mod tests {
         let a = spots(GUNS + BOXES, 1);
         assert_eq!(a.len(), GUNS + BOXES);
         assert!(a.iter().all(|p| LEVELS.iter().any(|(_, lo, hi)| (*lo..=*hi).contains(&p[1]))), "{a:?}");
-        assert!(a.iter().any(|p| p[1] > 7_000), "some up high: {a:?}");
+        assert!(a.iter().any(|p| p[1] > 30_000), "some up on the keep: {a:?}");
+        assert!(a.iter().all(|p| i64::from(p[0]).pow(2) + i64::from(p[2]).pow(2) <= i64::from(RADIUS_MM).pow(2)), "{a:?}");
+        assert_eq!(prize_spots().len(), 4, "a prize at each perch's tip");
         assert_ne!(a, spots(GUNS + BOXES, 2));
         let guns = guns_drawn(3);
         assert_eq!(guns.len(), GUNS);
