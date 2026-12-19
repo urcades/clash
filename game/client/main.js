@@ -2770,9 +2770,11 @@ const duelMain = (DM) => {
     bowWorld.set(body, { nock, dir: gl > 0.1 ? g.map((v) => v / gl) : d, palm, arrow: r.arrow });
   }
   // the floor frame's arrows: one the server has put down is no longer flown here
+  // (another page's round, a ghost, flies on to where it meets the place: Gun.applyAmmo)
   function bowFloor(arrows) {
     arrowsBy = arrows;
     for (const [id, f] of Array.from(flying)) {
+      if (f.ghost && f.fuseAt === undefined) continue;
       const a = arrows.get(id);
       if (a && a.kind === "flying") f.confirmed = true;
       else if (f.confirmed || (a && a.kind !== "quiver")) flying.delete(id);
