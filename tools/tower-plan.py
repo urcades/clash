@@ -401,9 +401,10 @@ for i in range(26):
 out.append("""
 # ---- named places ----
 # you on Hall Square in front of the fountain, facing south over the canal to the
-# Tower; the dog (body 2) beside the fountain""")
+# Tower; (the Tower's world, 2026-12-19) your opponent (body 2) at the far
+# gate of the Pit's ring, the 1v1 sunk into the south quarter (tools/tower-pit.py)""")
 out.append(f"anchor player 0 160 {130 * M + 22 * M} 0")
-out.append(f"anchor clone 7000 160 {130 * M + 26 * M} 3142")
+out.append("anchor clone 3000 -8600 -267000 0")
 
 print("\n".join(out))
 print(f"{count} boxes (blocks, steps counted)", file=sys.stderr)
