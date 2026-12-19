@@ -932,8 +932,14 @@ each says what kind of work it is.
 
 **Making the Tower the world** (thread "Make the Tower the game's world")
 
-- The melee deathmatch as its own Tower floor, revamped. (new place, not
-  started)
+- The melee deathmatch as its own Tower floor, revamped. (first pass
+  built: the hall stands on floor 12, the King's Guard's barracks, inside
+  the Tower's arched wall under a torn ceiling; bridges and planks over the
+  moat, eight hollow barracks with roofs you can climb, pells and braziers,
+  spawns 13 to 24 out on the floor; tools/hall-floor.py writes
+  hall-floor.txt. Left: the Mausoleum as a second deathmatch floor, chosen
+  or rotating with the hall (Ed 2026-12-19, design in the town-map
+  diorama); more cover and detail on the outer floor; tuning from play)
 - The ring and the 1v1 arena as a sunken pit in a ruined quarter of the
   ground town, terracotta and patina. (new place, not started)
 - Remove the field (`DUEL_PLACE=field`) entirely. (clean-up, not started)

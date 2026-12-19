@@ -31,8 +31,13 @@ const RING: &str = include_str!("../models/ring.txt");
 
 /// (Deathmatch, slice 1) the hall (`game/models/hall.txt`): the
 /// deathmatch's arena, walkable in the duel with `DUEL_PLACE=hall`.
+/// (2026-12-19) A floor of the Tower, the King's Guard's on floor 12: the
+/// court on its island in the moat (`hall.txt`), then the bridges, the
+/// barracks, the outer yard, the Tower's wall and the torn ceiling round it
+/// and its `tower-floor` anchor (`hall-floor.txt`, written by
+/// tools/hall-floor.py).
 pub const HALL_FILE: &str = "game/models/hall.txt";
-const HALL: &str = include_str!("../models/hall.txt");
+const HALL: &str = concat!(include_str!("../models/hall.txt"), include_str!("../models/hall-floor.txt"));
 
 /// (The gun range, slice 1) the range (`game/models/range.txt`): the ring's
 /// loop in a long lane with cover, for gunfights; its own arenas
@@ -1554,7 +1559,7 @@ mod tests {
         for name in ["player", "clone", "rack", "stand", "great-rack"] {
             assert!(b.anchor(name).is_some(), "the hall has no `{name}` anchor");
         }
-        assert_eq!((1..=12).filter(|i| b.anchor(&format!("spawn-{i}")).is_some()).count(), 12);
+        assert_eq!((1..=99).map_while(|i| b.anchor(&format!("spawn-{i}"))).count(), 24);
         assert_eq!(b.top(3000, -5000), -400, "the court's middle");
         assert_eq!(b.ground_at(0, -5000, 1000), Some(-400), "under the bridge: the court");
         assert_eq!(b.top(-15000, -15000), -250, "the court's outer step");
@@ -1564,6 +1569,19 @@ mod tests {
         assert_eq!(b.top(-5000, 0), 8000, "the bridge");
         assert_eq!(b.standing_top(150, -26850, 2000), -4000, "the moat's floor, between its spikes");
         assert_eq!(b.standing_top(0, -27000, 2000), -2200, "a moat spike's top (spikes that kill: 1.8 m)");
+        // (2026-12-19) the floor round it, out to the Tower's wall (tools/hall-floor.py)
+        println!("the hall: {} blocks, {} ground", b.blocks.len(), b.ground_count);
+        assert!(b.anchor("tower-floor").is_some(), "the hall is a floor of the Tower");
+        assert_eq!(b.ground_at(16000, -28000, 5000), Some(4000), "the south stone bridge over the moat");
+        assert_eq!(b.ground_at(-16000, -28000, 5000), Some(4000), "the south plank");
+        assert_eq!(b.ground_at(0, -40000, 2000), Some(0), "the outer floor");
+        assert_eq!(b.ground_at(0, -50000, 2000), Some(0), "inside the south barrack");
+        assert_eq!(b.ground_at(0, -50000, 9000), Some(8000), "its roof");
+        assert_eq!(b.ground_at(77482, 15412, 3500), Some(3000), "an arch's sill in the Tower's wall");
+        for i in 13..=24 {
+            let a = b.anchor(&format!("spawn-{i}")).unwrap();
+            assert_eq!(b.ground_at(a[0], a[2], a[1] + 1000), Some(0), "spawn-{i} stands on the outer floor");
+        }
     }
 
     /// (The root city, slice 1) The tower builds with the city at its

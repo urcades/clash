@@ -3,6 +3,7 @@
 material towerstone stone ashlar 162 152 136 9 2400
 matter towerstone 0 0 0 1000 3 0
 anchor tower-floor 0 1924000 82000 0
+anchor ground-unseen 0 0 0 0
 box floor-wall-0-0 towerstone -13000 -4000 -82000 13000 3000 -80000 8000 7000 2000 0 0
 box floor-wall-0-1 towerstone -22000 -4000 -80000 22000 3000 -78000 8000 7000 2000 0 0
 box floor-wall-0-2 towerstone -28000 -4000 -78000 28000 3000 -76000 8000 7000 2000 0 0

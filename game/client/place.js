@@ -1084,10 +1084,11 @@ window.Place = (() => {
     const soft = new Set(b.plan.soft);
     const hides = (id) => !only && !b.drop[id] && !soft.has(B[7 * id + 6]) && !(b.mechOf && b.mechOf[id] >= 0);
     // (the Tower's world, Ed 2026-12-19: "the base appears to be a big stone
-    // slab") a floor of the Tower (its `tower-floor` anchor) draws no ground:
-    // what is under it is the Tower's own, drawn far off by the Vista; the
-    // ground is still there to fall on, far below
-    const unseen = !!(b.anchors && b.anchors.get && b.anchors.get("tower-floor"));
+    // slab") a floor of the Tower that says so (its `ground-unseen` anchor:
+    // the Shellshock wheel) draws no ground: what is under it is the Tower's
+    // own, drawn far off by the Vista; the ground is still there to fall on,
+    // far below. (The melee hall's floor draws its court and moat.)
+    const unseen = !!(b.anchors && b.anchors.get && b.anchors.get("ground-unseen"));
     const column = (i, j) => {
       const id = g.index[j * g.w + i];
       if (unseen || id < 0 || b.level[id] >= GONE) return;
