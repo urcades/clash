@@ -97,10 +97,15 @@ pub(crate) fn spot(tx: &ArenaWrite<'_>, body: BodyId, seed: u64) -> fold3::Resul
 
 /// (Deathmatch, slice 5) Where a body made at anchor `at` (x, y, z, yaw)
 /// stands: on the top there, held to the place. Feet mm and yaw mrad.
+/// (The Tower's world: a floor of the Tower has a roof, a vault or the
+/// floor above over its spawns, so the top is the one at the anchor's
+/// height, a step's give either way; the highest a body fits on only when
+/// nothing is within 3 m under the anchor.)
 pub(crate) fn stand_at(at: [i32; 4]) -> ([i32; 3], i32) {
     let b = crate::place::get();
-    let [x, _, z, yaw] = at;
-    (crate::place::hold(b, [x, b.standing_top(x, z, STAND_CLEAR_MM), z], None, 0), yaw)
+    let [x, y, z, yaw] = at;
+    let top = b.ground_at(x, z, y + crate::place::STEP_MM).filter(|t| y - t <= 3000).unwrap_or_else(|| b.standing_top(x, z, STAND_CLEAR_MM));
+    (crate::place::hold(b, [x, top, z], None, 0), yaw)
 }
 
 /// A `fighter` line: a new extra fighter on the first free id (3 up to

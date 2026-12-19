@@ -170,15 +170,23 @@ pub fn arenas_app_ranged(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
 /// when given: `/ws?arena=<id>&mode=<name>` plays in arena `id` of that
 /// place's, in its plan.
 pub fn arenas_app_places(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::Arenas>>, walks: Vec<(&'static str, Arc<arenas::Arenas>)>, dm: Option<Arc<dm::Match>>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
+    arenas_app_floors(arenas, range, walks, dm.map(|m| dm::Floors::new(vec![m])), guns)
+}
+
+/// As `arenas_app_places`, with (the Tower's world) the melee match's
+/// floors ([`dm::Floors`]): a page joins and plays on the floor it is
+/// seated on, else the one people are on, else the next in turn.
+pub fn arenas_app_floors(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::Arenas>>, walks: Vec<(&'static str, Arc<arenas::Arenas>)>, floors: Option<dm::Floors>, guns: Option<Arc<dm::Match>>) -> (Route, Box<kit::Sockets>) {
     let export_arenas = arenas.clone();
-    let (join_dm, join_guns) = (dm.clone(), guns.clone());
+    let floors = floors.filter(|f| !f.floors.is_empty()).map(Arc::new);
+    let (join_floors, join_guns) = (floors.clone(), guns.clone());
     let route: Route = Box::new(move |req, _| {
         // (the weapon lab, slice 2: its page and what it asks of the server)
         if let Some(r) = lab_route(req) {
             return r;
         }
         if req.path == "/dm/join" {
-            let chosen = if req.param("mode") == Some("guns") { &join_guns } else { &join_dm };
+            let chosen = if req.param("mode") == Some("guns") { join_guns.as_ref() } else { join_floors.as_ref().and_then(|f| f.joining(req.param("who").unwrap_or(""))) };
             let Some(m) = chosen else { return Response::not_found() };
             let p = |k: &str| req.param(k).unwrap_or("");
             let num = |k: &str| p(k).parse::<u8>().unwrap_or(u8::MAX);
@@ -217,8 +225,17 @@ pub fn arenas_app_places(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
             return Some(stream);
         };
         // (deathmatch, slice 3) a page of the match
-        let chosen = if req.param("mode") == Some("guns") { &guns } else { &dm };
-        if let (Some(m), Some(who)) = (chosen, req.param("dm")) {
+        let who = req.param("dm");
+        let chosen = if req.param("mode") == Some("guns") {
+            guns.as_ref()
+        } else {
+            // (slice 4: the bots' helper of a floor shows its floor's key)
+            floors.as_ref().and_then(|f| match who {
+                Some("bots") => f.floors.iter().find(|m| m.key_is(req.param("key").unwrap_or(""))),
+                _ => f.of(who.unwrap_or("")),
+            })
+        };
+        if let (Some(m), Some(who)) = (chosen, who) {
             // (slice 4: `/ws?dm=bots&key=<key>`, the bots' helper)
             // (bots over both cores: `&part=<n>`, which of the helpers)
             let key = if who == "bots" { Some((req.param("key").unwrap_or(""), req.param("part").and_then(|p| p.parse().ok()).unwrap_or(0))) } else { None };

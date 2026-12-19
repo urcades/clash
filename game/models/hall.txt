@@ -49,7 +49,7 @@
 # joints, blocks 1.5 m by 1 m); it is marked by blows but never goes.
 
 plan 1
-field -31000 -6000 -31000 31000 20000 31000
+field -84000 -6000 -84000 84000 101000 84000
 
 material concrete stone flag 184 180 171 5 2300
 material iron stone iron 70 68 66 10 7800

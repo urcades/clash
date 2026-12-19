@@ -57,6 +57,9 @@ use crate::wire::ClientMsg;
 pub const PLACE: &str = "hall";
 /// (Shellshock) The guns-only match's place: the yard.
 pub const GUNS_PLACE: &str = "yard";
+/// (The Tower's world, 2026-12-19) The melee match's second floor, the
+/// Mausoleum: a match of its own, taken in turn with the hall's ([`Floors`]).
+pub const CRYPT_PLACE: &str = "crypt";
 
 /// How often the match's own work runs (about 30 a second): the leavers,
 /// the referee, the bots.
@@ -566,6 +569,44 @@ impl Inner {
     }
 }
 
+/// (The Tower's world, Ed 2026-12-19: "both floors ... the deathmatch mode
+/// cycles between the two floors") The melee match's floors, each its own
+/// match and store: the hall (the King's Guard's barracks, floor 12) and
+/// the Mausoleum (floor 13). A browser with a seat on one plays there;
+/// else it joins the floor people are on, and when nobody is on either,
+/// the next floor in turn, so each new session finds the other floor.
+pub struct Floors {
+    pub floors: Vec<Arc<Match>>,
+    turn: std::sync::atomic::AtomicUsize,
+}
+
+impl Floors {
+    pub fn new(floors: Vec<Arc<Match>>) -> Floors {
+        Floors { floors, turn: std::sync::atomic::AtomicUsize::new(0) }
+    }
+
+    /// The floor `who`'s socket plays on: its seat's, else the turn's.
+    pub fn of(&self, who: &str) -> Option<&Arc<Match>> {
+        let turn = self.turn.load(std::sync::atomic::Ordering::Relaxed);
+        self.floors.iter().find(|m| m.seats(who)).or_else(|| self.floors.get(turn % self.floors.len().max(1)))
+    }
+
+    /// The floor `who` joins: its seat's, else the one people are on, else
+    /// the next in turn.
+    pub fn joining(&self, who: &str) -> Option<&Arc<Match>> {
+        if let Some(m) = self.floors.iter().find(|m| m.seats(who)) {
+            return Some(m);
+        }
+        if let Some(m) = self.floors.iter().find(|m| m.humans() > 0) {
+            return Some(m);
+        }
+        let n = self.floors.len().max(1);
+        let turn = (self.turn.load(std::sync::atomic::Ordering::Relaxed) + 1) % n;
+        self.turn.store(turn, std::sync::atomic::Ordering::Relaxed);
+        self.floors.get(turn)
+    }
+}
+
 /// The one deathmatch: its store and its pages.
 pub struct Match {
     db: Arc<Db<Arena>>,
@@ -635,7 +676,12 @@ impl Match {
 
     /// (Shellshock) As [`Match::open`], the guns-only match when `guns`.
     pub fn open_mode(path: &Path, guns: bool) -> Result<Arc<Match>, String> {
-        let hall = crate::place::index_of(if guns { GUNS_PLACE } else { PLACE }).ok_or("no hall")?;
+        Match::open_in(path, if guns { GUNS_PLACE } else { PLACE }, guns)
+    }
+
+    /// (The Tower's world) As [`Match::open_mode`], played in `place`.
+    pub fn open_in(path: &Path, place: &str, guns: bool) -> Result<Arc<Match>, String> {
+        let hall = crate::place::index_of(place).ok_or("no hall")?;
         let _here = crate::place::Here::set(hall);
         let db = crate::arenas::open_arena(path)?;
         let db = Arc::new(db);
@@ -777,6 +823,21 @@ impl Match {
     /// [`Match::join`] (Shellshock) in armour `armour`: one of
     /// [`BOT_OUTFITS`]' outfits, worn in place of the kit's suit (only in
     /// the guns-only match; anything else, the kit's own suit).
+    /// (The Tower's world) Whether browser `who` has a seat here.
+    pub fn seats(&self, who: &str) -> bool {
+        self.lock().slots.values().any(|s| s.who == who)
+    }
+
+    /// (The Tower's world) Whether `key` is this match's bots' helper's.
+    pub fn key_is(&self, key: &str) -> bool {
+        self.key == key
+    }
+
+    /// (The Tower's world) How many seats are people's (not bots').
+    pub fn humans(&self) -> usize {
+        self.lock().slots.values().filter(|s| s.bot.is_none()).count()
+    }
+
     pub fn join_in(&self, who: &str, name: &str, build: &str, form: u8, kit: u8, armour: &str) -> Result<(BodyId, crate::schema::Stance), String> {
         let outfit = if self.guns { modern(armour) } else { None };
         if !valid_who(who) {

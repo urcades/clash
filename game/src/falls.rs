@@ -757,8 +757,9 @@ mod tests {
     #[test]
     fn the_server_sees_the_moat_the_page_saw() {
         let _h = here("hall");
-        // off the south walkway's west opening (top 4 m) into the moat
-        let r = same("moat", [-16000, 4000, -22500], [0.0, -4000.0], 1.6, 1);
+        // off the south walkway's west opening (top 4 m) into the moat,
+        // beside the plank across it (hall-floor.txt: x -16.5 to -15.5 m)
+        let r = same("moat", [-17300, 4000, -22500], [0.0, -4000.0], 1.6, 1);
         assert!(r.iter().all(|(a, b)| a.spikes > 0 && b.spikes > 0 && a.units_or_spikes() && b.units_or_spikes()), "{r:?}");
     }
 
