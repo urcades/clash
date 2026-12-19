@@ -146,8 +146,10 @@ window.Chooser = (() => {
       return null;
     }
     if (s.step === "title") {
-      // (the tower greybox: no fight, so no body, look or kit to choose: Enter walks in)
-      if (enter && s.tower) { s.dm = false; s.guns = false; fitKit(s); return { start: true }; }
+      // (the Tower's world, Ed 2026-12-19: the 1v1 is fought in the Pit, in
+      // the Tower town: New Game walks you to its rim, `/?tower=1&at=pit`,
+      // and chooses your body, look and kit there; the old ring is retired)
+      if (enter && !s.tower && !s.range && !s.meadow && typeof location !== "undefined" && location.pathname === "/") { location.href = "/?tower=1&at=pit"; return null; }
       if (enter) { s.dm = false; s.guns = false; fitKit(s); next(s); }
       if (code === "KeyD") { s.dm = true; s.guns = false; fitKit(s); next(s); } // (deathmatch, slice 3)
       if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); } // (shellshock: the guns-only match)
@@ -156,7 +158,7 @@ window.Chooser = (() => {
       // (beasts, slice 1: the meadow, its own page, `/?meadow=1`; from there, back to the ring)
       if (code === "KeyM" && typeof location !== "undefined") location.href = s.meadow ? "/" : "/?meadow=1";
       // (the tower greybox: its own page, `/?tower=1`; from there, back to the ring)
-      if (code === "KeyT" && typeof location !== "undefined") location.href = s.tower ? "/" : "/?tower=1";
+      if (code === "KeyT" && !s.tower && typeof location !== "undefined") location.href = "/?tower=1";
       return null;
     }
     if (s.step === "start") return enter ? { start: true } : null;
@@ -572,15 +574,15 @@ window.Chooser = (() => {
     d.rangeButton.title = s.range ? "the melee ring" : "the long lane: gunfights from cover, the loop of the ring";
     d.rangeButton.style.display = title && !s.meadow && !s.tower ? "" : "none";
     d.meadowButton.style.display = title && !s.range && !s.tower ? "" : "none";
-    d.towerButton.style.display = title && !s.range && !s.meadow ? "" : "none";
-    d.towerButton.textContent = s.tower ? "Back to the Ring" : "The Tower";
-    d.towerButton.title = s.tower ? "the melee ring" : "the town and the tower's empty floors, to walk (no fighting)";
+    d.towerButton.style.display = title && !s.range && !s.meadow && !s.tower ? "" : "none";
+    d.towerButton.textContent = "The Tower";
+    d.towerButton.title = "the town and the tower's floors, to walk; a bout waits in the Pit";
     d.meadowButton.textContent = s.meadow ? "Back to the Ring" : "The Meadow";
     d.meadowButton.title = s.meadow ? "the melee ring" : "an open field to walk among the creatures";
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
-    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : s.meadow && title ? "Enter: walk into the meadow · M: back to the ring · D: deathmatch · S: shellshock" : s.tower && title ? "Enter: walk to the tower · T: back to the ring · in it, L flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the ring · D: deathmatch · S: shellshock" : s.meadow && title ? "Enter: walk into the meadow · M: back to the ring · D: deathmatch · S: shellshock" : s.tower && title ? "Enter: choose your body and walk into the town · walk down into the Pit's ring for a bout · L flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
     if (s.range && title) d.heading.textContent = "THE RANGE";
     if (s.meadow && title) d.heading.textContent = "THE MEADOW";
     if (s.tower && title) d.heading.textContent = "THE TOWER";

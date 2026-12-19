@@ -1634,6 +1634,10 @@ mod tests {
         assert_eq!(b.ground_at(mid[0], mid[2], 0), Some(-8600), "the ring's floor in the Pit");
         assert_eq!(b.ground_at(mid[0], mid[2] - 30_000, 0).map(|y| (-8600..0).contains(&y)), Some(true), "a terrace down into it");
         assert_eq!(b.ground_at(mid[0] - 30_000, mid[2] + 70_000, 500), Some(0), "the street north of it");
+        let start = b.anchor("pit-start").unwrap();
+        assert_eq!(b.standing_top(start[0], start[2], 2000), 0, "New Game's start on the Pit's north rim");
+        let clone = b.anchor("clone").unwrap();
+        assert_eq!(b.standing_top(clone[0], clone[2], 2000), -8600, "your opponent in the Pit's ring");
     }
 
     /// (Shellshock) The yard (the wheel, tools/yard-wheel.py) builds, with

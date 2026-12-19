@@ -16939,6 +16939,7 @@ box float-25 tower -106427 3299297 -60567 -79835 3309934 -41953 26592 10637 1861
 
 # ---- named places ----
 # you on Hall Square in front of the fountain, facing south over the canal to the
-# Tower; the dog (body 2) beside the fountain
+# Tower; (the Tower's world, 2026-12-19) your opponent (body 2) at the far
+# gate of the Pit's ring, the 1v1 sunk into the south quarter (tools/tower-pit.py)
 anchor player 0 160 152000 0
-anchor clone 7000 160 156000 3142
+anchor clone 3000 -8600 -267000 0

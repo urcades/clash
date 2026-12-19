@@ -149,3 +149,4 @@ box pit-cistern-well dark 50500 200 -330500 53500 300 -327500 1500 100 1500 0 0
 anchor pit-middle 0 -8600 -272000 0
 anchor pit-yours -3000 -8600 -277000 3142
 anchor pit-theirs 3000 -8600 -267000 0
+anchor pit-start 0 0 -202000 0

@@ -22,8 +22,10 @@ hub (the hub is north of the Tower, the Pit south). The town-map diorama
     from), the bronze king fallen on the east terraces (patina), the
     cistern house on the south-east rim (the way down to the Cistern ring,
     later), braziers at the ring's corners
-  anchors: pit-middle, pit-yours, pit-theirs (the duel's marks when bouts
-    move here), brazier-pit-*
+  anchors: pit-middle (the client starts a bout when you step into the
+    ring's square), pit-yours, pit-theirs, pit-start (New Game's start on
+    the north rim), brazier-pit-*; the tower's `clone` mark is at
+    pit-theirs (tools/tower-plan.py)
 
 Run: python3 tools/tower-pit.py > game/models/tower-pit.txt
 """
@@ -147,6 +149,8 @@ at("pit-cistern-well", "dark", 50.5 * M, 200, -58.5 * M, 53.5 * M, 300, -55.5 * 
 anchor("pit-middle", 0, FLOOR, 0)
 anchor("pit-yours", -3 * M, FLOOR, -5 * M, 3142)
 anchor("pit-theirs", 3 * M, FLOOR, 5 * M, 0)
+# New Game's start: on the street at the north rim, by the arcade, looking down into the Pit
+anchor("pit-start", 0, 0, HALF + 6 * M, 0)
 
 print("\n".join(out))
 print(f"# {count} boxes", file=sys.stderr)
