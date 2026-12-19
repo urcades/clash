@@ -614,7 +614,7 @@ const duelMain = (DM) => {
   }
   function errandFrame() {
     if (!TOWER) return;
-    TalkBox.note(!town || !talkFlags.parcelAsked || talkFlags.parcelDone ? null
+    TalkBox.note(!town || input.tab || !talkFlags.parcelAsked || talkFlags.parcelDone ? null
       : talkFlags.parcelGot ? "Bring the parcel back to Isaura, the outfitter, on the quay row."
       : "Fetch Isaura's parcel from Sister Maelis, the healer, across the canal.");
   }
@@ -1599,7 +1599,7 @@ const duelMain = (DM) => {
   const doll = Doll.create();
   const strapState = Doll.strapCreate();
   let strapAsk = null, dollQueue = [], playerStrapAt = -Infinity, shedBy = new Map(), dollSetVer = 0, dollDrawnAt = -Infinity;
-  Doll.mount(doll, { onDrop: dollDrop });
+  Doll.mount(doll, { onDrop: dollDrop, pictureOf: (item, weapon) => thingCells(item, weapon) }); // (TAB's tiles: each thing's own voxels, as the bar's)
   if (Sound.dock && doll.dom) Sound.dock(doll.dom.root); // (the owner, 2026-12-16: the sound and ui volumes on TAB, not on the game's screen)
   // (the sound project, slice 2) the strikes whose blows are heard once
   // what they did has arrived (awaitBlow, blowChanges, blowStruck,
@@ -9643,7 +9643,7 @@ const duelMain = (DM) => {
       pack: wornPack(PLAYER) !== null ? (packs.get(wornPack(PLAYER)) || []).length : null,
       slots: (slotsNow(), slots.by), grenade: fragReady ? (frag.since !== null && !frag.sent ? "pin out" : "ready") : null, // (quick-switch)
     }, barPatch || {}));
-    const pictureOf = (item, weapon) => { const own = item !== null && item !== undefined ? itemModel(item) : null; return (own && own.cells.length ? own : models.get(weapon) || { cells: [] }).cells; };
+    const pictureOf = thingCells;
     // (round 2, the owner: your body in white with its hurts at the lower
     // left, and what you felt beside it, as Blocks' health corner)
     let body = barBody;
@@ -13406,6 +13406,7 @@ const duelMain = (DM) => {
   function dollFrame(now) {
     if (doll.open !== input.tab) {
       Doll.setOpen(doll, input.tab);
+      if (barUp) Bar.setShown(barDom, !input.tab); // (TAB has the same things, larger: the bar steps aside)
       Sound.ui(input.tab ? "open" : "close"); // (the sound pass, slice 6)
       dollDrawnAt = -Infinity;
       if (!input.tab) strapAsk = null; // (closed: a strap under way stops, strapFrame)
@@ -13417,6 +13418,14 @@ const duelMain = (DM) => {
     } catch (e) {
       logOnce("doll", e);
     }
+  }
+  // A thing's voxels for a picture (the bar's cards, TAB's tiles): its own
+  // (its wear and stains) where it has them, else its kind's model.
+  function thingCells(item, weapon) {
+    const own = item !== null && item !== undefined ? itemModel(item) : null;
+    if (own && own.cells.length) return own.cells;
+    const worn = !weapon && item !== null && item !== undefined ? itemCells.get(item) : null; // (a worn piece's own voxels)
+    return (worn || models.get(weapon) || { cells: [] }).cells;
   }
   // What the doll shows of the player now.
   function dollView(now) {
