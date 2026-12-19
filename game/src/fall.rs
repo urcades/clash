@@ -250,7 +250,7 @@ pub fn mass_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
     }
     for (_, item) in held {
         let mine = match item.at {
-            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } => b == body,
+            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } | Place::Pocket { body: b, .. } => b == body,
             Place::InPack { pack: p, .. } => Some(p) == pack,
             _ => false,
         };

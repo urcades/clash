@@ -351,6 +351,7 @@ fn hands_at(place: &Place, grip: u8) -> Vec<(BodyId, u8)> {
         | Place::OnBack { .. }
         | Place::Carried { .. }
         | Place::Hung { .. }
+        | Place::Pocket { .. }
         | Place::With { .. }
         | Place::InPack { .. } => Vec::new(),
     }
@@ -1528,13 +1529,20 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                     assert!(matches!(body, PLAYER | CLONE), "item {id}");
                     assert!(spot < crate::gear::SPOTS, "item {id}");
                     assert_eq!(spot == crate::gear::QUIVER, row.weapon == crate::shot::QUIVER_ITEM, "item {id}");
-                    assert_eq!(spot == crate::gear::PACK, row.weapon == crate::gear::PACK_ITEM, "item {id}");
+                    assert_eq!(spot == crate::gear::PACK, crate::gear::is_pack(&row.weapon), "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
                 // (inventory, slice 3: in a pack)
                 Place::InPack { pack, .. } => {
-                    assert_ne!(row.weapon, crate::gear::PACK_ITEM, "item {id}: a pack in a pack");
-                    assert!(items.iter().any(|(i, p)| *i == pack && p.weapon == crate::gear::PACK_ITEM), "item {id}: no pack {pack}");
+                    assert!(!crate::gear::is_pack(&row.weapon), "item {id}: a pack in a pack");
+                    assert!(items.iter().any(|(i, p)| *i == pack && crate::gear::is_pack(&p.weapon)), "item {id}: no pack {pack}");
+                    assert!(rows.is_empty(), "item {id}: {rows:?}");
+                }
+                // (inventory, the carried slots)
+                Place::Pocket { body, n } => {
+                    assert!(crate::bodies::is_fighter(body), "item {id}");
+                    assert!(n < crate::gear::POCKETS, "item {id}");
+                    assert!(!crate::gear::is_pack(&row.weapon), "item {id}: a pack carried");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");
                 }
                 // (inventory, slice 2: a quiver with its bow)

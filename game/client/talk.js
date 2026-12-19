@@ -6,11 +6,13 @@
 // the choices the player has, each going to another node or ending the talk.
 // A choice may carry `if` (a flag that must be set, or "!flag" unset),
 // `unless` (a flag that hides it) and `set` (flags set when it is chosen), so later talks can change
-// with what was said or done (the quests). The flags are the caller's.
+// with what was said or done (the quests). The flags are the caller's. A
+// choice's `send` is a line for the server (a sale, a handing over): it
+// collects in the talk's `sends` for the page to send.
 //
 //   Talk.scriptFor(folk) → the script's key for one of the town's folk
 //     (Town: a keeper by its anchor's name, the rest by kind and seed)
-//   Talk.start(key) → a talk { key, node } at the script's first node, or null
+//   Talk.start(key) → a talk { key, node, sends } at the script's first node, or null
 //   Talk.view(talk, flags) → { name, text, choices: [text] } (the choices
 //     whose `if` holds, in order)
 //   Talk.choose(talk, k, flags) → true while the talk goes on (k: the index
@@ -52,7 +54,8 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Wool, leather, a little mail if you can carry it. Everything here was somebody's once. I just make it fit the next somebody.", choices: [
-          { say: "Here's your parcel.", to: "done", if: "parcelGot", unless: "parcelDone", set: "parcelDone" },
+          { say: "Here's your parcel.", to: "done", if: "parcelGot", unless: "parcelDone", set: "parcelDone", send: "deliver 1" },
+          { say: "Do you sell packs?", to: "packs" },
           { say: "About your parcel...", to: "still", if: "parcelAsked", unless: "parcelGot" },
           { say: "Anything I can do for you?", to: "ask", if: "!parcelAsked" },
           { say: "Somebody's once?", to: "once" },
@@ -64,6 +67,13 @@ window.Talk = (() => {
         yes: { say: "You're a dear. Sackcloth, tied with red twine, my mark on the side. Over the bridge, through the gate, the healer's is on the arcade to the right.", choices: [ BYE ] },
         still: { say: "Still over the canal, is it? Sister Maelis's, on the arcade past the gate. Sackcloth, red twine.", choices: [ { say: "On my way.", end: true } ] },
         done: { say: "That's the one! Feel the weight of that wool. Dyed in the old way, with the shells off the moat wall. I'll not forget this. Come back when you need something warm.", choices: [ BYE ] },
+        packs: { say: "Packs I have. A plain one, canvas, holds eight things more than your belt and pockets will. Or a rucksack: sixteen more, with a bedroll on top. Heavy, mind. If your back isn't up to it, you'll know by the bridge.", choices: [
+          { say: "The plain pack.", to: "sold", send: "buy 1 pack" },
+          { say: "The rucksack.", to: "sold", send: "buy 1 rucksack" },
+          { say: "Not now.", to: "hi" } ] },
+        sold: { say: "There. If you've one on already I've set it by your feet: swap them over in your own time. No, no coin. Bring it back full of something interesting.", choices: [
+          { say: "Thank you.", to: "hi" },
+          BYE ] },
         once: { say: "Cloth comes down from the upper houses. Fine work, old work. The weave's tighter than anything the looms in town can do now. Nobody asks who wore it. I'd not ask either.", choices: [
           { say: "Fair enough.", to: "hi" },
           BYE ] },
@@ -167,7 +177,7 @@ window.Talk = (() => {
   const holds = (cond, flags) => !cond || (cond[0] === "!" ? !(flags && flags[cond.slice(1)]) : !!(flags && flags[cond]));
   function start(key) {
     const s = S[key];
-    return s ? { key, node: s.start } : null;
+    return s ? { key, node: s.start, sends: [] } : null;
   }
   function choicesOf(talk, flags) {
     const n = S[talk.key].nodes[talk.node];
@@ -181,6 +191,9 @@ window.Talk = (() => {
     const c = choicesOf(talk, flags)[k];
     if (!c) return true;
     if (c.set && flags) for (const f of [].concat(c.set)) flags[f] = true;
+    // (the carried slots: a line for the server, a sale or a handing over;
+    // the page sends what collects here)
+    if (c.send) (talk.sends || (talk.sends = [])).push(c.send);
     if (c.end || !c.to || !S[talk.key].nodes[c.to]) return false;
     talk.node = c.to;
     return true;

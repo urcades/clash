@@ -18,6 +18,17 @@
 //! voxels ([`ROOM`]) at `Place::InPack`; [`pack`] and [`unpack`] reach in
 //! for [`REACH_MS`]; a lying pack is put on by [`put_on`] in [`WEAR_MS`].
 //! Two lie by each rack ([`lay_packs`]).
+//!
+//! The carried slots (Ed, 2026-12-19: "a space for true freeform
+//! inventory... without a pack... maybe 8 slots. adding a pack should
+//! double or triple the space"): every fighter carries [`POCKETS`] things
+//! of any kind in its own slots (`Place::Pocket`, [`pocket`], [`unpocket`],
+//! a quick reach); a pack holds things by slot, not by size: the pack
+//! [`PACK_ITEM`] 8 more, the rucksack [`RUCKSACK_ITEM`] 16 ([`pack_slots`]).
+//! [`stash`] takes a thing lying straight into the first free slot (the
+//! errand's parcel, [`PARCEL_ITEM`], laid in the Tower by [`lay_packs`]);
+//! [`buy`] is the outfitter's naive sale of a pack; [`deliver`] hands the
+//! parcel over (it goes back to where it lay, for the next errand).
 
 use fold3::schema::Db;
 
@@ -37,8 +48,30 @@ pub const PACK: u8 = 3;
 pub const SPOTS: u8 = 4;
 /// Inventory, slice 3: the pack's item (no weapon row).
 pub const PACK_ITEM: &str = "pack";
-/// The pack's room, in its things' voxels (about two swords and a mace).
-pub const ROOM: usize = 6000;
+/// The carried slots every fighter has, without a pack.
+pub const POCKETS: u8 = 8;
+/// The larger pack (16 slots; the pack has 8).
+pub const RUCKSACK_ITEM: &str = "rucksack";
+/// The errand's parcel (no weapon row), laid in the Tower.
+pub const PARCEL_ITEM: &str = "parcel";
+/// The parcel's item id (after the packs by the racks).
+pub const PARCEL_ID: ItemId = PACK_FIRST + 1000;
+/// Where the parcel lies, x z mm (the healer's, `talk.js` PARCEL).
+pub const PARCEL_AT: [i32; 2] = [11_200, 115_800];
+/// The first id of a bought pack.
+pub const BOUGHT_FIRST: ItemId = PACK_FIRST + 2000;
+/// Whether weapon `name` is a pack (worn at [`PACK`], holds things).
+pub fn is_pack(name: &str) -> bool {
+    name == PACK_ITEM || name == RUCKSACK_ITEM
+}
+/// How many things pack `name` holds (0: not a pack).
+pub fn pack_slots(name: &str) -> u8 {
+    match name {
+        PACK_ITEM => 8,
+        RUCKSACK_ITEM => 16,
+        _ => 0,
+    }
+}
 /// A reach into the pack, in or out, ms.
 pub const REACH_MS: u64 = 1500;
 /// Putting a pack on, ms (as a large armour piece).
@@ -47,9 +80,6 @@ pub const WEAR_MS: u64 = 2000;
 pub const PACK_FIRST: ItemId = 1 << 25;
 /// The packs lying by each rack.
 pub const PACKS_EACH: u8 = 2;
-/// A thing with neither stored voxels nor a model (a roll, a quiver) takes
-/// this much room.
-const SMALL_ROOM: usize = 150;
 /// The longest thing a hip takes, mm.
 pub const HIP_MAX_MM: i32 = 1000;
 /// The longest thing a pouch takes, mm.
@@ -84,8 +114,8 @@ pub fn fits(r: &ArenaRead<'_>, name: &str, spot: u8) -> fold3::Result<bool> {
         return Ok(name == crate::shot::QUIVER_ITEM && spot == QUIVER);
     }
     // (slice 3: and a pack on the pack's place)
-    if name == PACK_ITEM || spot == PACK {
-        return Ok(name == PACK_ITEM && spot == PACK);
+    if is_pack(name) || spot == PACK {
+        return Ok(is_pack(name) && spot == PACK);
     }
     if r.bows.get(&name.to_string())?.is_some() {
         return Ok(false);
@@ -214,7 +244,7 @@ pub fn unhang(db: &Db<Arena>, body: BodyId, spot: u8, hand: u8, now_ms: u64) -> 
             }
             bodies::move_item(tx, item, Place::Held { body, hand })?;
             // (slice 3: a pack comes off as slowly as it goes on)
-            if row.weapon == PACK_ITEM {
+            if is_pack(&row.weapon) {
                 return crate::rack::start_move_ms(tx, body, hand, now_ms, WEAR_MS);
             }
             return crate::rack::start_move(tx, body, hand, now_ms);
@@ -243,7 +273,7 @@ pub fn put_on(db: &Db<Arena>, body: BodyId, loose: BodyId, now_ms: u64) -> Resul
         // (slice 3: or a pack, onto the pack's place, slower)
         let (spot, ms) = match row.weapon.as_str() {
             crate::shot::QUIVER_ITEM => (QUIVER, None),
-            PACK_ITEM => (PACK, Some(WEAR_MS)),
+            PACK_ITEM | RUCKSACK_ITEM => (PACK, Some(WEAR_MS)),
             other => return refuse(format!("the {other} is not put on so")),
         };
         if hung_at(tx, body, spot)?.is_some() {
@@ -281,28 +311,18 @@ pub fn packed(tx: &ArenaWrite<'_>, pack: ItemId) -> fold3::Result<Vec<(u8, ItemI
     Ok(out)
 }
 
-/// The room item `item` (of weapon `weapon`) takes: its voxels as stored,
-/// else its model's, else [`SMALL_ROOM`].
-pub fn room_of(r: &ArenaRead<'_>, item: ItemId, weapon: &str) -> fold3::Result<usize> {
-    let stored = crate::items::voxels_of(r, item)?.len();
-    if stored > 0 {
-        return Ok(stored);
-    }
-    Ok(crate::items::model(weapon).map_or(0, |m| m.voxels.len()).max(SMALL_ROOM))
-}
-
 /// `body` puts what its hand `hand` holds into the pack it wears, a reach
 /// of [`REACH_MS`].
 ///
 /// Refused, with nothing written: not the player or the clone; dead or
 /// unconscious; no pack worn; the hand holds nothing; the gloves; a pack;
-/// no room left (`the pack is full`); not recovered; a move being made.
+/// every slot taken (`the pack is full`); not recovered; a move being made.
 pub fn pack(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), String> {
     checks(body, hand, PACK)?;
     db.write(|tx| {
         let r = tx.read();
         crate::rack::awake(&r, body)?;
-        let Some((worn, _)) = hung_at(tx, body, PACK)? else {
+        let Some((worn, pack_row)) = hung_at(tx, body, PACK)? else {
             return refuse("no pack is worn".into());
         };
         let Some(item) = tx.holds.get(&(body, hand))? else {
@@ -314,18 +334,10 @@ pub fn pack(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
         if matches!(row.at, Place::Worn { .. }) {
             return refuse(format!("the {} are worn, not packed", row.weapon));
         }
-        if row.weapon == PACK_ITEM {
+        if is_pack(&row.weapon) {
             return refuse("a pack does not go in a pack".into());
         }
-        let inside = packed(tx, worn)?;
-        let mut used = 0;
-        for (_, id, row) in &inside {
-            used += room_of(&r, *id, &row.weapon)?;
-        }
-        if used + room_of(&r, item, &row.weapon)? > ROOM {
-            return refuse("the pack is full".into());
-        }
-        let Some(n) = (0..=u8::MAX).find(|n| !inside.iter().any(|(m, ..)| m == n)) else {
+        let Some(n) = free_in_pack(tx, worn, &pack_row.weapon)? else {
             return refuse("the pack is full".into());
         };
         crate::rack::recovered(&r, body, now_ms)?;
@@ -371,6 +383,220 @@ pub fn unpack(db: &Db<Arena>, body: BodyId, n: u8, hand: u8, now_ms: u64) -> Res
     .map_err(|e| refusal(e, "unpack"))
 }
 
+/// The first free slot of pack item `pack` (of weapon `weapon`), with this
+/// transaction's writes.
+fn free_in_pack(tx: &ArenaWrite<'_>, pack: ItemId, weapon: &str) -> fold3::Result<Option<u8>> {
+    let inside = packed(tx, pack)?;
+    Ok((0..pack_slots(weapon)).find(|n| !inside.iter().any(|(m, ..)| m == n)))
+}
+
+/// What `body` carries in its own slots, by slot, as committed in `r`.
+pub fn pockets_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId, String)>> {
+    let mut out = Vec::new();
+    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
+        if let Place::Pocket { body: b, n } = item.at
+            && b == body
+        {
+            out.push((n, id, item.weapon));
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// `body`'s first free carried slot, with this transaction's writes.
+fn free_pocket(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<u8>> {
+    let mut taken = [false; POCKETS as usize];
+    for (_, row) in crate::items::held_now(tx, crate::schema::Holder::Body(body))? {
+        if let Place::Pocket { body: b, n } = row.at
+            && b == body
+            && let Some(t) = taken.get_mut(usize::from(n))
+        {
+            *t = true;
+        }
+    }
+    Ok((0..POCKETS).find(|n| !taken[usize::from(*n)]))
+}
+
+/// Where a thing `body` stashes goes: its first free slot, else its worn
+/// pack's, else none.
+fn stash_place(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(Place, bool)>> {
+    if let Some(n) = free_pocket(tx, body)? {
+        return Ok(Some((Place::Pocket { body, n }, false)));
+    }
+    if let Some((worn, row)) = hung_at(tx, body, PACK)?
+        && let Some(n) = free_in_pack(tx, worn, &row.weapon)?
+    {
+        return Ok(Some((Place::InPack { pack: worn, n }, true)));
+    }
+    Ok(None)
+}
+
+/// `body` puts what its hand `hand` holds in its first free carried slot.
+///
+/// Refused, with nothing written: not the player or the clone; dead or
+/// unconscious; the hand holds nothing; the gloves or worn armour; a pack
+/// (worn, not carried); every slot taken (`your slots are full`); not
+/// recovered; a move being made.
+pub fn pocket(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), String> {
+    checks(body, hand, HIP_R)?;
+    db.write(|tx| {
+        let r = tx.read();
+        crate::rack::awake(&r, body)?;
+        let Some(item) = tx.holds.get(&(body, hand))? else {
+            return refuse(format!("hand {hand} holds nothing"));
+        };
+        let Some(row) = tx.items.get(&item)? else {
+            return refuse(format!("there is no item {item}"));
+        };
+        if matches!(row.at, Place::Worn { .. }) {
+            return refuse(format!("the {} are worn, not carried", row.weapon));
+        }
+        if is_pack(&row.weapon) {
+            return refuse("a pack is worn, not carried".into());
+        }
+        let Some(n) = free_pocket(tx, body)? else {
+            return refuse("your slots are full".into());
+        };
+        crate::rack::recovered(&r, body, now_ms)?;
+        crate::rack::still_moving(&r, body, now_ms)?;
+        let both = tx.holds.get(&(body, RIGHT - hand))? == Some(item);
+        bodies::move_item(tx, item, Place::Pocket { body, n })?;
+        crate::rack::start_move(tx, body, if both { 2 } else { hand }, now_ms)
+    })
+    .map_err(|e| refusal(e, "carry"))
+}
+
+/// `body` takes the thing in its carried slot `n` into its empty hand
+/// `hand` (as a draw holds it).
+pub fn unpocket(db: &Db<Arena>, body: BodyId, n: u8, hand: u8, now_ms: u64) -> Result<(), String> {
+    checks(body, hand, HIP_R)?;
+    db.write(|tx| {
+        let r = tx.read();
+        crate::rack::awake(&r, body)?;
+        let Some((item, row)) = bodies::item_at(tx, &Place::Pocket { body, n })? else {
+            return refuse("nothing is in that slot".into());
+        };
+        if tx.holds.get(&(body, hand))?.is_some() {
+            return refuse(format!("hand {hand} is full"));
+        }
+        crate::rack::recovered(&r, body, now_ms)?;
+        crate::rack::still_moving(&r, body, now_ms)?;
+        if r.weapons.get(&row.weapon)?.is_none() {
+            let (_, held) = crate::caps::read(&r, body)?;
+            let cap = if hand == LEFT { crate::caps::GRASP_LEFT } else { crate::caps::GRASP_RIGHT };
+            if held & (1 << cap) == 0 {
+                return refuse(format!("hand {hand} will not close"));
+            }
+            bodies::move_item(tx, item, Place::Held { body, hand })?;
+            return crate::rack::start_move(tx, body, hand, now_ms);
+        }
+        let busy = crate::rack::draw_into(tx, body, hand, item, &row)?;
+        crate::rack::start_move(tx, body, busy, now_ms)
+    })
+    .map_err(|e| refusal(e, "take out"))
+}
+
+/// `body` takes the thing lying as body `loose` straight into its first
+/// free carried slot, else its pack (a reach of [`REACH_MS`] there): no
+/// hand needed. A pack or a quiver lying is put on instead ([`put_on`]).
+pub fn stash(db: &Db<Arena>, body: BodyId, loose: BodyId, now_ms: u64) -> Result<(), String> {
+    checks(body, LEFT, HIP_R)?;
+    db.write(|tx| {
+        let r = tx.read();
+        crate::rack::awake(&r, body)?;
+        let Some((item, row)) = bodies::item_on_floor(tx, loose)? else {
+            return refuse(format!("nothing lies as body {loose}"));
+        };
+        if is_pack(&row.weapon) || row.weapon == crate::shot::QUIVER_ITEM {
+            return refuse(format!("the {} is put on, not carried", row.weapon));
+        }
+        let Some((to, in_pack)) = stash_place(tx, body)? else {
+            return refuse("your slots are full".into());
+        };
+        crate::rack::recovered(&r, body, now_ms)?;
+        crate::rack::still_moving(&r, body, now_ms)?;
+        bodies::move_item(tx, item, to)?;
+        bodies::remove_loose(tx, loose)?;
+        crate::rack::start_move_ms(tx, body, 2, now_ms, if in_pack { REACH_MS } else { 300 })
+    })
+    .map_err(|e| refusal(e, "pick up"))
+}
+
+/// The outfitter's sale (naive: no money): a new pack of kind `weapon`
+/// ([`PACK_ITEM`] or [`RUCKSACK_ITEM`]) put on `body` if it wears none,
+/// else laid at its feet. Only in the Tower, where the outfitter is.
+pub fn buy(db: &Db<Arena>, body: BodyId, weapon: &str, feet_mm: [i32; 3]) -> Result<(), String> {
+    checks(body, LEFT, HIP_R)?;
+    if !is_pack(weapon) {
+        return Err(format!("the outfitter sells packs, not a {weapon}"));
+    }
+    if !crate::place::is_tower() {
+        return Err("there is no outfitter here".into());
+    }
+    db.write(|tx| {
+        let mut id = BOUGHT_FIRST;
+        while tx.items.get(&id)?.is_some() {
+            id += 1;
+        }
+        if id >= crate::outfits::FIRST {
+            return refuse("the outfitter is sold out".into());
+        }
+        if hung_at(tx, body, PACK)?.is_none() {
+            tx.items.upsert(id, ItemRow { weapon: weapon.into(), home: -1, at: Place::Hung { body, spot: PACK } })?;
+            return Ok(());
+        }
+        lay_loose(tx, id, weapon, [feet_mm[0] + 400, feet_mm[2]], feet_mm[1] + 1500)
+    })
+    .map_err(|e| refusal(e, "buy"))
+}
+
+/// `body` hands over the parcel it carries (in a slot, its pack or a
+/// hand): it goes back to where it lay, for the next errand.
+pub fn deliver(db: &Db<Arena>, body: BodyId) -> Result<(), String> {
+    checks(body, LEFT, HIP_R)?;
+    db.write(|tx| {
+        let Some(row) = tx.items.get(&PARCEL_ID)? else {
+            return refuse("there is no parcel".into());
+        };
+        let carried = match row.at {
+            Place::Pocket { body: b, .. } | Place::Held { body: b, .. } => b == body,
+            Place::InPack { pack, .. } => hung_at(tx, body, PACK)?.is_some_and(|(worn, _)| worn == pack),
+            _ => false,
+        };
+        if !carried {
+            return refuse("you carry no parcel".into());
+        }
+        for hand in [LEFT, RIGHT] {
+            if tx.holds.get(&(body, hand))? == Some(PARCEL_ID) {
+                tx.holds.remove(&(body, hand))?;
+            }
+        }
+        lay_loose(tx, PARCEL_ID, PARCEL_ITEM, PARCEL_AT, 2000)
+    })
+    .map_err(|e| refusal(e, "hand over"))
+}
+
+/// Item `id` (weapon `weapon`) laid loose at `at` (x z mm), fallen from
+/// `from_y`, as a new loose body.
+fn lay_loose(tx: &mut ArenaWrite<'_>, id: ItemId, weapon: &str, at: [i32; 2], from_y: i32) -> fold3::Result<()> {
+    let loose = bodies::new_body(tx)?;
+    tx.pieces.upsert(
+        loose,
+        crate::schema::PieceRow {
+            kind: crate::schema::Kind::Item,
+            origin: bodies::PLAYER,
+            born_ms: 0,
+            item: weapon.into(),
+            frozen: Vec::new(),
+            vel: [0; 6],
+            at: crate::shot::lying(at, [0.0, 0.0, 1.0], from_y),
+            rested: true,
+        },
+    )?;
+    tx.items.upsert(id, ItemRow { weapon: weapon.into(), home: -1, at: Place::Floor(loose) })
+}
+
 /// Where the packs lie (x, z mm): beside each rack's loose arrows.
 fn pack_spots() -> Vec<(i32, i32)> {
     let mut out = Vec::new();
@@ -408,21 +634,19 @@ fn seed(tx: &mut ArenaWrite<'_>, all: bool) -> fold3::Result<()> {
                 crate::items::forget(tx, inside)?;
             }
         }
-        let loose = bodies::new_body(tx)?;
-        tx.pieces.upsert(
-            loose,
-            crate::schema::PieceRow {
-                kind: crate::schema::Kind::Item,
-                origin: bodies::PLAYER,
-                born_ms: 0,
-                item: PACK_ITEM.into(),
-                frozen: Vec::new(),
-                vel: [0; 6],
-                at: crate::shot::lying([x, z], [0.0, 0.0, 1.0], 2000),
-                rested: true,
-            },
-        )?;
-        tx.items.upsert(id, ItemRow { weapon: PACK_ITEM.into(), home: -1, at: Place::Floor(loose) })?;
+        lay_loose(tx, id, PACK_ITEM, [x, z], 2000)?;
+    }
+    // (the carried slots: the errand's parcel at the healer's, in the Tower,
+    // if it is nowhere)
+    if crate::place::is_tower() && (all || tx.items.get(&PARCEL_ID)?.is_none()) {
+        if let Some(ItemRow { at: Place::Floor(b), .. }) = tx.items.get(&PARCEL_ID)?
+            && tx.read().pieces.get(&b)?.is_some()
+        {
+            bodies::remove_loose(tx, b)?;
+        }
+        if all || tx.items.get(&PARCEL_ID)?.is_none() {
+            lay_loose(tx, PARCEL_ID, PARCEL_ITEM, PARCEL_AT, 2000)?;
+        }
     }
     Ok(())
 }
@@ -494,6 +718,28 @@ mod tests {
         assert!(unpack(&db, PLAYER, 0, RIGHT, 10_000 + WEAR_MS + 100).unwrap_err().contains("still"), "a reach takes time");
         unpack(&db, PLAYER, 0, RIGHT, 20_000).unwrap();
         assert_eq!(held(&db, RIGHT), Some(sword));
+        crate::bodies::each_item_in_one_place(&db);
+    }
+
+    /// The carried slots: the sword carried in slot 0 and taken out again;
+    /// a lying pack is put on, not carried.
+    #[test]
+    fn a_sword_is_carried_in_a_slot() {
+        let db = spawned();
+        lay_packs(&db, false).unwrap();
+        let sword = held(&db, RIGHT).expect("the player starts with a sword");
+        pocket(&db, PLAYER, RIGHT, 10_000).unwrap();
+        assert_eq!(held(&db, RIGHT), None);
+        assert_eq!(db.read(|r| pockets_of(r, PLAYER)).unwrap(), vec![(0, sword, "broadsword".to_string())]);
+        unpocket(&db, PLAYER, 0, RIGHT, 20_000).unwrap();
+        assert_eq!(held(&db, RIGHT), Some(sword));
+        let loose = db
+            .read(|r| -> fold3::Result<BodyId> { match r.items.get(&PACK_FIRST)? {
+                Some(ItemRow { at: Place::Floor(b), .. }) => Ok(b),
+                other => panic!("the first pack lies: {other:?}"),
+            } })
+            .unwrap();
+        assert!(stash(&db, PLAYER, loose, 30_000).unwrap_err().contains("put on"));
         crate::bodies::each_item_in_one_place(&db);
     }
 }

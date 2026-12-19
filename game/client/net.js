@@ -310,9 +310,18 @@ window.Net = (() => {
       // body → [{ spot, item, weapon }]; `<body> pouch <slot> <item>
       // <weapon>` per small thing in a belt pouch: `pouches`, a map body →
       // [{ slot, item, weapon }])
-      const holds = new Map(), stowed = new Map(), belts = new Map(), backs = new Map(), hung = new Map(), pouches = new Map(), withs = new Map(), packs = new Map();
+      const holds = new Map(), stowed = new Map(), belts = new Map(), backs = new Map(), hung = new Map(), pouches = new Map(), withs = new Map(), packs = new Map(), carried = new Map();
       for (const line of rest.split("\n")) {
         const words = line.trim().split(/\s+/);
+        // (inventory, the carried slots: `<body> carry <n> <item> <weapon>`, a
+        // thing in a body's own slot: `carried`, a map body → [{ n, item, weapon }])
+        if (words.length === 5 && words[1] === "carry") {
+          const n = ints(`${words[0]} ${words[2]} ${words[3]}`);
+          if (!n || !WEAPON_ID.test(words[4]) || words[4] === "-") continue;
+          if (!carried.has(n[0])) carried.set(n[0], []);
+          carried.get(n[0]).push({ n: n[1], item: n[2], weapon: words[4] });
+          continue;
+        }
         if (words.length === 5 && (words[1] === "hung" || words[1] === "pouch")) {
           const n = ints(`${words[0]} ${words[2]} ${words[3]}`);
           if (!n || !WEAPON_ID.test(words[4]) || words[4] === "-") continue;
@@ -362,7 +371,7 @@ window.Net = (() => {
       for (const list of belts.values()) list.sort((a, b) => a.slot - b.slot);
       for (const list of hung.values()) list.sort((a, b) => a.spot - b.spot);
       for (const list of pouches.values()) list.sort((a, b) => a.slot - b.slot);
-      return { type: "holds", holds, stowed, belts, ...(backs.size ? { backs } : {}), ...(hung.size ? { hung } : {}), ...(pouches.size ? { pouches } : {}), withs, packs };
+      return { type: "holds", holds, stowed, belts, ...(backs.size ? { backs } : {}), ...(hung.size ? { hung } : {}), ...(pouches.size ? { pouches } : {}), withs, packs, carried };
     }
     if (kind === "floor" || kind === "arrows~") {
       const removed = [];

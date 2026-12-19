@@ -110,6 +110,7 @@ pub(crate) fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let mut pouches = Vec::new();
     let mut with = Vec::new();
     let mut packed = Vec::new();
+    let mut pockets = Vec::new();
     for row in r.items.iter() {
         let (item, row) = row?;
         match row.at {
@@ -126,6 +127,8 @@ pub(crate) fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
             Place::With { item: bow } => with.push((item, bow)),
             // (inventory, slice 3: what is in each pack)
             Place::InPack { pack, n } => packed.push((pack, n, item, row.weapon)),
+            // (inventory, the carried slots)
+            Place::Pocket { body, n } => pockets.push((body, n, item, row.weapon)),
             _ => {}
         }
     }
@@ -144,6 +147,9 @@ pub(crate) fn holds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     }
     for (pack, n, item, weapon) in packed {
         frame.push_str(&format!("0 in {pack} {n} {item} {weapon}\n"));
+    }
+    for (body, n, item, weapon) in pockets {
+        frame.push_str(&format!("{body} carry {n} {item} {weapon}\n"));
     }
     Ok(frame)
 }
@@ -1187,7 +1193,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "give-in" | "prime" | "lob" | "cook-off" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "open" | "shut" | "spend" | "yield" | "spared" | "grab" | "letgo" | "struggle" | "wrestle" | "latch" | "unlatch"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "pocket" | "unpocket" | "stash" | "buy" | "deliver" | "open" | "shut" | "spend" | "yield" | "spared" | "grab" | "letgo" | "struggle" | "wrestle" | "latch" | "unlatch"),
             ) => Some(word),
             _ => None,
         };
@@ -2226,6 +2232,42 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             Ok(ClientMsg::Unpack(body, n, hand)) => {
                 if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
                     crate::gear::unpack(&db, body, n, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Pocket(body, hand)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    crate::gear::pocket(&db, body, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Unpocket(body, n, hand)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    crate::gear::unpocket(&db, body, n, hand, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Stash(body, loose)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    crate::gear::stash(&db, body, loose, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Buy(body, what)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    let feet = held.seen(body).map_or([0, 0, 0], |(p, _)| p);
+                    crate::gear::buy(&db, body, &what, feet)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Deliver(body)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    crate::gear::deliver(&db, body)
                 } else {
                     Err("slow down".into())
                 }
