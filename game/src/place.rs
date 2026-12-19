@@ -54,6 +54,13 @@ const RANGE: &str = include_str!("../models/range.txt");
 pub const YARD_FILE: &str = "game/models/yard-wheel.txt";
 const YARD: &str = concat!(include_str!("../models/yard-wheel.txt"), include_str!("../models/yard-floor.txt"));
 
+/// (The Tower's world, 2026-12-19) the Mausoleum (`game/models/crypt.txt`,
+/// written by tools/crypt-floor.py): the second melee deathmatch floor,
+/// floor 13, the Pillar Hall of the dead; the melee match takes it and
+/// the hall in turn (`dm`).
+pub const CRYPT_FILE: &str = "game/models/crypt.txt";
+const CRYPT: &str = include_str!("../models/crypt.txt");
+
 /// (Beasts, slice 1) the meadow (`game/models/meadow.txt`): an open field
 /// to walk among the creatures, a mode of its own; its own arenas
 /// (`{data}/arenas-meadow`), a page's choice whatever `DUEL_PLACE` chose.
@@ -65,14 +72,16 @@ const MEADOW: &str = include_str!("../models/meadow.txt");
 /// walk; its own arenas (`{data}/arenas-tower`). (The root city, slice 1)
 /// its text runs on into the root city at its foot (`tower-city.txt`,
 /// written by tools/tower-city.mjs from the root city's diorama), which
-/// uses the base's materials.
+/// uses the base's materials. (The Tower's world, 2026-12-19) The Pit, the
+/// ring sunk into the town's south quarter (`tower-pit.txt`, written by
+/// tools/tower-pit.py; tools/tower-city.mjs carves its basin).
 pub const TOWER_FILE: &str = "game/models/tower.txt";
-const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"));
+const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"));
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range, (Shellshock) the yard, (beasts) the
 /// meadow and (the tower greybox) the tower.
-pub const PLACES: [&str; 7] = ["field", "ring", "hall", "range", "yard", "meadow", "tower"];
+pub const PLACES: [&str; 8] = ["field", "ring", "hall", "range", "yard", "meadow", "tower", "crypt"];
 static CHOSEN: OnceLock<usize> = OnceLock::new(); // an index into PLACES
 
 /// Chooses the plan the server builds, by name ([`PLACES`]), before the
@@ -159,7 +168,7 @@ pub fn square_mm() -> [i32; 2] {
 /// (Deathmatch, slice 1) Whether the server plays in the hall. Elsewhere
 /// it plays as the field does (no ladder); its racks hang no firearms.
 pub fn is_hall() -> bool {
-    current() == 2 || current() == 4
+    current() == 2 || current() == 4 || current() == 7
 }
 
 fn plan_of(i: usize) -> (&'static str, &'static str) {
@@ -170,6 +179,7 @@ fn plan_of(i: usize) -> (&'static str, &'static str) {
         4 => (YARD, YARD_FILE),
         5 => (MEADOW, MEADOW_FILE),
         6 => (TOWER, TOWER_FILE),
+        7 => (CRYPT, CRYPT_FILE),
         _ => (PLAN, PLAN_FILE),
     }
 }
@@ -1584,6 +1594,28 @@ mod tests {
         }
     }
 
+    /// (The Tower's world) The Mausoleum builds: the shaft, a pillar, a
+    /// saint's enclosure, the gallery, its spawns on the floor.
+    #[test]
+    fn the_crypt_builds_with_its_levels_and_spawns() {
+        let b = parse(CRYPT).and_then(build).unwrap();
+        println!("the crypt: {} blocks, {} ground", b.blocks.len(), b.ground_count);
+        for name in ["player", "clone", "rack", "stand", "great-rack", "tower-floor"] {
+            assert!(b.anchor(name).is_some(), "the crypt has no `{name}` anchor");
+        }
+        assert_eq!(b.ground_at(0, 0, 0).map(|y| y < -11_000), Some(true), "the shaft's floor of bones, 12 m down");
+        assert_eq!(b.ground_at(0, -9000, 0), Some(-1200), "the bowl's lowest step");
+        assert_eq!(b.ground_at(-45000, -18000, 14000), Some(14000), "a burial pillar's capital");
+        assert_eq!(b.ground_at(49000, 0, 20000).map(|y| y > 2400), Some(true), "the saint on its plinth");
+        assert_eq!(b.ground_at(0, 30000, 3000), Some(0), "the floor between the pillars");
+        let n = (1..=99).map_while(|i| b.anchor(&format!("spawn-{i}"))).count();
+        assert_eq!(n, 24);
+        for i in 1..=n {
+            let a = b.anchor(&format!("spawn-{i}")).unwrap();
+            assert_eq!(b.ground_at(a[0], a[2], a[1] + 1000), Some(0), "spawn-{i} stands on the floor");
+        }
+    }
+
     /// (The root city, slice 1) The tower builds with the city at its
     /// foot: you start on Hall Square, the portal's wicket is open, floor 1
     /// stands on the podium.
@@ -1597,6 +1629,11 @@ mod tests {
         assert_eq!(b.ground_at(0, 10000, 10000), Some(8400), "floor 1, on the podium");
         assert_eq!(b.ground_at(0, 0, 101000), Some(8400), "under floor 2's deck's middle opening");
         assert_eq!(b.ground_at(-8000, -30000, 100300), Some(100000), "the floor jump spot on deck 2");
+        // (the Tower's world) the Pit in the south quarter: the ring's floor, a terrace, the street at its rim
+        let mid = b.anchor("pit-middle").unwrap();
+        assert_eq!(b.ground_at(mid[0], mid[2], 0), Some(-8600), "the ring's floor in the Pit");
+        assert_eq!(b.ground_at(mid[0], mid[2] - 30_000, 0).map(|y| (-8600..0).contains(&y)), Some(true), "a terrace down into it");
+        assert_eq!(b.ground_at(mid[0] - 30_000, mid[2] + 70_000, 500), Some(0), "the street north of it");
     }
 
     /// (Shellshock) The yard (the wheel, tools/yard-wheel.py) builds, with

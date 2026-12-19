@@ -937,11 +937,22 @@ each says what kind of work it is.
   the Tower's arched wall under a torn ceiling; bridges and planks over the
   moat, eight hollow barracks with roofs you can climb, pells and braziers,
   spawns 13 to 24 out on the floor; tools/hall-floor.py writes
-  hall-floor.txt. Left: the Mausoleum as a second deathmatch floor, chosen
-  or rotating with the hall (Ed 2026-12-19, design in the town-map
-  diorama); more cover and detail on the outer floor; tuning from play)
+  hall-floor.txt. The Mausoleum is the second melee floor (floor 13,
+  place `crypt`, tools/crypt-floor.py from the town-map diorama's floor B:
+  burial pillars with faces, the ossuary shaft, saints' enclosures, angel
+  and skeleton statues, the gallery, a graveyard to the wall); the melee
+  match is two matches (`dm::Floors`, stores `deathmatch` and
+  `deathmatch-crypt`): a page plays where it has a seat, else where people
+  are, else the next floor in turn. Left: more cover and detail on the
+  hall's outer floor; a way to pick a floor on the title; tuning from play)
 - The ring and the 1v1 arena as a sunken pit in a ruined quarter of the
-  ground town, terracotta and patina. (new place, not started)
+  ground town, terracotta and patina. (first pass built in the Tower
+  place: the Pit at (0, -272), tools/tower-pit.py, 18 brick terraces down
+  to the ring at -8.6 m with the ring's own walls and gates, a broken
+  arcade, the bronze king fallen, the cistern house; tower-city.mjs carves
+  the basin. Left: bouts there (the duel still plays in the ring place;
+  `pit-yours`/`pit-theirs` anchors wait for it), the guild and night
+  pits, the Cistern ring below)
 - Remove the field (`DUEL_PLACE=field`) entirely. (clean-up, not started)
 - Where the gun range and the meadow go: a town training yard and farmland
   outside the walls were proposed, not confirmed. (owner's call)

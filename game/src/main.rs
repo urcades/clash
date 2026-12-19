@@ -43,7 +43,10 @@ fn main() {
     }
     // (deathmatch, slice 3) the one shared match, in the hall whatever the
     // place above: its own store
-    let dm_dir = format!("{data}/deathmatch");
+    // (the Tower's world, 2026-12-19: a new store for the hall as a floor of
+    // the Tower; its blocks' ids moved, so the old `{data}/deathmatch`'s
+    // block changes are not this hall's)
+    let dm_dir = format!("{data}/deathmatch-floor");
     let dm = match duel::dm::Match::open(std::path::Path::new(&dm_dir)) {
         Ok(m) => {
             // (slice 4: the bots' helper reaches the server on its port)
@@ -55,6 +58,22 @@ fn main() {
         }
         Err(e) => {
             eprintln!("the deathmatch is off: {e}");
+            None
+        }
+    };
+    // (the Tower's world: the melee match's second floor, the Mausoleum,
+    // its own match and store; the hall's and it taken in turn)
+    let crypt_dir = format!("{data}/deathmatch-crypt");
+    let crypt = match duel::dm::Match::open_in(std::path::Path::new(&crypt_dir), duel::dm::CRYPT_PLACE, false) {
+        Ok(m) => {
+            if let Ok(addr) = listener.local_addr() {
+                m.set_port(addr.port());
+            }
+            m.keep();
+            Some(m)
+        }
+        Err(e) => {
+            eprintln!("the Mausoleum's match is off: {e}");
             None
         }
     };
@@ -116,6 +135,7 @@ fn main() {
             Err(e) => eprintln!("the {name} is off: could not make {dir}: {e}."),
         }
     }
-    let (route, sockets) = duel::arenas_app_places(arenas, range, walks, dm, guns);
+    let floors = duel::dm::Floors::new(dm.into_iter().chain(crypt).collect());
+    let (route, sockets) = duel::arenas_app_floors(arenas, range, walks, Some(floors), guns);
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }

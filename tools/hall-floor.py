@@ -29,18 +29,14 @@ Run: python3 tools/hall-floor.py > game/models/hall-floor.txt
 import math
 import sys
 
-M = 1000
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tower_shell  # noqa: E402
+from tower_shell import M, R_IN, R_OUT, h  # noqa: E402,F401
+
 FLOOR = 12                    # the King's Guard's floor (Ed's diorama, 2026-12-19)
 LIFT = FLOOR * 96 * M + 4 * M  # tools/tower-plan.py's level(f)
-R_IN, R_OUT = 76 * M, 82 * M
 BOTTOM = -6000                # the ground's bottom (hall.txt)
-SILL = 3000                   # the arches' sill: windows on the land
-BAYS = 16
-ARCH, SPRING = 20 * M, 30 * M
-CL_W, CL_SILL, CL_SPRING = 8 * M, 52 * M, 62 * M
-CEIL, CEIL_T = 96 * M, 4 * M
-HOLE = 36 * M
-ROW, CELL = 2000, 1000
 FIELD = 84000                # the hall's field grows to here (hall.txt)
 
 out = []
@@ -56,16 +52,6 @@ def box(name, mat, x0, y0, z0, x1, y1, z1, bx=1500, by=1000, bz=1500, cut=0):
         return
     out.append(f"box {name} {mat} {x0} {y0} {z0} {x1} {y1} {z1} {min(bx, x1 - x0)} {min(by, y1 - y0)} {min(bz, z1 - z0)} 0 {cut}")
     count += 1
-
-
-def h(*a):
-    x = 0
-    for v in a:
-        x = (x * 1000003 + int(v * 7919) + 0x9E3779B9) & 0xFFFFFFFF
-        x ^= x >> 15
-        x = (x * 0x2C1B3C6D) & 0xFFFFFFFF
-        x ^= x >> 12
-    return (x & 0xFFFFFF) / 0x1000000
 
 
 # a side's frame: u along the island's side, v outward from the middle (mm)
@@ -204,81 +190,10 @@ for side in "snew":
         x, z = f(u, v)
         anchor(f"spawn-{n}", x, 0, z, math.atan2(x, z) * 1000)
 
-# ---- the Tower's wall round the floor, and the torn ceiling (as yard-floor.py) ----
-
-
-def half_open(w, spring, y):
-    r = w / 2
-    if y < spring:
-        return r
-    d = y - spring
-    return math.sqrt(r * r - d * d) if d < r else -1
-
-
-def rows(solid, y0, y1, name, mat, by=8000, row=ROW):
-    n = 0
-    for z0 in range(-R_OUT, R_OUT, row):
-        zc = z0 + row / 2
-        run = None
-        for x0 in range(-R_OUT, R_OUT + CELL, CELL):
-            on = x0 < R_OUT and solid(x0 + CELL / 2, zc)
-            if on and run is None:
-                run = x0
-            elif not on and run is not None:
-                box(f"{name}-{n}", mat, run, y0, z0, x0, y1, z0 + row, bx=8000, by=by, bz=row)
-                n += 1
-                run = None
-
-
-def wall(y):
-    def solid(x, z):
-        r = math.hypot(x, z)
-        if not (R_IN <= r < R_OUT):
-            return False
-        a = math.atan2(z, x) % (2 * math.pi)
-        bay = 2 * math.pi / BAYS
-        rm = (R_IN + R_OUT) / 2
-        s = rm * abs((a % bay) - bay / 2)
-        if y >= SILL:
-            w = half_open(ARCH, SPRING, y)
-            if w > 0 and s < w:
-                return False
-        s2 = rm * min(a % bay, bay - a % bay)
-        if y >= CL_SILL:
-            w = half_open(CL_W, CL_SPRING, y)
-            if w > 0 and s2 < w:
-                return False
-        return True
-    return solid
-
-
-bands = [BOTTOM, SILL, SPRING]
-bands += list(range(SPRING + 1000, SPRING + ARCH // 2 + 1000, 1000))
-bands += [CL_SILL, CL_SPRING]
-bands += list(range(CL_SPRING + 500, CL_SPRING + CL_W // 2 + 500, 500))
-bands += [CEIL]
-bands = sorted(set(bands))
-for i in range(len(bands) - 1):
-    y0, y1 = bands[i], bands[i + 1]
-    rows(wall((y0 + y1) / 2), y0, y1, f"floor-wall-{i}", "towerstone", by=min(8000, y1 - y0))
-
-
-def ceiling(x, z):
-    r = math.hypot(x, z)
-    if r >= R_OUT:
-        return False
-    a = math.atan2(z, x)
-    k = (a / (2 * math.pi) + 0.5) * 24
-    i = int(k)
-    t = k - i
-    t = t * t * (3 - 2 * t)
-    rag = h(i % 24, 3) * (1 - t) + h((i + 1) % 24, 3) * t
-    ragged = HOLE + (rag - 0.5) * 14 * M + (h(int(x // 2000), int(z // 2000), 7) - 0.5) * 3 * M
-    return r >= ragged
-
-
-rows(lambda x, z: max(abs(x), abs(z)) > 31000 and math.hypot(x, z) < R_IN + 500, -1000, 0, "floor-slab", "concrete", by=1000, row=1000)
-rows(ceiling, CEIL, CEIL + CEIL_T, "floor-ceiling", "towerstone", by=CEIL_T)
+# ---- the Tower's wall round the floor, and the torn ceiling (tools/tower_shell.py) ----
+tower_shell.walls(box, BOTTOM)
+tower_shell.rows(box, lambda x, z: max(abs(x), abs(z)) > 31000 and math.hypot(x, z) < R_IN + 500, -1000, 0, "floor-slab", "concrete", by=1000, row=1000)
+tower_shell.ceiling_slab(box)
 
 print("\n".join(out))
 print(f"# {count} boxes", file=sys.stderr)
