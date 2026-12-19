@@ -346,7 +346,6 @@ for k in range(32):
     if any(adiff(a, g) * rr < GAP_HALF + 2000 for g in GAPS):
         continue
     column("gallery-col", math.cos(a) * rr, math.sin(a) * rr, DECK, DECK + 7000, 600)
-lits = []
 for k in range(8):
     a = math.pi / 8 + k * math.pi / 4 + 0.09
     x, z = math.cos(a) * 72000, math.sin(a) * 72000
@@ -354,9 +353,6 @@ for k in range(8):
     box(nm + "-leg", "iron", x - 50, DECK, z - 50, x + 50, DECK + 700, z + 50, 100, 700, 100, 0)
     box(nm + "-bowl", "iron", x - 300, DECK + 700, z - 300, x + 300, DECK + 850, z + 300, 600, 150, 600, 0)
     box(nm + "-coal", "coal", x - 200, DECK + 850, z - 200, x + 200, DECK + 930, z + 200, 400, 80, 400, 0)
-    lits.append(nm + "-coal")
-for nm in lits:
-    line(f"lit {nm}")
 
 
 # ---------------------------------------------------------------- the keep
@@ -448,6 +444,186 @@ for i, k in enumerate((1, 5, 9, 13)):
     px, pz = ex - c * 1200, ez - s * 1200
     line(f"anchor prize-{i + 1} {int(px)} {DECK} {int(pz)} {int(math.atan2(px, pz) * 1000)}")
 
+# ---------------------------------------------------------------- the lights
+# Ed, 2026-12-19: "at night it's pitch black, and impossible to fight in":
+# fire bowls (`brazier-*`: a heap of flames and a wide pool, day and
+# night), torches in sconces and hanging lanterns (`lamp-*`: lit at dusk,
+# the anchor the flame), candle shrines (`candle-*`: one low warm pool for
+# the bank, each candle's own flame a `wick-*`), and fireflies over the
+# garden and the groves (`fireflies-*`: x y z, the cloud's radius as yaw)
+# (game/client/firelight.js, main.js fireFrame).
+line("# ---- the lights: fire bowls, sconces, hanging lanterns, candle shrines, fireflies ----")
+LIGHTS = {"lamp": 0, "brazier": 0, "candle": 0}
+
+
+def light(kind, x, y, z, yaw=0):
+    LIGHTS[kind] += 1
+    nm = f"{kind}-{LIGHTS[kind]}"
+    line(f"anchor {nm} {int(x)} {int(y)} {int(z)} {int(yaw)}")
+    return nm
+
+
+def fire_bowl(x, y, z, base=0, wide=1000):
+    """a fire bowl standing at (x, z) on y: a stone foot `base` high, an iron bowl, coals"""
+    if base:
+        box("bowl-foot", "oldstone", x - 450, y, z - 450, x + 450, y + base, z + 450, 900, base, 900, 0)
+        y += base
+    else:
+        box("bowl-leg", "iron", x - 80, y, z - 80, x + 80, y + 700, z + 80, 160, 700, 160, 0)
+        y += 700
+    hw = wide // 2
+    box("bowl", "iron", x - hw, y, z - hw, x + hw, y + 200, z + hw, wide, 200, wide, 0)
+    box("bowl-coal", "coal", x - hw + 100, y + 200, z - hw + 100, x + hw - 100, y + 280, z + hw - 100, wide - 200, 80, wide - 200, 0)
+    light("brazier", x, y + 280 + 450, z)
+
+
+def sconce(x, y, z, ox, oz):
+    """a torch in an iron sconce on a wall at (x, z) facing (ox, oz); its flame at y"""
+    tx, tz = x + ox * 160, z + oz * 160
+    bx, bz = x + ox * 80, z + oz * 80
+    box("sconce", "iron", bx - 90, y - 460, bz - 90, bx + 90, y - 310, bz + 90, 180, 150, 180, 0)
+    box("sconce-torch", "timber", tx - 35, y - 310, tz - 35, tx + 35, y - 100, tz + 35, 70, 210, 70, 0)
+    light("lamp", tx, y, tz, math.atan2(ox, oz) * 1000)
+
+
+def lantern(x, y, z, drop):
+    """a lantern hung `drop` under y (a beam or an arm): chain, an open iron cage, its flame"""
+    box("lantern-chain", "iron", x - 25, y - drop + 400, z - 25, x + 25, y, z + 25, 50, 400, 50, 0)
+    yb = y - drop
+    box("lantern-cap", "iron", x - 200, yb + 330, z - 200, x + 200, yb + 400, z + 200, 400, 70, 400, 0)
+    box("lantern-pan", "iron", x - 170, yb, z - 170, x + 170, yb + 60, z + 170, 340, 60, 340, 0)
+    for (sx, sz) in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
+        box("lantern-bar", "iron", x + sx * 170 - 25, yb + 60, z + sz * 170 - 25, x + sx * 170 + 25, yb + 330, z + sz * 170 + 25, 50, 270, 50, 0)
+    light("lamp", x, yb + 200, z)
+
+
+def post_lantern(x, y, z, ox, oz, tall=2800):
+    """an iron post on y with an arm out toward (ox, oz) and a lantern hung from it"""
+    box("lamp-post", "iron", x - 70, y, z - 70, x + 70, y + tall, z + 70, 140, 1000, 140, 0)
+    ax0, az0, ax1, az1 = x, z, x + ox * 700, z + oz * 700
+    box("lamp-arm", "iron", min(ax0, ax1) - 40, y + tall - 120, min(az0, az1) - 40, max(ax0, ax1) + 40, y + tall, max(az0, az1) + 40, 100, 120, 100, 0)
+    lantern(ax1, y + tall - 120, az1, 800)
+
+
+def candles(x, y, z, ox, oz, n=7, ledge=True):
+    """a candle shrine: a stone ledge at (x, z) on y, long across (ox, oz), votive candles on it"""
+    tx, tz = -oz, ox
+    if ledge:
+        for u in (-650, 0, 650):
+            lx, lz = x + tx * u, z + tz * u
+            box("shrine-ledge", "oldstone", lx - 380, y, lz - 380, lx + 380, y + 700, lz + 380, 760, 700, 760, 0)
+        y += 700
+    for i in range(n):
+        u = (i / max(1, n - 1) - 0.5) * 1500 + (h(x, z, i) - 0.5) * 120
+        v = (h(z, x, i) - 0.5) * 260
+        cx, cz = x + tx * u + ox * v, z + tz * u + oz * v
+        ht = 90 + int(h(i, x) * 160)
+        box("candle", "gilt", cx - 30, y, cz - 30, cx + 30, y + ht, cz + 30, 60, ht, 60, 0)
+        line(f"anchor wick-{LIGHTS['candle'] + 1}-{i} {int(cx)} {int(y + ht + 30)} {int(cz)} 0")
+    light("candle", x + ox * 200, y + 250, z + oz * 200)
+
+
+# the gallery: a fire bowl by each pier of the Tower's wall (the spokes'
+# ends have theirs, the bowls above, lit), a torch on the wall's face
+# between every pair of great arches, a sconce on every other column
+for k in range(8):
+    a = math.pi / 8 + k * math.pi / 4 + 0.09
+    light("brazier", math.cos(a) * 72000, DECK + 930 + 450, math.sin(a) * 72000)
+for k in range(8):
+    a = k * math.pi / 4 + 0.09
+    if any(adiff(a, g) * 72000 < GAP_HALF + 3000 for g in GAPS):
+        continue
+    fire_bowl(math.cos(a) * 72000, DECK, math.sin(a) * 72000)
+for k in range(16):
+    a = k * BAY
+    if any(adiff(a, g) * R_IN < GAP_HALF + 2500 for g in GAPS):
+        continue
+    c, s = math.cos(a), math.sin(a)
+    for sd in (-1, 1):
+        aa = a + sd * 3200 / R_IN
+        sconce(math.cos(aa) * R_IN, DECK + 3800, math.sin(aa) * R_IN, -math.cos(aa), -math.sin(aa))
+for k in range(0, 32, 2):
+    a = (k + 0.5) * 2 * math.pi / 32
+    if any(adiff(a, g) * 69500 < GAP_HALF + 2000 for g in GAPS):
+        continue
+    sconce(math.cos(a) * 68900, DECK + 2700, math.sin(a) * 68900, -math.cos(a), -math.sin(a))
+
+# the spokes: a lantern post at a third and two thirds of the way, sides in turn
+for k in range(8):
+    a = math.pi / 8 + k * math.pi / 4
+    c, s = math.cos(a), math.sin(a)
+    for j, rr in enumerate((47000, 59000)):
+        sd = 1 if (j + k) % 2 == 0 else -1
+        post_lantern(c * rr - s * sd * 1250, DECK, s * rr + c * sd * 1250, -s * sd, c * sd)
+
+# the cloister: lanterns hung under its deck over the covered walk, torches
+# on the outer columns' faces looking out on the field
+for k in range(24):
+    a = (k + 0.5) * 2 * math.pi / 24
+    c, s = math.cos(a), math.sin(a)
+    if k % 2 == 0:
+        sconce(c * 38100, 2100, s * 38100, c, s)
+    else:
+        lantern(c * 35400, DECK - 500, s * 35400, 400)
+
+# the keep: torches either side of each door, two in each storey, fire
+# bowls on the first roof's terrace at the axes
+for k in range(4):
+    a = k * math.pi / 2
+    c, s = math.cos(a), math.sin(a)
+    for sd in (-1, 1):
+        aa = a + sd * 2900 / R1
+        sconce(math.cos(aa) * R1, DECK + 3200, math.sin(aa) * R1, math.cos(aa), math.sin(aa))
+for st in range(7):
+    rin, y0 = (R1 - W1, DECK + st * SH) if st < 5 else (R2 - W2, ROOF1 + (st - 5) * SH)
+    for q in (0, 1):
+        aa = math.pi / 4 + (q * 2 + st % 2) * math.pi / 2 + 0.2
+        sconce(math.cos(aa) * rin, y0 + 3600, math.sin(aa) * rin, -math.cos(aa), -math.sin(aa))
+for k in range(4):
+    a = k * math.pi / 2
+    fire_bowl(math.cos(a) * 12600, ROOF1, math.sin(a) * 12600, base=500)
+
+# the plinth's foot and the garden: candle shrines under the trees and on
+# the plinth's face, a lantern post by each bridge's middle, fireflies
+for k in range(8):
+    a = (k + 0.5) * math.pi / 4
+    c, s = math.cos(a), math.sin(a)
+    candles(c * 30900, GARDEN, s * 30900, -c, -s)
+    a2 = k * math.pi / 4 + math.pi / 8 + (0.3 if k % 2 else -0.3)
+    candles(math.cos(a2) * 21000, GARDEN, math.sin(a2) * 21000, math.cos(a2), math.sin(a2), n=9)
+for k in range(4):
+    a = k * math.pi / 2
+    c, s = math.cos(a), math.sin(a)
+    post_lantern(c * 26000 - s * 1750, DECK, s * 26000 + c * 1750, -s, c, tall=2600)
+    a2 = a + math.pi / 4
+    fire_bowl(math.cos(a2) * 24500, GARDEN, math.sin(a2) * 24500, base=700, wide=1100)
+for k in range(8):
+    a = (k + 0.5) * math.pi / 4
+    line(f"anchor fireflies-{k + 1} {int(math.cos(a) * 26000)} {GARDEN + 2500} {int(math.sin(a) * 26000)} 6000")
+
+# the field: a fire bowl on a stone foot by each grove's tree, candles at
+# each ruined shrine's foot, fireflies in the groves
+for b in range(16):
+    a = (b + 0.5) * BAY
+    c, s = math.cos(a), math.sin(a)
+    if b % 2 == 0:
+        aa = a + 0.06
+        fire_bowl(math.cos(aa) * 55500, 0, math.sin(aa) * 55500, base=800, wide=1200)
+        line(f"anchor fireflies-{9 + b // 2} {int(c * 50000)} 2500 {int(s * 50000)} 7000")
+    else:
+        out_of = 2000 / max(abs(c), abs(s)) + 700  # clear of the shrine's square foot
+        candles(c * (50500 - out_of), 0, s * (50500 - out_of), -c, -s, n=9)
+
+# the perches: a lantern on a post at each tip, the prize lit
+for i, k in enumerate((1, 5, 9, 13)):
+    a = (k + 0.5) * BAY
+    c, s = math.cos(a), math.sin(a)
+    far = 95000 if i % 2 == 1 else 93000
+    ex, ez = c * (far + 1000) - s * 1300, s * (far + 1000) + c * 1300
+    post_lantern(ex, DECK, ez, -s, c, tall=2600)
+
+print(f"# lights: {LIGHTS}", file=sys.stderr)
+
 # ---------------------------------------------------------------- anchors
 line("# ---- the spawns: the gallery at the arches, and the cloister's deck ----")
 k = 0
@@ -461,12 +637,12 @@ for q in range(4):
     x, z = math.cos(a) * 35300, math.sin(a) * 35300
     k += 1
     line(f"anchor gun-spawn-{k} {int(x)} {DECK} {int(z)} {int(math.atan2(-x, -z) * 1000)}")
-line("# the duel's marks (unused by Shellshock; the place must have them)")
+line("# the duel's marks (unused by Shellshock); the duel's racks and stands put")
+line("# far off past the floor's sight (Ed 2026-12-19: they stood on the field)")
 line(f"anchor player 0 {DECK} -17000 0")
 line(f"anchor clone 0 {DECK} 17000 3141")
-line("anchor rack 0 0 -45000 0")
-line("anchor stand -45000 0 0 0")
-line(f"anchor great-rack 0 {DECK} 7000 0")
+line("anchor rack 0 0 -900000 0")
+line("anchor stand -900000 0 0 0")
 for q in range(4):
     a = q * math.pi / 2
     line(f"anchor spawn-{q + 1} {int(math.cos(a) * 50000)} 0 {int(math.sin(a) * 50000)} 0")

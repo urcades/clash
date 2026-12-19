@@ -1083,9 +1083,14 @@ window.Place = (() => {
     // nor a soft one's or a mechanism's, nor a piece drawn by itself)
     const soft = new Set(b.plan.soft);
     const hides = (id) => !only && !b.drop[id] && !soft.has(B[7 * id + 6]) && !(b.mechOf && b.mechOf[id] >= 0);
+    // (the Tower's world, Ed 2026-12-19: "the base appears to be a big stone
+    // slab") a floor of the Tower (its `tower-floor` anchor) draws no ground:
+    // what is under it is the Tower's own, drawn far off by the Vista; the
+    // ground is still there to fall on, far below
+    const unseen = !!(b.anchors && b.anchors.get && b.anchors.get("tower-floor"));
     const column = (i, j) => {
       const id = g.index[j * g.w + i];
-      if (id < 0 || b.level[id] >= GONE) return;
+      if (unseen || id < 0 || b.level[id] >= GONE) return;
       const o = 7 * id, h = B[o + 4], cull = hides(id);
       if (!(cull && hidden(b, id, 1, 1, B[o], B[o + 3], B[o + 2], B[o + 5]))) face(id, 1, 1);
       for (const [k, side, ni, nj] of [[0, 1, i + 1, j], [0, -1, i - 1, j], [2, 1, i, j + 1], [2, -1, i, j - 1]]) {
