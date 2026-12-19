@@ -2770,9 +2770,11 @@ const duelMain = (DM) => {
     bowWorld.set(body, { nock, dir: gl > 0.1 ? g.map((v) => v / gl) : d, palm, arrow: r.arrow });
   }
   // the floor frame's arrows: one the server has put down is no longer flown here
+  // (another page's round, a ghost, flies on to where it meets the place: Gun.applyAmmo)
   function bowFloor(arrows) {
     arrowsBy = arrows;
     for (const [id, f] of Array.from(flying)) {
+      if (f.ghost && f.fuseAt === undefined) continue;
       const a = arrows.get(id);
       if (a && a.kind === "flying") f.confirmed = true;
       else if (f.confirmed || (a && a.kind !== "quiver")) flying.delete(id);
@@ -3347,10 +3349,13 @@ const duelMain = (DM) => {
   function ghostBites(f, m, v) {
     try {
       const r = biteBlock(f, m, v);
-      if (HEADLESS || r.kind === "ricochet") return;
+      if (HEADLESS) return;
       const place = Place.current(), out = m.at.map((c, i) => c + m.normal[i] * 0.01), g = Place.groundAt(place, out[0], out[2], out[1], 0);
       const kind = r.cls === "timber" ? "timber" : r.cls === "earth" ? "earth" : "stone";
       const sp = Math.hypot(v[0], v[1], v[2]) || 1, much = Math.min(1, (0.5 * (f.kg || 0.008) * sp * sp) / 500);
+      // (Ed 2026-12-19: heard where it meets the wall, as the shooter's own page hears it)
+      if (r.kind === "ricochet") { noiseAt("blow", m.at, Noise.blowReach(0, true), f.by || 0, 1, { weapon: f.weapon, material: "stone", ricochet: true, charge: much }, true); return; }
+      noiseAt("blow", m.at, Noise.blowReach(0, true), f.by || 0, 1, { weapon: f.weapon, material: kind, charge: much, through: r.kind === "through" }, true);
       Gun.throwDebris(debris, kind, out, m.normal, Math.round(10 + 20 * much), 3, 0.7, g === null || g === undefined ? -Infinity : g + 0.01);
     } catch (e) {
       logOnce("ghost bites", e);
