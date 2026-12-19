@@ -432,6 +432,24 @@ fn stash_place(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(Place
     Ok(None)
 }
 
+/// (Loot) The belt slot a thing of weapon `weapon` taken up goes to on
+/// `body`, if it has a home there and one is free: a roll in the pouches
+/// (`bandage::SLOTS`), a hand grenade in its loops (`grenade::FIRST..`), a
+/// magazine in the chest rig (`gun::RIG_FIRST..`).
+fn belt_slot_for(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<Option<u8>> {
+    let range = if weapon == crate::bandage::ROLL {
+        0..crate::bandage::SLOTS
+    } else if weapon == crate::grenade::FRAG {
+        crate::grenade::FIRST..crate::grenade::FIRST + crate::grenade::WORN
+    } else if crate::gun::is_mag(weapon) {
+        crate::gun::RIG_FIRST..crate::gun::RIG_FIRST + crate::gun::RIG
+    } else {
+        return Ok(None);
+    };
+    let used: Vec<u8> = crate::bandage::pouches_of(r, body)?.into_iter().map(|(s, _)| s).collect();
+    Ok(range.into_iter().find(|s| !used.contains(s)))
+}
+
 /// `body` puts what its hand `hand` holds in its first free carried slot.
 ///
 /// Refused, with nothing written: not the player or the clone; dead or
@@ -511,7 +529,22 @@ pub fn stash(db: &Db<Arena>, body: BodyId, loose: BodyId, now_ms: u64) -> Result
         if is_pack(&row.weapon) || row.weapon == crate::shot::QUIVER_ITEM {
             return refuse(format!("the {} is put on, not carried", row.weapon));
         }
-        let Some((to, in_pack)) = stash_place(tx, body)? else {
+        if row.weapon == crate::items::DEBRIS {
+            return refuse(format!("body {loose} is debris"));
+        }
+        // (a grenade with its pin out is not taken up: it is about to go)
+        if r.loosed.get(&item)?.is_some() {
+            return refuse(format!("the {} is live", row.weapon));
+        }
+        // (loot: Ed 2026-12-19, "I can finally pick up anything that happens
+        // to rest on the ground": a thing goes where it belongs first, a
+        // roll to a belt pouch, a grenade to the grenade loops, a magazine
+        // to the chest rig; else the first free slot, else the pack)
+        let to = match belt_slot_for(&r, body, &row.weapon)? {
+            Some(slot) => Some((Place::Belt { body, slot }, false)),
+            None => stash_place(tx, body)?,
+        };
+        let Some((to, in_pack)) = to else {
             return refuse("your slots are full".into());
         };
         crate::rack::recovered(&r, body, now_ms)?;
@@ -740,6 +773,33 @@ mod tests {
             } })
             .unwrap();
         assert!(stash(&db, PLAYER, loose, 30_000).unwrap_err().contains("put on"));
+        crate::bodies::each_item_in_one_place(&db);
+    }
+
+    /// Loot: a roll put down is taken up again straight to a free belt
+    /// pouch, not a carried slot.
+    #[test]
+    fn a_roll_lying_goes_back_to_the_belt() {
+        let db = spawned();
+        db.write(|tx| crate::bandage::stock(tx, PLAYER, 1)).unwrap();
+        crate::rack::put(&db, PLAYER, RIGHT, crate::rack::PutTo::Feet, 5_000).unwrap();
+        crate::strap::unbelt(&db, PLAYER, 0, RIGHT, 10_000).unwrap();
+        crate::rack::put(&db, PLAYER, RIGHT, crate::rack::PutTo::Feet, 20_000).unwrap();
+        let loose = db
+            .read(|r| -> fold3::Result<Option<BodyId>> {
+                for row in r.items.iter() {
+                    let (_, item) = row?;
+                    if item.weapon == crate::bandage::ROLL && let Place::Floor(b) = item.at {
+                        return Ok(Some(b));
+                    }
+                }
+                Ok(None)
+            })
+            .unwrap()
+            .expect("the roll lies");
+        stash(&db, PLAYER, loose, 30_000).unwrap();
+        assert!(db.read(|r| pockets_of(r, PLAYER)).unwrap().is_empty(), "not in a slot");
+        assert_eq!(db.read(|r| crate::bandage::pouches_of(r, PLAYER)).unwrap().len(), 1, "back on the belt");
         crate::bodies::each_item_in_one_place(&db);
     }
 }

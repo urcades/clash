@@ -56,7 +56,7 @@ window.Doll = (() => {
   // the server's gear.rs POCKETS and pack_slots)
   const POCKETS = 8, PACK_SLOTS = { pack: 8, rucksack: 16 };
   const packSlots = (kind) => PACK_SLOTS[kind] || 0;
-  const NAMES = { broadsword: "sword", "morning-star": "morning star", gloves: "gloves", "oil-pot": "oil pot", roll: "bandage roll" };
+  const NAMES = { frag: "grenade", broadsword: "sword", "morning-star": "morning star", gloves: "gloves", "oil-pot": "oil pot", roll: "bandage roll" };
   const weaponWord = (id) => (!id ? "" : Object.hasOwn(NAMES, id) ? NAMES[id] : id.replace(/-/g, " "));
   const pieceWord = (piece, suit) => `${SUIT_WORDS[suit] ? `${SUIT_WORDS[suit]} ` : ""}${PIECES[piece] || "piece"}`;
   // the arm a part is on (hand and fingers too): 0 left, 1 right, null
@@ -299,6 +299,8 @@ window.Doll = (() => {
     // (the carried slots: a thing lying straight into a slot, no hand needed;
     // a parcel or the like only so)
     if (from.kind === "feet" && (from.weapon || from.stash) && (to.kind === "carry" || (to.kind === "pack" && from.stash))) return one(`stash 1 ${from.id}`);
+    // (loot: a roll or a grenade lying, to its belt place; the server finds it)
+    if (from.kind === "feet" && to.kind === "belt" && (from.stash === ROLL || from.stash === "frag")) return one(`stash 1 ${from.id}`);
     if (from.kind === "feet" && from.weapon) {
       const take = (h) => `swap floor ${from.id} ${h}`;
       if (to.kind === "hand") return one(take(to.hand));
@@ -781,7 +783,7 @@ window.Doll = (() => {
     d.feet.textContent = "";
     d.feet.append(head("At your feet"));
     const feet = g.feet.map((f) => {
-      const t = f.weapon ? { name: weaponWord(f.weapon), cells: pic(null, f.weapon), wide: true } : f.quiver ? { name: "quiver", cells: pic(null, "quiver"), swatch: SWATCH.quiver } : f.pack ? { name: weaponWord(f.pack === true ? "pack" : f.pack), cells: pic(null, f.pack === true ? "pack" : f.pack), swatch: SWATCH.pack } : f.stash ? { name: weaponWord(f.stash), cells: pic(null, f.stash), swatch: SWATCH[f.stash] } : { name: pieceWord(f.piece, f.suit), swatch: SUIT_RGB[f.suit] || SUIT_RGB[0] };
+      const t = f.weapon ? { name: weaponWord(f.weapon), cells: pic(null, f.weapon), wide: true } : f.quiver ? { name: "quiver", cells: pic(null, "quiver"), swatch: SWATCH.quiver } : f.pack ? { name: weaponWord(f.pack === true ? "pack" : f.pack), cells: pic(null, f.pack === true ? "pack" : f.pack), swatch: SWATCH.pack } : f.stash ? { name: f.stash === ROLL ? "bandage" : weaponWord(f.stash), cells: pic(null, f.stash), swatch: SWATCH[f.stash] } : { name: pieceWord(f.piece, f.suit), swatch: SUIT_RGB[f.suit] || SUIT_RGB[0] };
       return tile(s, null, t, { kind: "away" }, { kind: "feet", id: f.id, quiver: !!f.quiver, pack: !!f.pack, ...(f.weapon ? { weapon: f.weapon } : {}), ...(f.stash ? { stash: f.stash } : {}), ...(f.piece !== undefined ? { piece: f.piece } : {}) });
     });
     feet.push(tile(s, null, null, { kind: "away" }, null, { w: g.feet.length ? T : 3 * T + 2 * GAP, empty: g.feet.length ? "drop" : "drop things here" }));
