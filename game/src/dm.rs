@@ -375,7 +375,7 @@ fn sees(a: [i32; 3], b: [i32; 3]) -> bool {
 
 /// (Rules as data, slice 6) The place's spawn points: each one's number
 /// (`spawn-<n>`) and feet. (Shellshock) In the guns-only match, its own
-/// (`gun-spawn-<n>`: the yard's walkway round the edge and its towers).
+/// (`gun-spawn-<n>`: the gallery round the wheel and the cloister's deck).
 fn spawn_points(guns: bool) -> Vec<(u16, [i32; 3])> {
     spawn_anchors(guns).into_iter().zip(1..).map(|(a, n)| (n, [a[0], a[1], a[2]])).collect()
 }
@@ -2628,7 +2628,7 @@ mod tests {
     /// bodies on its walkway round the edge or its towers' roofs, never in
     /// the court, and the next one away from those already standing.
     #[test]
-    fn shellshock_spawns_on_the_walkway_far_apart() {
+    fn shellshock_spawns_on_the_gallery_far_apart() {
         let dir = std::env::temp_dir().join(format!("dm-gunspawn-{}-{}", std::process::id(), now_ms()));
         let m = Match::open_mode(&dir.join("shellshock"), true).unwrap();
         let _here = m.here();
@@ -2636,8 +2636,8 @@ mod tests {
         let mut at = Vec::new();
         for (who, kit) in [("aaa", 0), ("bbb", 1), ("ccc", 2)] {
             let (_, s) = m.join(who, who, "slight", 0, kit).unwrap();
-            assert!(s.pos_mm[1] >= 4_000, "{who} on the walkway or a tower: {:?}", s.pos_mm);
-            assert!(s.pos_mm[0].abs().max(s.pos_mm[2].abs()) >= 30_000, "{who} at the edge: {:?}", s.pos_mm);
+            assert!(s.pos_mm[1] >= 3_000, "{who} on the gallery or the cloister's deck: {:?}", s.pos_mm);
+            assert!(s.pos_mm[0].abs().max(s.pos_mm[2].abs()) >= 24_000, "{who} out from the keep: {:?}", s.pos_mm);
             at.push(s.pos_mm);
         }
         // (each far from the others: the reach is most of the yard)

@@ -368,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn in_the_yard_a_grenade_craters_the_walkway_and_the_court_and_drops_the_cage_whose_bridge_it_breaks() {
+    fn in_the_yard_a_grenade_craters_the_gallery_and_the_field_without_holing_them() {
         let _here = crate::place::Here::set(crate::place::index_of("yard").unwrap());
         let db = crate::schema::memory();
         crate::bodies::ensure_spawned_without_shield(&db).unwrap();
@@ -398,46 +398,17 @@ mod tests {
             tops.dedup();
             tops
         };
-        // (on the south walkway, 4 m up, between two piers: a crater in its
-        // bed, not a hole into the air under it)
-        fly(3, [-39_000, 4000, -46_000]);
+        // (on the gallery, 3 m up by the wall: a crater in its bed)
+        fly(3, [0, 3000, -72_000]);
         let c = ch();
-        let under = column(-39_000, -46_000, &c);
-        let top = under.first().copied().unwrap();
-        assert!(top.0 < 4000 && top.0 >= 3000, "a crater in the walkway: {under:?}");
-        // (on the court: the ground sinks into a bowl)
-        fly(1, [-20_000, -350, -10_000]);
+        let top = column(0, -72_000, &c).into_iter().find(|t| t.0 < 10_000).unwrap();
+        assert!(top.0 < 3000 && top.0 >= 2000, "a crater in the gallery: {top:?}");
+        // (on the field: a bowl in its metre of stone, not a hole into the drop under it)
+        fly(1, [-2_000, 0, -50_000]);
         let c = ch();
-        let mid = column(-20_000, -10_000, &c)[0].0;
-        let rim = column(-21_250, -10_000, &c)[0].0;
-        assert!(mid <= -350 - 500 && rim > mid && rim < -350, "a bowl in the court: middle {mid}, rim {rim}");
-        // (on the ring bridge over chain-1 and its cage: they fall, together)
-        let cage: Vec<u32> = (0..b.blocks.len() as u32)
-            .filter(|&id| b.block(id).is_some_and(|k| k[0] >= -15_400 && k[3] <= -14_600 && k[2] >= -34_400 && k[5] <= -33_600 && k[4] < 4_200 && k[1] > 2_500))
-            .collect();
-        assert!(cage.len() > 50, "the cage: {}", cage.len());
-        db.write(|tx| {
-            let row = tx.items.get(&2)?.unwrap();
-            tx.items.upsert(2, ItemRow { weapon: crate::gun::GRENADE.into(), at: Place::Flying { by: PLAYER }, ..row })?;
-            tx.loosed.upsert(2, Loosed { by: PLAYER, at_ms: T0 - 1000, speed_mm_s: 75_000, from: [-15_000, 8000, -54_000], vel: [0, 0, 75_000] })
-        })
-        .unwrap();
-        // (twice: the first craters the ring's bed, the second breaks through)
-        burst(&db, 2, [-15_000, 8050, -34_000], T0).unwrap();
-        let c = ch();
-        let dropped = cage.iter().filter(|id| c.get(id).is_some_and(|s| s.drop_mm > 0)).count();
-        assert_eq!(dropped, 0, "one burst leaves the ring's bed whole over the chain");
-        let low = column(-15_000, -34_000, &c).into_iter().find(|t| t.0 > 6_000).unwrap().0;
-        db.write(|tx| {
-            let row = tx.items.get(&4)?.unwrap();
-            tx.items.upsert(4, ItemRow { weapon: crate::gun::GRENADE.into(), at: Place::Flying { by: PLAYER }, ..row })?;
-            tx.loosed.upsert(4, Loosed { by: PLAYER, at_ms: T0 - 1000, speed_mm_s: 75_000, from: [-15_000, low, -54_000], vel: [0, 0, 75_000] })
-        })
-        .unwrap();
-        burst(&db, 4, [-15_000, low + 50, -34_000], T0).unwrap();
-        let c = ch();
-        let fell: Vec<i32> = cage.iter().filter_map(|id| c.get(id).filter(|s| s.level < crate::schema::BlockState::GONE).map(|s| s.drop_mm)).collect();
-        assert!(!fell.is_empty() && fell.iter().all(|&d| d > 1000 && d == fell[0]), "the cage falls whole: {:?}", &fell[..fell.len().min(8)]);
+        let low = |x: i32| column(x, -50_000, &c).into_iter().find(|t| t.0 < 10_000).unwrap().0;
+        let (mid, rim) = (low(-2_000), low(-3_250));
+        assert!(mid < 0 && mid > -1000 && rim > mid, "a bowl in the field: middle {mid}, rim {rim}");
     }
 
     #[test]

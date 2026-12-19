@@ -40,30 +40,14 @@ const HALL: &str = include_str!("../models/hall.txt");
 pub const RANGE_FILE: &str = "game/models/range.txt";
 const RANGE: &str = include_str!("../models/range.txt");
 
-/// (Shellshock) the yard (`game/models/yard.txt`): the guns-only match's
-/// own place, the hall's island four times over with towers, a keep and
-/// bridges 8 m up; played as the hall is ([`is_hall`]).
-pub const YARD_FILE: &str = "game/models/yard.txt";
-/// The yard's text is its files run together: the base (`yard.txt`), then
-/// each yard thread's own file (2026-12-17), so they don't collide in one:
-/// the columns' capitals, bases and weeds, which also holds the decor's
-/// shared materials (oldstone .. fern) and their `soft` rows; the sunk
-/// garden under the court; the colonnade's vaults and the iron work; the
-/// statues (written by tools/yard-statues.py); the votive candles (written
-/// by tools/yard-candles.mjs: wax, and the `candle-*` / `wick-*` anchors
-/// the page lights). (The Tower's world, 2026-12-18) last, the Tower's
-/// floor round it all (written by tools/yard-floor.py): the gallery, the
-/// arched wall and the torn ceiling, outside the field, and the
-/// `tower-floor` anchor the page draws the land and the drum by.
-const YARD: &str = concat!(
-    include_str!("../models/yard.txt"),
-    include_str!("../models/yard-columns.txt"),
-    include_str!("../models/yard-garden.txt"),
-    include_str!("../models/yard-vaults.txt"),
-    include_str!("../models/yard-statues.txt"),
-    include_str!("../models/yard-candles.txt"),
-    include_str!("../models/yard-floor.txt")
-);
+/// (Shellshock) the yard: the guns-only match's own place, played as the
+/// hall is ([`is_hall`]). (2026-12-19) A floor of the Tower: the wheel
+/// (`game/models/yard-wheel.txt`, written by tools/yard-wheel.py), a round
+/// keep amid rings out to the Tower's arched wall, then the wall and the
+/// torn ceiling round it and the `tower-floor` anchor the page draws the
+/// land and the drum by (`yard-floor.txt`, written by tools/yard-floor.py).
+pub const YARD_FILE: &str = "game/models/yard-wheel.txt";
+const YARD: &str = concat!(include_str!("../models/yard-wheel.txt"), include_str!("../models/yard-floor.txt"));
 
 /// (Beasts, slice 1) the meadow (`game/models/meadow.txt`): an open field
 /// to walk among the creatures, a mode of its own; its own arenas
@@ -1597,30 +1581,31 @@ mod tests {
         assert_eq!(b.ground_at(-8000, -30000, 100300), Some(100000), "the floor jump spot on deck 2");
     }
 
-    /// (Shellshock) The yard builds, with its levels where its header says.
+    /// (Shellshock) The yard (the wheel, tools/yard-wheel.py) builds, with
+    /// its levels where its doc says, its spawns on the gallery and the
+    /// cloister, a prize at each perch's tip and the drop under the edge.
     #[test]
     fn the_yard_builds_with_its_levels_and_spawns() {
         let b = parse(YARD).and_then(build).unwrap();
-        let hall = parse(HALL).and_then(build).unwrap();
-        println!("the yard: {} blocks (the hall: {})", b.blocks.len(), hall.blocks.len());
-        assert_eq!((1..=20).filter(|i| b.anchor(&format!("gun-spawn-{i}")).is_some()).count(), 20);
-        assert_eq!(b.ground_at(3000, -5000, 1000), Some(-400), "the court's middle, under the keep");
-        assert_eq!(b.standing_top(0, -46250, 2000), 4000, "the south walkway");
-        assert_eq!(b.standing_top(46250, 46250, 2000), 4000, "the walkway's corner");
-        assert_eq!(b.standing_top(34000, 34000, 9000), 8000, "a tower's roof");
-        assert_eq!(b.standing_top(0, 20000, 9000), 8000, "a spoke");
-        assert_eq!(b.standing_top(20000, 34000, 9000), 8000, "the high ring");
-        assert_eq!(b.standing_top(7000, 1500, 3000), 8000, "the keep's roof, round its first storey");
-        assert_eq!(b.standing_top(5200, 0, 2000), 12000, "the keep's first terrace");
-        assert_eq!(b.standing_top(4000, 4000, 2000), 16000, "its second");
-        assert_eq!(b.standing_top(0, 0, 2000), 20000, "its third, inside the spire");
-        assert_eq!(b.ground_at(0, 0, 11000), Some(8000), "inside its first storey");
-        assert_eq!(b.plan.climbs.len(), 5, "the ladders");
-        assert!(b.in_climb([-36500, 4000, -29600]), "halfway up the south-west tower's ladder");
-        assert!(!b.in_climb([-36500, 4000, -27000]), "off it");
-        assert_eq!(b.ground_at(4000, 4000, 6000), Some(4000), "the keep's floor");
-        assert_eq!(b.ground_at(-5000, 16000, -1000), Some(-5600), "the sunk garden's floor, under the hole");
-        assert_eq!(b.standing_top(-1500, 18000, 1000), -350, "the court beside the garden's hole");
+        println!("the yard: {} blocks", b.blocks.len());
+        for i in 1..=20 {
+            let a = b.anchor(&format!("gun-spawn-{i}")).unwrap();
+            assert_eq!(b.standing_top(a[0], a[2], a[1] + 1000), 3000, "gun-spawn-{i} stands on a deck");
+        }
+        for i in 1..=4 {
+            let a = b.anchor(&format!("prize-{i}")).unwrap();
+            assert_eq!(b.standing_top(a[0], a[2], a[1] + 1000), 3000, "prize-{i} on its perch's tip");
+        }
+        assert_eq!(b.standing_top(50_000, 0, 1000), 0, "the field");
+        assert_eq!(b.standing_top(-25_000, 8_000, 1000), -3500, "the sunk garden");
+        assert_eq!(b.standing_top(0, 25_000, 4000), 3000, "a bridge over it");
+        assert_eq!(b.standing_top(0, -35_000, 4000), 3000, "the cloister's deck");
+        assert_eq!(b.ground_at(-35_000, 0, 2000), Some(0), "the covered walk under it");
+        assert_eq!(b.standing_top(64_500, 0, 5000), 1500, "the third of the steps up to the gallery");
+        assert_eq!(b.standing_top(-72_000, 0, 5000), b.plan.field[1] + 1000, "a gap in the gallery: the spikes far below");
+        assert_eq!(b.ground_at(8_000, -6_000, 8000), Some(3000), "inside the keep, on the plinth");
+        assert_eq!(b.ground_at(8_000, 6_000, 14_000), Some(9000), "the keep's second storey");
+        assert_eq!(b.ground_at(12_000, 2_000, 40_000), Some(33_000), "the keep's first roof");
     }
 
     #[test]
