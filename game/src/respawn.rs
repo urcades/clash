@@ -563,7 +563,7 @@ pub(crate) fn drop_belongings(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Po
     let mut items: Vec<ItemId> = crate::items::held(&tx.read(), crate::schema::Holder::Body(body))?
         .into_iter()
         .filter_map(|(id, row)| match row.at {
-            Place::Held { body: on, .. } | Place::Worn { body: on } | Place::Stowed { body: on } | Place::OnBack { body: on } | Place::Hung { body: on, .. } if on == body => Some(id),
+            Place::Held { body: on, .. } | Place::Worn { body: on } | Place::Stowed { body: on } | Place::OnBack { body: on } | Place::Hung { body: on, .. } | Place::Pocket { body: on, .. } if on == body => Some(id),
             _ => None,
         })
         .collect();

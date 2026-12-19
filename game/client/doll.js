@@ -52,6 +52,10 @@ window.Doll = (() => {
   const ROLL = "roll";
   // (inventory, slice 3: the pack's place and its times, as the server's gear.rs)
   const PACK_SPOT = 3, REACH_MS = 1500, WEAR_MS = 2000;
+  // (inventory, the carried slots: every body's own, and each pack's, as
+  // the server's gear.rs POCKETS and pack_slots)
+  const POCKETS = 8, PACK_SLOTS = { pack: 8, rucksack: 16 };
+  const packSlots = (kind) => PACK_SLOTS[kind] || 0;
   const NAMES = { broadsword: "sword", "morning-star": "morning star", gloves: "gloves", "oil-pot": "oil pot", roll: "bandage roll" };
   const weaponWord = (id) => (!id ? "" : Object.hasOwn(NAMES, id) ? NAMES[id] : id.replace(/-/g, " "));
   const pieceWord = (piece, suit) => `${SUIT_WORDS[suit] ? `${SUIT_WORDS[suit]} ` : ""}${PIECES[piece] || "piece"}`;
@@ -205,6 +209,8 @@ window.Doll = (() => {
       quiver: view.quiver || 0,
       // (inventory, slice 3: what is in the worn pack, by room)
       pack: (view.pack || []).slice().sort((a, b) => a.n - b.n),
+      // (inventory, the carried slots: what is in your own, by slot)
+      carried: (view.carried || []).slice().sort((a, b) => a.n - b.n),
       armour: (view.armour || []).slice().sort((a, b) => a.piece - b.piece),
       feet: (view.feet || []).slice(),
     };
@@ -231,6 +237,8 @@ window.Doll = (() => {
       if (to.kind === "hung") return held.weapon === ROLL ? { refuse: "A roll goes on the belt." } : one(`hang 1 ${from.hand} ${to.spot}`);
       // (inventory, slice 3: into the worn pack)
       if (to.kind === "pack") return view.wornPack ? one(`pack 1 ${from.hand}`) : { refuse: "You wear no pack." };
+      // (the carried slots: into the first free one)
+      if (to.kind === "carry") return one(`pocket 1 ${from.hand}`);
       if (to.kind === "away") return one(`put 1 ${from.hand} feet`);
       if (to.kind === "hand" && to.hand !== from.hand) return one(held.both ? "grip 1 1" : "grip 1 2");
       return null;
@@ -258,16 +266,23 @@ window.Doll = (() => {
       }
       return null;
     }
-    // (inventory, slice 3: out of the worn pack, a reach of REACH_MS)
-    if (from.kind === "pack") {
-      if (!g.pack.some((r) => r.n === from.n)) return null;
-      if (to.kind === "hand") return one(`unpack 1 ${from.n} ${to.hand}`);
-      if (to.kind === "away") {
-        const h = freeHand(view);
-        if (h === null) return { refuse: "You have no free hand." };
-        return { lines: [{ line: `unpack 1 ${from.n} ${h}`, after: 0 }, { line: `put 1 ${h} feet`, after: REACH_MS + 60 }] };
-      }
-      return null;
+    // (inventory, slice 3: out of the worn pack, a reach of REACH_MS; the
+    // carried slots: out of your own, a quick reach. Anywhere else but a
+    // hand, through a free hand)
+    if (from.kind === "pack" || from.kind === "carry") {
+      const list = from.kind === "pack" ? g.pack : g.carried;
+      const r = list.find((x) => x.n === from.n);
+      if (!r) return null;
+      const out = (h) => `${from.kind === "pack" ? "unpack" : "unpocket"} 1 ${from.n} ${h}`, ms = from.kind === "pack" ? REACH_MS : moveMs;
+      if (to.kind === "hand") return one(out(to.hand));
+      if (to.kind === from.kind) return null;
+      const then = { away: (x) => `put 1 ${x} feet`, pack: (x) => (view.wornPack ? `pack 1 ${x}` : null), carry: (x) => `pocket 1 ${x}`, belt: (x) => `belt 1 ${x}`, hung: (x) => `hang 1 ${x} ${to.spot}`, sheath: (x) => `stow 1 ${x}` }[to.kind];
+      if (!then) return null;
+      const h = freeHand(view);
+      if (h === null) return { refuse: "You have no free hand." };
+      const next = then(h);
+      if (next === null) return { refuse: "You wear no pack." };
+      return { lines: [{ line: out(h), after: 0 }, { line: next, after: ms + 60 }] };
     }
     if (from.kind === "belt") {
       if (to.kind === "hand") return one(`unbelt 1 ${from.slot} ${to.hand}`);
@@ -281,6 +296,9 @@ window.Doll = (() => {
     if (from.kind === "worn" && to.kind === "away") return { lines: [], strap: { what: STRIP, target: from.piece } };
     // (inventory, slice 4: a weapon lying taken up into a hand, or through a
     // free hand onto a place or into the pack: looting)
+    // (the carried slots: a thing lying straight into a slot, no hand needed;
+    // a parcel or the like only so)
+    if (from.kind === "feet" && (from.weapon || from.stash) && (to.kind === "carry" || (to.kind === "pack" && from.stash))) return one(`stash 1 ${from.id}`);
     if (from.kind === "feet" && from.weapon) {
       const take = (h) => `swap floor ${from.id} ${h}`;
       if (to.kind === "hand") return one(take(to.hand));
@@ -317,6 +335,9 @@ window.Doll = (() => {
     if (/pack is full/.test(m)) return "The pack is full.";
     if (/no pack is worn/.test(m)) return "You wear no pack.";
     if (/does not go in a pack/.test(m)) return "A pack doesn't go in a pack.";
+    if (/slots are full/.test(m)) return "You've no room left to carry it."; // (the carried slots)
+    if (/worn, not carried|put on, not carried/.test(m)) return "Put that on instead.";
+    if (/nothing is in that slot/.test(m)) return "Nothing's there.";
     if (/hangs there already/.test(m)) return "Something hangs there already.";
     if (/nothing hangs there/.test(m)) return "Nothing hangs there.";
     if (/doesn't fit|does not fit/.test(m)) return "It doesn't fit."; // (creatures 1a)
@@ -468,6 +489,8 @@ window.Doll = (() => {
     hint: `position:absolute;bottom:14px;left:0;right:0;text-align:center;color:${DIM};`,
   };
   // the suits' colours, a worn piece's tile (no voxels of its own here)
+  // (things with no picture: a flat swatch of their colour)
+  const SWATCH = { quiver: "#7a5a36", pack: "#6b5a44", rucksack: "#4f4232", parcel: "#a08a60" };
   const SUIT_RGB = ["#8a8a8a", "#b39a72", "#9aa0a6", "#c4c9d1", "#8d939c", "#9c7a4e", "#6f7d6a"];
   // the worn tiles as a body seen from the front (its right on your left):
   // [piece, column, row, columns spanned]
@@ -658,7 +681,7 @@ window.Doll = (() => {
     const words = [(view.form === 1 ? ["a woman"] : []).concat(build(view.figures)), state(view.snap, view)];
     // (the words and tiles are made anew only when they change, and never
     // under a drag: a drag or a hover begun on them is kept)
-    const key = JSON.stringify([g, words, hurts, view.busy || null, s.msg || null, view.wornPack, view.wornQuiver]);
+    const key = JSON.stringify([g, words, hurts, view.busy || null, s.msg || null, view.wornPack, view.wornQuiver, view.packKind || null, view.load || null]);
     if (key !== s.bodyKey && !s.drag) {
       s.bodyKey = key;
       drawLists(s, view, g, words, hurts);
@@ -670,8 +693,8 @@ window.Doll = (() => {
     const d = s.dom, pic = (item, weapon) => (s.handlers.pictureOf ? s.handlers.pictureOf(item, weapon) : null) || [];
     const thingOf = (r, wide = true) => {
       if (!r || !r.weapon) return null;
-      const name = r.weapon === ROLL ? "bandage" : r.weapon === "quiver" ? "quiver" : weaponWord(r.weapon);
-      return { name, cells: r.weapon === ROLL || r.weapon === "quiver" ? [] : pic(r.item, r.weapon), wide };
+      const name = r.weapon === ROLL ? "bandage" : weaponWord(r.weapon);
+      return { name, cells: r.weapon === ROLL ? [] : pic(r.item, r.weapon), wide, swatch: SWATCH[r.weapon] };
     };
     // left: you, in words
     d.left.textContent = "";
@@ -726,23 +749,40 @@ window.Doll = (() => {
     const qp = [];
     if (view.wornQuiver) qp.push(tile(s, "quiver", { name: count, long: `quiver, ${count}`, cells: [], swatch: "#7a5a36" }, { kind: "hung", spot: 2 }, { kind: "hung", spot: 2 }));
     else qp.push(tile(s, "quiver", null, null, null, { empty: g.quiver > 0 ? `${count}, with the bow` : "none worn" }));
-    if (view.wornPack) qp.push(tile(s, "pack", { name: "pack", cells: [], swatch: "#6b5a44" }, { kind: "pack" }, { kind: "hung", spot: PACK_SPOT }));
+    const kind = view.packKind || "pack";
+    if (view.wornPack) qp.push(tile(s, "pack", { name: weaponWord(kind), long: `${weaponWord(kind)}, ${packSlots(kind)} more slots`, cells: pic(null, kind), swatch: SWATCH.pack }, { kind: "pack" }, { kind: "hung", spot: PACK_SPOT }));
     else qp.push(tile(s, "pack", null, null, null, { empty: "none worn" }));
     carry.append(rowOf(...qp));
-    if (view.wornPack) {
-      carry.append(head("In the pack"));
-      const inside = g.pack.map((r) => tile(s, null, thingOf(r, false), { kind: "pack" }, { kind: "pack", n: r.n }));
-      inside.push(tile(s, null, null, { kind: "pack" }, null, { empty: "drop here" }));
-      carry.append(rowOf(...inside));
+    // (inventory, the carried slots: Ed 2026-12-19, "a space for true
+    // freeform inventory... without a pack... maybe 8 slots. adding a pack
+    // should double or triple the space") your own slots, then the pack's
+    const room = POCKETS + (view.wornPack ? packSlots(kind) : 0), used = g.carried.length + (view.wornPack ? g.pack.length : 0);
+    const ih = head(`Inventory`);
+    ih.append(el("span", `margin-left:auto;color:${used >= room ? RED : DIM};letter-spacing:0;text-transform:none;`, `${used} of ${room}${view.load ? ` · ${view.load}` : ""}`));
+    carry.append(ih);
+    const own = [];
+    for (let n = 0; n < POCKETS; n++) {
+      const r = g.carried.find((x) => x.n === n);
+      own.push(tile(s, null, r ? thingOf(r, false) : null, { kind: "carry" }, r ? { kind: "carry", n } : null, { empty: "" }));
     }
+    carry.append(rowOf(...own));
+    if (view.wornPack) {
+      carry.append(el("div", `${KEY}font-size:9px;margin:8px 0 4px;`, `in the ${weaponWord(kind)}`));
+      const inside = [];
+      for (let n = 0; n < packSlots(kind); n++) {
+        const r = g.pack.find((x) => x.n === n);
+        inside.push(tile(s, null, r ? thingOf(r, false) : null, { kind: "pack" }, r ? { kind: "pack", n } : null, { empty: "", css: "border-style:dashed;" }));
+      }
+      carry.append(rowOf(...inside));
+    } else carry.append(el("div", `color:${FAINT};margin-top:6px;`, "A pack adds slots: the outfitter on the quay sells them."));
     d.right.append(worn, carry);
 
     // under the doll: at your feet
     d.feet.textContent = "";
     d.feet.append(head("At your feet"));
     const feet = g.feet.map((f) => {
-      const t = f.weapon ? { name: weaponWord(f.weapon), cells: pic(null, f.weapon), wide: true } : f.quiver ? { name: "quiver", cells: [], swatch: "#7a5a36" } : f.pack ? { name: "pack", cells: [], swatch: "#6b5a44" } : { name: pieceWord(f.piece, f.suit), swatch: SUIT_RGB[f.suit] || SUIT_RGB[0] };
-      return tile(s, null, t, { kind: "away" }, { kind: "feet", id: f.id, quiver: !!f.quiver, pack: !!f.pack, ...(f.weapon ? { weapon: f.weapon } : {}), ...(f.piece !== undefined ? { piece: f.piece } : {}) });
+      const t = f.weapon ? { name: weaponWord(f.weapon), cells: pic(null, f.weapon), wide: true } : f.quiver ? { name: "quiver", cells: pic(null, "quiver"), swatch: SWATCH.quiver } : f.pack ? { name: weaponWord(f.pack === true ? "pack" : f.pack), cells: pic(null, f.pack === true ? "pack" : f.pack), swatch: SWATCH.pack } : f.stash ? { name: weaponWord(f.stash), cells: pic(null, f.stash), swatch: SWATCH[f.stash] } : { name: pieceWord(f.piece, f.suit), swatch: SUIT_RGB[f.suit] || SUIT_RGB[0] };
+      return tile(s, null, t, { kind: "away" }, { kind: "feet", id: f.id, quiver: !!f.quiver, pack: !!f.pack, ...(f.weapon ? { weapon: f.weapon } : {}), ...(f.stash ? { stash: f.stash } : {}), ...(f.piece !== undefined ? { piece: f.piece } : {}) });
     });
     feet.push(tile(s, null, null, { kind: "away" }, null, { w: g.feet.length ? T : 3 * T + 2 * GAP, empty: g.feet.length ? "drop" : "drop things here" }));
     const fr = rowOf(...feet);

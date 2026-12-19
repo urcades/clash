@@ -1631,6 +1631,17 @@ pub enum ClientMsg {
     /// <n> <hand>`).
     Pack(BodyId, u8),
     Unpack(BodyId, u8, u8),
+    /// Inventory, the carried slots: what a hand holds put in the first
+    /// free slot (`pocket <body> <hand>`), the thing in slot `n` taken out
+    /// (`unpocket <body> <n> <hand>`), a thing lying taken straight into a
+    /// slot (`stash <body> <loose body>`), a pack bought from the
+    /// outfitter (`buy <body> pack|rucksack`), the parcel handed over
+    /// (`deliver <body>`).
+    Pocket(BodyId, u8),
+    Unpocket(BodyId, u8, u8),
+    Stash(BodyId, BodyId),
+    Buy(BodyId, String),
+    Deliver(BodyId),
 }
 
 /// `loose <body> <arrow> <share_pm> <from x y z mm> <dir x y z × 1000>
@@ -2509,6 +2520,18 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["unpack", body, n, hand] => Ok(ClientMsg::Unpack(fighter(body)?, n.parse().map_err(|_| format!("{n:?} is not a room"))?, parse_hand(hand)?)),
         ["gear", body, loose] => Ok(ClientMsg::Gear(fighter(body)?, loose.parse().map_err(|_| format!("{loose:?} is not a body"))?)),
         ["gear", ..] => Err("a gear line is `gear <body> <loose body>`".into()),
+        ["pocket", body, hand] => Ok(ClientMsg::Pocket(fighter(body)?, parse_hand(hand)?)),
+        ["unpocket", body, n, hand] => Ok(ClientMsg::Unpocket(
+            fighter(body)?,
+            n.parse().ok().filter(|n| *n < crate::gear::POCKETS).ok_or("a slot is 0 to 7")?,
+            parse_hand(hand)?,
+        )),
+        ["stash", body, loose] => Ok(ClientMsg::Stash(fighter(body)?, loose.parse().map_err(|_| format!("{loose:?} is not a body"))?)),
+        ["buy", body, what @ ("pack" | "rucksack")] => Ok(ClientMsg::Buy(fighter(body)?, (*what).to_string())),
+        ["deliver", body] => Ok(ClientMsg::Deliver(fighter(body)?)),
+        ["pocket" | "unpocket" | "stash" | "buy" | "deliver", ..] => {
+            Err("a pocket line is `pocket <body> <hand>`, `unpocket <body> <slot> <hand>`, `stash <body> <loose body>`, `buy <body> pack|rucksack` or `deliver <body>`".into())
+        }
         ["hang" | "unhang", ..] => Err("a hang line is `hang <body> <hand> <place>`, an unhang line `unhang <body> <place> <hand>`".into()),
         ["belt" | "unbelt", ..] => Err("a belt line is `belt <body> <hand>`, an unbelt line `unbelt <body> <slot> <hand>`".into()),
         ["pull-from", body, arrow, x, z] => Ok(ClientMsg::PullFrom(

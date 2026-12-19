@@ -160,6 +160,7 @@ fn on(at: &Place, body: BodyId) -> bool {
         | Place::OnBack { body: b }
         | Place::Carried { body: b, .. }
         | Place::Hung { body: b, .. }
+        | Place::Pocket { body: b, .. }
         // (its armour stand: `armour::dress` dresses it from one)
         | Place::Stand { body: b, .. } => *b == body,
         _ => false,

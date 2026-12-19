@@ -637,6 +637,11 @@ pub enum Place {
     /// Inventory, slice 3: an item in pack item `pack`, at its `n`th room
     /// (wherever the pack is: worn, lying, held).
     InPack { pack: ItemId, n: u8 },
+    /// Inventory, the carried slots (Ed, 2026-12-19: "a space for true
+    /// freeform inventory... without a pack... maybe 8 slots"): an item a
+    /// body carries in its own slot `n` (0..[`crate::gear::POCKETS`]),
+    /// beside what hangs on it and what its pack holds; no `holds` row.
+    Pocket { body: BodyId, n: u8 },
 }
 
 /// (Performance pass, slice 4) What holds an item, by its place: the key
@@ -671,6 +676,7 @@ pub fn holder_of(at: &Place) -> Holder {
         | Place::Lodged { body, .. }
         | Place::OnBack { body }
         | Place::Carried { body, .. }
+        | Place::Pocket { body, .. }
         | Place::Hung { body, .. } => Holder::Body(body),
         Place::Quiver { bow: item, .. } | Place::With { item } | Place::InShield { item, .. } | Place::InPack { pack: item, .. } => Holder::Item(item),
         Place::Rack(p) => Holder::Rack(p),
@@ -1845,7 +1851,8 @@ pub const SCHEMA_VERSION: u64 = 29;
 /// 101: cords (schema 29): the `tendon_ok` view moved fold3's derived
 /// keyspace ids, so a store from before would not open (the deathmatch and
 /// the guns-only match were off on gen 67 and 68).
-pub const FORMAT_VERSION: u64 = 101;
+/// 102: inventory, the carried slots: `Place::Pocket`.
+pub const FORMAT_VERSION: u64 = 102;
 
 /// The store was written by a different format than this code reads.
 #[derive(Debug)]

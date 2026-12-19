@@ -553,7 +553,10 @@ const duelMain = (DM) => {
     if (!m || !TalkBox.typed()) return;
     const k = Number(m[1]) - 1, v = Talk.view(talking.talk, talkFlags);
     if (k >= v.choices.length) return;
-    if (!Talk.choose(talking.talk, k, talkFlags)) talkEnd();
+    const go = Talk.choose(talking.talk, k, talkFlags);
+    // (the carried slots: a choice's server line, a sale or a handing over)
+    for (const line of talking.talk.sends.splice(0)) dollQueue.push({ line, at: now });
+    if (!go) talkEnd();
     else TalkBox.show(Talk.view(talking.talk, talkFlags), now);
   }
   if (typeof window !== "undefined" && TOWER) {
@@ -585,35 +588,43 @@ const duelMain = (DM) => {
   }
   // (the errand: Ed 2026-12-18, "a simple fetch quest... grab a misplaced
   // delivery from another shop across the canal") The outfitter asks for
-  // her parcel (talkFlags.parcelAsked); it lies by the healer's door
-  // (Talk.PARCEL), drawn until it is picked up with E held (parcelGot);
-  // given to her in a talk it is done (parcelDone). A note in the corner
-  // says what is left to do. Page-local, as the talks are.
-  const PARCEL_ID = 4300000;
-  let parcelSet = null;
-  function drawParcel(bodies) {
-    if (!town || talkFlags.parcelGot || voxelMm === null) return;
-    if (!parcelSet) { parcelSet = Voxels.create(); for (const v of Talk.parcelCells(voxelMm)) Voxels.put(parcelSet, v.part, v.x, v.y, v.z, 0, 0, v.rgb); }
-    if (!showRackModel(PARCEL_ID, "parcel", parcelSet)) return;
-    const m = new Float32Array(16), at = Talk.PARCEL.at;
-    m[0] = Math.cos(0.4); m[2] = -Math.sin(0.4); m[5] = 1; m[8] = Math.sin(0.4); m[10] = Math.cos(0.4); m[15] = 1;
-    m[12] = at[0]; m[13] = at[1]; m[14] = at[2];
-    bodies.push({ id: PARCEL_ID, bones: m, rest: swordRest, hide: NO_HIDE });
-  }
+  // her parcel (talkFlags.parcelAsked); it lies by the healer's door, a
+  // real thing the server keeps (gear::PARCEL_ITEM): held E takes it
+  // straight into your inventory (`stash`; Ed 2026-12-19: "when I pick up
+  // the package... it should end up in the inventory"); carrying it is
+  // parcelGot; handed over in a talk (`deliver`) it is done (parcelDone)
+  // and goes back to its door for the next errand. A note in the corner
+  // says what is left to do.
+  const carriesParcel = () => {
+    const mine = [...(carried.get(PLAYER) || []), ...(wornPack(PLAYER) !== null ? packs.get(wornPack(PLAYER)) || [] : [])];
+    return mine.some((r) => r.weapon === PARCEL_ITEM) || [0, 1].some((h) => { const x = holds && holds.get(`${PLAYER}:${h}`); return !!x && x.weapon === PARCEL_ITEM; });
+  };
+  let parcelSent = -Infinity;
   function parcelFrame(dt, rackTarget) {
-    if (!town || talkFlags.parcelGot || fp.locked) return false;
-    const at = Talk.PARCEL.at, d = Math.hypot(at[0] - player.p[0], at[2] - player.p[2]);
-    if (d > Talk.PARCEL.reach || Math.abs(at[1] - player.p[1]) > 1.2 || (rackTarget && rackTarget.d <= d)) return false;
+    if (!town || fp.locked || talking) return false;
+    let best = null;
+    for (const piece of Pieces.list(pieces)) {
+      if (piece.kind !== Pieces.ITEM || piece.item !== PARCEL_ITEM || piece.placed === false) continue;
+      const at = piece.sim ? piece.sim.c : piece.at;
+      if (!at) continue;
+      const d = Math.hypot(at[0] - player.p[0], at[2] - player.p[2]);
+      if (d <= Talk.PARCEL.reach && Math.abs(at[1] - player.p[1]) <= 1.2 && (!best || d < best.d)) best = { id: piece.id, d };
+    }
+    if (!best || (rackTarget && rackTarget.d <= best.d)) return false;
     swapTarget = null; putOffer = null;
     if (!talkFlags.parcelAsked) { swapOffer = { text: "a parcel in sackcloth, tied with red twine: not yours", take: false }; return true; }
-    swapOffer = { text: "hold E: pick up the outfitter's parcel", take: true };
+    swapOffer = { text: "hold E: take the outfitter's parcel", take: true };
     if (!Rack.hold(holdE, input.held.has("KeyE"), dt, true, "parcel", null)) return true;
-    talkFlags.parcelGot = true;
-    Readout.push(seenLog, { key: "parcel", one: "You take up the parcel. It's heavier than it looks." }, performance.now(), readoutKnobs);
+    const now = performance.now();
+    if (now - parcelSent < 1000) return true;
+    parcelSent = now;
+    dollQueue.push({ line: `stash 1 ${best.id}`, at: now });
+    Readout.push(seenLog, { key: "parcel", one: "You stow the parcel. It's heavier than it looks." }, now, readoutKnobs);
     return true;
   }
   function errandFrame() {
     if (!TOWER) return;
+    talkFlags.parcelGot = carriesParcel();
     TalkBox.note(!town || input.tab || !talkFlags.parcelAsked || talkFlags.parcelDone ? null
       : talkFlags.parcelGot ? "Bring the parcel back to Isaura, the outfitter, on the quay row."
       : "Fetch Isaura's parcel from Sister Maelis, the healer, across the canal.");
@@ -1676,10 +1687,15 @@ const duelMain = (DM) => {
   // its back, hung, in its pouches and in the pack it wears (and the pack
   // and quiver themselves), grams, at `gear.burden_pm` of that, as worn
   // armour. A thing with no weapon row weighs GEAR_G's grams.
-  const GEAR_G = { roll: 60, quiver: 450, pack: 900 };
-  const gearBurden = (id) => {
+  // (the carried slots: and what is in them; the rucksack heavier, the
+  // parcel of dyed wool heavy. Past what its strength carries easily,
+  // CARRY_G × its muscle, a load weighs in whole: overburdened)
+  const GEAR_G = { roll: 60, quiver: 450, pack: 900, rucksack: 1900, parcel: 2500 };
+  const CARRY_G = 14000;
+  const carryG = (id) => CARRY_G * (bodyFigures.get(id) && Number(bodyFigures.get(id).muscle) > 0 ? Number(bodyFigures.get(id).muscle) / 1000 : 1);
+  const gearGrams = (id) => {
     if (!arms) return 0;
-    const things = [stowed.get(id), backs.get(id), ...(hung.get(id) || []), ...(pouches.get(id) || [])];
+    const things = [stowed.get(id), backs.get(id), ...(hung.get(id) || []), ...(pouches.get(id) || []), ...(carried.get(id) || [])];
     const pack = wornPack(id);
     if (pack !== null) things.push(...(packs.get(pack) || []));
     let sum = 0;
@@ -1688,8 +1704,14 @@ const duelMain = (DM) => {
       const g = arms.weapons[t.weapon] ? Weapons.itemGrams(arms, t.weapon, t.item) : null;
       sum += g === null ? GEAR_G[t.weapon] || 0 : g;
     }
-    return (sum * (Number.isFinite(tuningValues["gear.burden_pm"]) ? tuningValues["gear.burden_pm"] : 250)) / 1000;
+    return sum;
   };
+  const gearBurden = (id) => {
+    const sum = gearGrams(id), easy = carryG(id), pm = Number.isFinite(tuningValues["gear.burden_pm"]) ? tuningValues["gear.burden_pm"] : 250;
+    return (Math.min(sum, easy) * pm) / 1000 + Math.max(0, sum - easy);
+  };
+  // the words for body `id`'s load (the TAB inventory's): light, heavy, overburdened
+  const loadWords = (id) => { const k = gearGrams(id) / carryG(id); return k > 1 ? "overburdened" : k > 0.7 ? "heavy" : "light"; };
   // (faster networking: worked out once a body a frame, not at each ask:
   // a suit of power armour's every voxel was walked several times a frame
   // for each bot, about a ninth of the bots' helper's time)
@@ -2275,6 +2297,10 @@ const duelMain = (DM) => {
   // and the pack body `body` wears (its pack place, spot 3)
   let packs = new Map();
   const PACK_SPOT = 3, PACK_ITEM = "pack";
+  // (inventory, the carried slots) what each body carries in its own slots
+  // (body → [{ n, item, weapon }]); the larger pack; the errand's parcel
+  let carried = new Map();
+  const RUCKSACK_ITEM = "rucksack", PARCEL_ITEM = "parcel", isPackItem = (w) => w === PACK_ITEM || w === RUCKSACK_ITEM;
   // (inventory, slice 5) what the clone's draw (Q's rule, the server's
   // rack::draw) would bring out: its stowed item, else what hangs on its
   // right hip, else on its back strap
@@ -2672,7 +2698,7 @@ const duelMain = (DM) => {
     {
       const drawId = HUNG_DRAW + 6 + (id - 1), h = mine.find((r) => r.spot === PACK_SPOT);
       const m = h ? packMatrix(bones, hungAt(6 + (id - 1))) : null;
-      if (m && showWeapon(drawId, PACK_ITEM, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
+      if (m && showWeapon(drawId, models.has(h.weapon) ? h.weapon : PACK_ITEM, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
       else if (itemShown.has(drawId)) dropSet(drawId);
     }
     for (let spot = 0; spot < 2; spot++) {
@@ -6382,6 +6408,7 @@ const duelMain = (DM) => {
       pouches = msg.pouches || new Map();
       withs = msg.withs || new Map();
       packs = msg.packs || new Map();
+      carried = msg.carried || new Map();
       // (the swaps it answers: the clone's holding the item it asked for)
       for (const done of Rack.swapHeld(swaps, msg.holds)) if (npcs.has(done.owner)) npcs.get(done.owner).take = null;
       // (a new grip of the same weapon named a moment: the change confirmed)
@@ -7316,6 +7343,24 @@ const duelMain = (DM) => {
         }
         for (const v of pc) { Voxels.put(ps, v.part, v.x, v.y, v.z, 0, 0, v.rgb); pp.push(v.x * metres, v.y * metres, v.z * metres); }
         models.set(PACK_ITEM, { cells: pc, set: ps, points: Float32Array.from(pp) });
+      }
+      // (inventory, the carried slots: the rucksack, a bigger leather sack,
+      // about 38 × 54 × 20 cm, a bedroll on top; and the errand's parcel,
+      // Talk.parcelCells)
+      {
+        const rc = [], rs = Voxels.create(), rp = [], LEATHER = [92, 72, 50], DARK = [64, 48, 34], ROLL = [128, 116, 92], BUCKLE = [176, 150, 90];
+        for (let y = 0; y < 27; y++) for (let x = -9; x <= 9; x++) for (let z = -5; z <= 5; z++) {
+          const shell = Math.abs(x) === 9 || Math.abs(z) === 5 || y === 0 || y === 26;
+          if (!shell || (Math.abs(x) === 9 && Math.abs(z) === 5)) continue;
+          const rgb = z === 5 && (x === -5 || x === 5) ? (y === 12 ? BUCKLE : DARK) : y >= 19 && z <= -4 ? DARK : y % 9 === 0 ? DARK : LEATHER;
+          rc.push({ part: 0, x, y, z, rgb });
+        }
+        for (let x = -10; x <= 10; x++) for (let a = 0; a < 12; a++) { const t = (a / 12) * Math.PI * 2; rc.push({ part: 0, x, y: 29 + Math.round(Math.sin(t) * 2.5), z: Math.round(Math.cos(t) * 2.5), rgb: x % 5 === 0 ? DARK : ROLL }); }
+        for (const v of rc) { Voxels.put(rs, v.part, v.x, v.y, v.z, 0, 0, v.rgb); rp.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(RUCKSACK_ITEM, { cells: rc, set: rs, points: Float32Array.from(rp) });
+        const kc = Talk.parcelCells(metres * 1000), ks = Voxels.create(), kp = [];
+        for (const v of kc) { Voxels.put(ks, v.part, v.x, v.y, v.z, 0, 0, v.rgb); kp.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(PARCEL_ITEM, { cells: kc, set: ks, points: Float32Array.from(kp) });
       }
       // (slice 4: spilled intestines, the browser's own model too)
       const sc = Organs.spillModel(), ss = Voxels.create(), sp = [];
@@ -12046,6 +12091,7 @@ const duelMain = (DM) => {
     put((msg.backs || new Map()).get(body), "back");
     for (const h of (msg.hung || new Map()).get(body) || []) put(h, h.spot === 1 ? "back" : "hip");
     for (const h of (msg.pouches || new Map()).get(body) || []) put(h, "pouch");
+    for (const h of (msg.carried || new Map()).get(body) || []) put(h, "pack"); // (the carried slots: heard as a pack's)
     return out;
   }
   // A `holds` frame `msg`: each body's things that moved, heard at it
@@ -13019,7 +13065,7 @@ const duelMain = (DM) => {
   function packLineHeard(line, now) {
     let m;
     if (/^(un)?pack 1 /.test(line)) packHandling.set(PLAYER, { mode: "rummage", since: now, ms: PACK_REACH_MS });
-    else if ((m = /^gear 1 (\d+)/.exec(line)) && pieces.pieces.get(Number(m[1])) && pieces.pieces.get(Number(m[1])).item === PACK_ITEM) packHandling.set(PLAYER, { mode: "buckle", since: now, ms: PACK_WEAR_MS });
+    else if ((m = /^gear 1 (\d+)/.exec(line)) && pieces.pieces.get(Number(m[1])) && isPackItem(pieces.pieces.get(Number(m[1])).item)) packHandling.set(PLAYER, { mode: "buckle", since: now, ms: PACK_WEAR_MS });
     else if (new RegExp(`^unhang 1 ${PACK_SPOT} `).test(line)) packHandling.set(PLAYER, { mode: "buckle", since: now, ms: PACK_WEAR_MS });
   }
   // Each frame: a swing held charging, armour strapped, a pack buckled or
@@ -13471,11 +13517,11 @@ const duelMain = (DM) => {
       // (inventory, slice 2: a quiver lying, put on from here)
       // (slice 3: and a pack)
       // (slice 4: and a weapon lying, taken up from here: looting)
-      const isQuiver = piece.item === QUIVER_ITEM, isPack = piece.item === PACK_ITEM;
+      const isQuiver = piece.item === QUIVER_ITEM, isPack = isPackItem(piece.item), isParcel = piece.item === PARCEL_ITEM;
       const isWeapon = item !== undefined && !shedBy.has(item) && !!(arms && arms.weapons[piece.item]);
-      if (item === undefined || !(shedBy.has(item) || isQuiver || isPack || isWeapon) || !at) continue;
+      if (item === undefined || !(shedBy.has(item) || isQuiver || isPack || isWeapon || isParcel) || !at) continue;
       if (Math.hypot(at[0] - player.p[0], at[2] - player.p[2]) > Rack.ITEM_REACH) continue;
-      feet.push(isWeapon ? { id: piece.id, weapon: piece.item } : isPack ? { id: piece.id, pack: true } : isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
+      feet.push(isWeapon ? { id: piece.id, weapon: piece.item } : isPack ? { id: piece.id, pack: piece.item } : isParcel ? { id: piece.id, stash: piece.item } : isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
     }
     const caps = playerRec.caps;
     const busy = strapState.since !== null ? (strapState.what === Doll.STRIP ? "Taking armour off…" : "Putting armour on…")
@@ -13503,6 +13549,10 @@ const duelMain = (DM) => {
       // (inventory, slice 3)
       wornPack: wornPack(PLAYER) !== null,
       pack: wornPack(PLAYER) !== null ? packs.get(wornPack(PLAYER)) || [] : [],
+      // (inventory, the carried slots)
+      carried: carried.get(PLAYER) || [],
+      packKind: ((hung.get(PLAYER) || []).find((r) => r.spot === PACK_SPOT) || {}).weapon || null,
+      load: loadWords(PLAYER),
       armour: armourBy.get(PLAYER) || [],
       feet,
       busy,
@@ -14235,7 +14285,7 @@ const duelMain = (DM) => {
         // (inventory, slice 5: sinking, its pack goes before its plate: taken
         // off into a free hand, then put down)
         const sinking = !!hz && (!!hz.drop || Number.isInteger(hz.shed));
-        const packHand = [1, 0].find((n) => { const x = holds && holds.get(`${cb.id}:${n}`); return !!x && x.weapon === PACK_ITEM; });
+        const packHand = [1, 0].find((n) => { const x = holds && holds.get(`${cb.id}:${n}`); return !!x && isPackItem(x.weapon); });
         const packOn = wornPack(cb.id) !== null || packHand !== undefined;
         if (hz && Number.isInteger(hz.shed) && !packOn) cb.shedWant = hz.shed; // (slice 5: its armour off, cloneStrapFrame)
         if (hz) {
@@ -15226,7 +15276,6 @@ const duelMain = (DM) => {
       bloodFrame(Math.min(0.1, frameMs / 1000), now, posed);
       drawSpills(bodies, posed); // (blood, slice 4)
       drawRack(bodies);
-      drawParcel(bodies); // (the hub's errand)
       drawStands(bodies); // (the armour stand, 6d)
       drawAnvil(bodies); // (weapon damage, slice 7)
       bowFrame(bodies, posed, now, frameMs); // (the bow, ranged slice 1)
