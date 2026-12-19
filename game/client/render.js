@@ -1698,12 +1698,13 @@ ${MURK}
 in vec3 vWorld;
 in vec2 vKind;
 uniform vec3 uLit; // (L1) the light on the smoke: 1 at a clear midday
+uniform float uGlowsOnly; // (the wheel at night) 1: the fireflies alone (the flames drawn as voxels)
 ${AIR_SEEN}
 out vec4 outColor;
 void main() {
   vec2 q = gl_PointCoord * 2.0 - 1.0;
   float r = dot(q, q);
-  if (r > 1.0) discard;
+  if (r > 1.0 || (uGlowsOnly > 0.5 && vKind.x < 2.5)) discard;
   float seen = murkSeen(vWorld), aSeen = airSeen(vWorld); // (L3: flames and glows dimmed by the air between)
   float k = vKind.x, s = vKind.y;
   if (k < 0.5) {
@@ -1713,6 +1714,9 @@ void main() {
   } else if (k < 1.5) {
     float g = (1.0 - r) * (1.0 - r);
     outColor = vec4(vec3(0.5, 0.22, 0.06) * g * (0.18 + 0.07 * s) * seen * aSeen, 1.0);
+  } else if (k > 2.5) { // (the wheel at night: a firefly, a yellow-green glow with a bright heart)
+    float g = (1.0 - r) * (1.0 - r), heart = smoothstep(0.25, 0.0, r);
+    outColor = vec4((vec3(0.55, 0.8, 0.2) * g * 0.5 + vec3(0.9, 1.0, 0.6) * heart) * s * seen * aSeen, 1.0);
   } else {
     float a = (1.0 - r) * (0.25 + 0.45 * s);
     outColor = vec4(mix(aired(vec3(0.2, 0.19, 0.18) * uLit, vWorld), uMurk.rgb, 1.0 - seen), a);
@@ -2516,7 +2520,7 @@ void main() {
       debris: debrisProg && { ...murk(debrisProg), ...lit(debrisProg), viewProj: gl.getUniformLocation(debrisProg, "uViewProj"), vao: debrisVao, buf: debrisBuf }, // (weather, slice 4)
       flameBox: flameBoxProg && { ...murk(flameBoxProg), ...airSeen(flameBoxProg), viewProj: gl.getUniformLocation(flameBoxProg, "uViewProj"), vao: flameBoxVao }, // (fix 7)
       puff: puffProg && { ...murk(puffProg), ...lit(puffProg), viewProj: gl.getUniformLocation(puffProg, "uViewProj") }, // (fix 6: drawn with the debris's vao)
-      fire: fireProg && { ...murk(fireProg), ...airSeen(fireProg), lit: plainLit(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
+      fire: fireProg && { ...murk(fireProg), ...airSeen(fireProg), lit: plainLit(fireProg), viewProj: gl.getUniformLocation(fireProg, "uViewProj"), pxPerM: gl.getUniformLocation(fireProg, "uPxPerM"), glowsOnly: gl.getUniformLocation(fireProg, "uGlowsOnly"), vao: fireVao, buf: fireBuf }, // null: no fire drawn
       tint: tintProg && { prog: tintProg, color: gl.getUniformLocation(tintProg, "uTint"), vao: gl.createVertexArray() }, // null: no tint under water
       murkSky: sky && { ...murk(sky), invViewProj: gl.getUniformLocation(sky, "uInvViewProj"), eye: gl.getUniformLocation(sky, "uEye"), color: gl.getUniformLocation(sky, "uSky"), vao: gl.createVertexArray() }, // null: the sky is never murked
       arena: {
@@ -4510,6 +4514,12 @@ void main() {
           gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
           gl.enable(gl.BLEND);
           gl.depthMask(false);
+          if (fr.glows) { // (the wheel at night: the fireflies' glows, as points over the voxel flames)
+            gl.uniform1f(p.glowsOnly, 1);
+            gl.blendFunc(gl.ONE, gl.ONE);
+            gl.drawArrays(gl.POINTS, 0, fr.flames.count);
+            gl.uniform1f(p.glowsOnly, 0);
+          }
         } else {
           gl.blendFunc(gl.ONE, gl.ONE);
           gl.drawArrays(gl.POINTS, 0, fr.flames.count);

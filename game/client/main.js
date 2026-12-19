@@ -460,7 +460,7 @@ const duelMain = (DM) => {
     const asked = typeof location !== "undefined" ? Number(new URLSearchParams(location.search).get("floor")) : 0; // (`&floor=20`: try another height up the Tower)
     towerFloor = a ? { lift: asked > 0 ? asked * 96 + 4 : a[1] / 1000, r: a[2] / 1000 } : null;
     if (TOWER || HEADLESS) return;
-    vista = towerFloor ? Vista.create({ ...vistaOpts(), lift: towerFloor.lift, drum: { r: towerFloor.r, below: 3, above: 102 } }) : null;
+    vista = towerFloor ? Vista.create({ ...vistaOpts(), lift: towerFloor.lift, drum: { r: towerFloor.r, below: 3, above: 100 } }) : null;
   });
   // (the hub's townsfolk, town.js) page-local figures that keep the shops,
   // browse in them and walk the square, the quay and the road: never sent,
@@ -1098,6 +1098,33 @@ const duelMain = (DM) => {
     return out;
   }
   window.duelLamps = () => nearOf.out.map((l) => ({ name: l.name, n: l.n || 1, d: nearOf.at ? Math.round(Math.hypot(l.p[0] - nearOf.at[0], l.p[2] - nearOf.at[2])) : null })); // (for the checks: the lamps lighting now)
+  // (the wheel at night, Ed 2026-12-19) fireflies: each `fireflies-*`
+  // anchor a cloud of FIREFLIES small yellow-green glows (x y z, the
+  // cloud's radius (mm) as its yaw) wandering slowly and blinking, drawn
+  // within FIREFLY_SEEN m of the eye; no light of their own
+  const FIREFLIES = 18, FIREFLY_SEEN = 60;
+  const fireflyClouds = new WeakMap();
+  function fireflies(b, eye, t, share) {
+    if (!b || !b.anchors || !eye) return;
+    let clouds = fireflyClouds.get(b);
+    if (!clouds) {
+      clouds = [];
+      for (const [name, a] of b.anchors) if (name.startsWith("fireflies-")) clouds.push({ p: [a[0] / 1000, a[1] / 1000, a[2] / 1000], r: Math.max(1, a[3] / 1000) });
+      fireflyClouds.set(b, clouds);
+    }
+    clouds.forEach((c, ci) => {
+      if (Math.hypot(c.p[0] - eye[0], c.p[1] - eye[1], c.p[2] - eye[2]) > FIREFLY_SEEN + c.r) return;
+      for (let i = 0; i < FIREFLIES; i++) {
+        const s = ci * 97 + i * 13.7, w = 0.05 + 0.04 * Math.sin(s * 1.3);
+        const x = c.p[0] + c.r * (0.6 * Math.sin(t * w + s) + 0.3 * Math.sin(t * w * 2.3 + s * 2.1));
+        const z = c.p[2] + c.r * (0.6 * Math.cos(t * w * 1.1 + s * 1.7) + 0.3 * Math.sin(t * w * 1.9 + s * 0.6));
+        const y = c.p[1] + 1.6 * Math.sin(t * w * 3.1 + s * 0.9) + 0.5 * Math.sin(t * 0.7 + s);
+        const blink = Math.max(0, Math.sin(t * (0.9 + 0.5 * Math.sin(s)) + s * 3.3));
+        if (blink < 0.05) continue;
+        fireExtra.push({ p: [x, y, z], size: 0.16, firefly: true, shade: blink * share });
+      }
+    });
+  }
   const BRAZIER_FIRE = [[0, 0, 0.42], [0.38, 0.1, 0.3], [-0.34, 0.2, 0.3], [0.1, -0.38, 0.3], [-0.12, -0.32, 0.26]];
   function fireFrame(bodies, eye, now, light) {
     fireExtra.length = 0;
@@ -1155,10 +1182,11 @@ const duelMain = (DM) => {
       if (share > 0.5) litDrawn.push({ id: l.name, p: l.p, lit: true });
     }
     for (const w of FireLight.wicks(b)) fireExtra.push({ p: w.p, size: 0.022 }); // (yard light: each votive's own small flame; its bank's light is FireLight's)
+    if (share > 0.15) fireflies(b, eye, now / 1000, share); // (the wheel at night, Ed 2026-12-19: fireflies over the garden and the groves)
     flameLights = FireLight.gather(fire, b, now / 1000, fireExtra, lamps, share, Math.min(1, gale.speed / 16)); // (weather, slice 4: guttering in the wind)
     if (HEADLESS) return null; // (perf 1: the flames' light only; their shapes and smoke are seen)
     firePoints = Fire.points(fire, b, now / 1000, fireExtra, firePoints, gale.speed > 0.3 ? (p) => Gale.flameLean(gale, Gale.keep(gale, skyMap, p)) : null); // (slice 4: leaning downwind, less in shelter)
-    return { flames: firePoints.flames, smoke: firePoints.smoke, tint: eye ? Fire.tint(fire, b, eye) : null };
+    return { flames: firePoints.flames, smoke: firePoints.smoke, glows: firePoints.glows, tint: eye ? Fire.tint(fire, b, eye) : null };
   }
   // E by a fire: light the torch in a hand, an arrow on the bow, or heat
   // the weapon held (`light 1 <hand>`; the server says whether it was in
@@ -2796,9 +2824,11 @@ const duelMain = (DM) => {
     bowWorld.set(body, { nock, dir: gl > 0.1 ? g.map((v) => v / gl) : d, palm, arrow: r.arrow });
   }
   // the floor frame's arrows: one the server has put down is no longer flown here
+  // (another page's round, a ghost, flies on to where it meets the place: Gun.applyAmmo)
   function bowFloor(arrows) {
     arrowsBy = arrows;
     for (const [id, f] of Array.from(flying)) {
+      if (f.ghost && f.fuseAt === undefined) continue;
       const a = arrows.get(id);
       if (a && a.kind === "flying") f.confirmed = true;
       else if (f.confirmed || (a && a.kind !== "quiver")) flying.delete(id);
@@ -3373,10 +3403,13 @@ const duelMain = (DM) => {
   function ghostBites(f, m, v) {
     try {
       const r = biteBlock(f, m, v);
-      if (HEADLESS || r.kind === "ricochet") return;
+      if (HEADLESS) return;
       const place = Place.current(), out = m.at.map((c, i) => c + m.normal[i] * 0.01), g = Place.groundAt(place, out[0], out[2], out[1], 0);
       const kind = r.cls === "timber" ? "timber" : r.cls === "earth" ? "earth" : "stone";
       const sp = Math.hypot(v[0], v[1], v[2]) || 1, much = Math.min(1, (0.5 * (f.kg || 0.008) * sp * sp) / 500);
+      // (Ed 2026-12-19: heard where it meets the wall, as the shooter's own page hears it)
+      if (r.kind === "ricochet") { noiseAt("blow", m.at, Noise.blowReach(0, true), f.by || 0, 1, { weapon: f.weapon, material: "stone", ricochet: true, charge: much }, true); return; }
+      noiseAt("blow", m.at, Noise.blowReach(0, true), f.by || 0, 1, { weapon: f.weapon, material: kind, charge: much, through: r.kind === "through" }, true);
       Gun.throwDebris(debris, kind, out, m.normal, Math.round(10 + 20 * much), 3, 0.7, g === null || g === undefined ? -Infinity : g + 0.01);
     } catch (e) {
       logOnce("ghost bites", e);

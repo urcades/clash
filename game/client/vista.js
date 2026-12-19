@@ -33,6 +33,7 @@ window.Vista = (() => {
   const FLOOR = 96;
   const DECK = [20 * FLOOR, 41 * FLOOR]; // the slab the deck's clouds live in (m)
   const HEAVY = 0.72 - 0.84 * 0.42; // the diorama's "Early climb: heavy cover"
+  const DECK_OVER = 170; // (the Tower's world, 2026-12-19) a floor's deck foot: this high over the floor (m), clear of its ceiling
 
   // ---- the land (the diorama's heightAt / colourAt, Sea to Sierra, in its 4 m units) ----
   function hash(a, b, c, d) { let h = (a | 0) * 374761393 + (b | 0) * 668265263 + (c | 0) * 1274126177 + (d | 0) * 2246822519; h = (h ^ (h >>> 13)) * 1274126177; h = h ^ (h >>> 16); return (h >>> 0) / 4294967296; }
@@ -79,7 +80,7 @@ window.Vista = (() => {
   // 240 km whose rows crowd toward the middle; what lies inside the field
   // (FIELD m round the middle) sunk under the place's own ground
   const FIELD = 640;
-  function land() {
+  function land(lifted = false) {
     const pos = [], col = [], ix = [];
     function grid(n, map, inner) {
       const base = pos.length / 3;
@@ -87,7 +88,7 @@ window.Vista = (() => {
         for (let i = 0; i < n; i++) {
           const x = map((i / (n - 1)) * 2 - 1), y = map((j / (n - 1)) * 2 - 1);
           const t = heightAt(x, y), wx = x * 4, wz = y * 4;
-          const sunk = Math.abs(wx) < FIELD + 30 && Math.abs(wz) < FIELD + 30;
+          const sunk = !lifted && Math.abs(wx) < FIELD + 30 && Math.abs(wz) < FIELD + 30; // (a Tower floor: the town stands on the land there)
           const hole = !inner && Math.abs(x) < 3000 && Math.abs(y) < 3000; // the fine grid's (under it)
           pos.push(wx, (t.water ? -1.6 : t.h * 4) - (sunk ? 6 : 0) - (hole ? 30 : 0), wz);
           const c = colourAt(x, y, t.h, t.water);
@@ -136,19 +137,67 @@ precision highp float;
 in vec2 q;
 uniform mat4 uIV; uniform vec3 uEye, uSun, uKey, uHor, uZen;
 uniform sampler2D uDepth;
-uniform float uCover, uTime, uY0, uY1, uLift, uDrum;
+uniform float uCover, uTime, uY0, uY1, uLift, uDrum, uLow;
 out vec4 o;
 float hash3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float n3(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(mix(hash3(i), hash3(i + vec3(1,0,0)), f.x), mix(hash3(i + vec3(0,1,0)), hash3(i + vec3(1,1,0)), f.x), f.y),
     mix(mix(hash3(i + vec3(0,0,1)), hash3(i + vec3(1,0,1)), f.x), mix(hash3(i + vec3(0,1,1)), hash3(i + vec3(1,1,1)), f.x), f.y), f.z); }
+// (the Tower's world, 2026-12-19) a floor of the Tower (uLow 1): the deck
+// broken in places and heaped up in others, so the sky between its masses
+// shows and its tops stand at many heights; and under the floor a few
+// fair-weather heaps far below over the land (LOW)
+const vec2 LOW = vec2(700.0, 1350.0);
 float dens(vec3 p, int oct) {
   vec3 q = (p + vec3(uTime * 6.0, 0.0, uTime * 2.0)) * vec3(1.0 / 6000.0, 1.0 / 2080.0, 1.0 / 6000.0) + vec3(11.3, 0.0, 4.7);
   float s = 0.0, a = 0.55;
   for (int i = 0; i < 4; i++) { if (i >= oct) break; s += a * n3(q); q *= 2.07; a *= 0.5; }
-  float h = (p.y - uY0) / (uY1 - uY0);
+  float h = (p.y - uY0) / (uY1 - uY0), cover = uCover;
+  if (uLow > 0.5) {
+    float reg = n3(vec3(p.xz / 26000.0 + 3.1, 0.5));
+    cover += (0.5 - reg) * 0.34; // (breaks and heaps by region)
+    float topH = 0.3 + 0.7 * reg; // (where it is heaped, its tops tower)
+    float prof = smoothstep(0.0, 0.1, h) * smoothstep(topH, topH * 0.45, h);
+    return max(0.0, (s - cover) * prof) * 3.2;
+  }
   float prof = smoothstep(0.0, 0.22, h) * smoothstep(1.0, 0.5, h);
-  return max(0.0, (s - uCover) * prof) * 3.2;
+  return max(0.0, (s - cover) * prof) * 3.2;
+}
+float densLow(vec3 p, int oct) {
+  vec3 q = (p + vec3(uTime * 4.0, 0.0, uTime * 1.5)) * vec3(1.0 / 1500.0, 1.0 / 650.0, 1.0 / 1500.0) + vec3(2.7, 0.0, 9.1);
+  float s = 0.0, a = 0.55;
+  for (int i = 0; i < 4; i++) { if (i >= oct) break; s += a * n3(q); q *= 2.07; a *= 0.5; }
+  float h = (p.y - LOW.x) / (LOW.y - LOW.x);
+  float prof = smoothstep(0.0, 0.15, h) * smoothstep(1.0, 0.35, h);
+  return max(0.0, (s - 0.56) * prof) * 4.0;
+}
+// the Tower's own bulk (m, land frame): what a ray stops at (its radius by height)
+float towerR(float y) {
+  if (y < 0.0 || y > 3940.0) return 0.0;
+  if (y < 40.0) return 232.0;
+  if (y < 388.0) return 202.0;
+  if (y < 1156.0) return 172.0;
+  if (y < uLift - 59.0) return 142.0;
+  if (y < uLift + 100.0) return 0.0; // (the floor itself: the place's)
+  return uDrum;
+}
+// where the ray first meets the Tower's outside (its stacked drums and
+// their terraces), from outside it: what no cloud is drawn past
+float drumHit(vec3 ro, vec3 rd, float r, float y0, float y1) {
+  float t = 1e9;
+  float a2 = dot(rd.xz, rd.xz), b2 = dot(ro.xz, rd.xz), c2 = dot(ro.xz, ro.xz) - r * r, disc = b2 * b2 - a2 * c2;
+  if (c2 > 0.0 && a2 > 1e-8 && disc >= 0.0) { float tt = (-b2 - sqrt(disc)) / a2, y = ro.y + rd.y * tt; if (tt > 0.0 && y > y0 && y < y1) t = tt; }
+  if (ro.y > y1 && rd.y < 0.0) { float tt = (y1 - ro.y) / rd.y; vec2 p = ro.xz + rd.xz * tt; if (dot(p, p) < r * r) t = min(t, tt); }
+  return t;
+}
+float towerHit(vec3 ro, vec3 rd) {
+  float t = drumHit(ro, rd, 232.0, 0.0, 40.0);
+  t = min(t, drumHit(ro, rd, 202.0, 40.0, 388.0));
+  t = min(t, drumHit(ro, rd, 172.0, 388.0, 1156.0));
+  t = min(t, drumHit(ro, rd, 142.0, 1156.0, uLift - 59.0));
+  t = min(t, drumHit(ro, rd, uDrum, uLift - 59.0, uLift - 3.0));
+  t = min(t, drumHit(ro, rd, uDrum, uLift + 100.0, 3940.0));
+  return t;
 }
 float h2(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main() {
@@ -165,42 +214,74 @@ void main() {
     float hAvg = max(0.0, ro.y + rd.y * tS * 0.5);
     haze = 1.0 - exp(-tS * 0.0000125 * exp(-hAvg / 9600.0) * 3.0);
   }
-  float t0, t1;
-  if (abs(rd.y) < 1e-4) { t0 = 0.0; t1 = (ro.y > uY0 && ro.y < uY1) ? 120000.0 : -1.0; }
-  else { float ta = (uY0 - ro.y) / rd.y, tb = (uY1 - ro.y) / rd.y; t0 = max(min(ta, tb), 0.0); t1 = max(ta, tb); }
-  // (the Tower's world) a floor inside the drum: no cloud inside it, the
-  // march begins where the ray leaves the drum's ring (it never does going
-  // straight up its shaft)
+  vec3 amb = mix(uHor, uZen, 0.45) * 0.7;
+  float ph = 0.55 + 0.9 * pow(max(dot(rd, uSun), 0.0), 5.0);
+  bool tower = uLow > 0.5;
+  float tT = tower ? min(tS, towerHit(ro, rd)) : tS; // (the Tower in front: no cloud past it)
+  // (the Tower's world) inside the drum: no cloud till the ray leaves its ring
+  float tIn = 0.0;
   if (uDrum > 0.0) {
     vec2 o2 = uEye.xz, d2 = rd.xz; float a2 = dot(d2, d2), b2 = dot(o2, d2), c2 = dot(o2, o2) - uDrum * uDrum;
     float disc = b2 * b2 - a2 * c2;
-    float tx = (a2 > 1e-8 && disc >= 0.0) ? (-b2 + sqrt(disc)) / a2 : 1e9;
-    t0 = max(t0, tx);
+    if (c2 < 0.0) tIn = (a2 > 1e-8 && disc >= 0.0) ? (-b2 + sqrt(disc)) / a2 : 1e9;
   }
-  t1 = min(min(t1, tS), t0 + 100000.0);
-  if (t1 > t0) {
+  // the low heaps, under a floor of the Tower: marched first (nearer, looking down)
+  if (tower && rd.y < -0.01) {
+    float la = (LOW.y - ro.y) / rd.y, lb = (LOW.x - ro.y) / rd.y;
+    float t0 = max(la, 0.0), t1 = min(min(lb, tT), t0 + 60000.0);
+    const int NL = 28;
+    float span = max(t1 - t0, 0.0), prev = t0;
+    for (int i = 1; i <= NL; i++) {
+      if (span <= 0.0) break;
+      float t = t0 + span * (float(i) - jit) / float(NL), dt = t - prev; prev = t;
+      vec3 p = ro + rd * t;
+      if (length(p.xz) < towerR(p.y) + 4.0) break; // (the Tower in front)
+      float d = densLow(p, 4);
+      if (d > 0.005) {
+        float ld = densLow(p + uSun * 120.0, 2) + densLow(p + uSun * 400.0, 2);
+        float Tl = exp(-ld * 1.4);
+        vec3 L = uKey * 1.25 * Tl * ph + amb * (0.75 + 0.35 * (p.y - LOW.x) / (LOW.y - LOW.x)) + uKey * 0.12;
+        float al = 1.0 - exp(-d * dt * 0.006);
+        acc += T * al * L; T *= 1.0 - al;
+        if (T < 0.02) break;
+      }
+    }
+    float fo = 1.0 - exp(-t0 * 0.0000125 * exp(-max(ro.y, 0.0) / 9600.0) * 3.0);
+    acc = mix(acc, uHor * (1.0 - T), fo);
+  }
+  float t0, t1;
+  if (abs(rd.y) < 1e-4) { t0 = 0.0; t1 = (ro.y > uY0 && ro.y < uY1) ? 120000.0 : -1.0; }
+  else { float ta = (uY0 - ro.y) / rd.y, tb = (uY1 - ro.y) / rd.y; t0 = max(min(ta, tb), 0.0); t1 = max(ta, tb); }
+  t0 = max(t0, tIn);
+  t1 = min(min(t1, tT), t0 + 100000.0);
+  if (t1 > t0 && T > 0.02) {
     const int N = 56;
-    vec3 amb = mix(uHor, uZen, 0.45) * 0.7;
-    float ph = 0.55 + 0.9 * pow(max(dot(rd, uSun), 0.0), 5.0);
     float span = t1 - t0, prev = t0;
+    vec3 acc2 = vec3(0.0); float T2 = 1.0;
     for (int i = 1; i <= N; i++) {
       float s = (float(i) - jit) / float(N);
       float t = t0 + span * s * s; // close steps near the eye (inside the deck: a whiteout tens of metres deep)
       float dt = t - prev; prev = t;
       vec3 p = ro + rd * t;
+      if (tower && length(p.xz) < towerR(p.y) + 2.0) break; // (the Tower in front: no cloud past it)
       float d = dens(p, 4);
       if (d > 0.005) {
         float ld = 0.0;
         for (int j = 1; j <= 3; j++) ld += dens(p + uSun * float(j * j) * 180.0, 2);
         float Tl = exp(-ld * 1.1);
-        vec3 L = uKey * 1.1 * Tl * ph + amb * (0.55 + 0.45 * (p.y - uY0) / (uY1 - uY0));
+        float hh = (p.y - uY0) / (uY1 - uY0);
+        // the sun through it, the sky's light (more of it under a floor of
+        // the Tower: the deck's foot lit from the land and the gaps), a
+        // little light scattered on through the mass
+        vec3 L = uKey * 1.1 * Tl * ph + amb * (tower ? 0.85 + 0.35 * hh : 0.55 + 0.45 * hh) + (tower ? uKey * 0.18 * exp(-ld * 0.25) : vec3(0.0));
         float al = 1.0 - exp(-d * dt * 0.0045);
-        acc += T * al * L; T *= 1.0 - al;
-        if (T < 0.02) break;
+        acc2 += T2 * al * L; T2 *= 1.0 - al;
+        if (T2 < 0.02) break;
       }
     }
-    float fo = 1.0 - exp(-t0 * 0.0000125 * exp(-max(ro.y, 0.0) / 9600.0));
-    acc = mix(acc, uHor * (1.0 - T), fo);
+    float fo = 1.0 - exp(-t0 * 0.0000125 * exp(-max(ro.y, 0.0) / 9600.0) * (tower ? 3.0 : 1.0));
+    acc2 = mix(acc2, uHor * (1.0 - T2), fo);
+    acc += T * acc2; T *= T2;
   }
   // over the scene: its haze first, then the clouds in front of it
   o = vec4(acc + uHor * haze * T, 1.0 - T * (1.0 - haze));
@@ -232,26 +313,229 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     return { prog: p, u };
   }
 
-  // (the Tower's world) the land's mesh with the drum added: a ring of
-  // stone R m round the middle from the land to the Tower's top, open over
-  // the floor's band (lift - below .. lift + above), in the land's frame
+  // (the Tower's world, Ed 2026-12-19: "the tower itself isn't fully
+  // faked... our cylinder is floating in the void... there is no upper
+  // tower") The Tower round a floor of it, and the town at its foot, as
+  // their own mesh (land frame, m: the foot at y 0, the floor at `lift`),
+  // lit by the sun with its own normals: a flag per vertex (colour's
+  // alpha) says 0 out of doors, 1 indoors (no sun), 2 an opening seen from
+  // within (the sky's light), 3 a window lit at night, 4 water.
+  //   Below the floor: its undercroft (the drum, `r`) down to a broad
+  //   terrace TERRACE m under the floor (the floor's ground, far below, is
+  //   the terrace's top: a fall lands there), then the Tower widening in
+  //   setbacks to its plinth in the moat; the town round it in rings.
+  //   Above: the drum on up past the cloud deck's foot, narrowing in
+  //   setbacks to a crown at the top (TOP), floors inside it every FLOOR m
+  //   torn open over the shaft (seen up through the floor's torn ceiling).
+  //   Every face of it in storeys: a cornice at each floor, pilasters, a
+  //   great arch to each bay (dark: what is in it), windows over them.
   const TOP = 41 * FLOOR;
-  function withDrum(m, d, lift) {
-    const pos = Array.from(m.pos), col = Array.from(m.col), ix = Array.from(m.ix), N = 96;
-    const bands = [[-10, lift - d.below], [lift + d.above, TOP]];
-    for (const [y0, y1] of bands) {
-      if (y1 <= y0) continue;
-      const base = pos.length / 3;
-      for (let i = 0; i <= N; i++) {
-        const a = (i / N) * Math.PI * 2, x = Math.cos(a) * d.r, z = Math.sin(a) * d.r;
-        const shade = 0.85 + 0.15 * Math.sin(i * 1.7) * Math.sin(i * 0.37);
-        pos.push(x, y0, z, x, y1, z);
-        for (let k = 0; k < 2; k++) col.push(Math.round(150 * shade), Math.round(140 * shade), Math.round(124 * shade), 0);
+  const TERRACE = 59; // m under the floor (the yard's ground: tools/yard-wheel.py ABYSS + 1 m)
+  function hashN(a, b) { return hash(Math.floor(a * 97), Math.floor(b * 131), 17, 29); }
+  function towerMesh(d, lift) {
+    const pos = [], nrm = [], col = [], ix = [];
+    const vert = (x, y, z, n, c, f) => { pos.push(x, y, z); nrm.push(n[0], n[1], n[2]); col.push(c[0], c[1], c[2], f); return pos.length / 3 - 1; };
+    const quad = (a, b, c, e, n, cl, f) => { const i = vert(...a, n, cl, f), j = vert(...b, n, cl, f), k = vert(...c, n, cl, f), l = vert(...e, n, cl, f); ix.push(i, j, k, i, k, l); };
+    const shade = (c, k) => [Math.min(255, Math.round(c[0] * k)), Math.min(255, Math.round(c[1] * k)), Math.min(255, Math.round(c[2] * k))];
+    // a band of a cylinder r from a0 to a1 (rad), y0..y1, facing out (or in)
+    const band = (r, a0, a1, y0, y1, c, f, inward = false) => {
+      const am = (a0 + a1) / 2, n = inward ? [-Math.cos(am), 0, -Math.sin(am)] : [Math.cos(am), 0, Math.sin(am)];
+      const p = (a, y) => [Math.cos(a) * r, y, Math.sin(a) * r];
+      if (inward) quad(p(a0, y0), p(a1, y0), p(a1, y1), p(a0, y1), n, c, f);
+      else quad(p(a1, y0), p(a0, y0), p(a0, y1), p(a1, y1), n, c, f);
+    };
+    // a flat ring r0..r1 at y over a0..a1, facing up (or down)
+    const flat = (r0, r1, a0, a1, y, c, f, down = false) => {
+      const p = (r, a) => [Math.cos(a) * r, y, Math.sin(a) * r];
+      if (down) quad(p(r0, a0), p(r1, a0), p(r1, a1), p(r0, a1), [0, -1, 0], c, f);
+      else quad(p(r0, a1), p(r1, a1), p(r1, a0), p(r0, a0), [0, 1, 0], c, f);
+    };
+    // a box turned to face out from the middle at angle a: from r0 to r1
+    // out, w wide across, y0..y1 (its top and four sides)
+    const boxR = (a, r0, r1, w, y0, y1, c, f = 0, cs = null) => {
+      const ux = Math.cos(a), uz = Math.sin(a), vx = -uz, vz = ux, hw = w / 2;
+      const P = (r, s, y) => [ux * r + vx * s, y, uz * r + vz * s];
+      const side = cs || shade(c, 0.9);
+      quad(P(r1, -hw, y0), P(r1, hw, y0), P(r1, hw, y1), P(r1, -hw, y1), [ux, 0, uz], c, f);
+      quad(P(r0, hw, y0), P(r0, -hw, y0), P(r0, -hw, y1), P(r0, hw, y1), [-ux, 0, -uz], c, f);
+      quad(P(r0, -hw, y0), P(r1, -hw, y0), P(r1, -hw, y1), P(r0, -hw, y1), [-vx, 0, -vz], side, f);
+      quad(P(r1, hw, y0), P(r0, hw, y0), P(r0, hw, y1), P(r1, hw, y1), [vx, 0, vz], side, f);
+      quad(P(r0, -hw, y1), P(r1, -hw, y1), P(r1, hw, y1), P(r0, hw, y1), [0, 1, 0], shade(c, 1.06), f);
+    };
+    const STONE = [172, 162, 144], CORNICE = [178, 168, 150], DARK = [34, 32, 34], PAVE = [146, 136, 116], GREEN = [70, 92, 50];
+    // a stretch of the Tower's face: r, y0..y1, nb bays; storeys every FLOOR
+    // from the foot; out-facing (and, `inside`, its inner face r - 6 dark
+    // with the arches open to the sky's light)
+    const face = (r, y0, y1, nb, inside = false) => {
+      const bay = (Math.PI * 2) / nb, segs = 4;
+      for (let fl = Math.floor(y0 / FLOOR); fl * FLOOR < y1; fl++) {
+        const b0 = Math.max(y0, fl * FLOOR + 4), b1 = Math.min(y1, (fl + 1) * FLOOR + 4);
+        if (b1 - b0 < 0.5) continue;
+        const tone = 0.86 + 0.16 * hashN(fl, r) - 0.08 * Math.max(0, 1 - (fl * FLOOR) / 900);
+        for (let k = 0; k < nb * segs; k++) {
+          const a0 = (k * bay) / segs, a1 = ((k + 1) * bay) / segs;
+          const streak = 0.94 + 0.1 * hashN(k + fl * 7, r);
+          band(r, a0, a1, b0, b1, shade(STONE, tone * streak), 0);
+          if (inside) band(r - 6, a0, a1, b0, b1, shade(STONE, 0.7 * tone), 1, true);
+        }
+        const yb = fl * FLOOR + 4;
+        // the cornice at the storey's foot
+        if (yb >= y0 + 0.5 && yb <= y1 - 2) for (let k = 0; k < nb * segs; k++) {
+          const a0 = (k * bay) / segs, a1 = ((k + 1) * bay) / segs;
+          band(r + 1.6, a0, a1, yb - 1.6, yb + 1.2, shade(CORNICE, tone), 0);
+          flat(r, r + 1.6, a0, a1, yb + 1.2, shade(CORNICE, tone * 1.05), 0);
+          band(r + 1.6, a0, a1, yb - 1.6, yb + 1.2, shade(CORNICE, 0.7 * tone), 0, true); // (its underside seen from below, near enough)
+        }
+        // the great arch in each bay, and the windows over it
+        const aw = 0.55, ah0 = yb + 10, ah1 = yb + 56;
+        for (let k = 0; k < nb; k++) {
+          const am = (k + 0.5) * bay, hw = (bay * aw) / 2;
+          if (ah0 >= b0 && ah1 <= b1) {
+            band(r + 0.2, am - hw, am + hw, ah0, ah1, DARK, 0);
+            if (inside) band(r - 6.2, am - hw, am + hw, ah0, ah1, [255, 255, 255], 2, true);
+            const R = hw * r; // the head: round, in steps
+            for (let st = 0; st < 6; st++) {
+              const yA = ah1 + (st * R) / 6, yB = ah1 + ((st + 1) * R) / 6, hh = (Math.sqrt(Math.max(0, R * R - ((st + 0.5) * R / 6) ** 2)) / r);
+              if (yB > b1) break;
+              band(r + 0.2, am - hh, am + hh, yA, yB, DARK, 0);
+              if (inside) band(r - 6.2, am - hh, am + hh, yA, yB, [255, 255, 255], 2, true);
+            }
+          }
+          const wy0 = yb + 78, wy1 = yb + 87;
+          if (wy0 >= b0 && wy1 <= b1) for (let q = -1; q <= 1; q++) {
+            const wa = am + q * bay * 0.27, ww = 1.4 / r;
+            band(r + 0.2, wa - ww, wa + ww, wy0, wy1, DARK, hashN(k * 3 + q, fl) > 0.72 ? 3 : 0);
+          }
+        }
       }
-      for (let i = 0; i < N; i++) { const a = base + i * 2; ix.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
+      // pilasters at the bays' ends, the whole height
+      for (let k = 0; k < nb; k++) boxR(k * bay, r - 0.5, r + 2.4, 3.2, y0, y1, shade(STONE, 0.98), 0);
+    };
+    // a terrace: the ring r0..r1 at y, paved, gardens and a parapet at its rim
+    const terrace = (r0, r1, y, nb, seed) => {
+      const segs = nb * 4, da = (Math.PI * 2) / segs;
+      const g0 = r0 + (r1 - r0) * 0.3, g1 = r0 + (r1 - r0) * 0.7;
+      for (let k = 0; k < segs; k++) {
+        const pave = shade(PAVE, 0.92 + 0.12 * hashN(seed, k)), path = k % 4 === 0;
+        flat(r0, g0, k * da, (k + 1) * da, y, pave, 0);
+        flat(g0, g1, k * da, (k + 1) * da, y, path ? shade(PAVE, 0.85) : shade(GREEN, 0.9 + 0.2 * hashN(k, seed + 7)), 0);
+        flat(g1, r1, k * da, (k + 1) * da, y, pave, 0);
+        band(r1, k * da, (k + 1) * da, y, y + 1.3, shade(STONE, 0.95), 0);
+        band(r1 - 0.6, k * da, (k + 1) * da, y, y + 1.3, shade(STONE, 0.8), 0, true);
+        flat(r1 - 0.6, r1, k * da, (k + 1) * da, y + 1.3, CORNICE, 0);
+      }
+      // trees and kiosks on it
+      for (let k = 0; k < segs; k++) {
+        const a = (k + 0.5) * da, rr = r0 + (r1 - r0) * (0.35 + 0.3 * hashN(k, seed + 3));
+        if (k % 4 !== 0 && hashN(k, seed + 1) > 0.45) boxR(a, rr - 2.5, rr + 2.5, 5, y, y + 6 + 4 * hashN(k, seed + 2), [60 + 20 * hashN(k, 9), 86, 46], 0);
+        else if (hashN(k, seed + 5) > 0.8) { boxR(a, rr - 3, rr + 3, 6, y, y + 5, shade(STONE, 1.02), 0); boxR(a, rr - 3.6, rr + 3.6, 7.2, y + 5, y + 6.5, [150, 82, 50], 0); }
+      }
+    };
+    const r = d.r, under = lift - TERRACE;
+    // below: the undercroft, the terrace (where a fall lands), the setbacks
+    face(r, under, lift - d.below, 16);
+    terrace(r, 142, under, 24, 1);
+    const STEPS = [[142, 12 * FLOOR + 4, 28], [172, 4 * FLOOR + 4, 34], [202, 40, 40]];
+    let top = under;
+    STEPS.forEach(([rr, y0, nb], i) => {
+      face(rr, y0, top, nb);
+      const next = STEPS[i + 1];
+      terrace(rr, next ? next[0] : 232, y0, nb, 10 + i);
+      top = y0;
+    });
+    // the plinth at the foot: its face, a stair at each axis down to the moat's ring
+    face(232, 0, 40, 48);
+    for (let k = 0; k < 4; k++) for (let s2 = 0; s2 < 10; s2++) boxR((k * Math.PI) / 2, 232 + s2 * 3, 235 + s2 * 3, 24, 0, 40 - s2 * 4, shade(PAVE, 1 - s2 * 0.02), 0);
+    // above: the drum on up, narrowing, floors inside it torn over the shaft
+    const UP = [[r, lift + d.above, 27 * FLOOR + 4, 16], [r - 12, 27 * FLOOR + 4, 34 * FLOOR + 4, 16], [r - 24, 34 * FLOOR + 4, TOP, 12]];
+    UP.forEach(([rr, y0, y1, nb], i) => {
+      face(rr, y0, y1, nb, true);
+      if (i > 0) { const pr = UP[i - 1][0]; for (let k = 0; k < 64; k++) flat(rr, pr, (k * Math.PI) / 32, ((k + 1) * Math.PI) / 32, y0, shade(PAVE, 0.9), 0); }
+      // the floors inside, torn open over the shaft
+      for (let fl = Math.ceil((y0 - 4) / FLOOR); fl * FLOOR + 4 < y1; fl++) {
+        const y = fl * FLOOR + 4;
+        if (y < lift + FLOOR * 1.5) continue; // (the floor's own ceiling is the place's)
+        const segs = 48;
+        for (let k = 0; k < segs; k++) {
+          const a0 = (k * Math.PI * 2) / segs, a1 = ((k + 1) * Math.PI * 2) / segs;
+          const hole = 16 + 20 * hashN(k >> 2, fl) + 6 * hashN(k, fl + 50);
+          flat(hole, rr - 6, a0, a1, y, shade(STONE, 0.66), 1, true);
+          flat(hole, rr - 6, a0, a1, y + 3, shade(STONE, 0.72), 1);
+          band(hole, a0, a1, y, y + 3, shade(STONE, 0.6), 1, true);
+        }
+      }
+    });
+    // the crown over the top: the roof, three stages and a spire
+    const cr = UP[2][0];
+    for (let k = 0; k < 48; k++) flat(0, cr, (k * Math.PI) / 24, ((k + 1) * Math.PI) / 24, TOP, shade(PAVE, 0.9), 0);
+    [[cr * 0.7, 60], [cr * 0.48, 90], [cr * 0.3, 120]].reduce((y, [rr, hh]) => { face(rr, y, y + hh, 12); for (let k = 0; k < 24; k++) flat(0, rr, (k * Math.PI) / 12, ((k + 1) * Math.PI) / 12, y + hh, [150, 82, 50], 0); return y + hh; }, TOP);
+    // the town: a moat round the plinth, then houses in rings out to its wall
+    for (let k = 0; k < 96; k++) flat(236, 262, (k * Math.PI) / 48, ((k + 1) * Math.PI) / 48, 0.4, [44, 74, 94], 4);
+    const WALLS = [[205, 190, 160], [190, 160, 118], [214, 204, 184], [176, 150, 120], [198, 176, 140]];
+    const ROOFS = [[150, 82, 50], [166, 96, 58], [132, 70, 44], [158, 90, 64], [120, 110, 104]];
+    const avenue = (a) => { const m = ((a % (Math.PI / 6)) + Math.PI / 6) % (Math.PI / 6); return Math.min(m, Math.PI / 6 - m); };
+    for (let rr = 282; rr < 1160; rr += 19 + Math.floor((rr - 282) / 220) * 3) {
+      if (Math.abs(rr - 520) < 12 || Math.abs(rr - 820) < 12) continue; // (the ring streets)
+      const step = (13 + (rr - 282) / 120) / rr;
+      for (let a = hashN(rr, 1) * step; a < Math.PI * 2; a += step * (0.9 + 0.3 * hashN(rr, a))) {
+        if (avenue(a) * rr < 9 + rr * 0.008) continue;
+        const u = hashN(rr * 3.1, a * 11.3), v = hashN(a * 7.7, rr * 1.3);
+        if (u < 0.12) { if (v > 0.6) boxR(a, rr - 5, rr + 5, 10, 0, 5 + 5 * v, [64, 92, 52], 0); continue; } // (a yard, a garden)
+        const w = 9 + 6 * v, dd = 10 + 5 * u, near = Math.max(0, 1 - (rr - 282) / 700), ht = 7 + 10 * u * (0.5 + near) + (u > 0.97 ? 26 : 0);
+        const c = WALLS[Math.floor(v * 5)], rf = ROOFS[Math.floor(u * 5)];
+        boxR(a, rr - dd / 2, rr + dd / 2, w, 0, ht, shade(c, 0.9 + 0.15 * u), 0);
+        boxR(a, rr - dd / 2 + 0.6, rr + dd / 2 - 0.6, w - 1.2, ht, ht + 1.6, rf, 0);
+        boxR(a, rr - dd / 4, rr + dd / 4, w - 3, ht + 1.6, ht + 3, shade(rf, 0.92), 0);
+        if (v > 0.55) boxR(a, rr + dd / 2 - 0.1, rr + dd / 2 + 0.1, 1.6, ht * 0.5, ht * 0.5 + 1.2, [255, 210, 140], 3); // (a window, lit at night)
+        if (u > 0.985) { boxR(a, rr - 3, rr + 3, 6, ht, ht + 14, shade(c, 0.95), 0); boxR(a, rr - 3.5, rr + 3.5, 7, ht + 14, ht + 16, rf, 0); } // (a campanile)
+      }
     }
-    return { pos: new Float32Array(pos), col: new Uint8Array(col), ix: new Uint32Array(ix) };
+    // domes on the quarters' great halls, the aqueduct out east, the town wall
+    for (let k = 0; k < 9; k++) {
+      const a = (k + 0.37) * (Math.PI * 2 / 9), rr = 360 + 500 * hashN(k, 77);
+      [[16, 0, 18], [13, 18, 26], [10, 26, 31], [6, 31, 34], [2, 34, 39]].forEach(([w, y0, y1], j) => boxR(a, rr - w, rr + w, 2 * w, y0, y1, j ? [92, 132, 112] : [214, 204, 184], 0));
+    }
+    for (let x = 270; x < 1150; x += 14) boxR(0.02, x, x + 3, 5, 0, 36, shade(STONE, 0.95), 0), boxR(0.02, x - 11, x + 3, 5, 30, 37, shade(STONE, 0.9), 0);
+    for (let k = 0; k < 160; k++) {
+      const a0 = (k * Math.PI * 2) / 160, a1 = ((k + 1) * Math.PI * 2) / 160;
+      band(1170, a0, a1, 0, 16, shade(STONE, 0.9), 0);
+      band(1166, a0, a1, 0, 16, shade(STONE, 0.75), 0, true);
+      flat(1166, 1170, a0, a1, 16, CORNICE, 0);
+      if (k % 8 === 0) boxR(a0, 1162, 1176, 14, 0, 26, shade(STONE, 0.92), 0);
+    }
+    return { pos: new Float32Array(pos), nrm: new Float32Array(nrm), col: new Uint8Array(col), ix: new Uint32Array(ix) };
   }
+
+  const TOWER_VS = `#version 300 es
+in vec3 aPos; in vec3 aNrm; in vec4 aCol;
+uniform mat4 uVP;
+out vec3 vCol; out vec3 vWorld; out vec3 vN; flat out float vFlag;
+void main() { vCol = aCol.rgb; vFlag = floor(aCol.a * 255.0 + 0.5); vN = aNrm; vWorld = aPos; gl_Position = uVP * vec4(aPos, 1.0); }`;
+  const TOWER_FS = `#version 300 es
+precision highp float;
+in vec3 vCol; in vec3 vWorld; in vec3 vN; flat in float vFlag;
+uniform vec3 uEye, uSun, uKey, uSky, uHor, uZen;
+out vec4 o;
+void main() {
+  vec3 n = normalize(vN), c = vCol;
+  float night = smoothstep(0.12, -0.02, uSun.y);
+  vec3 lit;
+  if (vFlag > 3.5) { // water
+    vec3 v = normalize(vWorld - uEye), r = reflect(v, vec3(0, 1, 0));
+    lit = mix(c * (0.35 + 0.4 * uSky), mix(uHor, uZen, 0.3), 0.35) + uKey * pow(max(dot(r, uSun), 0.0), 120.0) * 1.5;
+  } else if (vFlag > 2.5) lit = mix(c * 0.06, c * 1.4, night); // a window, lit at night
+  else if (vFlag > 1.5) lit = mix(uHor, uZen, 0.4) * 1.1; // an opening onto the sky, from within
+  else if (vFlag > 0.5) lit = c * (uSky * 1.0 + uKey * 0.22 * (0.7 - 0.3 * n.y)); // indoors: the day in through the arches
+  else {
+    // the sun, the sky's light (less on faces looking down), the ground's bounce
+    float sky = 0.8 + 0.2 * n.y;
+    lit = c * (uKey * max(dot(n, uSun), 0.0) * 0.95 + uSky * sky * 0.8 + uKey * 0.1 * max(-n.y, 0.0) + uKey * 0.08);
+  }
+  vec3 v = vWorld - uEye; float d = length(v);
+  float hAvg = max(0.0, (uEye.y + vWorld.y) * 0.5);
+  float fo = 1.0 - exp(-d * 0.0000125 * exp(-hAvg / 9600.0) * 3.0);
+  o = vec4(mix(lit, uHor, clamp(fo, 0.0, 1.0)), 1.0);
+}`;
 
   function make(V, gl) {
     if (V.gl === gl) return !V.failed;
@@ -260,7 +544,25 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
       V.land = compile(gl, LAND_VS, LAND_FS, ["aPos", "aCol"]);
       V.cloud = compile(gl, FULL_VS, CLOUD_FS);
       V.join = compile(gl, FULL_VS, JOIN_FS);
-      const m = V.drum ? withDrum(land(), V.drum, V.lift) : land();
+      const m = land(!!V.lift);
+      if (V.drum) {
+        V.tower = compile(gl, TOWER_VS, TOWER_FS, ["aPos", "aNrm", "aCol"]);
+        const t = towerMesh(V.drum, V.lift);
+        V.towerVao = gl.createVertexArray();
+        gl.bindVertexArray(V.towerVao);
+        [[t.pos, 3, gl.FLOAT, false], [t.nrm, 3, gl.FLOAT, false], [t.col, 4, gl.UNSIGNED_BYTE, true]].forEach(([data, n, type, norm], i) => {
+          const b = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, b);
+          gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(i);
+          gl.vertexAttribPointer(i, n, type, norm, 0, 0);
+        });
+        const tb = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, tb);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, t.ix, gl.STATIC_DRAW);
+        V.towerCount = t.ix.length;
+        gl.bindVertexArray(null);
+      }
       V.vao = gl.createVertexArray();
       gl.bindVertexArray(V.vao);
       const pb = gl.createBuffer();
@@ -317,6 +619,19 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     gl.disable(gl.CULL_FACE);
     gl.bindVertexArray(V.vao);
     gl.drawElements(gl.TRIANGLES, V.count, gl.UNSIGNED_INT, 0);
+    if (V.towerVao) {
+      const t = V.tower.u;
+      gl.useProgram(V.tower.prog);
+      gl.uniformMatrix4fv(t.uVP, false, vp);
+      gl.uniform3fv(t.uEye, [f.eye[0], f.eye[1] + V.lift, f.eye[2]]);
+      gl.uniform3fv(t.uSun, L.sun);
+      gl.uniform3fv(t.uKey, L.key);
+      gl.uniform3fv(t.uSky, L.sky);
+      gl.uniform3fv(t.uHor, L.hor);
+      gl.uniform3fv(t.uZen, L.zen);
+      gl.bindVertexArray(V.towerVao);
+      gl.drawElements(gl.TRIANGLES, V.towerCount, gl.UNSIGNED_INT, 0);
+    }
     gl.bindVertexArray(null);
     gl.clear(gl.DEPTH_BUFFER_BIT);
   }
@@ -354,7 +669,8 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     gl.uniform1i(u.uDepth, f.depthUnit);
     gl.uniform1f(u.uCover, V.cover);
     gl.uniform1f(u.uTime, f.t || 0);
-    gl.uniform1f(u.uY0, DECK[0]);
+    gl.uniform1f(u.uY0, V.drum ? V.lift + DECK_OVER : DECK[0]); // (a floor of the Tower: the deck's foot just over its ceiling)
+    gl.uniform1f(u.uLow, V.drum ? 1 : 0);
     gl.uniform1f(u.uY1, DECK[1]);
     gl.uniform1f(u.uLift, V.lift);
     gl.uniform1f(u.uDrum, V.drum ? V.drum.r : 0);

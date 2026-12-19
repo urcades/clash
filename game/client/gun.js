@@ -654,15 +654,21 @@ window.Gun = (() => {
 
   // Ordered after the socket's full floor. A spent round can disappear
   // before any frame shows it flying (a hit in the same simulation tick).
+  // Another page's round (a ghost: a bot's, another player's) is left to
+  // fly on here: its own page lands it long before its tracer reaches the
+  // wall on this one, and it carves, chips and sparks only when it gets
+  // there (it ends itself where it meets something, or after a while).
+  // A thrown hand grenade's tracer still goes when the server says so.
+  const tracer = (f) => !!f && f.ghost && f.fuseAt === undefined;
   function applyAmmo(arrows, flying, msg) {
     for (const id of msg.removed) {
       arrows.delete(id);
-      flying.delete(id);
+      if (!tracer(flying.get(id))) flying.delete(id);
     }
     for (const [id, a] of msg.arrows) {
       arrows.set(id, a);
       const f = flying.get(id);
-      if (!f) continue;
+      if (!f || tracer(f)) continue;
       if (a.kind === "flying") f.confirmed = true;
       else if (f.confirmed || a.kind !== "quiver") flying.delete(id);
     }

@@ -141,6 +141,7 @@ window.Fire = (() => {
     const o = out || { flames: { data: null, count: 0 }, smoke: { data: null, count: 0 } };
     const fl = [];
     const push = (x, y, z, size, kind, shade) => fl.push(x, y, z, size, kind, shade);
+    let glows = 0;
     for (const { id, box, oil } of burning(F, b)) {
       const w = box[3] - box[0], d = box[5] - box[2];
       const n = Math.max(1, Math.min(MOST_FLAMES, Math.round((w * d) / FLAME_M2)));
@@ -155,11 +156,13 @@ window.Fire = (() => {
     for (let j = 0; extra && j < extra.length; j++) {
       const e = extra[j], s = e.size || 0.25;
       if (e.noFlame) continue; // (modern guns: a plasma bolt's light, no flame)
+      if (e.firefly) { push(e.p[0], e.p[1], e.p[2], s, 3, e.shade ?? 1); glows++; continue; } // (the wheel at night: a firefly's glow, kind 3)
       tongue(push, e.p[0], e.p[1], e.p[2], s, s * 1.6, leanAt(e.p), t, 7919 + j * 31, Math.max(6, Math.round(TORCH_VOXELS * Math.min(1.5, s / 0.22))));
     }
     o.flames.data = grow(o.flames.data, fl.length);
     o.flames.data.set(fl);
     o.flames.count = fl.length / 6;
+    o.glows = glows; // (the wheel at night: fireflies among them)
     const sm = [];
     const rooms = (b && b.plan && b.plan.rooms) || [];
     if (F) for (const [i, pm] of F.smoke) {
