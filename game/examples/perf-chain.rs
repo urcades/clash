@@ -9,6 +9,8 @@
 //! captures even the strikes evicted from the 256-event log.
 //! The first burst's fragment timer includes the complete nested burst.
 //! Use the final case line for total elapsed time.
+//! On Linux, CLASH_REPLAY_SCHED=1 also reports serving thread CPU and
+//! runnable wait around the shot. The counters can lag a scheduler tick.
 use duel::{
     anatomy, armour, arms,
     bodies::{self, CLONE, PLAYER},
@@ -32,6 +34,16 @@ const SPEED: i32 = 850_000;
 const NOW: u64 = 1_000_001;
 
 const NEIGHBOUR: u32 = CLONE + 1;
+
+fn schedule() -> (u64, u64) {
+    let line = std::fs::read_to_string("/proc/thread-self/schedstat")
+        .expect("CLASH_REPLAY_SCHED requires Linux scheduler statistics");
+    let mut fields = line
+        .split_ascii_whitespace()
+        .take(2)
+        .map(|n| n.parse().unwrap());
+    (fields.next().unwrap(), fields.next().unwrap())
+}
 
 fn run(now: u64, crossfire: bool) -> (u64, u64) {
     // The Yard's gallery near a coal block. The blast should damage
@@ -133,9 +145,20 @@ fn run(now: u64, crossfire: bool) -> (u64, u64) {
     // Subscribe only for the larger workload. Leave the original
     // single-target timing and event IDs unchanged.
     let history = crossfire.then(|| db.read(|r| r.strikes.subscribe()));
+    let cpu_start = std::env::var("CLASH_REPLAY_SCHED")
+        .is_ok_and(|s| s == "1")
+        .then(schedule);
     let start = Instant::now();
     strike::apply_shot(&db, ROUND, &req, &Winds::full(), now).unwrap();
     let us = start.elapsed().as_micros();
+    if let Some((cpu, wait)) = cpu_start {
+        let (end_cpu, end_wait) = schedule();
+        println!(
+            "stats: replay cpu={}µs runnable={}µs",
+            (end_cpu - cpu) / 1000,
+            (end_wait - wait) / 1000
+        );
+    }
     let booms = grenade::take_booms();
     db.read(|r| {
         let retained: Vec<_> = r.strikes.iter().map(Result::unwrap).collect();
