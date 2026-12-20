@@ -7896,24 +7896,34 @@ impl Cut<'_> {
             }
         };
         let (cells, split) = (self.cells, self.split);
-        let mut owner: Vec<Option<BodyId>> = vec![None; cells.len()];
-        for &i in &split.kept {
-            owner[i] = Some(self.body);
-        }
-        for (group, (id, _)) in split.free.iter().zip(self.made) {
-            for &i in group {
-                owner[i] = Some(*id);
+        // Without a detached piece every surviving cell belongs to this
+        // body. A wound then needs only a part-presence test. Keep the
+        // original nearest-cell search when a part can have several owners.
+        let mut present = [false; PartIx::MAX as usize + 1];
+        let (owner, alive) = if split.free.is_empty() {
+            for &i in &split.kept {
+                present[usize::from(cells[i].key.part)] = true;
             }
-        }
-        let alive: Vec<bool> = owner.iter().map(Option::is_some).collect();
-        // Cells stay in part order. When no piece came off, the first
-        // surviving cell of the part has the same owner as the nearest.
+            (Vec::new(), Vec::new())
+        } else {
+            let mut owner = vec![None; cells.len()];
+            for &i in &split.kept {
+                owner[i] = Some(self.body);
+            }
+            for (group, (id, _)) in split.free.iter().zip(self.made) {
+                for &i in group {
+                    owner[i] = Some(*id);
+                }
+            }
+            let alive: Vec<bool> = owner.iter().map(Option::is_some).collect();
+            (owner, alive)
+        };
         let owner_of = |w: &Wound| {
+            if split.free.is_empty() {
+                return present[usize::from(w.part)].then_some(self.body);
+            }
             let start = cells.partition_point(|c| c.key.part < w.part);
             let end = start + cells[start..].partition_point(|c| c.key.part == w.part);
-            if split.free.is_empty() {
-                return alive[start..end].iter().any(|&v| v).then_some(self.body);
-            }
             wounds::nearest(&cells[start..end], &alive[start..end], w)
                 .and_then(|i| owner[start + i])
         };
@@ -15637,6 +15647,8 @@ mod apply_tests {
         db.write(|tx| {
             tx.wounds.upsert((CLONE, 0), wound(LEFT_FINGERS))?;
             tx.wounds.upsert((CLONE, 1), wound(HEAD))?;
+            // A stale wound outside the current rig has no owner either.
+            tx.wounds.upsert((CLONE, 2), wound(PartIx::MAX))?;
             for k in &fingers {
                 tx.voxels.remove(k)?;
             }
@@ -15649,6 +15661,7 @@ mod apply_tests {
         let left = wounds_of(&db, CLONE);
         assert!(left.iter().all(|w| w.part != LEFT_FINGERS), "{left:?}");
         assert!(left.contains(&wound(HEAD)), "{left:?}");
+        assert!(left.iter().all(|w| w.part != PartIx::MAX), "{left:?}");
     }
 
     /// The clone's hand empty and its sword gone, so a strike on it drops
