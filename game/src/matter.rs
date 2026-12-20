@@ -61,8 +61,11 @@ pub fn read(r: &ArenaRead<'_>) -> fold3::Result<Changes> {
 /// Block `id`'s box now (mm: x0 y0 z0 x1 y1 z1), None when it is gone (or
 /// there is no such block).
 pub fn box_of(b: &Built, ch: &Changes, id: u32) -> Option<[i32; 6]> {
+    block_box(b, id, ch.get(&id).copied().unwrap_or_default())
+}
+
+pub(crate) fn block_box(b: &Built, id: u32, s: BlockState) -> Option<[i32; 6]> {
     let k = b.block(id)?;
-    let s = ch.get(&id).copied().unwrap_or_default();
     if s.level >= BlockState::GONE {
         return None;
     }
@@ -166,8 +169,7 @@ pub fn axis_of(surface: u8) -> usize {
 pub fn sink(tx: &mut ArenaWrite<'_>, id: u32, top: i32, most: i32, now_ms: u64) -> fold3::Result<()> {
     let b = crate::place::get();
     let Some(k) = b.block(id) else { return Ok(()) };
-    let ch = read(&tx.read())?;
-    let cur = ch.get(&id).copied().unwrap_or_default();
+    let cur = tx.read().place_changes.get(&id)?.unwrap_or_default();
     if cur.level >= BlockState::GONE {
         return Ok(());
     }
@@ -187,8 +189,7 @@ pub fn strike(tx: &mut ArenaWrite<'_>, id: u32, want: Want, force: i64, surface:
     let b = crate::place::get();
     let Some(k) = b.block(id) else { return Ok(Hit::default()) };
     let Some(m) = b.matter(k[6]) else { return Ok(Hit::default()) };
-    let ch = read(&tx.read())?;
-    let cur = ch.get(&id).copied().unwrap_or_default();
+    let cur = tx.read().place_changes.get(&id)?.unwrap_or_default();
     if cur.level >= BlockState::GONE {
         return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
     }
@@ -198,25 +199,28 @@ pub fn strike(tx: &mut ArenaWrite<'_>, id: u32, want: Want, force: i64, surface:
     if (id as usize) < b.ground_count {
         most = most.min(BlockState::GONE - 1);
     }
-    raise(tx, b, ch, id, cur, add, most, now_ms)
+    raise(tx, b, id, cur, add, most, now_ms)
 }
 
 /// Block `id` (now at `cur`) taken `add` levels, to `most` at the highest:
 /// written in `tx`, and what is left joined to nothing falls.
-#[allow(clippy::too_many_arguments)]
-fn raise(tx: &mut ArenaWrite<'_>, b: &Built, mut ch: Changes, id: u32, cur: BlockState, add: u8, most: u8, now_ms: u64) -> fold3::Result<Hit> {
+fn raise(tx: &mut ArenaWrite<'_>, b: &Built, id: u32, cur: BlockState, add: u8, most: u8, now_ms: u64) -> fold3::Result<Hit> {
     let now = cur.level.saturating_add(add).min(most).max(cur.level);
     if now == cur.level {
         return Ok(Hit { was: cur.level, now, pieces: Vec::new() });
     }
-    let was_box = box_of(b, &ch, id);
     let state = BlockState { level: now, since_ms: now_ms, ..cur };
-    ch.insert(id, state);
     tx.place_changes.upsert(id, state)?;
-    let pieces = match (now >= BlockState::GONE, was_box) {
-        (true, Some(bx)) => settle(tx, b, &mut ch, &bx, id, now_ms)?,
-        _ => Vec::new(),
-    };
+    // Only a disappearing support can make its neighbours fall. A blast
+    // may crack hundreds of blocks, each from the same committed layout.
+    // tx.read() still sees that layout even after the upsert. Overlay just
+    // this removal for settle, keeping earlier edits in this write isolated.
+    let mut pieces = Vec::new();
+    if now >= BlockState::GONE && let Some(bx) = block_box(b, id, cur) {
+        let mut ch = read(&tx.read())?;
+        ch.insert(id, state);
+        pieces = settle(tx, b, &mut ch, &bx, id, now_ms)?;
+    }
     // (hazards, slice 4: a rope that held a mechanism up, cut through)
     if now >= BlockState::GONE {
         crate::mech::block_gone(tx, id, now_ms)?;
@@ -264,12 +268,11 @@ pub fn round_strike(tx: &mut ArenaWrite<'_>, id: u32, energy_mj: i64, surface: u
     let r = tx.read();
     let get = |key: &str| crate::tuning::value_in(&r, key);
     let per_mm = round_mj_per_mm(mat, get("shot.earth_mj")?, get("shot.timber_mj")?, get("shot.stone_mj")?);
-    let ch = read(&r)?;
+    let cur = r.place_changes.get(&id)?.unwrap_or_default();
     drop(r);
     if m.point <= 0 && m.blow <= 0 && m.edge <= 0 {
         return Ok(Hit::default());
     }
-    let cur = ch.get(&id).copied().unwrap_or_default();
     if cur.level >= BlockState::GONE {
         return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
     }
@@ -289,7 +292,7 @@ pub fn round_strike(tx: &mut ArenaWrite<'_>, id: u32, energy_mj: i64, surface: u
     if (id as usize) < b.ground_count {
         most = most.min(BlockState::GONE - 1);
     }
-    raise(tx, b, ch, id, cur, add, most, now_ms)
+    raise(tx, b, id, cur, add, most, now_ms)
 }
 
 /// (Modern guns, slice 2b, after Blocks' Beam) A beam's pulse crossed
@@ -301,14 +304,13 @@ pub fn beam_cut(tx: &mut ArenaWrite<'_>, id: u32, now_ms: u64) -> fold3::Result<
     if b.block(id).is_none() {
         return Ok(Hit::default());
     }
-    let ch = read(&tx.read())?;
-    let cur = ch.get(&id).copied().unwrap_or_default();
+    let cur = tx.read().place_changes.get(&id)?.unwrap_or_default();
     if cur.level >= BlockState::GONE {
         return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
     }
     let most = if (id as usize) < b.ground_count { BlockState::GONE - 1 } else { BlockState::GONE };
-    let bx = box_of(b, &ch, id);
-    let hit = raise(tx, b, ch, id, cur, BlockState::GONE, most, now_ms)?;
+    let bx = block_box(b, id, cur);
+    let hit = raise(tx, b, id, cur, BlockState::GONE, most, now_ms)?;
     if hit.now < BlockState::GONE {
         crate::fire::kindle(tx, id, now_ms)?;
     }
@@ -330,8 +332,7 @@ pub fn blast_block(tx: &mut ArenaWrite<'_>, id: u32, near: bool, now_ms: u64) ->
     if b.block(id).is_none() {
         return Ok(Hit::default());
     }
-    let ch = read(&tx.read())?;
-    let cur = ch.get(&id).copied().unwrap_or_default();
+    let cur = tx.read().place_changes.get(&id)?.unwrap_or_default();
     if cur.level >= BlockState::GONE {
         return Ok(Hit { was: cur.level, now: cur.level, pieces: Vec::new() });
     }
@@ -352,7 +353,7 @@ pub fn blast_block(tx: &mut ArenaWrite<'_>, id: u32, near: bool, now_ms: u64) ->
         b.block(id).and_then(|k| b.matter(k[6])).map_or(BlockState::GONE - 1, |m| m.most.min(BlockState::GONE - 1))
     };
     let add = if near { BlockState::GONE } else { 2 };
-    let hit = raise(tx, b, ch, id, cur, add, most, now_ms)?;
+    let hit = raise(tx, b, id, cur, add, most, now_ms)?;
     if hit.now < BlockState::GONE {
         crate::fire::kindle(tx, id, now_ms)?;
     }

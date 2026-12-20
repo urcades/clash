@@ -382,3 +382,38 @@ fn beam_cut_profile() {
         println!("fire second {s}: {steps} steps {} ms, fires {fires}, changes {}", t.elapsed().as_millis(), db.read(|r| Ok::<_, fold3::Error>(r.place_changes.iter().count())).unwrap());
     }
 }
+
+#[test]
+fn blast_cracks_use_the_committed_layout_and_removal_still_settles() {
+    let db = arena();
+    let b = crate::place::get();
+    let post = block_at([-8300, 1000, -1900]);
+    let flag = block_at([0, -50, 0]);
+    let top = b.block(flag).unwrap()[4];
+    db.write(|tx| {
+        sink(tx, flag, top - 40, 100, T0)?;
+        Ok(())
+    }).unwrap();
+    let before = db.read(read).unwrap();
+    let sunk = state(&db, flag);
+    assert_eq!(sunk.drop_mm, 40);
+    assert_eq!(block_box(b, flag, sunk), box_of(b, &before, flag));
+    db.write(|tx| {
+        let first = blast_block(tx, post, false, T0 + 1)?;
+        assert_eq!((first.was, first.now), (0, 2));
+        assert!(first.pieces.is_empty());
+        // Each hit starts from the snapshot, even after a write to this key.
+        assert_eq!(blast_block(tx, post, false, T0 + 1)?, first);
+        sink(tx, flag, top - 10, 100, T0 + 1)?;
+        Ok(())
+    }).unwrap();
+    assert_eq!(state(&db, flag), sunk);
+    let hit = db.write(|tx| blast_block(tx, post, true, T0 + 2)).unwrap();
+    assert_eq!((hit.was, hit.now), (2, BlockState::GONE));
+    assert_eq!(hit.pieces.len(), 1);
+    assert_eq!((hit.pieces[0].blocks.len(), hit.pieces[0].drop_mm), (5, 300));
+    assert_eq!(block_box(b, post, state(&db, post)), None);
+    for id in &hit.pieces[0].blocks {
+        assert_eq!(state(&db, *id).drop_mm, 300);
+    }
+}
