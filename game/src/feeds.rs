@@ -275,6 +275,7 @@ impl<S: Send + Sync + 'static> Feed<S> {
 
     fn forward(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>, mut pace: Option<SnapshotPacer>) {
         crate::place::spawn(move || {
+            let mut covered = None;
             while !stop.load(Ordering::Relaxed) {
                 let epoch = match sub.wait() {
                     Ok(Some(e)) => e,
@@ -282,12 +283,28 @@ impl<S: Send + Sync + 'static> Feed<S> {
                     Err(()) => break,
                 };
                 if let Some(pace) = &mut pace {
+                    // The last read may have covered another commit that
+                    // arrived during its wait, even on a secondary source.
+                    if covered.is_some_and(|last| epoch <= last) {
+                        continue;
+                    }
                     pace.ready();
                 }
                 let Some(db) = db.upgrade() else { break };
-                let built = db.read(self.read);
+                let (as_of, built) = {
+                    let snap = db.snapshot();
+                    (snap.epoch(), (self.read)(&db.at(&snap)))
+                };
                 drop(db);
-                self.publish(epoch, built);
+                // Publish the epoch actually read so a listener joining
+                // between a wake-up and the read gets the newer state.
+                // Failed reads cover nothing and must not suppress retries.
+                if pace.is_some() && built.is_ok() {
+                    covered = Some(as_of);
+                    self.publish(as_of, built);
+                } else {
+                    self.publish(epoch, built);
+                }
             }
         });
     }
@@ -408,22 +425,18 @@ impl Commits {
                     Ok(None) => continue,
                     Err(_) => break,
                 };
-                let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, Option<VoxelRow>)>> = BTreeMap::new();
-                for (key, change) in commit.changes {
-                    let after = match change {
-                        Change::Insert(v) | Change::Replace(_, v) => Some(v),
-                        Change::Delete(_) => None,
-                    };
-                    by_body.entry(key.body).or_default().push((key, after));
-                }
-                // (compressed once, for every page that agreed to it)
+                // Fold3 commits arrive in key order, with body first.
+                // Encode each group directly, including severed pieces,
+                // without copying a second vector of every changed cell.
                 let frames: Arc<Vec<BodyFrame>> = Arc::new(
-                    by_body.into_iter().map(|(body, changes)| BodyFrame {
-                        bytes: wire::changes(body, &changes),
-                        original: OnceLock::new(),
-                        packed: OnceLock::new(),
-                    }).collect(),
+                    commit.changes.chunk_by(|(a, _), (b, _)| a.body == b.body)
+                        .map(|rows| BodyFrame {
+                            bytes: wire::change_records(rows[0].0.body, rows.iter().map(|(k, c)| (k, c.after()))),
+                            original: OnceLock::new(),
+                            packed: OnceLock::new(),
+                        }).collect(),
                 );
+                drop(commit.changes);
                 // Compress large changes outside the listener lock.
                 // A new listener can still lazily request another format.
                 let (legacy, packed) = {
@@ -484,6 +497,7 @@ pub(crate) struct ItemsMemo {
     fresh: HashMap<ItemId, Arc<Vec<ItemVoxel>>>,
     builds: HashMap<BodyId, crate::build::Build>,
     floor: Option<Arc<String>>,
+    floor_frame: Option<Arc<Prepared>>,
     worn: HashMap<ItemId, Option<Arc<Prepared>>>,
     keys: HashMap<ItemId, Vec<u16>>,
     armour: BTreeSet<ItemId>,
@@ -933,7 +947,10 @@ impl Items {
         if let Some(f) = floor
             && (everything || last_floor.as_deref() != Some(&*f))
         {
-            out.push(ItemOut::Text(Arc::new(Prepared::text(&f))));
+            // All pages in this round share one read. Reuse both the
+            // bytes and the lazy deflate result across interested pages.
+            let frame = memo.floor_frame.get_or_insert_with(|| Arc::new(Prepared::text(&f)));
+            out.push(ItemOut::Text(frame.clone()));
             *last_floor = Some(f);
         }
         Ok(out)
@@ -1535,6 +1552,73 @@ mod tests {
         let out = Outbox::test(tx);
         let flag = || Arc::new(AtomicBool::new(false));
         (join(db, &out, flag(), flag()).unwrap(), out, rx)
+    }
+
+    #[test]
+    fn a_snapshot_ahead_of_its_wake_covers_a_join_and_skips_the_duplicate_read() {
+        // Deliver notifications one at a time, after both changes are
+        // committed. The next wait is a barrier after publication.
+        struct Steps(Receiver<u64>, std::sync::mpsc::Sender<()>);
+        impl Wake for Steps {
+            fn wait(&self) -> Result<Option<u64>, ()> {
+                self.1.send(()).map_err(|_| ())?;
+                self.0.recv().map(Some).map_err(|_| ())
+            }
+        }
+        let db = Arc::new(crate::schema::memory());
+        let change = |left_ul| {
+            db.write(|tx| tx.blood.upsert(1, crate::schema::Blood {
+                full_ul: 1000, left_ul, settled_ms: 0,
+            })).unwrap();
+        };
+        let feed = Feed::new("blood", s::blood_frame, whole);
+        let (out, rx) = channel();
+        feed.pend(1, &Outbox::test(out));
+        change(990);
+        let since = db.snapshot().epoch();
+        let first = db.read(s::blood_frame).unwrap();
+        change(980);
+        let latest = db.snapshot().epoch();
+        let (wake, steps) = channel();
+        let (ready, done) = channel();
+        let wait = || done.recv_timeout(Duration::from_secs(2)).unwrap();
+        feed.clone().snapshots(Steps(steps, ready), Arc::downgrade(&db), Arc::new(AtomicBool::new(false)));
+        wait();
+        wake.send(since).unwrap();
+        wait();
+        feed.start(1, since, first);
+        assert_eq!(rx.try_recv().unwrap(), encode(&Frame::Text(db.read(s::blood_frame).unwrap())));
+        // A new pending listener can detect even a redundant publication.
+        let (other, _rx) = channel();
+        feed.pend(2, &Outbox::test(other));
+        wake.send(latest).unwrap();
+        wait();
+        assert!(matches!(&lock(&feed.listeners)[1].phase, Phase::Pending(None)));
+    }
+
+    #[test]
+    fn a_severing_commit_keeps_body_order_and_every_cell_change() {
+        use crate::schema::{Tissue, VoxelState};
+        let db = Arc::new(crate::schema::memory());
+        let key = |body, x| VoxelKey { body, part: 1, x, y: 0, z: 0 };
+        let row = |state| VoxelRow { tissue: Tissue::Bone, state, mark: 0 };
+        let whole = row(VoxelState::Intact);
+        let hit = row(VoxelState::Crushed);
+        let piece = crate::schema::FIRST_PIECE;
+        db.write(|tx| {
+            tx.voxels.upsert(key(1, 0), whole.clone())?;
+            tx.voxels.upsert(key(1, 1), whole.clone())
+        }).unwrap();
+        let (a, _out, rx) = page(&db);
+        a.start_voxels(db.snapshot().epoch());
+        db.write(|tx| {
+            tx.voxels.upsert(key(piece, 1), whole.clone())?;
+            tx.voxels.remove(&key(1, 1))?;
+            tx.voxels.upsert(key(1, 0), hit.clone())
+        }).unwrap();
+        let next = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(next(), encode(&Frame::Binary(wire::changes(1, &[(key(1, 0), Some(hit)), (key(1, 1), None)]))));
+        assert_eq!(next(), encode(&Frame::Binary(wire::changes(piece, &[(key(piece, 1), Some(whole))]))));
     }
 
     #[test]

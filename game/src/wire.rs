@@ -62,6 +62,13 @@ pub fn snapshot(body: BodyId, voxels: &[(VoxelKey, VoxelRow)]) -> Vec<u8> {
 /// Frame 2: voxels of one body that changed; `None` is a removal (state
 /// 255, tissue 0, mark 0).
 pub fn changes(body: BodyId, changes: &[(VoxelKey, Option<VoxelRow>)]) -> Vec<u8> {
+    change_records(body, changes.iter().map(|(key, row)| (key, row.as_ref())))
+}
+
+pub(crate) fn change_records<'a>(
+    body: BodyId,
+    changes: impl ExactSizeIterator<Item = (&'a VoxelKey, Option<&'a VoxelRow>)>,
+) -> Vec<u8> {
     let mut out = header(2, body, changes.len());
     for (key, row) in changes {
         match row {
