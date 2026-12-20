@@ -65,3 +65,34 @@ python3 -B -m unittest discover -s tools/perf
 ```
 
 In the combined CSV the four extra columns give the trial number, requested cadence in milliseconds, cgroup throttling count over the observation window and position in the volley. The CPU counter is shared with unrelated work. Run in an otherwise idle environment for timing comparisons.
+
+## Fewer reads without a wait
+
+The [socket](../crates/kit/src/ws.rs) previously asked the TCP stream for the two-byte header, optional extended length, mask and payload separately. A single persistent Rust `BufReader` now sits between the frame decoder and each incoming TCP stream. A read can supply bytes for all those fields and the next frame if already available. It can also return just part of a header. The decoder still emits each frame as soon as it is complete. This adds a buffer per active socket, typically 8 KiB, with no flush timer or change in frame order.
+
+The [Kit tests](../crates/kit/src/ws.rs) use an in-memory stream to count calls to the underlying `Read` implementation. Each message below is masked. For the first three rows a fresh stream contains exactly one frame. For the last row every byte of all three is available on the first read.
+
+| Input | Direct | Buffered |
+| --- | ---: | ---: |
+| 42-word pose | 4 | 1 |
+| Fire | 3 | 1 |
+| Nine-sample rifle contact | 4 | 1 |
+| All three back to back | 11 | 1 |
+
+This counts work at the stream boundary. Live TCP segmentation can require additional reads. The result cannot establish that buffering prevents a missed deadline. The server's reader is already independent of the simulation and neither version waits for another message to arrive.
+
+The tests also split the input into chunks of one, three and seven bytes and check plain and compressed text, ping, extended binary and close frames. Across Kit, 19 tests passed and one was ignored.
+
+```bash
+cargo test --locked --offline -p kit
+cargo test --locked --offline -p kit buffered_input_read_counts -- --nocapture
+```
+
+### Combined checks
+
+I ran the gun and session tests on the combined source. Twenty-five passed and five were ignored. These include sustained fire limits, accepting a full magazine with frame jitter, expiring late credit, reply ordering around a belt explosion and keeping the newest queued pose. The sixteen Python benchmark tests passed, including missing samples, duplicate IDs and a refusal between successes. The full game suite was outside this pass.
+
+```bash
+cargo test --locked --offline -p duel --lib -- gun::tests:: session::tests::
+node --check tools/perf/shellshock.mjs
+```
