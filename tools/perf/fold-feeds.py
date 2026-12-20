@@ -14,7 +14,6 @@ import sweep
 import volley
 
 BUILDS = ("reference", "empty", "unused")
-ORDERS = tuple(itertools.permutations(BUILDS))
 CASE = re.compile(r"case=(\w+) hits=(\d+)(?: shattered=(\d+))? order=([a-f0-9]{16}) state=([a-f0-9]{16}) us=(\d+)")
 HITS = {"standing": 1, "stepping": 1, "turning": 1, "bare": 60, "power": 60,
         "chain": 123, "nearby": 285, "crossfire": 489}
@@ -61,9 +60,10 @@ def writes(root, _):
 
 
 def compare(roots, run, case, repeats, writer):
+    orders = tuple(itertools.permutations(roots))
     reference = None
     for trial in range(repeats + 1):
-        order = ORDERS[(trial - 1) % len(ORDERS)]
+        order = orders[(trial - 1) % len(orders)]
         samples = {}
         for build in order:
             rows = run(roots[build], case)
@@ -76,16 +76,17 @@ def compare(roots, run, case, repeats, writer):
         if trial:  # first triplet warms and checks all three
             for i, (key, _, _) in enumerate(reference):
                 writer.writerow([trial, "/".join(order), *key,
-                                 *(value for b in BUILDS for value in samples[b][i][2])])
+                                 *(value for b in roots for value in samples[b][i][2])])
 
 
 def live(roots, seed, repeats, stream):
+    orders = tuple(itertools.permutations(roots))
     writer = None
     for trial in range(repeats):
         for index, case in enumerate(("2,0,1040", "2,3,1040", "3,0,1040")):
             # Rotate the scenario's first build as well as the order within
             # its triplet. All six permutations run once per six trials.
-            order = ORDERS[(trial + 2 * index) % len(ORDERS)]
+            order = orders[(trial + 2 * index) % len(orders)]
             for name in order:
                 row = volley.run(name, trial + 1, roots[name] / "duel", seed, case, True,
                                  90, None, nearby=case.startswith("3,"))
@@ -108,13 +109,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=[*programs, "live"])
     parser.add_argument("--seed", type=Path, help="perf-seed executable for live matches")
-    for build in BUILDS:
-        parser.add_argument(build, type=Path)
+    parser.add_argument("roots", type=Path, nargs=3, metavar="DIRECTORY")
+    parser.add_argument("--builds", nargs=3, default=BUILDS, metavar="LABEL",
+                        help="three distinct CSV labels in directory order")
     parser.add_argument("--repeats", type=int, default=6)
     args = parser.parse_args()
-    if args.repeats < 1 or args.repeats % len(ORDERS):
+    if len(set(args.builds)) != 3 or not all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", b) for b in args.builds):
+        parser.error("--builds requires three distinct labels starting with a letter")
+    if args.repeats < 1 or args.repeats % 6:
         parser.error("--repeats must be a positive multiple of six")
-    roots = {b: getattr(args, b).resolve() for b in BUILDS}
+    roots = {b: path.resolve() for b, path in zip(args.builds, args.roots, strict=True)}
     if args.mode == "live":
         if not args.seed or not all(os.access(p, os.X_OK) and p.is_file()
                                     for p in [args.seed, *(root / "duel" for root in roots.values())]):
@@ -124,6 +128,6 @@ if __name__ == "__main__":
     writer = csv.writer(sys.stdout, lineterminator="\n")
     program, cases, fields = programs[args.mode]
     metrics = ["ns_per_write"] if program is writes else ["us", "cpu_us", "runnable_us"]
-    writer.writerow(["trial", "execution_order", *fields, *(f"{b}_{k}" for b in BUILDS for k in metrics)])
+    writer.writerow(["trial", "execution_order", *fields, *(f"{b}_{k}" for b in roots for k in metrics)])
     for case in cases:
         compare(roots, program, case, args.repeats, writer)
