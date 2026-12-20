@@ -134,6 +134,9 @@ fn play(stream: TcpStream, guns: bool, stop: &Arc<AtomicBool>) -> std::io::Resul
     })?;
     let mut out = stream;
     let mut mask = seed() as u32;
+    // Negotiate before the host asks for items. The first inventory is
+    // still a full floor, and mixed commits always refresh that snapshot.
+    send(&mut out, &Frame::Text("arrows~".into()), &mut mask)?;
     let t0 = Instant::now();
     let now = |t: Instant| t.duration_since(t0).as_secs_f64() * 1000.0;
     let mut host = Host::new(guns, Box::new(rng::Live::new(seed())));

@@ -409,6 +409,7 @@ pub enum Msg {
     Pieces { pieces: BTreeMap<i64, Piece>, delta: bool, gone: Vec<i64> },
     Holds(Holds),
     Floor(Floor),
+    Ammo { arrows: BTreeMap<i64, Arrow>, removed: Vec<i64> },
     Rack(BTreeMap<i64, Option<Held>>),
     Breaks(Vec<Break>),
     Stance(BTreeMap<i64, Stance>),
@@ -927,8 +928,9 @@ pub fn decode_text(text: &str) -> Option<Msg> {
             }
             return Some(Msg::Holds(h));
         }
-        "floor" => {
+        "floor" | "arrows~" => {
             let mut f = Floor::default();
+            let mut removed = Vec::new();
             let (mut in_stand, mut in_arrows, mut in_shed) = (false, false, false);
             for line in rest.split('\n') {
                 match line {
@@ -961,6 +963,10 @@ pub fn decode_text(text: &str) -> Option<Msg> {
                 } else if in_arrows {
                     let Some(n) = n else { continue };
                     let a = match (n[0], n.len()) {
+                        (-1, 2) => {
+                            removed.push(n[1]);
+                            continue;
+                        }
                         (0, 4) => Arrow::Quiver { bow: n[2], slot: n[3] },
                         (1, 3) => Arrow::Flying { by: n[2] },
                         (2, 9) => Arrow::Stuck { at: n[2..].to_vec() },
@@ -981,6 +987,9 @@ pub fn decode_text(text: &str) -> Option<Msg> {
                         f.armour.entry(n[0]).or_default().push(WornPiece { item: n[1], piece: n[2], suit: n.get(3).copied() });
                     }
                 }
+            }
+            if kind == "arrows~" {
+                return Some(Msg::Ammo { arrows: f.arrows, removed });
             }
             return Some(Msg::Floor(f));
         }

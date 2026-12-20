@@ -7,7 +7,7 @@ use super::npc::Npc;
 use super::place::{self, Built};
 use super::target;
 use clash_core::js;
-use crate::net::Msg;
+use crate::net::{Arrow, Msg};
 use super::dm;
 use super::cut;
 use super::rig::{self, Rig};
@@ -52,6 +52,17 @@ pub struct Flights {
 }
 
 impl Flights {
+    // The host flies only its own rounds, never another page's cosmetic
+    // tracers. A quiver row can predate an unconfirmed local trigger.
+    fn observe(&mut self, id: i64, at: Option<&Arrow>) {
+        let Some(f) = self.get_mut(&id) else { return };
+        if matches!(at, Some(Arrow::Flying { .. })) {
+            f.confirmed = true;
+        } else if f.confirmed || at.is_some_and(|a| !matches!(a, Arrow::Quiver { .. })) {
+            self.remove(&id);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
@@ -377,6 +388,18 @@ impl World {
                 }
             }
             Msg::Rack(places) => self.rack = places,
+            Msg::Ammo { arrows, removed } => {
+                // Ordered since the last floor. A removed round can be spent
+                // before any flying row arrived, even in one simulation tick.
+                for id in removed {
+                    self.arrows.remove(&id);
+                    self.flying.remove(&id);
+                }
+                for (id, at) in arrows {
+                    self.flying.observe(id, Some(&at));
+                    self.arrows.insert(id, at);
+                }
+            }
             Msg::Floor(f) => {
                 self.resync_items = false;
                 // TODO: the stand and shed armour, the sounds
@@ -385,12 +408,7 @@ impl World {
                 // (bowFloor)
                 let ids: Vec<i64> = self.flying.keys().copied().collect();
                 for id in ids {
-                    let a = f.arrows.get(&id);
-                    if matches!(a, Some(crate::net::Arrow::Flying { .. })) {
-                        self.flying.get_mut(&id).unwrap().confirmed = true;
-                    } else if self.flying[&id].confirmed || a.is_some_and(|a| !matches!(a, crate::net::Arrow::Quiver { .. })) {
-                        self.flying.remove(&id);
-                    }
+                    self.flying.observe(id, f.arrows.get(&id));
                 }
                 self.arrows = f.arrows;
                 // (a body whose armour changed is dressed anew)
