@@ -1266,6 +1266,7 @@ fn pieces_diff(last: &Lines, now: &Lines) -> Option<String> {
 // together. Do not apply this to ordered injury or item deltas.
 #[derive(Default)]
 struct CharacterChanges {
+    consumed: bool,
     figures: bool,
     looks: bool,
     knobs: bool,
@@ -1311,6 +1312,7 @@ impl Characters {
         let mut dirty = CharacterChanges::default();
         let mut next = self.tuning.recv_timeout(timeout).map_err(|_| ())?;
         while let Some(c) = next {
+            dirty.consumed = true;
             for (key, _) in c.changes {
                 dirty.tuning(&key);
             }
@@ -1323,6 +1325,7 @@ impl Characters {
         let baseline = collect(&self.baseline, Duration::ZERO, |_| true)?;
         dirty.looks |= bodies.is_some() || profiles.is_some();
         dirty.figures |= bodies.is_some() || profiles.is_some() || baseline.is_some();
+        dirty.consumed |= dirty.figures;
         Ok(dirty)
     }
 
@@ -1338,10 +1341,14 @@ impl Characters {
                     std::thread::sleep(wait);
                 }
                 let Ok(dirty) = self.changes((FRAME / 2).saturating_sub(wait)) else { break };
+                // Even an invisible growth tally can be the first in a
+                // burst. An empty timeout, on the other hand, stays idle.
+                if dirty.consumed {
+                    pace.0 = Some(Instant::now());
+                }
                 if !dirty.figures && !dirty.looks && !dirty.knobs {
                     continue;
                 }
-                pace.0 = Some(Instant::now());
                 let Some(db) = db.upgrade() else { break };
                 let feeds = [
                     (dirty.figures, &self.figures),
@@ -1720,9 +1727,12 @@ mod tests {
         assert!(!d.figures && !d.looks && d.knobs);
         db.write(|tx| tx.profiles.upsert(2, Default::default())).unwrap();
         let d = worker.changes(Duration::ZERO).unwrap();
-        assert!(d.figures && d.looks && !d.knobs);
+        assert!(d.consumed && d.figures && d.looks && !d.knobs);
+        db.write(|tx| tx.tuning.upsert("body.2.tally.speed".into(), 12)).unwrap();
         let d = worker.changes(Duration::ZERO).unwrap();
-        assert!(!d.figures && !d.looks && !d.knobs);
+        assert!(d.consumed && !d.figures && !d.looks && !d.knobs);
+        let d = worker.changes(Duration::ZERO).unwrap();
+        assert!(!d.consumed && !d.figures && !d.looks && !d.knobs);
     }
 
     #[test]

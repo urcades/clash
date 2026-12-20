@@ -83,8 +83,22 @@ fn find_voxel<'a>(bodies: &'a [PlacedBody], key: &VoxelKey) -> Option<&'a Placed
 fn surviving_cells(placed: &[Placed], effects: &FxMap<&VoxelKey, Effect>) -> Vec<sever::Cell> {
     let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
     let mut cells = Vec::with_capacity(placed.len());
-    for p in placed {
-        let row = match effects.get(&p.key) {
+    // Most fragments affect only a few of the thousands of cells. Put
+    // those effects in placement order instead of hashing every voxel.
+    // Keep the direct map walk for large cuts.
+    let sparse = effects.len() < placed.len() / 16;
+    let mut edits = Vec::new();
+    if sparse {
+        edits = vec![None; placed.len()];
+        for (key, &effect) in effects {
+            if let Ok(i) = placed.binary_search_by(|p| p.key.cmp(key)) {
+                edits[i] = Some(effect);
+            }
+        }
+    }
+    for (i, p) in placed.iter().enumerate() {
+        let effect = if sparse { edits[i] } else { effects.get(&p.key).copied() };
+        let row = match effect {
             Some(e) => match e.after(&p.row) {
                 Some(row) => row,
                 None => continue,
@@ -106,6 +120,43 @@ fn surviving_positions(placed: &[Placed], cells: &[sever::Cell]) -> Vec<[f32; 3]
     cells.iter().map(|c| {
         remaining.find(|p| p.key == c.key).expect("surviving cell was placed").world_mm
     }).collect()
+}
+
+// Share one walk of the cells still attached after severing. Signal and
+// fracture rules both need to distinguish an absent part from a present
+// part with no conductors or bone. Keep the first cell of each part in
+// both projections and preserve the original order at overlapping joints.
+#[derive(Default)]
+struct KeptTissue {
+    per_part: [usize; 16],
+    lungs: [i64; 2],
+    signal: Vec<(VoxelKey, VoxelRow, [i32; 3])>,
+    skeletal: Vec<(VoxelKey, VoxelRow)>,
+}
+
+impl KeptTissue {
+    fn collect(cells: &[sever::Cell], kept: &[usize], through: Option<Tissue>) -> Self {
+        let mut out = Self::default();
+        for &i in kept {
+            let c = &cells[i];
+            let n = &mut out.per_part[usize::from(c.key.part)];
+            let first = *n == 0;
+            *n += 1;
+            let intact = c.row.state == VoxelState::Intact;
+            if intact && c.key.part == TORSO && c.row.tissue == Tissue::Lung {
+                out.lungs[usize::from(c.key.x > 0)] += 1;
+            }
+            if first || c.row.tissue == Tissue::Bone {
+                out.skeletal.push((c.key.clone(), c.row.clone()));
+            }
+            if let Some(t) = through
+                && (first || intact && (c.row.tissue == t || c.row.tissue == Tissue::Brain))
+            {
+                out.signal.push((c.key.clone(), c.row.clone(), c.at));
+            }
+        }
+        out
+    }
 }
 
 /// Which parts still have signal, in `PARTS` order.
@@ -2925,8 +2976,8 @@ impl<'db> FragmentBatch<'db> {
         Self { db, placement: pose::FragmentPlacement::new(db), layers: None, grids: Default::default(), cost: Default::default() }
     }
 
-    pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<Struck, String> {
-        apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self))
+    pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<(), String> {
+        apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self)).map(|_| ())
     }
 
     pub(crate) fn finish(self) {
@@ -4447,44 +4498,21 @@ fn apply_as(
             } else {
                 (0..cells.len()).collect()
             };
-            let mut per_part = [0usize; 16];
-            for &i in &kept {
-                if let Some(n) = per_part.get_mut(cells[i].key.part as usize) {
-                    *n += 1;
-                }
-            }
-            kept_parts.insert(*body, per_part);
-            // (blood, slice 4) its lungs by side (x > 0 the left), each
-            // against half its spawn lung, after this strike
+            let through = if keeps_signal { Some(crate::creature::row_in(tx, *body)?.signal) } else { None };
+            let kept_tissue = KeptTissue::collect(cells, &kept, through);
+            kept_parts.insert(*body, kept_tissue.per_part);
+            // (blood, slice 4) each lung against half its spawn lung
             if cut && !crate::schema::is_loose(*body) {
                 let spawn = i64::from(tx.read().baseline.get(&(*body, crate::anatomy::TORSO, Tissue::Lung))?.unwrap_or(0));
                 if spawn > 0 {
-                    let side = |left: bool| {
-                        kept.iter()
-                            .filter(|&&i| {
-                                let c = &cells[i];
-                                c.key.part == crate::anatomy::TORSO
-                                    && c.row.tissue == Tissue::Lung
-                                    && c.row.state == crate::schema::VoxelState::Intact
-                                    && (c.key.x > 0) == left
-                            })
-                            .count() as i64
-                    };
-                    let lung_pm = breath.lung_pm;
-                    let least = spawn * lung_pm / 2000;
-                    if side(true) < least && side(false) < least {
+                    let least = spawn * breath.lung_pm / 2000;
+                    if kept_tissue.lungs.iter().all(|&n| n < least) {
                         lungs_gone.insert(*body);
                     }
                 }
             }
-            if keeps_signal {
-                let kept: Vec<(VoxelKey, VoxelRow, [i32; 3])> = kept
-                    .iter()
-                    .map(|&i| (cells[i].key.clone(), cells[i].row.clone(), cells[i].at))
-                    .collect();
-                // (creatures, slice 3: through its kind's tissue)
-                let through = crate::creature::row_in(tx, *body)?.signal;
-                write_signal(tx, *body, signal_through(&kept, through))?;
+            if let Some(through) = through {
+                write_signal(tx, *body, signal_through(&kept_tissue.signal, through))?;
             }
             // broken bones, before `release` reads what the hands can do:
             // every part the strike touched or that had a break; a loose
@@ -4495,15 +4523,7 @@ fn apply_as(
                 .filter(|((b, _), _)| b == body)
                 .map(|((_, part), _)| *part)
                 .chain(broken.iter().map(|((_, part, _), _)| *part));
-            // Fractures inspect only bone. The skull and ribs also
-            // distinguish a part with no bones left from a missing part.
-            let mut seen = [false; 16];
-            let skeletal: Vec<_> = kept.iter().filter_map(|&i| {
-                let c = &cells[i];
-                let first = !std::mem::replace(&mut seen[c.key.part as usize], true);
-                (first || c.row.tissue == Tissue::Bone).then(|| (c.key.clone(), c.row.clone()))
-            }).collect();
-            breaks::recompute_from(tx, *body, parts, &skeletal, partly, keeps_signal)?;
+            breaks::recompute_from(tx, *body, parts, &kept_tissue.skeletal, partly, keeps_signal)?;
             // (creatures, slice 4, design 8.5) a blunt blow that crushed a
             // machine's frame at a joint jams the segment the joint turns
             // (one not already broken through)
@@ -4983,8 +5003,9 @@ fn apply_as(
         }
         // (solid bodies, slice 2) every blow pushes the bodies it landed
         // on, and the body behind a guard it met ([`crate::push`]); a fall
-        // or a spike pushes nothing
-        let shoves = if fall.is_some() {
+        // or a spike pushes nothing. Grenade fragments never send a
+        // shove response. Skip constructing only this unused output.
+        let shoves = if fall.is_some() || batch.is_some() {
             Vec::new()
         } else {
             let r = tx.read();
@@ -5754,13 +5775,23 @@ fn tear(
             (cheb <= reach && !touched.contains(&p.key)).then(|| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], !crate::wounds::bleeds(p.row.tissue), p.key.clone()))
         })
         .collect();
-    near.sort_unstable(); // (keys are unique: the same order)
-    let got = near.len().min(want);
+    nearest(&mut near, want);
+    let got = near.len();
     for (_, _, key) in near.into_iter().take(got) {
         touched.insert(key.clone());
         crush.push((i, key));
     }
     got
+}
+
+// The last component of each candidate is its unique voxel key. The
+// selected prefix therefore has exactly the full sort's tie order.
+fn nearest<T: Ord>(near: &mut Vec<T>, count: usize) {
+    if near.len() > count {
+        near.select_nth_unstable(count);
+        near.truncate(count);
+    }
+    near.sort_unstable();
 }
 
 /// Firearms, slice 1 (the design's section 6.5): a round plate stopped
@@ -5789,17 +5820,18 @@ fn behind_plate(
     let count = usize::try_from((units / 15).clamp(2, 9)).unwrap_or(2);
     let at = cell.world_mm;
     let touched: HashSet<&VoxelKey> = outcome.effects.iter().map(|(k, _)| k).collect();
+    let limit = 12 * i64::from(crate::voxels::VOXEL_MM).pow(2);
     let mut near: Vec<(i64, VoxelKey)> = placed
         .iter()
-        .filter(|p| p.row.state == VoxelState::Intact && !touched.contains(&p.key))
-        .map(|p| {
+        .filter(|p| p.row.state == VoxelState::Intact)
+        .filter_map(|p| {
             let d = [0, 1, 2].map(|i| i64::from((p.world_mm[i] - at[i]) as i32));
-            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], p.key.clone())
+            let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            (d2 <= limit && !touched.contains(&p.key)).then(|| (d2, p.key.clone()))
         })
-        .filter(|(d2, _)| *d2 <= 2 * 2 * i64::from(crate::voxels::VOXEL_MM).pow(2) * 3)
         .collect();
-    near.sort();
-    for (_, key) in near.into_iter().take(count) {
+    nearest(&mut near, count);
+    for (_, key) in near {
         outcome.effects.push((key, Effect::Bruised(level)));
         outcome.contacts.push(Contact::Blunt);
     }
@@ -8720,22 +8752,24 @@ mod tests {
         let mut pose = Pose::rest([100, 1500, -620], 1700);
         pose.angles_cdeg[0] = 2000;
         let placed = db.read(|r| pose::place(r, PLAYER, &pose)).unwrap();
-        let effects: FxMap<_, _> = placed.iter().step_by(7).enumerate().map(|(i, p)| {
-            (&p.key, [Effect::Removed, Effect::Crushed, Effect::Dented(1), Effect::Bruised(2)][i % 4])
-        }).collect();
-        let want: Cells = db.read(|r| body_cells(r, PLAYER)).unwrap().into_iter().filter_map(|(key, row, at)| {
-            let row = match effects.get(&key) {
-                Some(e) => e.after(&row)?,
-                None => row,
-            };
-            Some((key, row, at))
-        }).collect();
-        let surviving = surviving_cells(&placed, &effects);
-        let positions: HashMap<_, _> = placed.iter().map(|p| (&p.key, p.world_mm)).collect();
-        let world = surviving_positions(&placed, &surviving);
-        assert_eq!(world, surviving.iter().map(|c| positions[&c.key]).collect::<Vec<_>>());
-        let got: Cells = surviving.into_iter().map(|c| (c.key, c.row, c.at)).collect();
-        assert_eq!(got, want);
+        for step in [7, 73] {
+            let effects: FxMap<_, _> = placed.iter().step_by(step).enumerate().map(|(i, p)| {
+                (&p.key, [Effect::Removed, Effect::Crushed, Effect::Dented(1), Effect::Bruised(2)][i % 4])
+            }).collect();
+            let want: Cells = db.read(|r| body_cells(r, PLAYER)).unwrap().into_iter().filter_map(|(key, row, at)| {
+                let row = match effects.get(&key) {
+                    Some(e) => e.after(&row)?,
+                    None => row,
+                };
+                Some((key, row, at))
+            }).collect();
+            let surviving = surviving_cells(&placed, &effects);
+            let positions: HashMap<_, _> = placed.iter().map(|p| (&p.key, p.world_mm)).collect();
+            let world = surviving_positions(&placed, &surviving);
+            assert_eq!(world, surviving.iter().map(|c| positions[&c.key]).collect::<Vec<_>>());
+            let got: Cells = surviving.into_iter().map(|c| (c.key, c.row, c.at)).collect();
+            assert_eq!(got, want);
+        }
     }
 
     #[test]
@@ -8767,9 +8801,10 @@ mod tests {
                 }
             }
             want.sort_unstable();
-            let expected: Vec<_> = want.into_iter().take(16).map(|(_, _, key)| (i, key)).collect();
+            let count = [1, 2, 9, 16][i % 4];
+            let expected: Vec<_> = want.into_iter().take(count).map(|(_, _, key)| (i, key)).collect();
             let mut got = Vec::new();
-            assert_eq!(tear(&bodies, k, reach, 16, &mut touched, &mut got, i), expected.len());
+            assert_eq!(tear(&bodies, k, reach, count, &mut touched, &mut got, i), expected.len());
             assert_eq!(got, expected);
         }
     }
@@ -8786,6 +8821,35 @@ mod tests {
         have.sort_by_key(|(p, c, _)| (*p, *c));
         assert_eq!(have, want);
         assert!(cells.windows(2).all(|w| w[0].0 < w[1].0), "VoxelKey order");
+    }
+
+    #[test]
+    fn kept_projections_match_the_complete_cell_walk() {
+        for (body, through) in [(fresh(), Tissue::Nerve), (fresh_skeleton(), Tissue::Bone)] {
+            let mut cells: Vec<_> = body.into_iter().map(|(key, row, at)| sever::Cell { key, row, at }).collect();
+            for step in [usize::MAX, 37, 5] {
+                for c in cells.iter_mut().skip(step).step_by(step) {
+                    c.row.state = VoxelState::Crushed;
+                }
+                let kept: Vec<_> = (0..cells.len()).filter(|i| (i + 1) % step != 0).collect();
+                let got = KeptTissue::collect(&cells, &kept, Some(through));
+                let full: Cells = kept.iter().map(|&i| {
+                    let c = &cells[i];
+                    (c.key.clone(), c.row.clone(), c.at)
+                }).collect();
+                assert_eq!(signal_through(&got.signal, through), signal_through(&full, through));
+                for left in [false, true] {
+                    let count = full.iter().filter(|(k, r, _)| k.part == TORSO && (k.x > 0) == left
+                        && r.tissue == Tissue::Lung && r.state == VoxelState::Intact).count();
+                    assert_eq!(got.lungs[usize::from(left)], count as i64);
+                }
+                let mut seen = [false; 16];
+                let bones: Vec<_> = full.iter().filter(|(k, r, _)| {
+                    !std::mem::replace(&mut seen[k.part as usize], true) || r.tissue == Tissue::Bone
+                }).map(|(k, r, _)| (k.clone(), r.clone())).collect();
+                assert_eq!(got.skeletal, bones);
+            }
+        }
     }
 
     #[test]
