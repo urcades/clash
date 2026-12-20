@@ -154,9 +154,12 @@ pub fn solids(pose: &Pose, held: &[Held<'_>]) -> Vec<Solid> {
 /// first. An item or weapon with no row is skipped.
 pub fn held_by(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<Holding>> {
     let mut out = Vec::new();
-    let mut seen = Vec::new();
-    for hand in [bodies::LEFT, bodies::RIGHT] {
-        let Some(item) = tx.holds.get(&(body, hand))? else {
+    // Read both live hands once. They also give the grip of each item
+    // without another pair of lookups, even if a faint just released it.
+    let left = tx.holds.get(&(body, bodies::LEFT))?;
+    let right = tx.holds.get(&(body, bodies::RIGHT))?;
+    for (hand, held) in [(bodies::LEFT, left), (bodies::RIGHT, right)] {
+        let Some(item) = held else {
             continue;
         };
         let Some(row) = tx.items.get(&item)? else {
@@ -170,15 +173,11 @@ pub fn held_by(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<Holding>>
                 hand: Hand::of(hand),
                 weapon,
                 grip: 1,
-                name: row.weapon.clone(),
+                name: row.weapon,
             });
             continue;
         }
-        if seen.contains(&item) {
-            continue;
-        }
-        seen.push(item);
-        let grip = bodies::grip_of(tx, body, item)?;
+        let grip = if left == right { 2 } else { 1 };
         let default = bodies::default_grip(Some(&weapon));
         let weapon = if grip == default {
             weapon
@@ -196,8 +195,12 @@ pub fn held_by(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<Holding>>
             },
             weapon,
             grip,
-            name: row.weapon.clone(),
+            name: row.weapon,
         });
+        if grip == 2 {
+            // Both rows name this item. Gloves took the worn branch above.
+            break;
+        }
     }
     Ok(out)
 }
@@ -357,7 +360,7 @@ pub fn stowed_by(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<Hold
         hand: Hand::Left,
         weapon,
         grip: 0,
-        name: row.weapon.clone(),
+        name: row.weapon,
     }))
 }
 
