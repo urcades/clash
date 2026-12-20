@@ -7502,20 +7502,14 @@ impl Freed<'_> {
         let cells = self.cells;
         // skin holds in a row nothing has been taken from (against the
         // body's own shape at spawn: stats and builds)
-        let whole = sever::whole_rows_for(cells, &crate::growth::formed(&tx.read(), self.body)?);
+        let build = crate::growth::formed(&tx.read(), self.body)?;
         // (creatures, slice 3: a kind may hold by its own number, the
         // skeleton's bone by one bone neighbour)
         let bridge_min = match crate::creature::row_in(tx, self.body)?.holds_by {
             Some(key) => u32::try_from(crate::tuning::value_in(&tx.read(), key)?.max(0) / 1000).unwrap_or(u32::MAX),
             None => knobs.bridge_min,
         };
-        let split = sever::split_with(
-            cells,
-            self.origin.anchor,
-            bridge_min,
-            knobs.crumb_max,
-            &|c| whole.contains(&(c.key.part, c.key.y)),
-        );
+        let split = sever::split_for(cells, self.origin.anchor, bridge_min, knobs.crumb_max, &build);
         let mut gone = 0u32;
         for &i in split.crumbs.iter().chain(&split.torn) {
             tissue.push((cells[i].key.clone(), None));

@@ -36,7 +36,7 @@ impl SpawnRows {
         Self { parts, counts }
     }
 
-    fn whole(&self, cells: &[Cell]) -> crate::fxhash::FxSet<(PartIx, i16)> {
+    fn count(&self, cells: &[Cell]) -> Vec<usize> {
         let mut have = vec![0usize; self.counts.len()];
         for c in cells {
             // Ignore coordinates that have no corresponding spawn row.
@@ -46,6 +46,11 @@ impl SpawnRows {
                 *n += 1;
             }
         }
+        have
+    }
+
+    fn whole(&self, cells: &[Cell]) -> crate::fxhash::FxSet<(PartIx, i16)> {
+        let have = self.count(cells);
         let mut whole = crate::fxhash::FxSet::default();
         for (part, (lo, range)) in self.parts.iter().enumerate() {
             for (offset, index) in range.clone().enumerate() {
@@ -62,8 +67,12 @@ impl SpawnRows {
 /// have every voxel the body had there at spawn: nothing cut, burst,
 /// punctured or moved away (crushed voxels are still there).
 pub fn whole_rows(cells: &[Cell]) -> crate::fxhash::FxSet<(PartIx, i16)> {
+    default_rows().whole(cells)
+}
+
+fn default_rows() -> &'static SpawnRows {
     static ROWS: OnceLock<SpawnRows> = OnceLock::new();
-    ROWS.get_or_init(|| SpawnRows::new(voxels::fills())).whole(cells)
+    ROWS.get_or_init(|| SpawnRows::new(voxels::fills()))
 }
 
 /// [`whole_rows`] for a body of `build` (stats and builds): against its
@@ -73,6 +82,31 @@ pub fn whole_rows_for(cells: &[Cell], build: &crate::build::Build) -> crate::fxh
         return whole_rows(cells);
     }
     SpawnRows::new(&voxels::fills_for(build)).whole(cells)
+}
+
+/// Compare the same counters as whole_rows_for, without constructing
+/// and probing a set of (part, row) keys for every fragment.
+pub(crate) fn split_for(
+    cells: &[Cell],
+    anchor: Anchor,
+    bridge_min: u32,
+    crumb_max: u32,
+    build: &crate::build::Build,
+) -> Split {
+    let custom;
+    let rows = if build.is_default_shape() {
+        default_rows()
+    } else {
+        custom = SpawnRows::new(&voxels::fills_for(build));
+        &custom
+    };
+    let have = rows.count(cells);
+    split_with(cells, anchor, bridge_min, crumb_max, &|c| {
+        let Some((lo, range)) = rows.parts.get(usize::from(c.key.part)) else { return false };
+        let offset = (i32::from(c.key.y) - i32::from(*lo)) as usize;
+        // This cell is counted, so a matching in-range row is nonempty.
+        offset < range.len() && have[range.start + offset] == rows.counts[range.start + offset]
+    })
 }
 
 /// Each part's two rows nearest its proximal end: the end of its spawn
@@ -277,48 +311,6 @@ pub fn split_with(
             && structural[g as usize]
             && (!skin_like(&cells[i]) || may_hold(&cells[i], &cells[g as usize]))
     };
-    let conducts: Vec<bool> = (0..n)
-        .map(|i| {
-            structural[i] && {
-                let s = slot[i] as isize;
-                bridge_min == 0 || around.iter()
-                    .filter(|&&d| holds_to(i, s + d))
-                    .nth(bridge_min as usize - 1)
-                    .is_some()
-            }
-        })
-        .collect();
-
-    // Label each conducting group, numbering by smallest member index.
-    let mut label = vec![NONE; n];
-    let mut sizes: Vec<usize> = Vec::new();
-    let mut queue: Vec<u32> = Vec::new();
-    for i in 0..n {
-        if !conducts[i] || label[i] != NONE {
-            continue;
-        }
-        let id = sizes.len() as u32;
-        label[i] = id;
-        queue.clear();
-        queue.push(i as u32);
-        let mut size = 0;
-        while let Some(v) = queue.pop() {
-            size += 1;
-            let s = slot[v as usize] as isize;
-            for d in faces {
-                let g = grid[(s + d) as usize];
-                if g != NONE
-                    && conducts[g as usize]
-                    && label[g as usize] == NONE
-                    && may_hold(&cells[v as usize], &cells[g as usize])
-                {
-                    label[g as usize] = id;
-                    queue.push(g);
-                }
-            }
-        }
-        sizes.push(size);
-    }
     // Skin and fat may extend or bridge a group, never seed one: a group
     // is real only when it holds a voxel that is not skin or fat and
     // conducts by its other such neighbours alone (as if no skin held);
@@ -337,11 +329,53 @@ pub fn split_with(
                 .is_some()
         }
     };
-    let mut core = vec![false; sizes.len()];
-    for i in 0..n {
-        if label[i] != NONE && !core[label[i] as usize] && seeds(i) {
-            core[label[i] as usize] = true;
+
+    // The label doubles as the work list marker. Only a conducting,
+    // unvisited voxel can be reached in the first walk.
+    const READY: u32 = NONE - 1;
+    let mut label: Vec<u32> = (0..n).map(|i| {
+        let s = slot[i] as isize;
+        if structural[i] && (bridge_min == 0 || around.iter()
+            .filter(|&&d| holds_to(i, s + d))
+            .nth(bridge_min as usize - 1)
+            .is_some()) {
+            READY
+        } else {
+            NONE
         }
+    }).collect();
+    let mut sizes = Vec::new();
+    let mut core = Vec::new();
+    let mut queue = Vec::new();
+    let mut labelled = 0;
+    for i in 0..n {
+        if label[i] != READY {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        label[i] = id;
+        queue.push(i as u32);
+        let mut size = 0;
+        let mut seeded = false;
+        while let Some(v) = queue.pop() {
+            size += 1;
+            seeded = seeded || seeds(v as usize);
+            let s = slot[v as usize] as isize;
+            for d in faces {
+                let g = grid[(s + d) as usize];
+                if g != NONE && label[g as usize] == READY
+                    && may_hold(&cells[v as usize], &cells[g as usize])
+                {
+                    label[g as usize] = id;
+                    queue.push(g);
+                }
+            }
+        }
+        if seeded {
+            labelled += size;
+        }
+        core.push(seeded);
+        sizes.push(size);
     }
     if core.iter().any(|c| !c) {
         let mut renumber = vec![NONE; sizes.len()];
@@ -386,31 +420,37 @@ pub fn split_with(
         held
     };
     let mut kept_id = None;
-    if conducting_groups > 0 {
+    if conducting_groups == 1 {
+        kept_id = Some(0);
+    } else if conducting_groups > 1 {
         let held = anchored(&label, conducting_groups);
         kept_id = pick(&|g| held[g as usize], &sizes, conducting_groups)
             .or_else(|| pick(&|_| 1, &sizes, conducting_groups));
     }
 
-    // Everything else joins the group it reaches first, level by level from
-    // all groups at once; ties go to the earlier voxel in the queue.
-    let mut frontier: Vec<u32> = (0..n as u32)
-        .filter(|&i| label[i as usize] != NONE)
-        .collect();
-    let mut next: Vec<u32> = Vec::new();
-    while !frontier.is_empty() {
-        next.clear();
-        for &v in &frontier {
-            let s = slot[v as usize] as isize;
+    // A single FIFO queue gives the same level order as alternating
+    // frontiers. Stop as soon as every cell belongs to a group.
+    if labelled > 0 && labelled < n {
+        queue.extend((0..n as u32).filter(|&i| label[i as usize] != NONE));
+        let mut head = 0;
+        while head < queue.len() && queue.len() < n {
+            let v = queue[head] as usize;
+            head += 1;
+            let s = slot[v] as isize;
             for d in faces {
                 let g = grid[(s + d) as usize];
                 if g != NONE && label[g as usize] == NONE {
-                    label[g as usize] = label[v as usize];
-                    next.push(g);
+                    label[g as usize] = label[v];
+                    queue.push(g);
                 }
             }
         }
-        std::mem::swap(&mut frontier, &mut next);
+        labelled = queue.len();
+        queue.clear();
+    }
+    if labelled == n && conducting_groups == 1 {
+        out.kept = (0..n).collect();
+        return out;
     }
 
     // Voxels that reached no group (skin and fat with nothing structural
@@ -751,6 +791,43 @@ mod tests {
                 .filter_map(|(row, n)| (spawn.get(&row) == Some(&n)).then_some(row))
                 .collect();
             assert_eq!(whole_rows_for(&cells, &build), expected);
+        }
+    }
+
+    #[test]
+    fn strike_split_matches_whole_row_membership_after_damage() {
+        use crate::anatomy::{HIPS, body_pivot};
+        for build in [crate::build::DEFAULT, crate::build::NAMED[1].1] {
+            let mut cells = Vec::new();
+            for (part, fill) in voxels::fills_for(&build).iter().enumerate() {
+                let part = part as PartIx;
+                let pivot = voxels::cell_of(body_pivot(part));
+                for &((x, y, z), tissue) in fill {
+                    let mut c = solid([x.into(), y.into(), z.into()], tissue, part);
+                    c.at = std::array::from_fn(|i| c.at[i] + pivot[i]);
+                    cells.push(c);
+                }
+            }
+            for damage in 0..3 {
+                if damage == 1 {
+                    cells.retain(|c| c.key.x != 1 || c.key.z != 0);
+                    for c in cells.iter_mut().step_by(13) {
+                        c.row.state = VoxelState::Crushed;
+                    }
+                } else if damage == 2 {
+                    cells.reverse();
+                    cells.push(cells[0].clone());
+                    cells.retain(|c| c.at[1] != 50);
+                }
+                let whole = whole_rows_for(&cells, &build);
+                for min in [0, 3, 27] {
+                    let anchor = Anchor::Part(HIPS);
+                    assert_eq!(
+                        split_for(&cells, anchor, min, 6, &build),
+                        split_with(&cells, anchor, min, 6, &|c| whole.contains(&(c.key.part, c.key.y))),
+                    );
+                }
+            }
         }
     }
 
