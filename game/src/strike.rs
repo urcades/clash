@@ -3907,6 +3907,12 @@ fn apply_as(
             }
             _ => (weapon.clone(), None),
         };
+        // Only a single posed body has a matching set of cached layers.
+        // Both carving and behind-plate trauma must use that same target.
+        let grid_body = match posed.as_slice() {
+            [(body, _)] if placed_bodies.len() == 1 => Some(*body),
+            _ => None,
+        };
         let mut carve = |halt: Option<Halt>| {
             resolve_halted(
                 &groups,
@@ -3922,10 +3928,7 @@ fn apply_as(
                 keen,
                 worn.as_ref(),
                 arm.as_ref(),
-                batch.as_deref_mut().and_then(|b| match posed.as_slice() {
-                    [(body, _)] if placed_bodies.len() == 1 => Some(b.target(*body).contact_grids()),
-                    _ => None,
-                }),
+                batch.as_deref_mut().zip(grid_body).map(|(b, body)| b.target(body).contact_grids()),
             )
         };
         // (the force model, slice 3: a live path that meets a held weapon
@@ -4302,7 +4305,7 @@ fn apply_as(
             if let Some(w) = &worn {
                 // The fragment's single target still has the tissue grid
                 // used by this carve. The armour grid can hide overlaps.
-                let tissue = batch.as_deref_mut().map(|b| &b.target(req.targets[0].body).grids[0]);
+                let tissue = batch.as_deref_mut().zip(grid_body).map(|(b, body)| &b.target(body).grids[0]);
                 behind_plate(&mut outcome, &placed_bodies, &armoured, tissue, mass_g, speed);
                 // (shellshock: brittle armour it met shatters round there)
                 let mm = crate::tuning::value_in(&r, "armour.shatter_mm")? as f64 / 1000.0;
@@ -12278,7 +12281,7 @@ mod carve_tests {
         let leg = crate::anatomy::LEFT_LEG;
         let knee = (-100i16..100).find(|&y| rig::bone_of(leg, y) != rig::bone_of(leg, y + 1)).unwrap();
         let cell = |x, y, z, tissue| Placed {
-            key: VoxelKey { body: PLAYER, part: leg, x, y, z },
+            key: VoxelKey { body: crate::bodies::PLAYER, part: leg, x, y, z },
             row: VoxelRow { tissue, state: VoxelState::Intact, mark: 0 },
             bone: rig::bone_of(leg, y) as u8,
             world_mm: [0.0; 3],
