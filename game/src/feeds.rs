@@ -1266,14 +1266,87 @@ pub(crate) enum Text {
 
 const TEXTS: usize = 19;
 
-type Lines = BTreeMap<String, String>;
+use s::PieceLines as Lines;
 
 fn pieces_read(r: &ArenaRead<'_>) -> fold3::Result<Lines> {
     Ok(s::piece_lines(&s::pieces_frame(r)?))
 }
 
-fn pieces_diff(last: &Lines, now: &Lines) -> Option<String> {
-    s::pieces_delta(last, now)
+type PieceEdit = (BodyId, Change<crate::schema::PieceRow>);
+
+// Keep the exact textual key order of the wire delta (e.g. "10000"
+// before "9999"). Unchanged frozen poses are shared across snapshots.
+struct PieceState {
+    epoch: u64,
+    lines: Lines,
+}
+
+impl PieceState {
+    fn apply(&mut self, epoch: u64, edits: &[PieceEdit]) -> bool {
+        if epoch <= self.epoch || edits.is_empty() {
+            return false;
+        }
+        for (id, edit) in edits {
+            let key = id.to_string();
+            if let Some(row) = edit.after() {
+                let mut line = String::new();
+                wire::push_piece(&mut line, *id, row);
+                self.lines.insert(Arc::from(key), Arc::from(line));
+            } else {
+                self.lines.remove(key.as_str());
+            }
+        }
+        self.epoch = epoch;
+        true
+    }
+}
+
+impl Feed<Lines> {
+    fn run_pieces(self: Arc<Self>, sub: Subscription<PieceEdit>, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        crate::place::spawn_named(self.what, move || {
+            let mut state: Option<PieceState> = None;
+            while !stop.load(Ordering::Relaxed) {
+                let mut commit = match sub.recv_timeout(POLL) {
+                    Ok(Some(c)) => c,
+                    Ok(None) => continue,
+                    Err(_) => break,
+                };
+                // Subscribe before the first snapshot. A join can race this
+                // read, so publish the snapshot's own epoch and discard any
+                // queued changes already included. Retry failed reads on the
+                // next wake without carrying forward a partial baseline.
+                let mut changed = state.is_none();
+                if state.is_none() {
+                    let (epoch, built) = {
+                        let Some(db) = db.upgrade() else { break };
+                        let snap = db.snapshot();
+                        (snap.epoch(), (self.read)(&db.at(&snap)))
+                    };
+                    match built {
+                        Ok(lines) => state = Some(PieceState { epoch, lines }),
+                        Err(e) => {
+                            self.publish(epoch, Err(e));
+                            continue;
+                        }
+                    }
+                }
+                let current = state.as_mut().unwrap();
+                // Bound a handoff under continuous writes. No database
+                // snapshot or listener lock spans a drain.
+                for i in 1..=64 {
+                    changed |= current.apply(commit.epoch, &commit.changes);
+                    if i == 64 { break; }
+                    match sub.try_recv() {
+                        Ok(Some(next)) => commit = next,
+                        _ => break,
+                    }
+                }
+                if changed {
+                    self.publish(current.epoch, Ok(current.lines.clone()));
+                }
+            }
+        });
+    }
 }
 
 // A fragment can increment muscle growth on every strike. The three
@@ -1431,7 +1504,7 @@ impl Hub {
         let hub = Arc::new(Hub {
             stop: stop.clone(),
             voxels: Arc::new(Commits { listeners: Mutex::new(Vec::new()) }),
-            pieces: Feed::new("pieces", pieces_read, pieces_diff),
+            pieces: Feed::new("pieces", pieces_read, s::pieces_delta),
             texts,
             items: Arc::new(Items { listeners: Mutex::new(Vec::new()) }),
             fire: Arc::new(Fire { listeners: Mutex::new(Vec::new()) }),
@@ -1444,7 +1517,7 @@ impl Hub {
             let t = |k: Text| hub.texts[k as usize].clone();
             let (w, st) = (weak.clone(), stop.clone());
             hub.voxels.clone().run(r.voxels.subscribe(), st.clone());
-            hub.pieces.clone().run(r.pieces.subscribe(), w.clone(), st.clone());
+            hub.pieces.clone().run_pieces(r.pieces.subscribe(), w.clone(), st.clone());
             // `holds` names each item's weapon, so it follows `items` too
             t(Text::Holds).run(EquipmentWake(r.holds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
             t(Text::Blocks).run(r.place_changes.subscribe(), w.clone(), st.clone());
@@ -2076,3 +2149,6 @@ mod tests {
         assert!(!has_hub(&db));
     }
 }
+
+#[cfg(test)]
+mod piece_tests;

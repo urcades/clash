@@ -539,21 +539,25 @@ pub fn figures(rows: &[(BodyId, crate::build::Build, i64)]) -> String {
 pub fn pieces(rows: &[(BodyId, PieceRow)]) -> String {
     let mut out = String::from("pieces\n");
     for (id, p) in rows {
-        let item = if p.item.is_empty() { "-" } else { &p.item };
-        out.push_str(&format!(
-            "{id} {} {} {} {item} {}",
-            p.kind as u8, p.origin, p.born_ms, p.rested as u8
-        ));
-        for v in p.at.iter().chain(&p.vel) {
-            out.push_str(&format!(" {v}"));
-        }
-        out.push_str(&format!(" {}", p.frozen.len()));
-        for v in &p.frozen {
-            out.push_str(&format!(" {v}"));
-        }
+        push_piece(&mut out, *id, p);
         out.push('\n');
     }
     out
+}
+
+// Shared by the initial snapshot and individual committed piece edits.
+// Write into one buffer, including the frozen pose.
+pub(crate) fn push_piece(out: &mut String, id: BodyId, p: &PieceRow) {
+    use std::fmt::Write;
+    let item = if p.item.is_empty() { "-" } else { &p.item };
+    write!(out, "{id} {} {} {} {item} {}", p.kind as u8, p.origin, p.born_ms, p.rested as u8).unwrap();
+    for v in p.at.iter().chain(&p.vel) {
+        write!(out, " {v}").unwrap();
+    }
+    write!(out, " {}", p.frozen.len()).unwrap();
+    for v in &p.frozen {
+        write!(out, " {v}").unwrap();
+    }
 }
 
 /// The `wounds` text frame: one line per wound, `<body> <seq> <part> <3
