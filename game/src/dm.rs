@@ -1173,7 +1173,7 @@ impl Match {
         let from = view.saturating_sub(band).max(now.saturating_sub(rewind));
         let motion = crate::motion::of(&self.db);
         for (body, claimed) in named {
-            if !passed_near(&motion.poses(body), claimed, from, now, slack) {
+            if !motion.window_at(body, now).is_some_and(|poses| passed_near(&poses, claimed, from, now, slack)) {
                 return Err(format!("body {body} was not there"));
             }
         }
@@ -2483,6 +2483,53 @@ mod tests {
         assert_eq!(m.check_blow(a, &blow(&[(b, [x(now - 350), 0, 0])]), now), Ok(()));
         // its own body, and a body with no seat, are not looked for
         assert_eq!(m.check_blow(a, &blow(&[(a, [50_000, 0, 0]), (99, [50_000, 0, 0])]), now), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_blow_checks_the_moving_target_at_receipt() {
+        let dir = std::env::temp_dir().join(format!("dm-queued-{}-{}", std::process::id(), now_ms()));
+        let m = Match::open(&dir.join("deathmatch")).unwrap();
+        let (a, _) = m.join("aaa", "Ana", "slight", 0, 0).unwrap();
+        let (b, _) = m.join("bbb", "Bo", "slight", 1, 1).unwrap();
+        let motion = crate::motion::of(m.db());
+        let start = now_ms() + 2_000;
+        let arrived = start + 500;
+        m.pong(a, 1_000, 1_200);
+        let run = |step: i32| motion.pose(b, start + 50 * step as u64, &Pose::rest([500 * step, 0, 0], 0));
+        let check = |x| {
+            let req = Request {
+                attacker: a,
+                weapon: "broadsword".into(),
+                attack: "light".into(),
+                variant: "slash".into(),
+                speed_mm_s: 0,
+                charge_pm: 0,
+                span_ms: 200,
+                path: Vec::new(),
+                targets: vec![crate::strike::Target { body: b, at: Placement::Posed(Pose::rest([x, 0, 0], 0)) }],
+                weapons: Vec::new(),
+                hand: None,
+            };
+            m.check_blow(a, &req, arrived)
+        };
+        // At 10 m/s Bo is at x=5 m on arrival. Ana saw x=2 m, 300 ms ago.
+        for step in 0..=10 {
+            run(step);
+        }
+        motion.sync();
+        assert_eq!(check(2_000), Ok(()));
+        // Bo runs for another 600 ms while Ana's session resolves a grenade.
+        // The current half-second now begins at x=6 m, after the blow arrived.
+        for step in 11..=22 {
+            run(step);
+        }
+        motion.sync();
+        assert_eq!(motion.poses(b)[0].1.pos_mm[0], 6_000);
+        assert_eq!(check(2_000), Ok(()));
+        assert_eq!(check(5_000), Ok(()));
+        assert!(check(0).is_err(), "before the allowed rewind");
+        assert!(check(6_000).is_err(), "only reached after the line arrived");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
