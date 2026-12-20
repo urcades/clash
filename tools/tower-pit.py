@@ -145,6 +145,37 @@ at("pit-cistern-lintel", "stone", 51 * M, 2600, -53 * M, 53 * M, 4200, -52 * M)
 at("pit-cistern-roof", "roof", 45.6 * M, 4200, -62.4 * M, 58.4 * M, 4700, -51.6 * M, by=500)
 at("pit-cistern-well", "dark", 50.5 * M, 200, -58.5 * M, 53.5 * M, 300, -55.5 * M, by=100)
 
+# ---- the racks (Ed, 2026-12-20: "devoid of ... weapons on racks") ----
+# the ring's racks hung on its walls (game/models/ring.txt); here they hang
+# on the square's own walls, inside, so the clone (no Nav in the tower)
+# walks straight to its own. The player's first row (places 0..8), second
+# (18..26) and third (48..52) are the hub shop's pegs (tools/tower-city.mjs
+# SHOP); the clone's copies hang here, each as a `shop-<place>` anchor (x y
+# z, yaw the way the weapon faces), on a timber batten:
+#   the clone's first row (9..17: broadsword .. buckler), the only row its
+#     gear chooses from (Rack: places < ROW), on the north wall (its side),
+#     east of its gate
+#   your side, the south wall: the second row's copies (27..35: scimitar ..
+#     axe) west of your gate, the third's (53..57: épée .. colossal sword)
+#     east of it, hung higher for their long blades
+WALL_IN = 12 * M - 80          # the square's walls' inner faces, less the hang's 80 mm
+
+
+def rack(places, x0, step, y, north):
+    z = WALL_IN if north else -WALL_IN
+    yaw = 0 if north else 3142
+    xs = [x0 + k * step for k in range(len(places))]
+    lo, hi = min(xs) - 300, max(xs) + 300
+    face = 12 * M if north else -12 * M
+    at(f"pit-rack-{places[0]}", "timber", lo, FLOOR + y + 20, face, hi, FLOOR + y + 140, face - 50 if north else face + 50, bx=600, by=120, bz=50)
+    for place, x in zip(places, xs):
+        anchor(f"shop-{place}", x, FLOOR + y, z, yaw)
+
+
+rack(list(range(9, 18)), 3200, 600, 1200, True)
+rack(list(range(27, 36)), -3200, -600, 1750, False)
+rack(list(range(53, 58)), 3200, 700, 1950, False)
+
 # ---- the marks ----
 anchor("pit-middle", 0, FLOOR, 0)
 anchor("pit-yours", -3 * M, FLOOR, -5 * M, 3142)
