@@ -110,6 +110,10 @@ fn hull_dirs() -> Vec<[i32; 3]> {
 /// Motion.hull(rig, body, half): from a body's voxels (bone, local) as
 /// Cut.rigid gives them; None with none.
 pub fn hull(nb: usize, count: usize, bone: &[u16], local: &[f32], half: f64) -> Option<Hull> {
+    hull_with::<true>(nb, count, bone, local, half)
+}
+
+fn hull_with<const SKIP_INTERIOR: bool>(nb: usize, count: usize, bone: &[u16], local: &[f32], half: f64) -> Option<Hull> {
     let dirs = hull_dirs();
     let mut best: Vec<Vec<(f64, i64)>> = (0..nb).map(|_| vec![(f64::NEG_INFINITY, -1); dirs.len()]).collect();
     for i in 0..count {
@@ -117,6 +121,23 @@ pub fn hull(nb: usize, count: usize, bone: &[u16], local: &[f32], half: f64) -> 
         let (x, y, z) = (f64::from(local[3 * i]), f64::from(local[3 * i + 1]), f64::from(local[3 * i + 2]));
         if b >= nb {
             continue;
+        }
+        // Voxels arrive in (part, x, y, z) order. An interior point on
+        // a straight run cannot supply a support vertex. Every direction
+        // either prefers one of its neighbours or ties the earlier one.
+        // Keep both ends, including at bone boundaries and after arbitrary
+        // removals/reinsertion. The spacing guard keeps a possible rounded
+        // tie when given coordinates far outside the 8-bit body grid.
+        if SKIP_INTERIOR && i > 0 && i + 1 < count && bone[i - 1] == bone[i] && bone[i + 1] == bone[i] {
+            let j = 3 * i;
+            if local[j - 3..j - 1] == local[j..j + 2] && local[j + 3..j + 5] == local[j..j + 2] {
+                let a = f64::from(local[j - 1]);
+                let c = f64::from(local[j + 5]);
+                let gap = 16.0 * f64::EPSILON * (x.abs() + y.abs() + z.abs() + a.abs() + c.abs());
+                if (z - a > gap && c - z > gap) || (a - z > gap && z - c > gap) {
+                    continue;
+                }
+            }
         }
         for (k, u) in dirs.iter().enumerate() {
             let d = f64::from(u[0]) * x + f64::from(u[1]) * y + f64::from(u[2]) * z;
@@ -1243,5 +1264,32 @@ pub fn floor(rig: &Rig, c: &Cache, s: &Pose, a: &mut Angles) {
     match s.hull.as_deref() {
         Some(h) => floor_it(rig, c, h, a, kk),
         None => floor_it(rig, c, &c.joints, a, kk),
+    }
+}
+
+#[cfg(test)]
+mod hull_tests {
+    use super::*;
+
+    #[test]
+    fn pruned_hull_matches_every_support_point_including_ties() {
+        let mut bone = Vec::new();
+        let mut local = Vec::new();
+        for y in -3..=3 {
+            for x in -4..=4 {
+                for z in [-4, -3, -2, 0, 2, 3, 2, 2, -1, -3] {
+                    bone.push(if z == 3 || y < 0 { 1 } else { 0 });
+                    local.extend([x, y, z].map(|n| n as f32 * 0.02));
+                }
+            }
+        }
+        // Widely differing scales can round two distinct supports to a tie.
+        for z in -2..=2 {
+            bone.push(2);
+            local.extend([1e28, 0.0, z as f32]);
+        }
+        for count in [0, 1, 3, 9, 15, bone.len()] {
+            assert_eq!(hull(3, count, &bone, &local, 0.01), hull_with::<false>(3, count, &bone, &local, 0.01));
+        }
     }
 }
