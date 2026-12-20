@@ -1155,15 +1155,18 @@ impl Match {
         let (rtt, named) = {
             let inner = self.lock();
             let rtt = inner.slots.get(&attacker).and_then(|s| s.rtt);
-            let named: Vec<(BodyId, [i32; 3])> = req
-                .targets
-                .iter()
-                .filter(|t| t.body != attacker && inner.slots.contains_key(&t.body))
-                .filter_map(|t| match &t.at {
-                    Placement::Posed(p) => Some((t.body, p.pos_mm)),
-                    _ => None,
-                })
-                .collect();
+            let mut named = Vec::new();
+            for t in &req.targets {
+                if t.body == attacker { continue; }
+                let Placement::Posed(p) = &t.at else { continue };
+                let Some(slot) = inner.slots.get(&t.body) else { continue };
+                // Respawn updates the slot synchronously. The motion store
+                // can still be processing the previous life's last reports.
+                if now < slot.life_ms {
+                    return Err(format!("body {} was not there", t.body));
+                }
+                named.push((t.body, p.pos_mm));
+            }
             (rtt, named)
         };
         if named.is_empty() {
@@ -2530,6 +2533,10 @@ mod tests {
         assert_eq!(check(5_000), Ok(()));
         assert!(check(0).is_err(), "before the allowed rewind");
         assert!(check(6_000).is_err(), "only reached after the line arrived");
+        // The new life has been installed in the match, but the motion
+        // store has not yet processed the forget/put pair.
+        m.lock().slots.get_mut(&b).unwrap().life_ms = arrived + 1;
+        assert!(check(2_000).is_err(), "the same line cannot hit the next life");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

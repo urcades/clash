@@ -232,7 +232,10 @@ impl Store {
                     (before, before)
                 } else {
                     let ((_, after), p) = r.poses.range((body, arrived)..=(body, latest)).next()?.ok()?;
-                    if after - before > WINDOW_MS || p.from == FROM_SERVER { (before, before) } else { (arrived, after) }
+                    // Anchor the window at the last pose that was available
+                    // at receipt. A later sample must not shift its left edge
+                    // and discard the bracket used to interpolate the start.
+                    if after - before > WINDOW_MS || p.from == FROM_SERVER { (before, before) } else { (before, after) }
                 }
             };
             let start = end.saturating_sub(WINDOW_MS);
@@ -584,6 +587,26 @@ mod tests {
         assert!(!crate::dm::passed_near(&path, [15_400, 0, 0], 1_600, 2_050, 500));
         assert!(s.window_at(1, 1_499).is_none(), "all retained poses are newer");
         assert_eq!(s.window_at(2, 2_000), Some(Vec::new()), "never seen");
+    }
+
+    #[test]
+    fn a_new_sample_preserves_the_start_of_an_uneven_rewind() {
+        let s = Store::open();
+        let report = |t: u64| s.pose(1, t, &pose_at((t - 1_490) as i32 * 10, 0, 0));
+        for t in [1_490, 1_590, 1_960] {
+            report(t);
+        }
+        let check = || {
+            s.sync();
+            let path = s.window_at(1, 2_000).unwrap();
+            // At 1,550 ms the target has reached 600 mm. At 500 mm
+            // slack, 100 mm is just in reach and 99 mm is not.
+            assert!(crate::dm::passed_near(&path, [100, 0, 0], 1_550, 2_000, 500));
+            assert!(!crate::dm::passed_near(&path, [99, 0, 0], 1_550, 2_000, 500));
+        };
+        check();
+        report(2_060);
+        check();
     }
 
     #[test]
