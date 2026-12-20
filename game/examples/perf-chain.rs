@@ -10,6 +10,8 @@
 //! Use `--nearby --posed-sweep` to alternate articulated fragment poses
 //! with standing blast poses on the same fighters.
 //! Both variants capture strikes evicted from the 256-event log.
+//! Set CLASH_REPLAY_SESSION=1 to prepare the default body weight before
+//! the strike, as the server already does when sending the initial figures.
 //! The first burst's fragment timer includes the complete nested burst.
 //! Use the final case line for total elapsed time.
 //! On Linux, CLASH_REPLAY_SCHED=1 also reports serving thread CPU and
@@ -238,6 +240,12 @@ fn run(now: u64, case: Case, posed: bool) -> (u64, u64) {
         weapons: Vec::new(),
         hand: None,
     };
+    // A live session checks frame_rows_all_default before accepting inputs.
+    // With only non-default fighters, a fresh standalone process otherwise
+    // generates the default sculpt inside the first severing calculation.
+    if std::env::var("CLASH_REPLAY_SESSION").is_ok_and(|s| s == "1") {
+        std::hint::black_box(build::default_weight_g());
+    }
     // Subscribe only for the larger workload. Leave the original
     // single-target timing and event IDs unchanged.
     let history = yard.then(|| db.read(|r| r.strikes.subscribe()));
