@@ -14118,6 +14118,107 @@ mod apply_tests {
         ])
     }
 
+    #[test]
+    fn fragment_wear_only_skips_the_matching_unmodelled_slug() {
+        use crate::grenade::FRAG_ROUND;
+        let item = Some(10);
+        assert_eq!(fragment_wear_item(item, item, FRAG_ROUND), None);
+        assert_eq!(fragment_wear_item(item, Some(11), FRAG_ROUND), item);
+        assert_eq!(fragment_wear_item(item, None, FRAG_ROUND), item);
+        assert_eq!(fragment_wear_item(None, item, FRAG_ROUND), None);
+        assert_eq!(fragment_wear_item(item, item, "broadsword"), item);
+        assert_eq!(fragment_wear_item(item, item, "unknown"), item);
+
+        // The original damage path plans no marks even above the wear floor.
+        let db = schema::memory();
+        db.write(|tx| tx.items.upsert(10, schema::ItemRow {
+            weapon: FRAG_ROUND.into(),
+            home: -1,
+            at: schema::Place::Flying { by: PLAYER },
+        })).unwrap();
+        db.read(|r| {
+            let k = crate::wear::Knobs::read(r)?;
+            let side = crate::damage::Side {
+                item: 10,
+                holder: PLAYER,
+                dir: [0; 3],
+                at: crate::damage::At::Along(1.0),
+                want: crate::damage::Want::Point,
+                force: k.floor + 1,
+                lead: crate::wear::Lead::Blunt,
+            };
+            assert!(crate::damage::plan(r, &side, &|_| unreachable!(), &k)?.is_empty());
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn validated_projectile_matches_path_mass_and_tuning_reads() {
+        use crate::grenade::{FRAG_MM_S, FRAG_ROUND};
+        let db = schema::memory();
+        crate::arms::seed(&db).unwrap();
+        db.write(|tx| tx.loosed.upsert(10, schema::Loosed {
+            by: PLAYER,
+            at_ms: 999,
+            speed_mm_s: FRAG_MM_S,
+            from: [0; 3],
+            vel: [0, 0, FRAG_MM_S],
+        })).unwrap();
+        let mut req = Request {
+            weapon: FRAG_ROUND.into(),
+            attack: crate::shot::ATTACK.into(),
+            variant: crate::shot::VARIANT.into(),
+            span_ms: 1,
+            path: [[0.; 3], [17.25, -1.4, 35.013], [52., 4., 117.5]]
+                .into_iter()
+                .map(|tip| Sample { base: [0.; 3], tip })
+                .collect(),
+            ..miss()
+        };
+        let weapon = db.read(|r| r.weapons.get(&req.weapon)).unwrap().unwrap();
+        let check = |weapon: &Weapon, req: &Request| {
+            db.read(|r| {
+                let values = tuning::snapshot_in(r)?;
+                let fast = tuning::snapshot_value(&values, "force.fast_mm_s") / 1000;
+                let blow = shot_blow(r, req, 10, weapon, 1000, fast)?;
+                let mass = crate::arms::weight_in(r, weapon)?;
+                let speed = path_speed(&req.path, req.span_ms);
+                let old_fast = crate::shot::Knobs::read(r)?.fast_mm_s;
+                let pm = crate::shot::momentum_pm(mass, speed, old_fast);
+                assert_eq!(fast, old_fast);
+                assert_eq!((blow.mass_g, blow.speed_mm_s), (mass, speed));
+                assert_eq!(blow.units, i32::try_from((pm + 500) / 1000).unwrap());
+                Ok(blow.mass_g)
+            }).unwrap()
+        };
+        let original = check(&weapon, &req);
+        let mut custom = weapon.clone();
+        custom.parts[0].material = "custom".into();
+        assert_eq!(check(&custom, &req), 0);
+        db.write(|tx| {
+            let mut material = tx.item_materials.get(&weapon.parts[0].material)?.unwrap();
+            material.density *= 2;
+            tx.item_materials.upsert("custom".into(), material)?;
+            tx.tuning.upsert("force.fast_mm_s".into(), 63_000_995)
+        }).unwrap();
+        req.span_ms = 2;
+        assert!(check(&custom, &req) > original);
+
+        let rejected = |id, req: &Request| {
+            let err = db.read(|r| shot_blow(r, req, id, &weapon, 1000, 63_000)).err().unwrap();
+            err.rejected::<Refused>().unwrap().0.clone()
+        };
+        req.path[2].tip[0] = 10_000.;
+        assert!(rejected(10, &req).starts_with("the arrow cannot be going that fast"));
+        for sample in &mut req.path {
+            sample.tip = [2_000_000., 0., 0.];
+        }
+        assert_eq!(rejected(10, &req), "the arrow cannot have flown 2000000 mm yet");
+        req.path.truncate(1);
+        assert_eq!(rejected(10, &req), "a shot's path has at least 2 samples");
+        assert_eq!(rejected(11, &req), "arrow 11 was not loosed");
+    }
+
     #[derive(Debug, PartialEq)]
     struct State {
         voxels: Vec<(VoxelKey, VoxelRow)>,
