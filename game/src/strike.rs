@@ -4933,7 +4933,7 @@ fn apply_as(
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
     });
-    // Never send inside a Fold3 write. A write can fail or be retried.
+    // Fold3 can reject a write after the closure returns. Send only on commit.
     if let Ok(struck) = &done {
         if let Some(reply) = reply {
             reply(struck);

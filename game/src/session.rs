@@ -2094,8 +2094,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 let start = std::time::Instant::now();
                 let reply = |s: &strike::Struck| {
-                    out.text(&wire::shot(arrow, s));
-                    crate::benchstat::shot_replied(start.elapsed());
+                    if out.text(&wire::shot(arrow, s)) {
+                        crate::benchstat::shot_replied(start.elapsed());
+                    }
                 };
                 let judged = strike::apply_shot_with_reply(&db, arrow, &req, &winds, now_ms(), Some(&reply));
                 crate::benchstat::shot_judged(start.elapsed());
