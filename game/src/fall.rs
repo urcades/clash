@@ -55,7 +55,7 @@ use fold3::schema::Db;
 use crate::anatomy::{LEFT_FOOT, LEFT_LEG, RIGHT_FOOT, RIGHT_LEG};
 use crate::caps;
 use crate::pose::{self, Placed, Pose};
-use crate::schema::{Arena, ArenaRead, BodyId, Contact, PartIx, Place, Tissue, VoxelKey, VoxelState, Weapon, Zone};
+use crate::schema::{Arena, ArenaRead, BodyId, Contact, Place, Tissue, Weapon, Zone};
 use crate::strike::{Ground, Sample, Struck};
 use crate::tuning;
 
@@ -201,12 +201,6 @@ pub fn speed_mm_s(drop_mm: i64, give_mm: i64) -> i64 {
     (2.0 * G_MM_S2 * left as f64).sqrt() as i64
 }
 
-/// Every voxel of `body`'s `part`, as `r` holds them.
-fn part_voxels(r: &ArenaRead<'_>, body: BodyId, part: PartIx) -> fold3::Result<Vec<crate::schema::VoxelRow>> {
-    let at = |c: i16| VoxelKey { body, part, x: c, y: c, z: c };
-    r.voxels.range(at(i16::MIN)..=at(i16::MAX)).map(|row| row.map(|(_, v)| v)).collect()
-}
-
 /// How much of the legs' give `body` has, per mille: each leg half, if
 /// it stands (`caps`), nothing with its bone fully broken, half partly,
 /// × the share of its leg's and foot's muscle still intact.
@@ -225,7 +219,7 @@ pub fn legs_pm(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
         }
         let (mut now, mut spawn) = (0i64, 0i64);
         for part in [leg, foot] {
-            now += part_voxels(r, body, part)?.iter().filter(|v| v.tissue == Tissue::Muscle && v.state == VoxelState::Intact).count() as i64;
+            now += r.intact.get(&(body, part, Tissue::Muscle))?.unwrap_or(0);
             spawn += i64::from(r.baseline.get(&(body, part, Tissue::Muscle))?.unwrap_or(0));
         }
         let muscle = if spawn > 0 { (now * 1000 / spawn).min(1000) } else { 1000 };
@@ -275,14 +269,16 @@ pub fn armour_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
         {
             // (outfits as items: an outfit item's voxels its own share of its mass)
             let share = crate::outfits::voxel_mg(&item.weapon);
-            for v in crate::items::voxels_of(r, id)? {
-                armour_mg += if let Some(mg) = share { mg } else { match crate::items::MATERIALS.get(v.material as usize) {
+            for row in r.material_cells.range((id, 0)..=(id, u8::MAX)) {
+                let ((_, material), count) = row?;
+                let mg = share.unwrap_or(match crate::items::MATERIALS.get(material as usize) {
                     Some(&"mail") => mail,
                     Some(&"cloth") => cloth,
                     Some(&"ceramic") => ceramic,
                     Some(&"aramid") => aramid,
                     _ => plate,
-                } };
+                });
+                armour_mg += mg * count;
             }
         }
     }
@@ -640,7 +636,7 @@ fn after(db: &Db<Arena>, body: BodyId, j: &Judged, now_ms: u64) -> Result<Option
 mod tests {
     use super::*;
     use crate::bodies::{self, CLONE};
-    use crate::schema;
+    use crate::schema::{self, PartIx, VoxelKey, VoxelState};
 
     fn arena() -> Db<Arena> {
         let db = schema::memory();
