@@ -275,6 +275,7 @@ impl<S: Send + Sync + 'static> Feed<S> {
 
     fn forward(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>, mut pace: Option<SnapshotPacer>) {
         crate::place::spawn(move || {
+            let mut covered = None;
             while !stop.load(Ordering::Relaxed) {
                 let epoch = match sub.wait() {
                     Ok(Some(e)) => e,
@@ -282,12 +283,28 @@ impl<S: Send + Sync + 'static> Feed<S> {
                     Err(()) => break,
                 };
                 if let Some(pace) = &mut pace {
+                    // The last read may have covered another commit that
+                    // arrived during its wait, even on a secondary source.
+                    if covered.is_some_and(|last| epoch <= last) {
+                        continue;
+                    }
                     pace.ready();
                 }
                 let Some(db) = db.upgrade() else { break };
-                let built = db.read(self.read);
+                let (as_of, built) = {
+                    let snap = db.snapshot();
+                    (snap.epoch(), (self.read)(&db.at(&snap)))
+                };
                 drop(db);
-                self.publish(epoch, built);
+                // Publish the epoch actually read so a listener joining
+                // between a wake-up and the read gets the newer state.
+                // Failed reads cover nothing and must not suppress retries.
+                if pace.is_some() && built.is_ok() {
+                    covered = Some(as_of);
+                    self.publish(as_of, built);
+                } else {
+                    self.publish(epoch, built);
+                }
             }
         });
     }
@@ -402,48 +419,71 @@ impl Commits {
 
     fn run(self: Arc<Self>, sub: Subscription<(VoxelKey, Change<VoxelRow>)>, stop: Arc<AtomicBool>) {
         crate::place::spawn(move || {
+            // A burst used to wake every socket writer on every individual
+            // hit. Send the first change immediately, then drain queued hits
+            // every quarter frame. Unlike a snapshot feed, every epoch and
+            // every per-body frame must be delivered in the original order.
+            let mut previous: Option<Instant> = None;
             while !stop.load(Ordering::Relaxed) {
-                let commit = match sub.recv_timeout(POLL) {
+                let mut commit = match sub.recv_timeout(POLL) {
                     Ok(Some(c)) => c,
                     Ok(None) => continue,
                     Err(_) => break,
                 };
-                let mut by_body: BTreeMap<BodyId, Vec<(VoxelKey, Option<VoxelRow>)>> = BTreeMap::new();
-                for (key, change) in commit.changes {
-                    let after = match change {
-                        Change::Insert(v) | Change::Replace(_, v) => Some(v),
-                        Change::Delete(_) => None,
-                    };
-                    by_body.entry(key.body).or_default().push((key, after));
-                }
-                // (compressed once, for every page that agreed to it)
-                let frames: Arc<Vec<BodyFrame>> = Arc::new(
-                    by_body.into_iter().map(|(body, changes)| BodyFrame {
-                        bytes: wire::changes(body, &changes),
-                        original: OnceLock::new(),
-                        packed: OnceLock::new(),
-                    }).collect(),
-                );
-                // Compress large changes outside the listener lock.
-                // A new listener can still lazily request another format.
-                let (legacy, packed) = {
-                    let g = lock(&self.listeners);
-                    (g.iter().any(|l| !l.packed), g.iter().any(|l| l.packed))
-                };
-                for f in frames.iter() {
-                    if legacy { f.get(false); }
-                    if packed { f.get(true); }
-                }
-                let mut g = lock(&self.listeners);
-                g.retain_mut(|l| match &mut l.phase {
-                    CPhase::Pending(w) => {
-                        w.push((commit.epoch, frames.clone()));
-                        true
+                if let Some(last) = previous {
+                    let wait = (FRAME / 4).saturating_sub(last.elapsed());
+                    if !wait.is_zero() {
+                        std::thread::sleep(wait);
                     }
-                    CPhase::Live(since) if *since >= commit.epoch => true,
-                    CPhase::Live(_) => frames.iter().all(|f| l.out.prepared(f.get(l.packed))),
-                });
+                }
+                previous = Some(Instant::now());
+                loop {
+                    self.forward(commit.epoch, commit.changes);
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    match sub.try_recv() {
+                        Ok(Some(next)) => commit = next,
+                        Ok(None) => break,
+                        Err(_) => return,
+                    }
+                }
             }
+        });
+    }
+
+    fn forward(&self, epoch: u64, changes: Vec<(VoxelKey, Change<VoxelRow>)>) {
+        // Fold3 commits arrive in key order, with body first.
+        // Encode each group directly, including severed pieces,
+        // without copying a second vector of every changed cell.
+        let frames: Arc<Vec<BodyFrame>> = Arc::new(
+            changes.chunk_by(|(a, _), (b, _)| a.body == b.body)
+                .map(|rows| BodyFrame {
+                    bytes: wire::change_records(rows[0].0.body, rows.iter().map(|(k, c)| (k, c.after()))),
+                    original: OnceLock::new(),
+                    packed: OnceLock::new(),
+                }).collect(),
+        );
+        drop(changes);
+        // Prepare the negotiated layouts outside the listener lock.
+        // Deflate is lazy in Outbox::prepared and shared across listeners.
+        // A new listener can still request another layout.
+        let (legacy, packed) = {
+            let g = lock(&self.listeners);
+            (g.iter().any(|l| !l.packed), g.iter().any(|l| l.packed))
+        };
+        for f in frames.iter() {
+            if legacy { f.get(false); }
+            if packed { f.get(true); }
+        }
+        let mut g = lock(&self.listeners);
+        g.retain_mut(|l| match &mut l.phase {
+            CPhase::Pending(w) => {
+                w.push((epoch, frames.clone()));
+                true
+            }
+            CPhase::Live(since) if *since >= epoch => true,
+            CPhase::Live(_) => frames.iter().all(|f| l.out.prepared(f.get(l.packed))),
         });
     }
 }
@@ -454,7 +494,7 @@ impl Commits {
 
 enum IPhase {
     Pending(Vec<(u64, Vec<ItemId>, bool)>),
-    Live { since: u64, touched: BTreeSet<ItemId>, moved: bool, last_floor: Option<Arc<String>>, fresh_sent: FreshSent },
+    Live { since: u64, touched: BTreeSet<ItemId>, moved: bool, last_floor: Option<Arc<String>>, fresh_sent: Arc<FreshSent> },
 }
 
 struct IListener {
@@ -480,10 +520,11 @@ pub(crate) struct Items {
 pub(crate) struct ItemsMemo {
     all: Option<Vec<(ItemId, Arc<Vec<ItemVoxel>>)>>,
     stored: HashMap<ItemId, Arc<Vec<ItemVoxel>>>,
-    stands: Option<FreshSent>,
+    stands: Option<Arc<FreshSent>>,
     fresh: HashMap<ItemId, Arc<Vec<ItemVoxel>>>,
     builds: HashMap<BodyId, crate::build::Build>,
     floor: Option<Arc<String>>,
+    floor_frame: Option<Arc<Prepared>>,
     worn: HashMap<ItemId, Option<Arc<Prepared>>>,
     keys: HashMap<ItemId, Vec<u16>>,
     armour: BTreeSet<ItemId>,
@@ -537,11 +578,24 @@ impl ItemsMemo {
         Ok(self.all.clone().unwrap_or_default())
     }
 
-    pub(crate) fn stands(&mut self, r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
-        if self.stands.is_none() {
-            self.stands = Some(s::stand_pieces(r)?);
+    pub(crate) fn stands(&mut self, r: &ArenaRead<'_>) -> fold3::Result<Arc<FreshSent>> {
+        if let Some(stands) = &self.stands {
+            return Ok(stands.clone());
         }
-        Ok(self.stands.clone().unwrap_or_default())
+        let stands = Arc::new(s::stand_pieces_in(r, self)?);
+        self.stands = Some(stands.clone());
+        Ok(stands)
+    }
+
+    // Both stand comparison and fresh voxel generation use the build
+    // from this round's snapshot, once per body regardless of piece count.
+    pub(crate) fn stand_build(&mut self, r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<crate::build::Build> {
+        if let Some(b) = self.builds.get(&body) {
+            return Ok(*b);
+        }
+        let build = crate::growth::formed(r, body)?;
+        self.builds.insert(body, build);
+        Ok(build)
     }
 
     /// Stand piece `item`'s voxels made new, as `what` (its body, suit,
@@ -551,14 +605,7 @@ impl ItemsMemo {
             return Ok(v.clone());
         }
         let (body, suit, piece, _) = what;
-        let build = match self.builds.get(&body) {
-            Some(b) => *b,
-            None => {
-                let b = crate::growth::formed(r, body)?;
-                self.builds.insert(body, b);
-                b
-            }
-        };
+        let build = self.stand_build(r, body)?;
         let v = Arc::new(crate::armour::fresh(&build, suit, piece));
         self.fresh.insert(item, v.clone());
         Ok(v)
@@ -722,7 +769,7 @@ impl Items {
                     moved |= *m;
                 }
             }
-            l.phase = IPhase::Live { since, touched, moved, last_floor: None, fresh_sent: HashMap::new() };
+            l.phase = IPhase::Live { since, touched, moved, last_floor: None, fresh_sent: Arc::default() };
         }
     }
 
@@ -894,7 +941,7 @@ impl Items {
                 v
             };
             if everything {
-                fresh_sent.clear();
+                *fresh_sent = Arc::default();
             }
             if everything || moved || !touched.is_empty() {
                 s::fresh_sends_in(r, &mut sends, fresh_sent, &touched, memo)?;
@@ -933,7 +980,10 @@ impl Items {
         if let Some(f) = floor
             && (everything || last_floor.as_deref() != Some(&*f))
         {
-            out.push(ItemOut::Text(Arc::new(Prepared::text(&f))));
+            // All pages in this round share one read. Reuse both the
+            // bytes and the lazy deflate result across interested pages.
+            let frame = memo.floor_frame.get_or_insert_with(|| Arc::new(Prepared::text(&f)));
+            out.push(ItemOut::Text(frame.clone()));
             *last_floor = Some(f);
         }
         Ok(out)
@@ -1173,6 +1223,16 @@ fn pieces_diff(last: &Lines, now: &Lines) -> Option<String> {
     s::pieces_delta(last, now)
 }
 
+// Damage increments growth tallies stored alongside the global knobs.
+// Leave the figures and look subscriptions intact. Only rebuild the full
+// tuning frame if a declared knob changed (including a removed override).
+struct KnobWake(Subscription<(String, Change<i64>)>);
+impl Wake for KnobWake {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        collect(&self.0, POLL, |(key, _)| crate::tuning::is_knob(key))
+    }
+}
+
 fn tuning_read(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::tuning(&crate::tuning::effective_in(r)?))
 }
@@ -1261,7 +1321,7 @@ impl Hub {
             // (the bow, slice 3: and `items`: an arrow lodged in a wound,
             // or pulled from it, changes its line)
             t(Text::Wounds).snapshots(WoundsWake(r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
-            t(Text::Tuning).run(r.tuning.subscribe(), w.clone(), st.clone());
+            t(Text::Tuning).run(KnobWake(r.tuning.subscribe()), w.clone(), st.clone());
             // the caps frame carries `part_works`, `caps` and the lung
             // share (from `intact`)
             t(Text::Caps).snapshots((r.caps.subscribe(), r.part_works.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
@@ -1504,6 +1564,25 @@ mod tests {
     }
 
     #[test]
+    fn tuning_wakes_for_a_knob_in_a_growth_commit_and_for_removal() {
+        let db = crate::schema::memory();
+        let wake = db.read(|r| KnobWake(r.tuning.subscribe()));
+        db.write(|tx| tx.tuning.upsert("body.2.tally.speed".into(), 10)).unwrap();
+        assert_eq!(wake.wait(), Ok(None));
+        // Some knob names also start with "body.".
+        let knob = "body.radius_mm".to_owned();
+        db.write(|tx| {
+            tx.tuning.upsert("body.2.muscle".into(), 1005)?;
+            tx.tuning.upsert(knob.clone(), 260)
+        }).unwrap();
+        let changed = db.snapshot().epoch();
+        db.write(|tx| tx.tuning.upsert("body.2.look".into(), 11)).unwrap();
+        assert_eq!(wake.wait(), Ok(Some(changed)));
+        db.write(|tx| tx.tuning.remove(&knob)).unwrap();
+        assert_eq!(wake.wait(), Ok(Some(db.snapshot().epoch())));
+    }
+
+    #[test]
     fn ammo_commits_match_the_floor_projection() {
         use crate::schema::{ItemRow, Place};
         let row = |at| ItemRow { weapon: crate::gun::RIFLE_ROUND.into(), home: 0, at };
@@ -1535,6 +1614,99 @@ mod tests {
         let out = Outbox::test(tx);
         let flag = || Arc::new(AtomicBool::new(false));
         (join(db, &out, flag(), flag()).unwrap(), out, rx)
+    }
+
+    #[test]
+    fn a_snapshot_ahead_of_its_wake_covers_a_join_and_skips_the_duplicate_read() {
+        // Deliver notifications one at a time, after both changes are
+        // committed. The next wait is a barrier after publication.
+        struct Steps(Receiver<u64>, std::sync::mpsc::Sender<()>);
+        impl Wake for Steps {
+            fn wait(&self) -> Result<Option<u64>, ()> {
+                self.1.send(()).map_err(|_| ())?;
+                self.0.recv().map(Some).map_err(|_| ())
+            }
+        }
+        let db = Arc::new(crate::schema::memory());
+        let change = |left_ul| {
+            db.write(|tx| tx.blood.upsert(1, crate::schema::Blood {
+                full_ul: 1000, left_ul, settled_ms: 0,
+            })).unwrap();
+        };
+        let feed = Feed::new("blood", s::blood_frame, whole);
+        let (out, rx) = channel();
+        feed.pend(1, &Outbox::test(out));
+        change(990);
+        let since = db.snapshot().epoch();
+        let first = db.read(s::blood_frame).unwrap();
+        change(980);
+        let latest = db.snapshot().epoch();
+        let (wake, steps) = channel();
+        let (ready, done) = channel();
+        let wait = || done.recv_timeout(Duration::from_secs(2)).unwrap();
+        feed.clone().snapshots(Steps(steps, ready), Arc::downgrade(&db), Arc::new(AtomicBool::new(false)));
+        wait();
+        wake.send(since).unwrap();
+        wait();
+        feed.start(1, since, first);
+        assert_eq!(rx.try_recv().unwrap(), encode(&Frame::Text(db.read(s::blood_frame).unwrap())));
+        // A new pending listener can detect even a redundant publication.
+        let (other, _rx) = channel();
+        feed.pend(2, &Outbox::test(other));
+        wake.send(latest).unwrap();
+        wait();
+        assert!(matches!(&lock(&feed.listeners)[1].phase, Phase::Pending(None)));
+    }
+
+    #[test]
+    fn a_severing_commit_keeps_body_order_and_every_cell_change() {
+        use crate::schema::{Tissue, VoxelState};
+        let db = Arc::new(crate::schema::memory());
+        let key = |body, x| VoxelKey { body, part: 1, x, y: 0, z: 0 };
+        let row = |state| VoxelRow { tissue: Tissue::Bone, state, mark: 0 };
+        let whole = row(VoxelState::Intact);
+        let hit = row(VoxelState::Crushed);
+        let piece = crate::schema::FIRST_PIECE;
+        db.write(|tx| {
+            tx.voxels.upsert(key(1, 0), whole.clone())?;
+            tx.voxels.upsert(key(1, 1), whole.clone())
+        }).unwrap();
+        let (a, _out, rx) = page(&db);
+        a.start_voxels(db.snapshot().epoch());
+        db.write(|tx| {
+            tx.voxels.upsert(key(piece, 1), whole.clone())?;
+            tx.voxels.remove(&key(1, 1))?;
+            tx.voxels.upsert(key(1, 0), hit.clone())
+        }).unwrap();
+        let next = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(next(), encode(&Frame::Binary(wire::changes(1, &[(key(1, 0), Some(hit)), (key(1, 1), None)]))));
+        assert_eq!(next(), encode(&Frame::Binary(wire::changes(piece, &[(key(piece, 1), Some(whole))]))));
+    }
+
+    #[test]
+    fn a_burst_keeps_each_voxel_change_in_order_across_a_join() {
+        use crate::schema::{Tissue, VoxelState};
+        let db = Arc::new(crate::schema::memory());
+        let key = VoxelKey { body: 1, part: 1, x: 1, y: 1, z: 1 };
+        let cell = |n| VoxelRow { tissue: Tissue::Bone, state: VoxelState::Intact, mark: n };
+        let (a, _ao, ra) = page(&db);
+        a.start_voxels(db.snapshot().epoch());
+        let (b, _bo, rb) = page(&db);
+        let mut since = 0;
+        for mark in 0..60 {
+            db.write(|tx| tx.voxels.upsert(key.clone(), cell(mark))).unwrap();
+            if mark == 19 {
+                since = db.snapshot().epoch();
+            }
+        }
+        b.start_voxels(since);
+        for (rx, start) in [(&ra, 0), (&rb, 20)] {
+            for mark in start..60 {
+                let bytes = wire::changes(1, &[(key.clone(), Some(cell(mark)))]);
+                assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), encode(&Frame::Binary(bytes)));
+            }
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]

@@ -38,6 +38,7 @@ const players = [], errors = [], poses = [], fired = [], shot = [];
 const triggers = new Map(), contacts = new Map();
 const triggerTimes = new Map(), confirmation = [];
 let start, lastPose, changed = 0;
+let firstContact, firstChangeMs;
 
 async function seat(name) {
   const who = process.env.FIXED_SEATS === "1" ? name : name + Date.now();
@@ -85,7 +86,12 @@ function connect(p) {
         if (lastPose !== undefined) poses.push(t - lastPose);
         lastPose = t;
       }
-      if (p === target && (view.getUint8(0) & 127) === 2 && view.getUint32(1, true) === target.id) changed++;
+      if ((view.getUint8(0) & 127) === 2 && view.getUint32(1, true) === target.id) {
+        if (p === target) changed++;
+        // Changes carry a body ID, not a round ID. With bots, another
+        // attacker can also cause this first visible state update.
+        if (p === shooter && firstContact !== undefined) firstChangeMs ??= t - firstContact;
+      }
       return;
     }
     const [kind, line] = data.split("\n", 2);
@@ -126,7 +132,9 @@ async function shoot(round, i) {
   const at = mm => aim.map((x, k) => Math.round(x + unit[k] * mm));
   const path = [];
   for (let j = -4; j <= 4; j++) path.push(...at(j * 100 - 15), ...at(j * 100));
-  contacts.set(round, now());
+  const contact = now();
+  firstContact ??= contact;
+  contacts.set(round, contact);
   shooter.ws.send(["shot", round, shooter.id, "rifle-round", "shot", "point", 0, 0, 1, 9, ...path, 1, target.id, "A", ...target.pose].join(" "));
 }
 
@@ -168,7 +176,7 @@ try {
     humans, bots, kind, weather, cpuPct, botMs, wallMs: elapsed, height: +process.env.HEIGHT_MM,
     runQueue: { totalMs: queueMs.reduce((a, b) => a + b, 0), ...summary(queueMs) },
     startPoses: initial.map(p => [p.id, ...p.pose.slice(0, 4)]),
-    roster, errors: errors.slice(0, 4), changed, fired, shot, confirmation,
+    roster, errors: errors.slice(0, 4), changed, firstChangeMs, fired, shot, confirmation,
     shotMs: summary(shot), confirmationMs: summary(confirmation), firedMs: summary(fired), poseGapMs: summary(poses),
   }));
   assert.deepEqual(errors, []);

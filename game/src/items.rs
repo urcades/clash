@@ -305,6 +305,10 @@ pub fn whole(weapon: &str, row: &Weapon) -> Vec<ItemVoxel> {
     let Some(m) = model(weapon) else {
         return Vec::new();
     };
+    from_model(m, row)
+}
+
+fn from_model(m: &Model, row: &Weapon) -> Vec<ItemVoxel> {
     let shares = matter(m, row, models().voxel_mm);
     m.voxels
         .iter()
@@ -419,7 +423,11 @@ pub fn fresh(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Resu
     let Some(row) = row_of(&tx.read(), weapon)? else {
         return Ok(());
     };
-    for (i, v) in whole(weapon, &row).into_iter().enumerate() {
+    write_whole(tx, item, whole(weapon, &row))
+}
+
+fn write_whole(tx: &mut ArenaWrite<'_>, item: ItemId, voxels: Vec<ItemVoxel>) -> fold3::Result<()> {
+    for (i, v) in voxels.into_iter().enumerate() {
         let Ok(i) = u16::try_from(i) else { break };
         tx.item_voxels.upsert((item, i), v)?;
     }
@@ -431,14 +439,18 @@ pub fn fresh(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Resu
 /// whole writes nothing.
 pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Result<()> {
     let r = tx.read();
-    let want = match row_of(&r, weapon)? {
-        Some(row) => whole(weapon, &row),
+    // A burst can create sixty model-less slugs. They have no voxel
+    // matter regardless of their weapon row. Still check for stale
+    // voxels in case an old item id has been reused.
+    let want = match model(weapon) {
+        Some(m) => row_of(&r, weapon)?.map(|row| from_model(m, &row)).unwrap_or_default(),
         None => Vec::new(),
     };
     if voxels_of(&r, item)? == want {
         return Ok(());
     }
-    fresh(tx, item, weapon)
+    forget(tx, item)?;
+    write_whole(tx, item, want)
 }
 
 /// Items as matter, slice 2a: shape row `shape` of item `item` (of weapon
@@ -720,6 +732,17 @@ mod tests {
         bodies::reset(&db).unwrap();
         each_item_whole(&db);
         assert!(db.read(|r| voxels_of(r, 500)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn restoring_a_fragment_drops_stale_voxels_when_reusing_an_item_id() {
+        let db = arena();
+        assert!(model(crate::grenade::FRAG_ROUND).is_none());
+        assert!(!db.read(|r| voxels_of(r, 1)).unwrap().is_empty());
+        db.write(|tx| restore(tx, 1, crate::grenade::FRAG_ROUND)).unwrap();
+        assert!(db.read(|r| voxels_of(r, 1)).unwrap().is_empty());
+        db.write(|tx| restore(tx, 1, "broadsword")).unwrap();
+        each_item_whole(&db);
     }
 
     #[test]

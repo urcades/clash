@@ -20,6 +20,35 @@ pub fn on() -> bool {
     *ON.get_or_init(|| std::env::var("CLASH_STATS").is_ok_and(|v| v == "1"))
 }
 
+/// Linux accounts CPU time and runnable wait separately for the *current*
+/// thread. Sample only at the two ends of a shot's follow-up, outside the
+/// database writer. Missing counters must not look like zero cost.
+#[derive(Clone, Copy)]
+pub(crate) struct Schedule {
+    cpu_ns: u64,
+    wait_ns: u64,
+}
+
+impl Schedule {
+    pub(crate) fn sample() -> Option<Self> {
+        if !cfg!(target_os = "linux") || !on() {
+            return None;
+        }
+        let line = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        let mut fields = line.split_ascii_whitespace();
+        Some(Self {
+            cpu_ns: fields.next()?.parse().ok()?,
+            wait_ns: fields.next()?.parse().ok()?,
+        })
+    }
+
+    pub(crate) fn since(self, start: Self) -> String {
+        format!(" followup_cpu_us={} followup_runnable_us={}",
+            self.cpu_ns.saturating_sub(start.cpu_ns) / 1000,
+            self.wait_ns.saturating_sub(start.wait_ns) / 1000)
+    }
+}
+
 struct Tally {
     /// Each body's latest move not yet relayed: when its line arrived.
     pending: HashMap<BodyId, Instant>,
