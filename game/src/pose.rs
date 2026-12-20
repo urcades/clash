@@ -237,6 +237,104 @@ pub fn place_with(
         .collect()
 }
 
+/// The short-lived placement of one grenade's target. Each fragment
+/// remains a separate strike and can change the tissue the next one hits.
+pub(crate) struct FragmentPlacement<'db> {
+    db: &'db fold3::schema::Db<crate::schema::Arena>,
+    target: Option<FragmentTarget>,
+}
+
+struct FragmentTarget {
+    body: BodyId,
+    pose: Pose,
+    voxels: Vec<Placed>,
+    updates: fold3::schema::Subscription<(VoxelKey, fold3::schema::Change<VoxelRow>)>,
+}
+
+impl<'db> FragmentPlacement<'db> {
+    pub(crate) fn new(db: &'db fold3::schema::Db<crate::schema::Arena>) -> Self {
+        Self { db, target: None }
+    }
+
+    /// Called only inside db.write, with the matrices of the clamped pose.
+    /// Fold3 publishes all changes before the next writer starts. Taking
+    /// the snapshot and subscribing under the writer lock closes the gap
+    /// between them, and draining here reaches exactly tx.read(), including
+    /// any intervening writes by other players or nested explosions.
+    pub(crate) fn place(
+        &mut self,
+        db: &fold3::schema::Db<crate::schema::Arena>,
+        tx: &crate::schema::ArenaWrite<'_>,
+        body: BodyId,
+        pose: &Pose,
+        bones: &[[f32; 16]; BONES],
+    ) -> fold3::Result<Vec<Placed>> {
+        if !std::ptr::eq(self.db, db) {
+            return place_with(&tx.read(), body, bones);
+        }
+        if let Some(target) = &mut self.target
+            && target.body == body
+            && target.pose == *pose
+            && target.refresh()
+        {
+            return Ok(target.voxels.clone());
+        }
+        self.target = None;
+        let r = tx.read();
+        let voxels = place_with(&r, body, bones)?;
+        self.target = Some(FragmentTarget {
+            body,
+            pose: *pose,
+            voxels: voxels.clone(),
+            updates: r.voxels.subscribe(),
+        });
+        Ok(voxels)
+    }
+}
+
+impl FragmentTarget {
+    fn refresh(&mut self) -> bool {
+        loop {
+            let commit = match self.updates.try_recv() {
+                Ok(Some(commit)) => commit,
+                Ok(None) => return true,
+                Err(_) => return false,
+            };
+            // Both sequences are ordered by VoxelKey. Replacements keep
+            // their existing world coordinates. Compact deletions in one
+            // pass, even if a whole limb came off. A new key (regrowth,
+            // respawn) has no coordinates yet and requires a fresh scan.
+            let mut changes = commit
+                .changes
+                .into_iter()
+                .filter(|(key, _)| key.body == self.body && (key.part as usize) < PARTS.len())
+                .peekable();
+            if changes.peek().is_none() {
+                continue;
+            }
+            let mut valid = true;
+            self.voxels.retain_mut(|p| {
+                if !changes.peek().is_some_and(|(k, _)| *k == p.key) {
+                    return true;
+                }
+                let (_, change) = changes.next().unwrap();
+                if change.before() != Some(&p.row) {
+                    valid = false;
+                }
+                if let Some(row) = change.after() {
+                    p.row = row.clone();
+                    true
+                } else {
+                    false
+                }
+            });
+            if !valid || changes.next().is_some() {
+                return false;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +367,74 @@ mod tests {
         let db = schema::memory();
         bodies::ensure_spawned_without_shield(&db).unwrap();
         db.read(|r| place(r, PLAYER, pose)).unwrap()
+    }
+
+    #[test]
+    fn fragment_placement_tracks_the_exact_start_of_each_write() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        let mut cache = FragmentPlacement::new(&db);
+        let pose = Pose::rest([17, 83, -206], 791);
+        let bones = matrices(&pose);
+        let compare =
+            |tx: &schema::ArenaWrite<'_>, cache: &mut FragmentPlacement<'_>, body, pose: &Pose| {
+                let bones = matrices(pose);
+                let actual = cache.place(&db, tx, body, pose, &bones)?;
+                let expected = place_with(&tx.read(), body, &bones)?;
+                assert_eq!(actual.len(), expected.len());
+                for (p, q) in actual.iter().zip(expected) {
+                    assert_eq!(*p, q);
+                    assert_eq!(p.world_mm.map(f32::to_bits), q.world_mm.map(f32::to_bits));
+                }
+                Ok::<_, fold3::Error>(())
+            };
+        let initial = db
+            .write(|tx| cache.place(&db, tx, PLAYER, &pose, &bones))
+            .unwrap();
+        let limb = &initial[initial.len() / 2];
+        db.write(|tx| {
+            tx.voxels.remove(&initial[0].key)?;
+            let mut row = limb.row.clone();
+            row.mark ^= 1;
+            tx.voxels.upsert(limb.key.clone(), row)?;
+            // Uncommitted writes are not in tx.read().
+            compare(tx, &mut cache, PLAYER, &pose)
+        })
+        .unwrap();
+        // Other writers can commit between fragments.
+        db.write(|tx| tx.voxels.remove(&initial.last().unwrap().key))
+            .unwrap();
+        db.write(|tx| compare(tx, &mut cache, PLAYER, &pose))
+            .unwrap();
+        let refused = db.write(|tx| {
+            tx.voxels.remove(&limb.key)?;
+            Err::<(), _>(fold3::Error::reject(ZeroQuaternion))
+        });
+        assert!(refused.is_err());
+        db.write(|tx| compare(tx, &mut cache, PLAYER, &pose))
+            .unwrap();
+        db.write(|tx| {
+            tx.voxels
+                .upsert(initial[0].key.clone(), initial[0].row.clone())
+        })
+        .unwrap();
+        db.write(|tx| {
+            compare(tx, &mut cache, PLAYER, &pose)?;
+            compare(tx, &mut cache, PLAYER, &Pose::rest([0; 3], 0))?;
+            compare(tx, &mut cache, bodies::CLONE, &pose)
+        })
+        .unwrap();
+        let other = schema::memory();
+        other
+            .write(|tx| {
+                assert!(
+                    cache
+                        .place(&other, tx, bodies::CLONE, &pose, &bones)?
+                        .is_empty()
+                );
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
