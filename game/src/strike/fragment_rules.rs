@@ -186,13 +186,16 @@ mod tests {
 
         // A rejected hit and the subsequent override share an epoch number.
         // Storing a predicted commit before write returns would mask the edit.
+        assert!(batch.inventory.is_some());
         let epoch = db.snapshot().epoch();
         assert!(batch.strike(10005, &shot, 1000).is_err());
         assert_eq!(db.snapshot().epoch(), epoch);
         assert!(batch.rules.is_none());
+        assert!(batch.inventory.is_none());
         db.write(|tx| tx.tuning.upsert("strike.cut_cost".into(), 333))
             .unwrap();
         batch.strike(10004, &shot, 1000).unwrap();
+        assert!(batch.inventory.is_some());
         assert_eq!(batch.rules.as_ref().unwrap().strike.cut_cost, 333);
     }
 }
