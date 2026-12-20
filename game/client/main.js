@@ -846,6 +846,28 @@ const duelMain = (DM) => {
       if (inside) { cb.mind = Mind.rested(now, mindKnobs, Math.random); cb.sensesPrime = true; }
     }
   }
+  // (Ed, 2026-12-20: "it was totally empty ... no one ever arrived") The
+  // Pit's opponent is body 2, the clone, its home the plan's `clone` mark
+  // at the Pit's far gate. Its stance comes on connect, often before the
+  // tower's place has come: then Clone's home was the bare room's [0, 0, 4],
+  // the Tower's foot, 270 m north of the Pit, and that stance was kept and
+  // sent back. So once the tower's place is here (and again on each stance
+  // frame), a living clone not at the Pit nor at the Shooting Gallery is put
+  // home, and the server told where it now stands.
+  function pitHome() {
+    if (!TOWER || !cb || !cb.state || deaths.has(CLONE)) return;
+    const b = Place.current(), home = b && b.anchors && b.anchors.get("clone"), lane = b && b.anchors && b.anchors.get("gallery-middle");
+    if (!home || !b.anchors.get("pit-middle")) return;
+    const p = cb.state.pos, near = (a, r) => !!a && Math.hypot(p[0] - a[0] / 1000, p[2] - a[2] / 1000) < r;
+    if (near(home, 40) || near(lane, 45)) return;
+    Clone.restore(cb.state, null);
+    cb.state.sent = null; // (so the new stance goes to the server)
+    cb.pose.yaw = cb.state.yaw;
+    Motion.settle(cb.pose, 0);
+    liveTrackers.delete(CLONE);
+    gallery.away = false;
+  }
+  Place.listen(() => pitHome());
   function errandFrame() {
     if (!TOWER) return;
     talkFlags.parcelGot = carriesParcel();
@@ -6836,6 +6858,7 @@ const duelMain = (DM) => {
       // already in its stored posture, lying as it was: no fall replayed
       Motion.settle(cb.pose, Down.motion(downOf(CLONE)), Motion.fallOfTilt(cb.state.pitch, cb.state.roll));
       stanceSeen = true;
+      pitHome(); // (the Tower's world: the Pit's opponent at the Pit)
     },
     caps(msg) {
       // (a body a cut strikes: shown with the cut, as its voxels are; else at once)
