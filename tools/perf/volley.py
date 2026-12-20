@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Alternate two release servers with one fixed-seat Yard seed. Run from the repo root.
+
+Each --case is humans,bots,starting aim in mm. Example with Linux CPU pinning:
+SERVER_CPU=0 CLIENT_CPU=3 python3 tools/perf/volley.py OLD NEW SEED --case 2,3,1050
+Use separate PORT values for concurrent invocations. Keep failed trials in the output.
+"""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def stats(log, name):
+    for line in log.splitlines():
+        if line.startswith(f"stats: {name} "):
+            yield {k: int(v) for k, v in re.findall(r"([a-z_]+)=(\d+)", line)}
+
+
+def run(build, pair, binary, seed, scenario):
+    humans, bots, height = map(int, scenario.split(","))
+    env = dict(os.environ, SERVER_BIN=str(binary.resolve()), SEED_BIN=str(seed.resolve()),
+               FIXED_SEATS="1", HUMANS=str(humans), BOTS=str(bots), HEIGHT_MM=str(height),
+               KIND="0", WINDOW_MS="6500" if bots else "5500", QUIET="0")
+    trial = subprocess.run(["bash", "tools/perf/shellshock.sh"], env=env,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    match = re.search(r"^Benchmark files in (.+)$", trial.stderr, re.M)
+    if not match:
+        raise RuntimeError(trial.stderr)
+    work = Path(match[1])
+    print(build, pair, scenario, work, file=sys.stderr, flush=True)
+    log = (work / "server.log").read_text()
+    result = json.loads(trial.stdout) if trial.stdout.strip() else {}
+    fragments = list(stats(log, "fragments"))
+    hits = sum(f["n"] for f in fragments)
+    completed = sum(map(int, re.findall(r"(\d+) fragments struck in ", log)))
+    errors = list(result.get("errors", []))
+    if trial.returncode and not errors:
+        errors.append(next((s for s in trial.stderr.splitlines() if "AssertionError" in s),
+                           f"launcher exit {trial.returncode}"))
+    if "panicked at" in log:
+        errors.append("server panic")
+    if result and result["startPoses"][:2] != [[1, -14144, 3000, 71106, -196], [2, 71106, 3000, 14144, 1374]]:
+        errors.append("different starting positions")
+    # Reject incomplete volleys before using response order to identify rounds.
+    shots = [s for s in stats(log, "shot") if s["body"] == 1]
+    valid = (not errors and len(shots) == 12 and result.get("changed", 0) > 0 and
+             all(len(result.get(k, [])) == 12 for k in ("fired", "shot", "confirmation")))
+    if not valid and not errors:
+        errors.append("incomplete volley or server trace")
+    blows = log.split("blow: first -> second | rifle-round shot")
+    row = dict(humans=humans, bots=bots, height=height, pair=pair, build=build,
+               server_cpus=env.get("SERVER_CPU", "all"), warmup_ms=env.get("WARMUP_MS", "3800"),
+               valid=int(valid), errors=" | ".join(errors).replace("\n", " "),
+               fragments=hits, completed_burst_hits=completed, rifle_blows=len(blows) - 1,
+               first_bursts=" ".join(re.findall(r"(\d+) fragments struck in ", blows[1])) if len(blows) >= 3 else "",
+               ack_count=len(result.get("fired", [])), shot_count=len(result.get("shot", [])),
+               pose_gap_p95_ms=result.get("poseGapMs", {}).get("p95", ""),
+               first_change_ms=round(result["firstChangeMs"], 3) if "firstChangeMs" in result else "",
+               bot_cpu_ms=round(sum(result["botMs"]), 2) if result else "")
+    for key in ("setup", "contact", "damage", "tail", "armour"):
+        row[f"{key}_us"] = sum(f[key] for f in fragments)
+    for i in range(2):
+        for key in ("dispatch_us", "reply_us", "followup_us"):
+            row[f"shot{i+1}_{key}"] = shots[i][key] if valid else ""
+    for key in ("fired", "shot", "confirmation"):
+        for i in range(12):
+            samples = result.get(key, [])
+            row[f"{key}_{i+1}_ms"] = round(samples[i], 3) if i < len(samples) else ""
+    return row
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("before", "after", "seed"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument("--case", action="append")
+    parser.add_argument("--pairs", type=int, default=4)
+    args = parser.parse_args()
+    for path in (args.before, args.after, args.seed):
+        if not path.is_file() or not os.access(path, os.X_OK):
+            parser.error(f"expected an executable at {path}")
+    writer = None
+    builds = [("before", args.before), ("after", args.after)]
+    for pair in range(1, args.pairs + 1):
+        for case in args.case or ["2,3,1050"]:
+            for name, server in builds:
+                row = run(name, pair, server, args.seed, case)
+                if writer is None:
+                    writer = csv.DictWriter(sys.stdout, fieldnames=list(row), lineterminator="\n")
+                    writer.writeheader()
+                writer.writerow(row)
+                sys.stdout.flush()
+        builds.reverse()
