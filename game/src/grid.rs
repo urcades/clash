@@ -411,7 +411,48 @@ struct Spans {
     s: Vec<[i32; 3]>,
 }
 
+// The inclusive cell rectangle a block covers in one chunk.
+struct SpanRect {
+    x0: usize,
+    x1: usize,
+    z0: usize,
+    z1: usize,
+    span: [i32; 3],
+}
+
 impl Spans {
+    // Count before filling so a fresh spill needs no heap allocation per
+    // column. Fill in block ID order, preserving all overlapping floors.
+    fn pack(rects: &[SpanRect]) -> Self {
+        let mut start = vec![0u32; CELLS + 1];
+        for r in rects {
+            for z in r.z0..=r.z1 {
+                let row = z * CHUNK as usize;
+                for count in &mut start[row + r.x0..=row + r.x1] {
+                    *count += 1;
+                }
+            }
+        }
+        let mut total = 0;
+        for count in &mut start {
+            let n = *count;
+            *count = total;
+            total += n;
+        }
+        let mut s = vec![[0; 3]; total as usize];
+        let mut next = start[..CELLS].to_vec();
+        for r in rects {
+            for z in r.z0..=r.z1 {
+                let row = z * CHUNK as usize;
+                for slot in &mut next[row + r.x0..=row + r.x1] {
+                    s[*slot as usize] = r.span;
+                    *slot += 1;
+                }
+            }
+        }
+        Self { start, s }
+    }
+
     fn col(&self, c: usize) -> &[[i32; 3]] {
         &self.s[self.start[c] as usize..self.start[c + 1] as usize]
     }
@@ -734,7 +775,7 @@ impl Grid {
         w.b.near_ids(x0, z0, x1, z1, |id| ids.push(id));
         ids.sort_unstable();
         ids.dedup();
-        let mut per: Vec<Vec<[i32; 3]>> = vec![Vec::new(); CELLS];
+        let mut rects = Vec::with_capacity(ids.len());
         let half = VOXEL_MM / 2;
         for id in ids {
             if w.b.mech_of.get(id as usize).copied().flatten().is_some() {
@@ -746,20 +787,17 @@ impl Grid {
             let a1 = (ceil_div(bx[3] - self.fx0 - half, VOXEL_MM) - 1).min(i0 + CHUNK - 1);
             let c0 = ceil_div(bx[2] - self.fz0 - half, VOXEL_MM).max(k0);
             let c1 = (ceil_div(bx[5] - self.fz0 - half, VOXEL_MM) - 1).min(k0 + CHUNK - 1);
-            for k in c0..=c1 {
-                for i in a0..=a1 {
-                    per[((k - k0) * CHUNK + (i - i0)) as usize].push([bx[1], bx[4], m]);
-                }
+            if a0 <= a1 && c0 <= c1 {
+                rects.push(SpanRect {
+                    x0: (a0 - i0) as usize,
+                    x1: (a1 - i0) as usize,
+                    z0: (c0 - k0) as usize,
+                    z1: (c1 - k0) as usize,
+                    span: [bx[1], bx[4], m],
+                });
             }
         }
-        let mut start = Vec::with_capacity(CELLS + 1);
-        let mut s = Vec::new();
-        for list in per {
-            start.push(s.len() as u32);
-            s.extend(list);
-        }
-        start.push(s.len() as u32);
-        Spans { start, s }
+        Spans::pack(&rects)
     }
 
     /// Column (i, k)'s spans (any column, in the field or not).
@@ -1704,11 +1742,21 @@ impl Grid {
         }
         todo.sort_unstable();
         todo.dedup();
-        // the floors of those chunks and the ones beside them, worked out
+        // A step reads the four cardinal neighbours of each existing
+        // stack. Newly filled cells only start flowing next step, so only
+        // a stack on an edge can need the floor across that edge.
+        let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
         for &ck in &todo {
             let (cx, cz) = (ck as i32 % self.cw, ck as i32 / self.cw);
-            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-                self.spans_for(w, (cx + dx) * CHUNK, (cz + dz) * CHUNK);
+            self.spans_for(w, cx * CHUNK, cz * CHUNK);
+            for (dx, dz) in dirs {
+                let neighbour = (cx + dx, cz + dz);
+                if !self.spans.contains_key(&neighbour) && self.chunks[&ck].values().any(|c| {
+                    let col = i32::from(c.col);
+                    !(0..CHUNK).contains(&(col % CHUNK + dx)) || !(0..CHUNK).contains(&(col / CHUNK + dz))
+                }) {
+                    self.spans_for(w, neighbour.0 * CHUNK, neighbour.1 * CHUNK);
+                }
             }
         }
         // pass 1: each stack's outflows, from the tops as they were
@@ -1724,7 +1772,6 @@ impl Grid {
             kind: u8,
         }
         let mut outs: Vec<Out> = Vec::new();
-        let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
         for &ck in &todo {
             let near_grate = self.chunk_meets(ck, self.grates.iter().copied());
             let near_basin = self.chunk_meets(ck, w.b.plan.basins.iter().map(|b| b.at));
@@ -2855,6 +2902,47 @@ mod tests {
     fn world_parts() -> (&'static Built, Changes, Vec<i32>) {
         let b = crate::place::get();
         (b, Changes::new(), b.plan.basins.iter().map(|w| w.level).collect())
+    }
+
+    #[test]
+    fn packed_floor_columns_preserve_empty_cells_and_block_order() {
+        let rects = [
+            SpanRect { x0: 0, x1: 2, z0: 0, z1: 3, span: [300, 500, 3] },
+            SpanRect { x0: 1, x1: 99, z0: 2, z1: 99, span: [-800, 0, 9] },
+            SpanRect { x0: 2, x1: 2, z0: 3, z1: 3, span: [450, 500, 1] },
+        ];
+        let packed = Spans::pack(&rects);
+        for c in 0..CELLS {
+            let x = c % CHUNK as usize;
+            let z = c / CHUNK as usize;
+            let expected: Vec<_> = rects.iter().filter(|r| r.x0 <= x && x <= r.x1 && r.z0 <= z && z <= r.z1).map(|r| r.span).collect();
+            assert_eq!(packed.col(c), expected.as_slice());
+        }
+        assert_eq!(floor_below(packed.col(302), 500), Some((500, 1)));
+    }
+
+    #[test]
+    fn cold_spill_reads_only_reachable_neighbours() {
+        let (b, ch, levels) = world_parts();
+        let w = World { b, ch: &ch, levels: &levels };
+        let k = Knobs::defaults();
+        for (col, count) in [(5050u16, 1), (5000, 2), (99, 3), (9900, 3)] {
+            let mut cold = Grid::new(b);
+            let mut eager = Grid::new(b);
+            let (cx, cz) = (cold.cw / 2, cold.d / CHUNK / 2);
+            for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                eager.spans_for(&w, (cx + dx) * CHUNK, (cz + dz) * CHUNK);
+            }
+            for g in [&mut cold, &mut eager] {
+                let ck = (cz * g.cw + cx) as u32;
+                let cell = GridCell { col, water: 50000, ..GridCell::default() };
+                g.chunks.entry(ck).or_default().insert(key(col, 0), cell);
+                g.active.insert(ck);
+                g.step(&w, &k);
+            }
+            assert_eq!(cold.spans.len(), count, "column {col}");
+            assert_eq!(cold.hash(), eager.hash());
+        }
     }
 
     /// The design's first test: what is poured in is what is stored, ran
