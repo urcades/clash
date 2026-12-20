@@ -419,44 +419,70 @@ impl Commits {
 
     fn run(self: Arc<Self>, sub: Subscription<(VoxelKey, Change<VoxelRow>)>, stop: Arc<AtomicBool>) {
         crate::place::spawn(move || {
+            // A burst used to wake every socket writer on every individual
+            // hit. Send the first change immediately, then drain queued hits
+            // every quarter frame. Unlike a snapshot feed, every epoch and
+            // every per-body frame must be delivered in the original order.
+            let mut previous: Option<Instant> = None;
             while !stop.load(Ordering::Relaxed) {
-                let commit = match sub.recv_timeout(POLL) {
+                let mut commit = match sub.recv_timeout(POLL) {
                     Ok(Some(c)) => c,
                     Ok(None) => continue,
                     Err(_) => break,
                 };
-                // Fold3 commits arrive in key order, with body first.
-                // Encode each group directly, including severed pieces,
-                // without copying a second vector of every changed cell.
-                let frames: Arc<Vec<BodyFrame>> = Arc::new(
-                    commit.changes.chunk_by(|(a, _), (b, _)| a.body == b.body)
-                        .map(|rows| BodyFrame {
-                            bytes: wire::change_records(rows[0].0.body, rows.iter().map(|(k, c)| (k, c.after()))),
-                            original: OnceLock::new(),
-                            packed: OnceLock::new(),
-                        }).collect(),
-                );
-                drop(commit.changes);
-                // Compress large changes outside the listener lock.
-                // A new listener can still lazily request another format.
-                let (legacy, packed) = {
-                    let g = lock(&self.listeners);
-                    (g.iter().any(|l| !l.packed), g.iter().any(|l| l.packed))
-                };
-                for f in frames.iter() {
-                    if legacy { f.get(false); }
-                    if packed { f.get(true); }
-                }
-                let mut g = lock(&self.listeners);
-                g.retain_mut(|l| match &mut l.phase {
-                    CPhase::Pending(w) => {
-                        w.push((commit.epoch, frames.clone()));
-                        true
+                if let Some(last) = previous {
+                    let wait = (FRAME / 4).saturating_sub(last.elapsed());
+                    if !wait.is_zero() {
+                        std::thread::sleep(wait);
                     }
-                    CPhase::Live(since) if *since >= commit.epoch => true,
-                    CPhase::Live(_) => frames.iter().all(|f| l.out.prepared(f.get(l.packed))),
-                });
+                }
+                previous = Some(Instant::now());
+                loop {
+                    self.forward(commit.epoch, commit.changes);
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    match sub.try_recv() {
+                        Ok(Some(next)) => commit = next,
+                        Ok(None) => break,
+                        Err(_) => return,
+                    }
+                }
             }
+        });
+    }
+
+    fn forward(&self, epoch: u64, changes: Vec<(VoxelKey, Change<VoxelRow>)>) {
+        // Fold3 commits arrive in key order, with body first.
+        // Encode each group directly, including severed pieces,
+        // without copying a second vector of every changed cell.
+        let frames: Arc<Vec<BodyFrame>> = Arc::new(
+            changes.chunk_by(|(a, _), (b, _)| a.body == b.body)
+                .map(|rows| BodyFrame {
+                    bytes: wire::change_records(rows[0].0.body, rows.iter().map(|(k, c)| (k, c.after()))),
+                    original: OnceLock::new(),
+                    packed: OnceLock::new(),
+                }).collect(),
+        );
+        drop(changes);
+        // Compress large changes outside the listener lock.
+        // A new listener can still lazily request another format.
+        let (legacy, packed) = {
+            let g = lock(&self.listeners);
+            (g.iter().any(|l| !l.packed), g.iter().any(|l| l.packed))
+        };
+        for f in frames.iter() {
+            if legacy { f.get(false); }
+            if packed { f.get(true); }
+        }
+        let mut g = lock(&self.listeners);
+        g.retain_mut(|l| match &mut l.phase {
+            CPhase::Pending(w) => {
+                w.push((epoch, frames.clone()));
+                true
+            }
+            CPhase::Live(since) if *since >= epoch => true,
+            CPhase::Live(_) => frames.iter().all(|f| l.out.prepared(f.get(l.packed))),
         });
     }
 }
@@ -1648,6 +1674,32 @@ mod tests {
         let next = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(next(), encode(&Frame::Binary(wire::changes(1, &[(key(1, 0), Some(hit)), (key(1, 1), None)]))));
         assert_eq!(next(), encode(&Frame::Binary(wire::changes(piece, &[(key(piece, 1), Some(whole))]))));
+    }
+
+    #[test]
+    fn a_burst_keeps_each_voxel_change_in_order_across_a_join() {
+        use crate::schema::{Tissue, VoxelState};
+        let db = Arc::new(crate::schema::memory());
+        let key = VoxelKey { body: 1, part: 1, x: 1, y: 1, z: 1 };
+        let cell = |n| VoxelRow { tissue: Tissue::Bone, state: VoxelState::Intact, mark: n };
+        let (a, _ao, ra) = page(&db);
+        a.start_voxels(db.snapshot().epoch());
+        let (b, _bo, rb) = page(&db);
+        let mut since = 0;
+        for mark in 0..60 {
+            db.write(|tx| tx.voxels.upsert(key.clone(), cell(mark))).unwrap();
+            if mark == 19 {
+                since = db.snapshot().epoch();
+            }
+        }
+        b.start_voxels(since);
+        for (rx, start) in [(&ra, 0), (&rb, 20)] {
+            for mark in start..60 {
+                let bytes = wire::changes(1, &[(key.clone(), Some(cell(mark)))]);
+                assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), encode(&Frame::Binary(bytes)));
+            }
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]
