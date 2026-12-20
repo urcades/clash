@@ -7,6 +7,8 @@
 //! Add `--crossfire` before the count or sweep flag for two armoured
 //! fighters half a metre apart in the Yard. Use `--nearby` for riflemen
 //! 2.13 m apart, based on docs/performance-burst-cpu-stall.txt.
+//! Use `--nearby --posed-sweep` to alternate articulated fragment poses
+//! with standing blast poses on the same fighters.
 //! Both variants capture strikes evicted from the 256-event log.
 //! The first burst's fragment timer includes the complete nested burst.
 //! Use the final case line for total elapsed time.
@@ -86,7 +88,7 @@ fn nearby_shot(shooter: Pose, target: Pose) -> (gun::Fire, Vec<Sample>) {
     (fire, path)
 }
 
-fn run(now: u64, case: Case) -> (u64, u64) {
+fn run(now: u64, case: Case, posed: bool) -> (u64, u64) {
     let yard = case != Case::Chain;
     let db = schema::memory();
     let (pose, path) = if case == Case::Nearby {
@@ -96,6 +98,16 @@ fn run(now: u64, case: Case) -> (u64, u64) {
         let shooter = Pose::rest([60_281, 3000, 40_278], 393);
         let target = Pose::rest([71_106, 3000, 14_144], 1963);
         let bystander = Pose::rest([73_200, 3000, 14_550], 1571);
+        if posed {
+            // The original rifle path still hits the belt. Fragments will
+            // see the latest poses, while pressure uses the stored stance.
+            for (body, mut moving) in [(CLONE, target), (BYSTANDER, bystander)] {
+                moving.angles_cdeg[rig::first_dof("left-leg").unwrap()] = 3000;
+                moving.angles_cdeg[rig::first_dof("left-knee").unwrap()] = 4500;
+                moving.angles_cdeg[rig::first_dof("torso").unwrap() + 1] = 1200;
+                grenade::seen(body, &moving);
+            }
+        }
         let slight = build::named("slight").unwrap();
         arms::seed(&db).unwrap();
         for (body, name, pose) in [
@@ -381,20 +393,25 @@ fn main() {
     let mode = args.next();
     assert!(
         args.next().is_none(),
-        "usage: perf-chain [--crossfire|--nearby] [--sweep|N]"
+        "usage: perf-chain [--crossfire|--nearby] [--sweep|N] or perf-chain --nearby --posed-sweep"
     );
-    if mode.as_deref() == Some("--sweep") {
+    let posed = mode.as_deref() == Some("--posed-sweep");
+    assert!(
+        !posed || case == Case::Nearby,
+        "--posed-sweep requires --nearby"
+    );
+    if posed || mode.as_deref() == Some("--sweep") {
         // Strike time participates in grenade seeding. Depending on which
         // cells break, the second grenade can stay on the belt.
         for delta in 1..=16 {
-            run(NOW + delta, case);
+            run(NOW + delta, case, posed);
         }
         return;
     }
     let repeats = mode.map(|s| s.parse::<usize>().unwrap()).unwrap_or(1);
     assert!(repeats > 0);
-    let expected = run(NOW, case);
+    let expected = run(NOW, case, false);
     for _ in 1..repeats {
-        assert_eq!(expected, run(NOW, case));
+        assert_eq!(expected, run(NOW, case, false));
     }
 }
