@@ -1,0 +1,4 @@
+case,grid_calls,grid_skipped,grid_cells_skipped,tissue_calls,tissue_skipped,tissue_cells_skipped,size_of_placed,baseline_sets,sparse_sets,dense_sets,saved_gets
+chain,244,184,1202294,120,91,400100,28,246,87,36,9030
+nearby,568,412,2148093,277,215,645524,28,126,48,16,4730
+crossfire,976,577,3203120,481,307,998582,28,474,129,109,15695

@@ -1,0 +1,23 @@
+diff --git a/game/src/strike.rs b/game/src/strike.rs
+index 58ebac9..02355ce 100644
+--- a/game/src/strike.rs
++++ b/game/src/strike.rs
+@@ -2471,2 +2471,3 @@ impl ContactGrid {
+         let state = std::mem::replace(&mut self.state, GridState::Built);
++        eprintln!("audit grid {} {}", placed.len(), (state == GridState::Unchanged && placed.len() == self.layout.len()) as u8);
+         if placed.len() == self.layout.len() {
+@@ -4970,2 +4971,6 @@ fn apply_as(
+             let changes = BreakChanges::read(tx, *body, breaks_before.get(body).map(Vec::as_slice))?;
++            eprintln!("audit breaks {} {}", !dead as u8 + keep as u8, (!breaks_before.contains_key(body)) as u8);
++            if !breaks_before.contains_key(body) {
++                assert_eq!(changes, BreakChanges::read(tx, *body, Some(&[]))?);
++            }
+             let record = keep && (!outcome.effects.is_empty() || changes.ribs > 0 || !changes.segments.is_empty());
+diff --git a/game/src/strike/fragment_armour.rs b/game/src/strike/fragment_armour.rs
+index 58e765d..acb8685 100644
+--- a/game/src/strike/fragment_armour.rs
++++ b/game/src/strike/fragment_armour.rs
+@@ -149,2 +149,3 @@ impl Layers {
+         // that the entire input projection survived, including the pose.
++        eprintln!("audit tissue {} {} {}", tissue.len(), (start == tissue.len() && same_tissue) as u8, std::mem::size_of::<Placed>());
+         if start == tissue.len() {
