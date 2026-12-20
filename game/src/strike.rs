@@ -14136,7 +14136,7 @@ mod apply_tests {
             home: -1,
             at: schema::Place::Flying { by: PLAYER },
         })).unwrap();
-        db.read(|r| {
+        db.read(|r| -> fold3::Result<()> {
             let k = crate::wear::Knobs::read(r)?;
             let side = crate::damage::Side {
                 item: 10,
@@ -14177,7 +14177,7 @@ mod apply_tests {
         };
         let weapon = db.read(|r| r.weapons.get(&req.weapon)).unwrap().unwrap();
         let check = |weapon: &Weapon, req: &Request| {
-            db.read(|r| {
+            db.read(|r| -> fold3::Result<i64> {
                 let values = tuning::snapshot_in(r)?;
                 let fast = tuning::snapshot_value(&values, "force.fast_mm_s") / 1000;
                 let blow = shot_blow(r, req, 10, weapon, 1000, fast)?;
