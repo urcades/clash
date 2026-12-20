@@ -26,6 +26,8 @@ The [strike timing study](https://github.com/urcades/clash/blob/perf/clash-damag
 
 The [storage and hit registration study](performance-store.md) compares three Fold3 changes and two combat changes. Across 384 local triggers, 73 of 77 late confirmations came in the first four rounds. The opening handler took a median 21.69 ms. The second shot waited 98.50 ms to start and needed only 1.85 ms in the handler. The [round budget tool](../tools/perf/round_budget.py) separates these costs. The experimental server changes remain off by default.
 
+The [next 420 triggers](performance-chain-cost.md) include a 456 ms confirmation that waited 417 ms for dispatch. All 16 second shots with an armoured bystander missed the deadline. An x86-64-v3 build improved paired grenade replays by 5.0% but confirmed fewer shots in time across complete local matches. The portable server remains the default. This pass adds a HUD notice for shots rejected because the player flinched, a [serial CPU budget model](../tools/perf/serial_budget.py) and a [Fold3 publication benchmark](../tools/perf/publication.py).
+
 ## Queued shots against moving targets
 
 The [session](../game/src/session.rs) records when the command arrived. If the attacker is still resolving a detonation, the target's session can continue committing movement. The [hit validator](../game/src/dm.rs) checks the path up to the original receipt time. Previously the movement store discarded all but the newest half second. At a 450 ms rewind, just 50 ms of queueing could start erasing the evidence. With enough delay the entire stored path lay in the future. Clamping to the earliest surviving pose could reject a location the target had occupied or accept one it had only reached **after** the shot.
