@@ -779,9 +779,6 @@ pub(crate) fn resolve_halted(
     // step; armour met later, along the blow's way through, is passed)
     let mut afirst: Vec<Option<usize>> = vec![None; groups.len()];
     let mut am_in: Vec<Option<i64>> = vec![None; groups.len()];
-    // (the bow, slice 2: each group's occupied cells, read once its armour
-    // is met by an arrow; and the arrow's way, its path's travel)
-    let mut occ: Vec<Option<HashSet<(PartIx, i16, i16, i16)>>> = vec![None; groups.len()];
     let travel: V3 = {
         let (a, b) = (path[0].tip, path[path.len() - 1].tip);
         [0, 1, 2].map(|i| f64::from(b[i]) - f64::from(a[i]))
@@ -976,10 +973,7 @@ pub(crate) fn resolve_halted(
             // off square where it first meets this body's armour; under
             // `skid_pm` it skids, marking the voxel, and goes no further)
             if first && let Some(sa) = w.shot {
-                let occupied = occ[g].get_or_insert_with(|| {
-                    groups[g].0.iter().map(|p| (p.key.part, p.key.x, p.key.y, p.key.z)).collect()
-                });
-                let share = armour_share_pm(&groups[g].0[i], groups[g].1, occupied, travel);
+                let share = group_armour_share_pm(groups[g], i, travel);
                 outcome.angles.push((g, share));
                 if share < sa.skid_pm {
                     outcome.armour.push((g, j, ArmourHit::Marked(cell.mark.saturating_add(1).min(crate::wear::MAX_MARK))));
@@ -6688,6 +6682,35 @@ fn shatter(outcome: &mut Outcome, armoured: &[Option<Vec<Placed>>], w: &Worn, mm
     }
 }
 
+// A shot asks for one surface normal per group, at its first armour
+// contact. Scan the group's tissue and equipment once, keeping only the
+// 5×5×5 neighbourhood in one mask. Overlapping layers count as one cell.
+// The sums are small integers, so placement order cannot affect them.
+fn group_armour_share_pm((placed, bones): Group<'_>, i: usize, travel: V3) -> i64 {
+    let p = &placed[i];
+    let mut seen = 0u128;
+    let mut out = [0.0; 3];
+    for q in placed {
+        if q.key.part != p.key.part {
+            continue;
+        }
+        let dx = q.key.x.wrapping_sub(p.key.x);
+        let dy = q.key.y.wrapping_sub(p.key.y);
+        let dz = q.key.z.wrapping_sub(p.key.z);
+        if !(-2..=2).contains(&dx) || !(-2..=2).contains(&dy) || !(-2..=2).contains(&dz) {
+            continue;
+        }
+        let bit = 1u128 << ((dx + 2) * 25 + (dy + 2) * 5 + (dz + 2));
+        if seen & bit == 0 {
+            seen |= bit;
+            out[0] -= f64::from(dx);
+            out[1] -= f64::from(dy);
+            out[2] -= f64::from(dz);
+        }
+    }
+    armour_incidence_pm(p, bones, out, travel)
+}
+
 /// The bow, slice 2 (the design's section 7, the angle): the share of an
 /// arrow travelling `travel` (world) that goes into the armour voxel `p`,
 /// per mille: the cosine of the angle between its way and the surface's
@@ -6713,6 +6736,10 @@ pub fn armour_share_pm(p: &Placed, bones: &Bones, occupied: &HashSet<(PartIx, i1
             }
         }
     }
+    armour_incidence_pm(p, bones, out, travel)
+}
+
+fn armour_incidence_pm(p: &Placed, bones: &Bones, out: V3, travel: V3) -> i64 {
     let Some(m) = bones.get(usize::from(p.bone)) else { return 1000 };
     let n: V3 = [0, 1, 2].map(|r| f64::from(m[r]) * out[0] + f64::from(m[4 + r]) * out[1] + f64::from(m[8 + r]) * out[2]);
     let (nl, tl) = (norm(n), norm(travel));
@@ -8311,6 +8338,35 @@ mod tests {
     fn middle(rows: &[i32]) -> i32 {
         assert!(rows.len() >= 3, "too few nerve rows: {rows:?}");
         rows[rows.len() / 2]
+    }
+
+    #[test]
+    fn local_armour_angles_match_full_occupancy_with_overlapping_layers() {
+        let bones = rig::matrices(&Pose::rest([0; 3], 739));
+        let voxel = |part, x, y, z, tissue| Placed {
+            key: VoxelKey { body: PLAYER, part, x, y, z },
+            row: VoxelRow { tissue, state: VoxelState::Intact, mark: 0 },
+            bone: 0,
+            world_mm: [0.0; 3],
+        };
+        let mut group = vec![
+            voxel(TORSO, 1, 0, 0, Tissue::Skin),
+            voxel(HEAD, 0, -2, 0, Tissue::Skin),
+            voxel(TORSO, 0, 0, 0, Tissue::Armor),
+            voxel(TORSO, 1, 0, 0, Tissue::Armor),
+            voxel(TORSO, 2, -2, 2, Tissue::Armor),
+            voxel(TORSO, 0, 3, 0, Tissue::Armor),
+        ];
+        for _ in 0..2 {
+            let occupied = group.iter().map(|p| (p.key.part, p.key.x, p.key.y, p.key.z)).collect();
+            for (i, p) in group.iter().enumerate() {
+                for way in [[0.0; 3], [0.0, 1.0, 0.0], [2.0, -1.0, 3.0], [-2.0, 1.0, -3.0]] {
+                    assert_eq!(group_armour_share_pm((&group, &bones), i, way),
+                        armour_share_pm(p, &bones, &occupied, way));
+                }
+            }
+            group.reverse();
+        }
     }
 
     #[test]
