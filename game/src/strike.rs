@@ -3288,6 +3288,9 @@ fn apply_as(
     // (the flail, slice 3: a head may come back at its own wielder)
     // (crippling: and a body giving in strikes itself)
     check(req, fall.is_some() || flail.is_some() || give_in)?;
+    debug_assert!(batch.is_none() || matches!(
+        req.targets.as_slice(), [Target { at: Placement::Posed(_), .. }]
+    ));
     // (a live contact, a shot or a landing: no roll, no cadence, no guard
     // lowered)
     let quiet = live || shot.is_some() || fall.is_some() || give_in;

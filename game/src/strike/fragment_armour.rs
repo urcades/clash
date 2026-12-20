@@ -1,5 +1,5 @@
-//! A single target's worn layers for a grenade chain. Only the armour suffix
-//! is reusable. Its offset changes when tissue is removed between strikes.
+//! A single target's worn layers for a grenade chain. The tissue prefix can
+//! also survive when the paired projection proves no rows or pose changed.
 use super::{ArmourCell, ArmourKnobs, Bones, Placed, Worn};
 use crate::schema::{ArenaRead, BodyId, ItemId, ItemMaterial, ItemVoxel, VoxelState};
 use fold3::schema::{Change, Subscription};
