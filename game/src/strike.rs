@@ -3298,6 +3298,7 @@ fn apply_as(
     // An aborted write does not spend its epoch. Return the rules to this
     // batch only after Fold3 confirms the strike event committed.
     let mut cache = batch.as_deref_mut().and_then(|b| b.rules.take());
+    let mut opening = None;
     let done = db.write(|tx| {
         if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
@@ -3754,8 +3755,17 @@ fn apply_as(
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
         if let Some(t) = &mut timer { t.before_armour(); }
-        let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
         let inventories = target_items(&r, &placed_bodies)?;
+        // A rifle round can start a chain. Keep enough metadata to hand
+        // its projection to the first fragment, but don't subscribe or
+        // change any primary-shot rules until we know a grenade was hit.
+        let mut pending = None;
+        let layers = match batch.as_deref_mut() {
+            Some(b) => Some(&mut b.target(req.targets[0].body).layers),
+            None if shot.is_some() && placed_bodies.len() == 1 && posed.len() == 1
+                && inventories[&posed[0].0].grenades.has_grenade() => Some(&mut pending),
+            None => None,
+        };
         let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
@@ -5322,16 +5332,23 @@ fn apply_as(
             }
             .line(&tx.read())?);
         }
-        if let Some(batch) = batch.as_deref_mut() {
-            let geometry = batch.target(req.targets[0].body);
-            if let Some(layers) = &mut geometry.layers {
-                layers.recycle(armoured, worn);
-            }
-            if placed_bodies.len() == 1
-                && let Some((_, pose)) = posed.first()
-                && let Some((body, placed, ..)) = placed_bodies.pop()
-            {
-                geometry.placement.recycle(body, pose, placed);
+        if placed_bodies.len() == 1 && let [(body, pose)] = posed.as_slice() {
+            // Only lend a single posed fighter. Pieces or multi-target
+            // shots start their chain from the ordinary fresh scan.
+            let recycle = |geometry: &mut FragmentGeometry<'_>| {
+                if let Some(layers) = &mut geometry.layers {
+                    layers.recycle(&tx.read(), armoured, worn);
+                }
+                let (_, placed, ..) = placed_bodies.pop().unwrap();
+                geometry.placement.recycle(*body, pose, placed);
+            };
+            if let Some(b) = batch.as_deref_mut() {
+                recycle(b.target(*body));
+            } else if shot.is_some() && !set_off.borrow().is_empty() {
+                let target = opening.insert(FragmentBatch::new(db)).target(*body);
+                target.placement.capture(&tx.read(), *body, pose);
+                target.layers = pending;
+                recycle(target);
             }
         }
         if let Some(t) = &mut timer { t.leaving(); }
@@ -5381,7 +5398,11 @@ fn apply_as(
         }
         let grenades = set_off.into_inner();
         if !grenades.is_empty() {
-            crate::grenade::chain(db, batch, grenades, now_ms);
+            if let Some(mut opening) = opening {
+                crate::grenade::chain(db, Some(&mut opening), grenades, now_ms);
+            } else {
+                crate::grenade::chain(db, batch, grenades, now_ms);
+            }
         }
     }
     done
@@ -7120,7 +7141,7 @@ fn place_armour(
             && let Some(slot) = cache.as_deref_mut()
             && all.is_some()
         {
-            *slot = fragment_armour::Layers::capture(r, *body, bones, items, heavy, knobs, &mats);
+            *slot = fragment_armour::Layers::capture(*body, bones, items, heavy, knobs, &mats);
         }
         out.push(all);
         cells.push(mine);

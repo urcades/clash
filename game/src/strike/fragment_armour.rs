@@ -14,7 +14,7 @@ pub(super) struct Layers {
     // Reclaim the two exact vectors read by the previous strike. The first
     // contains the body and the armour suffix, the second only armour.
     assembly: Option<(Vec<Placed>, Vec<ArmourCell>)>,
-    updates: Subscription<((ItemId, u16), Change<ItemVoxel>)>,
+    updates: Option<Subscription<((ItemId, u16), Change<ItemVoxel>)>>,
     materials: Vec<(String, Option<ItemMaterial>)>,
 }
 
@@ -22,7 +22,6 @@ impl Layers {
     /// Called under the same Fold3 writer as the initial range scan.
     /// An empty slot falls back to a scan, including on the first strike.
     pub(super) fn capture(
-        r: &ArenaRead<'_>,
         body: BodyId,
         bones: &Bones,
         items: &[ItemId],
@@ -42,7 +41,7 @@ impl Layers {
             heavy: heavy.clone(),
             knobs,
             assembly: None,
-            updates: r.item_voxels.subscribe(),
+            updates: None,
             // Material tables seldom change. Checking the handful used here
             // avoids leaving a sender per burst until their next publication.
             materials: materials
@@ -59,13 +58,16 @@ impl Layers {
 
     // A rejected strike can return without recycling. In that case refresh
     // misses and the next strike starts with an authoritative range scan.
-    pub(super) fn recycle(&mut self, mut armoured: Vec<Option<Vec<Placed>>>, worn: Option<Worn>) {
+    pub(super) fn recycle(&mut self, r: &ArenaRead<'_>, mut armoured: Vec<Option<Vec<Placed>>>, worn: Option<Worn>) {
         if armoured.len() == 1
             && let Some(mut w) = worn
             && let Some(Some(all)) = armoured.pop()
             && let Some(cells) = w.cells.pop()
         {
             debug_assert_eq!(all.len(), w.start[0] + cells.len());
+            // Still under the writer, before this strike commits. Waiting
+            // until now avoids a subscription for shots that didn't detonate.
+            self.updates.get_or_insert_with(|| r.item_voxels.subscribe());
             self.assembly = Some((all, cells));
         }
     }
@@ -96,7 +98,7 @@ impl Layers {
         }
         let (mut all, mut cells) = self.assembly.take()?;
         let start = all.len() - cells.len();
-        while let Some(commit) = self.updates.try_recv().ok()? {
+        while let Some(commit) = self.updates.as_ref()?.try_recv().ok()? {
             // Most fragments mark or remove just a couple of cells. Update
             // in place by item and voxel index, compacting only on removal.
             let mut removed = Vec::new();
@@ -178,6 +180,56 @@ mod tests {
     use crate::{anatomy, armour, arms, bodies, items, pose, rig, schema};
 
     #[test]
+    fn first_fragment_sees_damage_from_the_shot_that_started_the_chain() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        arms::seed(&db).unwrap();
+        db.write(|tx| armour::set_suit(tx, CLONE, armour::whole(armour::POWER)))
+            .unwrap();
+        let pose = Pose::rest([0; 3], 0);
+        let bones = rig::matrices(&pose);
+        let mut slot = None;
+        let mut placement = pose::FragmentPlacement::new(&db);
+        let origin = || Origin {
+            frozen: pose.ints(),
+            at: STILL,
+            anchor: Anchor::Part(anatomy::TORSO),
+        };
+        db.write(|tx| {
+            let r = tx.read();
+            let target = [(CLONE, pose::place(&r, CLONE, &pose)?, bones, origin())];
+            let inventory = target_items(&r, &target)?;
+            let (all, worn) = place_armour(&r, &target, &inventory, Some(&mut slot))?;
+            let layer = slot.as_mut().unwrap();
+            assert!(layer.updates.is_none());
+            let [(_, tissue, ..)] = target;
+            let hit = &worn.as_ref().unwrap().cells[0][0];
+            tx.item_voxels.remove(&(hit.item, hit.index))?;
+            tx.voxels.remove(&tissue[0].key)?;
+            // Only now is it known that the belt was struck.
+            placement.capture(&tx.read(), CLONE, &pose);
+            placement.recycle(CLONE, &pose, tissue);
+            layer.recycle(&tx.read(), all, worn);
+            Ok(())
+        }).unwrap();
+        db.write(|tx| {
+            let r = tx.read();
+            let tissue = placement.place(&db, tx, CLONE, &pose, &bones)?;
+            assert_eq!(tissue, pose::place(&r, CLONE, &pose)?);
+            let target = [(CLONE, tissue, bones, origin())];
+            let inventory = target_items(&r, &target)?;
+            let (expected, worn) = place_armour(&r, &target, &inventory, None)?;
+            let previous = slot.as_ref().unwrap().assembly.as_ref().unwrap().1.as_ptr();
+            let (all, actual) = place_armour(&r, &target, &inventory, Some(&mut slot))?;
+            assert_eq!(all, expected);
+            let cells = actual.unwrap().cells;
+            assert_eq!(cells, worn.unwrap().cells);
+            assert_eq!(cells[0].as_ptr(), previous);
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
     fn worn_layers_match_a_full_scan_after_each_commit() {
         let db = schema::memory();
         bodies::ensure_spawned(&db).unwrap();
@@ -210,7 +262,7 @@ mod tests {
                     assert_eq!(actual.cells, expected.cells);
                 }
                 if let Some(layers) = slot {
-                    layers.recycle(got, actual);
+                    layers.recycle(&r, got, actual);
                 }
                 Ok(())
             })
