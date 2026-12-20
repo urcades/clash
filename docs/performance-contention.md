@@ -1,5 +1,7 @@
 # Clash latency during grenade chains and grid saves
 
+**Follow-up** — [Faster grenade chains and shorter waits for the next shot](performance-armour.md) measures the full two-grenade sequence, including blast damage, and tests ordered Fold3 writes with up to six clients.
+
 **A fixed 60-hit burst took 44% less time against a bare fighter and 27% less against power armour.** Both cases finished sooner in all nine paired comparisons, with identical strike and state fingerprints. In two Shellshock pairs where both builds triggered two explosions, the next shot still took 403–462 ms to confirm. That remains too long for an arena shooter.
 
 The biggest remaining opportunity in these traces is inside each strike and around commit. The new instrumentation found very little time entering Fold3 writes. Keep the grid durability fixes and measure a larger match under heavy weather before changing when saves commit.
