@@ -7067,14 +7067,22 @@ fn place_armour(
             }
             *slot = None;
         }
-        for &item in items {
-            let (thick_pm, thick_dent_pm) = if heavy.contains(&item) {
-                (knobs.heavy_pm, knobs.heavy_dent_pm)
-            } else {
-                (1000, 1000)
-            };
-            for row in r.item_voxels.range((item, 0)..=(item, u16::MAX)) {
-                let ((_, index), v) = row?;
+        // Suits usually occupy consecutive item IDs. Scan each such run
+        // once, never crossing a gap that could contain another body's gear.
+        for run in items.chunk_by(|a, b| a.checked_add(1) == Some(*b)) {
+            let mut previous = None;
+            let mut thickness = (1000, 1000);
+            for row in r.item_voxels.range((run[0], 0)..=(run[run.len() - 1], u16::MAX)) {
+                let ((item, index), v) = row?;
+                if previous != Some(item) {
+                    previous = Some(item);
+                    thickness = if heavy.contains(&item) {
+                        (knobs.heavy_pm, knobs.heavy_dent_pm)
+                    } else {
+                        (1000, 1000)
+                    };
+                }
+                let (thick_pm, thick_dent_pm) = thickness;
                 let i = usize::from(v.material).min(UNKNOWN);
                 if mats[i].is_none() {
                     let name = crate::items::MATERIALS.get(i).copied().unwrap_or("");
@@ -7087,7 +7095,17 @@ fn place_armour(
                 let Some(ArmourMaterial { value: Some(material), plate, soft }) = &mats[i] else { continue };
                 let bone = rig::bone_of(v.part, v.y);
                 let world_mm = pose::cell_world(&bones[bone], v.x, v.y, v.z);
-                let list = all.get_or_insert_with(|| placed.clone());
+                let list = all.get_or_insert_with(|| {
+                    // Allow room for the armour before copying the body.
+                    // Scale the estimate down for partial suits. It never
+                    // limits the number of cells read from the snapshot.
+                    let pieces = crate::armour::PIECES;
+                    let extra = placed.len().div_ceil(pieces).max(1) * items.len().min(pieces);
+                    mine.reserve(extra);
+                    let mut list = Vec::with_capacity(placed.len() + extra);
+                    list.extend_from_slice(placed);
+                    list
+                });
                 list.push(Placed {
                     key: VoxelKey { body: *body, part: v.part, x: v.x, y: v.y, z: v.z },
                     row: VoxelRow {
