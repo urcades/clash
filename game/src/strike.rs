@@ -4334,33 +4334,13 @@ fn apply_as(
             }
         }
         if let Some(w) = &worn {
-            // A shattered plate can touch hundreds of cells. Keep the
-            // contact log in impact order, but group the writes by key.
-            // Stable order matters for repeated hits on the same cell.
-            let mut hits: Vec<_> = outcome.armour.iter().filter_map(|&(g, j, hit)| {
+            // Keep the contact log in impact order. No earlier step has
+            // changed the worn cells read by place_armour in this strike.
+            let hits = outcome.armour.iter().filter_map(|&(g, j, hit)| {
                 let cell = w.cells.get(g)?.get(j)?;
-                Some(((cell.item, cell.index), hit))
+                Some(ArmourEdit { key: (cell.item, cell.index), pushed: cell.pushed, mark: cell.mark, hit })
             }).collect();
-            hits.sort_by_key(|&(key, _)| key);
-            for (key, hit) in hits {
-                let Some(v) = tx.item_voxels.get(&key)? else { continue };
-                match hit {
-                    ArmourHit::Marked(level) => {
-                        if v.state != crate::items::PUSHED && level > v.mark {
-                            tx.item_voxels.upsert(key, crate::schema::ItemVoxel { mark: level, ..v })?;
-                        }
-                    }
-                    ArmourHit::Pushed(code) => {
-                        tx.item_voxels.upsert(key, crate::schema::ItemVoxel { state: crate::items::PUSHED, mark: code, ..v })?;
-                    }
-                    ArmourHit::Removed => {
-                        tx.item_voxels.remove(&key)?;
-                    }
-                }
-                if !matches!(hit, ArmourHit::Marked(_)) && v.state != crate::items::PUSHED {
-                    *torn.entry(key.0).or_insert(0) += 1;
-                }
-            }
+            write_armour_hits(tx, hits, &mut torn)?;
             if !outcome.turned.is_empty()
                 && let Some(item) = striking.item
                 && let Some(own) = r.weapons.get(&req.weapon)?
@@ -7166,6 +7146,62 @@ fn place_armour(
     Ok((out, worn))
 }
 
+/// A contact and the cell's pre-strike state from the worn projection.
+struct ArmourEdit {
+    key: (ItemId, u16),
+    pushed: bool,
+    mark: u8,
+    hit: ArmourHit,
+}
+
+/// Overlapping shatter discs can mark, push and remove the same cell.
+/// Group by key, preserving impact order within a cell. Fold3 also reads
+/// the old row on removal, so only fetch the full voxel for a replacement.
+fn write_armour_hits(
+    tx: &ArenaWrite<'_>,
+    mut hits: Vec<ArmourEdit>,
+    torn: &mut HashMap<ItemId, usize>,
+) -> fold3::Result<()> {
+    hits.sort_by_key(|edit| edit.key);
+    'cell: for group in hits.chunk_by(|a, b| a.key == b.key) {
+        let old = &group[0];
+        let (mut pushed, mut mark) = (old.pushed, old.mark);
+        for edit in group {
+            match edit.hit {
+                ArmourHit::Marked(level) => {
+                    if !pushed {
+                        mark = mark.max(level);
+                    }
+                }
+                ArmourHit::Pushed(code) => {
+                    pushed = true;
+                    mark = code;
+                }
+                ArmourHit::Removed => {
+                    // A cell pushed then removed still tears only once.
+                    if tx.item_voxels.remove(&old.key)? && !old.pushed {
+                        *torn.entry(old.key.0).or_insert(0) += 1;
+                    }
+                    continue 'cell;
+                }
+            }
+        }
+        if (pushed, mark) == (old.pushed, old.mark) {
+            continue;
+        }
+        let Some(mut row) = tx.item_voxels.get(&old.key)? else { continue };
+        if pushed {
+            row.state = crate::items::PUSHED;
+        }
+        row.mark = mark;
+        tx.item_voxels.upsert(old.key, row)?;
+        if pushed && !old.pushed {
+            *torn.entry(old.key.0).or_insert(0) += 1;
+        }
+    }
+    Ok(())
+}
+
 /// (Shellshock) Where a round met brittle armour (power armour's ceramic),
 /// every brittle voxel of that piece within `mm` of the voxel it met goes
 /// (shattered: a disc of the face gone, the backing bare), and those within
@@ -8953,6 +8989,79 @@ mod tests {
         assert_eq!(driven_contacts(&effects, PLAYER), (true, false));
         effects.push(hit(PLAYER, HEAD, Effect::Removed));
         assert_eq!(driven_contacts(&effects, PLAYER), (true, true));
+    }
+
+    #[test]
+    fn grouped_armour_hits_match_each_contact_in_order() {
+        use crate::items::{HONED, PUSHED, WHOLE};
+        use ArmourHit::{Marked, Pushed, Removed};
+
+        // Include marks and push directions outside the ordinary wear
+        // range. A zero direction is still a push, even on a mark of zero.
+        let cases: &[((ItemId, u16), u8, u8, &[ArmourHit])] = &[
+            ((2, 1), WHOLE, 0, &[Pushed(0), Marked(255)]),
+            ((1, 2), WHOLE, 1, &[Marked(3), Pushed(7), Pushed(2), Marked(9)]),
+            ((2, 2), PUSHED, 4, &[Marked(9), Pushed(4)]),
+            ((1, 3), WHOLE, 0, &[Pushed(5), Removed, Pushed(7), Removed]),
+            ((1, 4), PUSHED, 8, &[Pushed(2), Removed]),
+            ((2, 3), HONED, 2, &[Marked(4), Marked(1)]),
+            ((2, 4), 99, 254, &[Marked(255)]),
+            ((1, 5), 99, 255, &[Marked(2), Marked(3)]),
+            ((2, 5), WHOLE, 3, &[Removed, Marked(255)]),
+            ((1, 1), PUSHED, 7, &[Pushed(4), Pushed(0)]),
+            ((9, 1), WHOLE, 0, &[Pushed(1), Removed]), // missing row
+        ];
+        let run = |grouped: bool| {
+            let db = schema::memory();
+            db.write(|tx| {
+                for &(key, state, mark, _) in cases {
+                    if key.0 == 9 { continue; }
+                    tx.item_voxels.upsert(key, schema::ItemVoxel {
+                        x: -3, y: 2, z: 1, part: TORSO, material: 4, purpose: 2,
+                        zone: 7, state, mark, rgb: [7, 8, 9],
+                        matter: vec![schema::Share { part: 1, grams_pm: 123, turn_pm: 456 }],
+                    })?;
+                }
+                Ok(())
+            }).unwrap();
+            let changes = db.read(|r| r.item_voxels.subscribe());
+            let (torn, counts) = db.write(|tx| {
+                let mut edits = Vec::new();
+                // Interleave keys across items and repeat individual keys.
+                for i in 0..cases.iter().map(|c| c.3.len()).max().unwrap() {
+                    for &(key, state, mark, hits) in cases {
+                        if let Some(&hit) = hits.get(i) {
+                            edits.push(ArmourEdit { key, pushed: state == PUSHED, mark, hit });
+                        }
+                    }
+                }
+                let mut torn = HashMap::new();
+                if grouped {
+                    write_armour_hits(tx, edits, &mut torn)?;
+                } else {
+                    for ArmourEdit { key, hit, .. } in edits {
+                        let Some(mut row) = tx.item_voxels.get(&key)? else { continue };
+                        if row.state != PUSHED && !matches!(hit, Marked(_)) {
+                            *torn.entry(key.0).or_insert(0) += 1;
+                        }
+                        match hit {
+                            Marked(n) if row.state != PUSHED && n > row.mark => row.mark = n,
+                            Marked(_) => continue,
+                            Pushed(n) => { row.state = PUSHED; row.mark = n; }
+                            Removed => { tx.item_voxels.remove(&key)?; continue; }
+                        }
+                        tx.item_voxels.upsert(key, row)?;
+                    }
+                }
+                Ok((torn, tx.material_cells.iter().collect::<fold3::Result<Vec<_>>>()?))
+            }).unwrap();
+            let cells = db.read(|r| r.item_voxels.iter().collect::<fold3::Result<Vec<_>>>()).unwrap();
+            let delta = changes.try_recv().unwrap().unwrap().changes;
+            (torn, counts, cells, delta)
+        };
+        let expected = run(false);
+        assert_eq!(expected.0, HashMap::from([(1, 2), (2, 2)]));
+        assert_eq!(run(true), expected);
     }
 
     #[test]
