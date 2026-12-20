@@ -944,8 +944,13 @@ const duelMain = (DM) => {
   // looked for at most each SPOT_MS (cloneSpot)
   let nav = null;
   const NAV_MS = 3, SPOT_MS = 1000;
-  Place.listen((b) => { nav = TOWER ? null : Nav.create(b, navOpts()); // (the tower greybox: no one routes there; its 1.3 km would take minutes)
- for (const n of npcs.values()) { n.router = Nav.router(); n.spot = { at: -Infinity, spot: null, kind: null, since: null }; } });
+  // Only a local AI needs a route graph. In both multiplayer modes every
+  // remote body is a puppet on a human page. Keep the JS bot host routing.
+  // No one routes in the 1.3 km tower either.
+  Place.listen((b) => {
+    nav = !TOWER && (!DM || HOST) ? Nav.create(b, navOpts()) : null;
+    for (const n of npcs.values()) { n.router = Nav.router(); n.spot = { at: -Infinity, spot: null, kind: null, since: null }; }
+  });
   // (hazards, slice 5) the clone in the living place (Hazard): the place's
   // dangers (what its way weighs), its memory (saving itself, a chance)
   let hazard = null;

@@ -10,8 +10,8 @@
 //! plays every bot body the match seats ([`crate::dm::Match`]), with the
 //! same lines a page speaks.
 //!
-//! The match starts it when a human is seated, restarts it when it dies
-//! (at most every [`RETRY`]), and stops it when the last human has gone.
+//! Each helper runs while it has assigned fighters, including those
+//! retiring at their next death. A crash is retried after [`RETRY`].
 //! `CLASH_NODE` names the node binary (default `node`).
 //!
 //! (Bots over both cores) There are [`hosts`] helpers, each its own process
@@ -132,12 +132,12 @@ impl Helper {
     pub fn stop(&mut self) {
         if let Some(mut n) = self.native.take() {
             n.stop();
-            println!("dm: the native bots stopped (no one is in the match)");
+            println!("dm: the native bots stopped (helper retired)");
         }
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
-            println!("dm: a bots' helper stopped (no one is in the match)");
+            println!("dm: a bots' helper stopped (helper retired)");
         }
         self.started = None;
     }

@@ -210,7 +210,9 @@ impl World {
         let Some(b) = self.place.as_ref() else { return };
         let o = nav::Body { hull: HULL, height: self.move_c.HEIGHT, step: self.move_c.STEP, jump: self.move_c.JUMP_HEIGHT - 0.1 };
         let mut n = nav::Nav::new(&b.core, o);
-        n.grow(&b.core, || true);
+        if !n.grow(&b.core, || !self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed))) {
+            return;
+        }
         self.nav = Some(Box::new(n));
         self.sky = Some(super::weather::Sky::map(&b.core));
         for n in self.npcs.iter_mut() {
