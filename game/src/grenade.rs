@@ -84,6 +84,10 @@ pub(crate) struct Belt {
 }
 
 impl Belt {
+    pub(crate) fn has_grenade(&self) -> bool {
+        !self.worn.is_empty() || self.primed.is_some()
+    }
+
     fn read(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Self> {
         Ok(Self::from_items(body, &crate::items::held(r, crate::schema::Holder::Body(body))?))
     }

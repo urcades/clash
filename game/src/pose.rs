@@ -300,13 +300,20 @@ impl<'db> FragmentPlacement<'db> {
         self.target = None;
         let r = tx.read();
         let voxels = place_with(&r, body, bones)?;
+        self.capture(&r, body, pose);
+        Ok(voxels)
+    }
+
+    /// Begin tracking the projection read by this writer. Even at the end
+    /// of a primary shot, tx.read() is still the pre-strike snapshot and
+    /// its subscription receives the damage when the writer commits.
+    pub(crate) fn capture(&mut self, r: &ArenaRead<'_>, body: BodyId, pose: &Pose) {
         self.target = Some(FragmentTarget {
             body,
             pose: *pose,
             voxels: None,
             updates: r.voxels.subscribe(),
         });
-        Ok(voxels)
     }
 
     /// Return the immutable input projection, never the result of damage.
