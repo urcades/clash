@@ -1,6 +1,6 @@
 --- a/src/store/table.rs
 +++ b/src/store/table.rs
-@@ -501,17 +501,32 @@
+@@ -510,17 +510,32 @@
              return Ok(None);
          };
          let block = self.block(handle, Some(cache))?;
