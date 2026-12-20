@@ -1,5 +1,7 @@
 # Can we get the first two rifle confirmations under 50 ms?
 
+The [next pass](performance-burst-cpu.md) measures the cost of grenade chains and tests CPU placement on the same server build.
+
 **The existing server stays on the integration branch.** In eight matched close-range Shellshock pairs with two grenades, the reference returned 86/96 confirmations within 50 ms of the trigger. The [spawn-time armour cache experiment](https://github.com/urcades/clash/tree/perf/clash-first-contact) returned 83/96. On those pairs the median first contact improved slightly without bots and got worse with bots. The second contact got worse in both groups. A separate higher-aim control without explosions showed a promising first hit but only one more on-time confirmation in 48 shots. That is weak support for adding a worker and another database subscription per running guns match.
 
 **The first and second shots have different problems.** At 28.3 m and 850 m/s, flight leaves about 16 ms for processing and delivery. The opening hit can exceed that on CPU alone. Then the same connection handles any grenades it triggered before it can dispatch the next shot. On the reference server, the second handler itself took a median 1.5 ms with no bots. It spent another 12.5 ms queued. On the experimental server those medians were 1.7 and 20.0 ms. The larger explosion chains can take the session out of action for over 100 ms.

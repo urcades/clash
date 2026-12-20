@@ -39,13 +39,15 @@ def add_server_timings(row, log, shots, valid):
             row[f"fire{i+1}_{key}"] = fire.get(key, "")
 
 
-def run(build, pair, binary, seed, scenario, close, cadence, nice):
+def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=None):
     humans, bots, height = map(int, scenario.split(","))
     env = dict(os.environ, SERVER_BIN=str(binary.resolve()), SEED_BIN=str(seed.resolve()),
                FIXED_SEATS="1", HUMANS=str(humans), BOTS=str(bots), HEIGHT_MM=str(height),
                KIND="0", WINDOW_MS="6500" if bots else "5500", QUIET="0",
                CLOSE_SEATS=str(int(close)), CADENCE_MS=str(cadence))
     env.pop("BOT_NICE", None)
+    if after_cpus and build == "after":
+        env["SERVER_CPU"] = after_cpus
     if nice is not None:
         env["BOT_NICE"] = str(nice if build == "after" else 0)
     trial = subprocess.run(["bash", "tools/perf/shellshock.sh"], env=env,
@@ -121,6 +123,8 @@ if __name__ == "__main__":
                         help="trigger interval in ms, allowing overlapping flights (0 keeps serial flight)")
     parser.add_argument("--after-bot-nice", type=int, choices=range(1, 20),
                         help="Linux scheduling experiment, bot workers nice 0 before, N after")
+    parser.add_argument("--after-server-cpu", metavar="LIST",
+                        help="override SERVER_CPU for the second build, e.g. 0,4 to compare CPU placement")
     args = parser.parse_args()
     if args.after_bot_nice and any(int(case.split(",")[1]) == 0 for case in args.case or []):
         parser.error("the bot scheduling probe needs bots")
@@ -134,7 +138,8 @@ if __name__ == "__main__":
     for pair in range(1, args.pairs + 1):
         for case in args.case or ["2,3,1050"]:
             for name, server in builds:
-                row = run(name, pair, server, args.seed, case, args.close, args.cadence_ms, args.after_bot_nice)
+                row = run(name, pair, server, args.seed, case, args.close, args.cadence_ms,
+                          args.after_bot_nice, args.after_server_cpu)
                 if writer is None:
                     writer = csv.DictWriter(sys.stdout, fieldnames=list(row), lineterminator="\n")
                     writer.writeheader()
