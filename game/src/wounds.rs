@@ -4,7 +4,7 @@
 //! so it moves with the body or piece that holds the part without being
 //! rewritten.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use crate::anatomy::{
     HIPS, LEFT_LEG, NECK, RIGHT_LEG, TORSO, UPPER_LEFT_ARM, UPPER_RIGHT_ARM, body_pivot,
