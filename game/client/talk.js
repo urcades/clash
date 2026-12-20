@@ -28,6 +28,7 @@ window.Talk = (() => {
       nodes: {
         hi: { say: "Mind the sparks. You want an edge put on something, or you want to look at what's on the wall?", choices: [
           { say: "What's for sale?", to: "sale" },
+          { say: "Just the blade. Spare me the stories.", to: "sale", if: "mindHollow" },
           { say: "What do you make here?", to: "make" },
           { say: "Who buys swords in a town this quiet?", to: "who" },
           BYE ] },
@@ -88,6 +89,7 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Sit, if you like. The stew's yesterday's and the ale's last month's, but the fire's tonight's.", choices: [
+          { say: "I need to sit a while.", to: "sit", if: "mindShaken", calm: 0.5 },
           { say: "Any news?", to: "news" },
           { say: "Who drinks here?", to: "who" },
           BYE ] },
@@ -99,6 +101,7 @@ window.Talk = (() => {
           { say: "It rang twice.", to: "twice" },
           BYE ] },
         twice: { say: "So it did. Have another cup, love.", choices: [ BYE ] },
+        sit: { say: "Then sit. Here, nearest the fire. Nobody's going to ask you anything. ... There. Your colour's coming back.", choices: [ BYE ] },
         who: { say: "Quay folk. Wardens off watch. Climbers, before they climb. Not after, much. I keep their tabs on the board till the chalk fades.", choices: [
           { say: "That's grim.", to: "grim" },
           BYE ] },
@@ -112,12 +115,14 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "New face. Guns are on the table, they're loaded, they're lent. You walk into the lane holding one, somebody walks in at the other end holding another. One of you walks out.", choices: [
+          { say: "Put me in the lane.", to: "lane", if: "mindCruel" },
           { say: "Who do I fight?", to: "who" },
           { say: "What do I get?", to: "get" },
           { say: "Is this allowed?", to: "law" },
           BYE ] },
         who: { say: "Whoever the crews bring. Pit fighters who got tired of losing to the guild's dull blades. Debtors. Volunteers, so they tell me.", choices: [ BYE ] },
         get: { say: "You get to walk out. The house gets the rest. Take it up with the Hall if you don't like it. They won't come down here after dark either.", choices: [ BYE ] },
+        lane: { say: "Tonight. Whoever walks in the other end, take as long as you like with them. The crews pay extra for long.", choices: [ BYE ] },
         law: { say: "The guild keeps the Pit, the Hall keeps the guild, and nobody keeps the Warren. The gate's chained by day. That's as legal as we get.", choices: [ BYE ] },
       },
     },
@@ -152,6 +157,8 @@ window.Talk = (() => {
       nodes: {
         hi: { say: "Bandages, salves, a clean needle. Sit down if you're bleeding. Stand if you're not, I've only the one stool.", choices: [
           { say: "Isaura's parcel came here by mistake.", to: "parcel", if: "parcelAsked", unless: "parcelGot" },
+          { say: "I can't stop shaking.", to: "tea", if: "mindShaken", calm: 0.5 },
+          { say: "Can I help with anything?", to: "help", if: "mindKind", calm: 0.3 },
           { say: "Do many come down hurt?", to: "hurt" },
           { say: "Why set up across the canal?", to: "canal" },
           BYE ] },
@@ -160,6 +167,8 @@ window.Talk = (() => {
           { say: "Do you believe them?", to: "believe" },
           BYE ] },
         believe: { say: "I believe they believe it. Go carefully, and don't come back needing me.", choices: [ BYE ] },
+        tea: { say: "That's not a wound I can bind. But I can make you tea. Drink it slowly. ... Better? Fear's a fever. It breaks, if you let it.", choices: [ BYE ] },
+        help: { say: "Roll those bandages, then. Tight, not too tight. ... There. You've good hands. Don't let the Tower have them.", choices: [ BYE ] },
         canal: { say: "Closer to the Tower. When they come down, this is the first door with a light in it. I'd rather they found me than the canal.", choices: [ BYE ] },
       },
     },
@@ -194,6 +203,87 @@ window.Talk = (() => {
   };
   const BROWSE = ["browse0", "browse1", "browse2"], WALK = ["walk0", "walk1", "walk2", "walk3"];
 
+  // (nerve, Ed 2026-12-20: NPCs "proactively recognizing a hollow look in
+  // your eye or a psychopathic glint on your face, or that you're a truly
+  // kind person") What the speaker says of the player's bearing
+  // (Nerve.bearing) before anything else, in their own voice: a keeper's
+  // own line, else the folk's. An entry `{ say, shun }` with shun: they
+  // will not talk past it.
+  const REMARKS = {
+    "keeper-smith": {
+      shaken: "Your hands are shaking. Sit a moment before you touch anything sharp.",
+      hollow: "You've the look my grandfather's master had when he came down. Like he'd left something up there.",
+      cruel: "I've sold blades to men with that look. I didn't like it then either.",
+      hungry: "Whatever you're thinking with that look, don't think it in my shop.",
+      ruthless: "Done a lot of killing, have you? It shows in how you stand.",
+      kind: "You've a decent face. Mind it stays that way up there.",
+    },
+    "keeper-outfitter": {
+      shaken: "Oh, love, you're white as linen. Sit, sit, before you fall.",
+      hollow: "You look like the cloth that comes down. Fine work, and nobody inside it.",
+      cruel: "Keep your hands where I can see them, please.",
+      hungry: "I... I'm closing soon. Very soon.",
+      ruthless: "There's blood in the seams of that. I'll not ask whose.",
+      kind: "There's a sweet face. You remind me of my boy.",
+    },
+    "keeper-inn": {
+      shaken: "Sit by the fire, love, you're shaking like a leaf.",
+      hollow: "I've seen that stare on climbers. The ones who come back. Not many words left in them after.",
+      cruel: "The fire's for guests. I'll decide if you're one.",
+      hungry: { say: "No rooms tonight. No, not for you. Go on.", shun: true },
+      ruthless: "Climbers who fight like you don't run tabs. You pay up front.",
+      kind: "You've a kind look. The first cup's on the house.",
+    },
+    "keeper-gallery": {
+      shaken: "Shaking? Good. The steady ones scare me.",
+      hollow: "Now there's a face for the lane. Nothing on it at all.",
+      cruel: "Heard about you. The crews like a show. Don't make it a mess on my floor.",
+      hungry: "You want in the lane bad, don't you. I can see it on you. Easy.",
+      ruthless: "You, I'd bet on.",
+      kind: "Soft eyes. You'll not last a night in the lane.",
+    },
+    "keeper-gallery-guard": {
+      shaken: "You're shaking, stranger. Go home.",
+      hungry: "The boss'll like you. I don't.",
+      kind: "Wrong part of town for a face like yours.",
+    },
+    "keeper-buyer": {
+      shaken: "Steady on, you'll drop something.",
+      hollow: "You look like the things that come down the stair. New, and a thousand years old.",
+      cruel: "Whatever you're bringing me, I don't want to know where it came from.",
+      hungry: "Put it on the counter and step back. Further. Thank you.",
+    },
+    "keeper-healer": {
+      shaken: "Sit down. No, don't argue, your hands are shaking.",
+      hollow: "This is what I meant. The ones without a mark. You're one of them.",
+      cruel: "I mend what you leave alive, you know. I see your work.",
+      hungry: { say: "Get out of my house. I know what you are.", shun: true },
+      ruthless: "How many did you leave for me to mend? None, I'd guess.",
+      kind: "You've a gentle way about you. I could use hands like yours.",
+    },
+    "keeper-hall": {
+      shaken: "You're unwell. The Hall still has a bench, at least.",
+      hollow: "You have the look of the last seal. Pressed, and the date left blank.",
+      cruel: "The Hall used to hang men for what's in your eyes. It no longer has the means.",
+      hungry: "The vaults are sealed. To you especially.",
+      kind: "A good face. The Court would have taken you into service, once.",
+    },
+    folk: {
+      shaken: "You alright? You look like you've seen a ghost.",
+      hollow: "Don't stare at me like that. Like I'm not here.",
+      cruel: { say: "Nothing. I've nothing to say to you.", shun: true },
+      hungry: { say: "Stay away from me.", shun: true },
+      ruthless: "Busy night, by the look of you.",
+      kind: "Bless you, stranger.",
+    },
+  };
+  // the remark speaker `key` makes of `bearing`, as { say, shun }, or null
+  function remarkOf(key, bearing) {
+    if (!bearing) return null;
+    const r = key.startsWith("keeper-") ? REMARKS[key] && REMARKS[key][bearing] : REMARKS.folk[bearing]; // (a keeper only in its own words)
+    return !r ? null : typeof r === "string" ? { say: r, shun: false } : r;
+  }
+
   function scriptFor(f) {
     if (!f) return null;
     if (f.kind === "keeper") return S[f.name] ? f.name : WALK[0];
@@ -201,17 +291,20 @@ window.Talk = (() => {
     return list[(f.seed >>> 0) % list.length];
   }
   const holds = (cond, flags) => !cond || (cond[0] === "!" ? !(flags && flags[cond.slice(1)]) : !!(flags && flags[cond]));
-  function start(key) {
+  // (nerve) `bearing`: the player's (Nerve.bearing), remarked on at the first node
+  function start(key, bearing = null) {
     const s = S[key];
-    return s ? { key, node: s.start, sends: [] } : null;
+    return s ? { key, node: s.start, sends: [], remark: remarkOf(key, bearing), calm: 0 } : null;
   }
   function choicesOf(talk, flags) {
+    if (talk.remark && talk.remark.shun) return [BYE];
     const n = S[talk.key].nodes[talk.node];
     return n.choices.filter((c) => holds(c.if, flags) && !(c.unless && flags && flags[c.unless]));
   }
   function view(talk, flags) {
-    const s = S[talk.key], n = s.nodes[talk.node];
-    return { name: s.name, text: n.say, choices: choicesOf(talk, flags).map((c) => c.say) };
+    const s = S[talk.key], n = s.nodes[talk.node], r = talk.remark;
+    const text = r && talk.node === s.start ? (r.shun ? r.say : `${r.say} ${n.say}`) : n.say;
+    return { name: s.name, text, choices: choicesOf(talk, flags).map((c) => c.say) };
   }
   function choose(talk, k, flags) {
     const c = choicesOf(talk, flags)[k];
@@ -220,6 +313,9 @@ window.Talk = (() => {
     // (the carried slots: a line for the server, a sale or a handing over;
     // the page sends what collects here)
     if (c.send) (talk.sends || (talk.sends = [])).push(c.send);
+    // (nerve) a kind word that steadies: the page eases the player's nerve by it
+    if (c.calm) talk.calm = Math.max(talk.calm || 0, c.calm);
+    if (talk.remark && talk.remark.shun) return false;
     if (c.end || !c.to || !S[talk.key].nodes[c.to]) return false;
     talk.node = c.to;
     return true;
@@ -242,7 +338,7 @@ window.Talk = (() => {
     }
     return out;
   }
-  return { scriptFor, start, view, choose, PARCEL, parcelCells, SCRIPTS: S };
+  return { scriptFor, start, view, choose, remarkOf, PARCEL, parcelCells, SCRIPTS: S, REMARKS };
 })();
 
 // The box a talk is shown in, along the bottom of the view: the speaker's
