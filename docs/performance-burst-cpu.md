@@ -1,5 +1,7 @@
 # How much faster can the server process a grenade chain?
 
+The [next comparison](performance-surge.md) recreates the four-grenade stall with a nearby fighter, profiles impact and pressure, and measures follow-up latency after sharing work across explosions.
+
 **The median second confirmation at 28.3 m went from 55.3 to 50.1 ms across ten matched pairs with two grenades.** The updated build returned 105 of 120 close-range confirmations within 50 ms of the trigger, up from 101. Once the client submitted the contact path, 119 of 120 replies arrived within 50 ms, up from 117. The same pairs had **worse p95** from the trigger (63.6 → 66.3 ms) and after flight (29.1 → 31.5 ms). Five of ten second confirmations and eight of ten first confirmations still missed the trigger deadline. These samples do not establish a consistent gameplay latency win.
 
 **The simulation itself got cheaper on fixed inputs.** In a deterministic replay the server processed a two-grenade chain in 96.9 ms instead of 104.5 ms. A larger four-grenade crossfire fell from 408.4 to 356.5 ms. Median CPU time fell by 9.3 and 50.3 ms respectively. Isolated rifle hits barely changed. The branch keeps the server changes for the repeatable savings on large fights. The live tests below show why another pass on opening hits and scheduling is still needed.
