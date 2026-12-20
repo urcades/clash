@@ -40,7 +40,8 @@ pub const STEP_PM: i32 = 40;
 /// the range's lane is long in z.)
 pub fn inside(p: [i32; 3]) -> bool {
     let [sx, sz] = crate::place::square_mm();
-    p[0].abs() < sx - IN_MM && p[2].abs() < sz - IN_MM
+    let [mx, mz] = crate::place::ladder_middle_mm(); // (the Pit's, in the tower)
+    (p[0] - mx).abs() < sx - IN_MM && (p[2] - mz).abs() < sz - IN_MM
 }
 
 /// Whether your gate's motion `row` says the bell has rung since the
@@ -114,7 +115,7 @@ pub fn state(r: &ArenaRead<'_>) -> fold3::Result<u8> {
 /// `yield`: the opponent pleads and you have left it alone (the page
 /// watched), so its gate rises for it.
 pub fn yield_now(db: &Db<Arena>, now: u64) -> Result<(), String> {
-    if !crate::place::is_ring() {
+    if !crate::place::has_ladder() {
         return Err("there are no gates here".into());
     }
     db.write(|tx| {
@@ -135,11 +136,11 @@ pub fn yield_now(db: &Db<Arena>, now: u64) -> Result<(), String> {
 /// `spared`: the yielded opponent, held last at `at`, is through its
 /// gate, which lowers behind it: the bout is won.
 pub fn spared(db: &Db<Arena>, at: Option<[i32; 3]>, now: u64) -> Result<(), String> {
-    if !crate::place::is_ring() {
+    if !crate::place::has_ladder() {
         return Err("there are no gates here".into());
     }
     let Some(p) = at else { return Err("the opponent has not been seen".into()) };
-    if p[2] < crate::place::square_mm()[1] + THROUGH_MM {
+    if p[2] - crate::place::ladder_middle_mm()[1] < crate::place::square_mm()[1] + THROUGH_MM {
         return Err("the opponent is not through its gate yet".into());
     }
     db.write(|tx| {
@@ -246,7 +247,7 @@ pub fn bring_back(db: &Db<Arena>, id: crate::schema::BodyId) -> Result<(), Strin
 /// Whether the bell has rung for the dead opponent (the ring's spawn waits
 /// for it). Off the ring, always.
 pub fn ready(r: &ArenaRead<'_>) -> fold3::Result<bool> {
-    if !crate::place::is_ring() {
+    if !crate::place::has_ladder() {
         return Ok(true);
     }
     let Some(ended) = ended_at(r)? else { return Ok(false) };
@@ -261,7 +262,7 @@ fn refuse<T>(why: String) -> fold3::Result<T> {
 /// your body re-forms and regrows (as the pause after a kill did when
 /// the next one walked in). Refused off the ring and while it stands.
 pub fn open(db: &Db<Arena>, now: u64) -> Result<(), String> {
-    if !crate::place::is_ring() {
+    if !crate::place::has_ladder() {
         return Err("there are no gates here".into());
     }
     db.write(|tx| {
@@ -284,7 +285,7 @@ pub fn open(db: &Db<Arena>, now: u64) -> Result<(), String> {
 /// `shut`: the opponent, held last at `at` (feet, mm), is inside the
 /// square, so its gate lowers behind it.
 pub fn shut(db: &Db<Arena>, at: Option<[i32; 3]>, now: u64) -> Result<(), String> {
-    if !crate::place::is_ring() {
+    if !crate::place::has_ladder() {
         return Err("there are no gates here".into());
     }
     let Some(p) = at else { return Err("the opponent has not been seen".into()) };
@@ -355,7 +356,7 @@ pub fn clear(tx: &mut crate::schema::ArenaWrite<'_>) -> fold3::Result<()> {
 /// growth's caps), the body re-formed at once. From within
 /// [`TERMINAL_REACH_MM`] of the terminal (`at`, where you were last held).
 pub fn spend(db: &Db<Arena>, at: Option<[i32; 3]>, steps: [i32; 3]) -> Result<i64, String> {
-    if !crate::place::is_ring() {
+    if !crate::place::has_ladder() {
         return Err("there is no terminal here".into());
     }
     let Some(t) = crate::place::get().anchor("terminal") else { return Err("there is no terminal here".into()) };

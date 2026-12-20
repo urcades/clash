@@ -93,7 +93,9 @@ y0, y1 = FLOOR, FLOOR + 4000
 for (nm, x0, z0, x1, z1) in [
     # the outer wall, with a 4 m gate south and north to the terraces
     ("outer-sw", -20, -20, -2, -19), ("outer-se", 2, -20, 20, -19),
-    ("outer-nw", -20, 19, -2, 20), ("outer-ne", 2, 19, 20, 20),
+    # (Ed 2026-12-20: one way into your side) the north gate walled up:
+    # the opponent comes and goes through its half, never the terraces
+    ("outer-n", -20, 19, 20, 20),
     ("outer-w", -20, -19, -19, 19), ("outer-e", 19, -19, 20, 19),
     # the square, its gates south (yours) and north (the opponent's)
     ("square-sw", -13, -13, -2, -12), ("square-se", 2, -13, 13, -12),
@@ -146,35 +148,69 @@ at("pit-cistern-roof", "roof", 45.6 * M, 4200, -62.4 * M, 58.4 * M, 4700, -51.6 
 at("pit-cistern-well", "dark", 50.5 * M, 200, -58.5 * M, 53.5 * M, 300, -55.5 * M, by=100)
 
 # ---- the racks (Ed, 2026-12-20: "devoid of ... weapons on racks") ----
-# the ring's racks hung on its walls (game/models/ring.txt); here they hang
-# on the square's own walls, inside, so the clone (no Nav in the tower)
-# walks straight to its own. The player's first row (places 0..8), second
-# (18..26) and third (48..52) are the hub shop's pegs (tools/tower-city.mjs
-# SHOP); the clone's copies hang here, each as a `shop-<place>` anchor (x y
-# z, yaw the way the weapon faces), on a timber batten:
-#   the clone's first row (9..17: broadsword .. buckler), the only row its
-#     gear chooses from (Rack: places < ROW), on the north wall (its side),
-#     east of its gate
-#   your side, the south wall: the second row's copies (27..35: scimitar ..
-#     axe) west of your gate, the third's (53..57: épée .. colossal sword)
-#     east of it, hung higher for their long blades
-WALL_IN = 12 * M - 80          # the square's walls' inner faces, less the hang's 80 mm
+# as the ring's (game/models/ring.txt), on the outer south wall's inner
+# face, in your half: there you re-arm between bouts (the opponent arrives
+# kitted: no rack trips on the ladder). The player's own rows (places
+# 0..8, 18..26, 48..52) are the hub shop's pegs (tools/tower-city.mjs
+# SHOP); the copies hang here, each as a `shop-<place>` anchor (x y z, yaw
+# the way the weapon faces), on a timber batten:
+#   west of your gate, the first row's copies (9..17: broadsword ..
+#     buckler) and on along the wall the second's (27..35: scimitar .. axe)
+#   east of it the third's (53..57: épée .. colossal sword), hung higher
+#     for their long blades
+OUTER_IN = 19 * M              # the outer wall's inner faces
 
 
-def rack(places, x0, step, y, north):
-    z = WALL_IN if north else -WALL_IN
-    yaw = 0 if north else 3142
+def rack(places, x0, step, y):
+    z = -OUTER_IN + 80         # the hang's 80 mm off the wall
     xs = [x0 + k * step for k in range(len(places))]
     lo, hi = min(xs) - 300, max(xs) + 300
-    face = 12 * M if north else -12 * M
-    at(f"pit-rack-{places[0]}", "timber", lo, FLOOR + y + 20, face, hi, FLOOR + y + 140, face - 50 if north else face + 50, bx=600, by=120, bz=50)
+    at(f"pit-rack-{places[0]}", "timber", lo, FLOOR + y + 20, -OUTER_IN, hi, FLOOR + y + 140, -OUTER_IN + 50, bx=600, by=120, bz=50)
     for place, x in zip(places, xs):
-        anchor(f"shop-{place}", x, FLOOR + y, z, yaw)
+        anchor(f"shop-{place}", x, FLOOR + y, z, 3142)
 
 
-rack(list(range(9, 18)), 3200, 600, 1200, True)
-rack(list(range(27, 36)), -3200, -600, 1750, False)
-rack(list(range(53, 58)), 3200, 700, 1950, False)
+rack(list(range(9, 18)), -3200, -600, 1200)
+rack(list(range(27, 36)), -9400, -600, 1750)
+rack(list(range(53, 58)), 3200, 700, 1950)
+
+# ---- the ladder (the ring's, slice 2-3: game/src/ladder.rs) ----
+# the square's gates are portcullises: iron bars hung in the upper half of
+# each frame, a `mech` lowering them 3 m (yours south, gate-s; the
+# opponent's north, gate-n); the bell on a post inside the square east of
+# your gate (E at it lowers your gate behind you and calls the next
+# opponent); the terminal, an anvil-like stone against the outer east wall
+# in your half (E at it spends your points)
+for (g, z) in [("s", -12.5), ("n", 12.5)]:
+    z0, z1 = int(z * M) - 60, int(z * M) + 60
+    out.append(f"grid gate-{g}-bars iron {CX - 1950} {FLOOR + 3000} {CZ + z0} {CX + 2000} {FLOOR + 6000} {CZ + z1} 200 1000 60 1000 120")
+    count += 1
+    for i, y in enumerate((3000, 4500, 5900)):
+        at(f"gate-{g}-band{i + 1}", "iron", -2000, FLOOR + y, z0, 2000, FLOOR + y + 60, z1, bx=2000, by=60, bz=120)
+    out.append(f"mech gate-{g} slide gate-{g}-bars,gate-{g}-band1,gate-{g}-band2,gate-{g}-band3 0 0 0 y -3000 0 -3000 - 0")
+at("bell-post", "timber", 2700, FLOOR, -11700, 2860, FLOOR + 2600, -11540, bx=160, by=500, bz=160)
+at("bell-arm", "timber", 2700, FLOOR + 2440, -11540, 2860, FLOOR + 2600, -11200, bx=160, by=160, bz=340)
+at("bell", "iron", 2580, FLOOR + 1900, -11360, 2980, FLOOR + 2380, -11000, bx=400, by=480, bz=360)
+out.append("use bell bell gate-s")
+at("terminal", "stone", 17900, FLOOR, -10000, 18900, FLOOR + 700, -9000, bx=1000, by=700, bz=1000)
+at("terminal-top", "stone", 17600, FLOOR + 700, -10300, 18900, FLOOR + 950, -8700, bx=1300, by=250, bz=1600)
+out.append("use terminal terminal gate-s")
+anchor("bell", 2780, FLOOR, -11180)
+anchor("terminal", 18400, FLOOR, -9500)
+# where the next opponent stands, in its half behind its gate, facing in
+anchor("opponent-half", 0, FLOOR, 16 * M)
+
+# ---- the opponent's half, hidden (Ed 2026-12-20: "covering/obscuring the
+# enemy entry point/arming area") ----
+# a stone roof over its half of the corridor, on the walls' tops: from the
+# terraces you see neither where it waits nor where it comes from
+RT = FLOOR + 4000
+at("pit-roof-n", "roof", -20 * M, RT, 13 * M, 20 * M, RT + 400, 20 * M, by=400)
+at("pit-roof-w", "roof", -20 * M, RT, 0, -13 * M, RT + 400, 13 * M, by=400)
+at("pit-roof-e", "roof", 13 * M, RT, 0, 20 * M, RT + 400, 13 * M, by=400)
+# its gate's frame, and the square's north wall under it, blind: a timber
+# screen hung over the gate's upper half, so the portcullis is all you see
+at("pit-screen-n", "timber", -2300, FLOOR + 6300, 12 * M + 440, 2300, FLOOR + 7000, 12 * M + 560, bx=600, by=700, bz=120)
 
 # ---- the marks ----
 anchor("pit-middle", 0, FLOOR, 0)

@@ -109,6 +109,9 @@ window.Feet = (() => {
   // the racks' span along their walls (x), from Rack's places (the two
   // racks are mirrored: one span)
   function rackSpan() {
+    // (the Tower's world: a shop's and the Pit's pegs hang anywhere in a
+    // town, not on a room's two walls: no rack span to keep off)
+    if (window.Rack.shopMode && window.Rack.shopMode()) return [1e9, -1e9];
     const xs = window.Rack.places().filter((p) => p.place < window.Rack.ROW).map((p) => p.pos[0]); // (the first row's: the second row's came after)
     return [Math.min(...xs) - RACK_SIDE, Math.max(...xs) + RACK_SIDE];
   }

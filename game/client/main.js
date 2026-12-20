@@ -2106,13 +2106,17 @@ const duelMain = (DM) => {
   // then z; the ring's 12 m without one. Inside: 0.6 m in from them.)
   const squareOf = () => { const a = Place.current() && Place.anchor(Place.current(), "square"); return a ? [a.pos[0], a.pos[2]] : [12, 12]; };
   const squareIn = () => squareOf().map((v) => v - 0.6);
+  // (the Tower's world, 2026-12-20: the ladder in the Pit) the square's
+  // middle, x then z: the Pit's (its `pit-middle` anchor) in the tower, the
+  // place's own middle in the ring; the ladder's rules measure from it
+  const ringMid = () => { const a = TOWER && serverPlace && serverPlace.anchors && serverPlace.anchors.get && serverPlace.anchors.get("pit-middle"); return a ? [a[0] / 1000, a[2] / 1000] : [0, 0]; };
   const ladder = { deadAt: null, opened: false, bellAt: null, spawnSent: false, shutAt: -Infinity,
     // (slice 5, mercy: the server's state, 0 fighting, 1 yielding, 2 spared;
     // since when it has pleaded unhit, its wounds then; when `yield` and
     // `spared` were last sent; whether its hands were emptied)
     state: 0, rung: null, askedAt: -Infinity, kills: 0, spares: 0, runOver: false, runKept: false, pleadSince: null, pleadWounds: 0, yieldAt: -Infinity, sparedAt: -Infinity, dropped: false };
   const SPARE_MS = 5000, LADDER_LINE_MS = 1000;
-  const throughZ = () => squareOf()[1] + 1.8; // (13.8 in the ring)
+  const throughZ = () => ringMid()[1] + squareOf()[1] + 1.8; // (13.8 in the ring)
   const cloneWoundCount = () => { let n = 0; for (const [, rec] of blood.wounds) if (rec.w.body === CLONE) n++; return n; };
   const ladderEnded = () => deaths.has(CLONE) || ladder.state === 2;
   // (slice 5) the mercy watch, each frame while it stands: pleading, and no
@@ -2197,13 +2201,28 @@ const duelMain = (DM) => {
   // (slice 5) where a yielding opponent walks: to the middle of its gate's
   // line first when off it, then out to its half; spared, it stays
   function mercyGoal() {
-    const p = cb.state.pos;
+    const [mx, mz] = ringMid(), p = [cb.state.pos[0] - mx, cb.state.pos[1], cb.state.pos[2] - mz];
     const sz = squareIn()[1], half = Place.current() && Place.anchor(Place.current(), "opponent-half");
-    if (p[2] < sz && Math.abs(p[0]) > 1.0) return [0, Math.min(p[2], sz - 1)];
-    return [0, half ? half.pos[2] : 16];
+    if (p[2] < sz && Math.abs(p[0]) > 1.0) return [mx, mz + Math.min(p[2], sz - 1)];
+    return [mx, half ? half.pos[2] : mz + 16];
   }
   let skillKnob = 5, boldKnob = 0.4, ladderPointsAt = null, lastSeen = null;
-  const inRing = () => !!(Place.current() && Place.anchor(Place.current(), "bell"));
+  // (the Tower's world: in the tower, the ladder runs while its opponent is
+  // at the Pit, not off at the Shooting Gallery)
+  const inRing = () => {
+    if (!TOWER) return !!(Place.current() && Place.anchor(Place.current(), "bell"));
+    const a = serverPlace && serverPlace.anchors && serverPlace.anchors.get && serverPlace.anchors.get("pit-middle");
+    if (!a || gallery.away || !cb || !cb.state) return false;
+    return Math.hypot(cb.state.pos[0] - a[0] / 1000, cb.state.pos[2] - a[2] / 1000) < 40;
+  };
+  // (the Tower's world: no Nav in the tower) a new opponent in its half
+  // walks to its gate's line, then through it into the square
+  function walkInGoal() {
+    if (!TOWER || !inRing() || ladder.state !== 0 || deaths.has(CLONE)) return null;
+    const [mx, mz] = ringMid(), x = cb.state.pos[0] - mx, z = cb.state.pos[2] - mz, [sx, sz] = squareIn();
+    if (z < sz - 0.5 || Math.abs(x) > sx + 1) return null;
+    return Math.abs(x) > 0.8 && z > sz + 0.6 ? [mx, cb.state.pos[2]] : [mx, mz + sz - 2.5];
+  }
   const rungNow = () => (Number.isFinite(ladder.rung) ? ladder.rung : enemy + 1); // (slice 5: the server's, once told: spared ones count)
   const gateRow = (name) => {
     const b = Place.current(), i = b && b.plan && b.plan.mechs ? b.plan.mechs.findIndex((d) => d.name === name) : -1;
@@ -2227,7 +2246,7 @@ const duelMain = (DM) => {
       ladder.deadAt = null; ladder.opened = false; ladder.bellAt = null; ladder.spawnSent = false;
       mercyStep(now);
       const n = gateRow("gate-n"), p = cb.state.pos;
-      if (ladder.state === 0 && n && n.rate > 0 && Math.abs(p[0]) < squareIn()[0] && Math.abs(p[2]) < squareIn()[1] && now - ladder.shutAt > LADDER_SHUT_MS) {
+      if (ladder.state === 0 && n && n.rate > 0 && Math.abs(p[0] - ringMid()[0]) < squareIn()[0] && Math.abs(p[2] - ringMid()[1]) < squareIn()[1] && now - ladder.shutAt > LADDER_SHUT_MS) {
         // (where it stands first: a walking clone reports only when still)
         const told = Clone.line(cb.state);
         if (net.send(told)) Clone.sent(cb.state, told, now);
@@ -2243,6 +2262,9 @@ const duelMain = (DM) => {
     if (ladder.bellAt === null && s && s.rate < 0 && s.since >= ladder.deadAt) ladder.bellAt = now;
     if (ladder.bellAt !== null && !ladder.spawnSent && now - ladder.bellAt >= LADDER_CALL_MS && rig && cb.angles) {
       const a = Place.anchor(Place.current(), "opponent-half"), at = a ? { pos: a.pos.slice(), yaw: a.yaw } : Respawn.place(player.p);
+      // (the Pit: its half roofed over; it stands on the floor under the roof, the anchor's own height)
+      const raw = TOWER && serverPlace && serverPlace.anchors && serverPlace.anchors.get && serverPlace.anchors.get("opponent-half");
+      if (a && raw) { const g = Place.groundAt(Place.current(), at.pos[0], at.pos[2], raw[1] / 1000 + 1); if (g !== null && g !== undefined) at.pos[1] = g; }
       let line = null;
       try { line = Respawn.line(at, Clone.target(cb.state, cb.angles, cb.root, cb.id).pose); } catch (e) { logOnce("spawn", e); }
       if (line && net.send(line)) { ladder.spawnSent = true; respawn.asked = true; respawn.deadAt = ladder.deadAt; respawn.place = at; }
@@ -14628,7 +14650,8 @@ const duelMain = (DM) => {
       // (the ladder, slice 5: yielding, it walks out through its gate and
       // strikes at nothing; spared, it stands in its half)
       const decision1b = isClone && inRing() && ladder.state === 1 ? { ...decision1, goal: mercyGoal(), face: undefined, crouch: false, pace: undefined, attack: null, take: null, dash: false, run: false, dashIn: false, mode: "yield" }
-        : isClone && inRing() && ladder.state === 2 ? { ...decision1, goal: null, attack: null, dash: false, run: false, dashIn: false } : decision1;
+        : isClone && inRing() && ladder.state === 2 ? { ...decision1, goal: null, attack: null, dash: false, run: false, dashIn: false }
+        : isClone && walkInGoal() ? { ...decision1, goal: walkInGoal(), face: undefined, attack: null, take: null, dash: false, dashIn: false } : decision1; // (the Pit: in through its gate)
       const decision = aid === 1 ? { ...decision1b, goal: null, attack: null, dash: false, run: false, dashIn: false }
         : aid === 2 ? { ...decision1b, goal: [player.p[0], player.p[2]], pace: undefined, attack: null, dash: false, run: false, dashIn: false } : decision1b;
       cb.sensed = cb.senses.belief ? seen : null;
