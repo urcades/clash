@@ -2,7 +2,7 @@
 // Run on the same machine with the same Rust toolchain. Children inherit CPU affinity.
 // With CLASH_STATS=1 include sums across committed fragment strikes. Armour is
 // already in setup. Outer grenade timers include nested bursts, so never sum those.
-// For perf-chain on Linux, CLASH_REPLAY_SCHED=1 adds whole-shot scheduler counters.
+// On Linux, CLASH_REPLAY_SCHED=1 adds scheduler counters for each replay.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 

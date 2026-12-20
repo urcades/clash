@@ -16,6 +16,9 @@
 //! Use the final case line for total elapsed time.
 //! On Linux, CLASH_REPLAY_SCHED=1 also reports serving thread CPU and
 //! runnable wait around the shot. The counters can lag a scheduler tick.
+#[path = "perf/timer.rs"]
+mod timer;
+
 use duel::{
     anatomy, armour, arms, bandage,
     bodies::{self, CLONE, PLAYER},
@@ -26,10 +29,7 @@ use duel::{
     shot,
     strike::{self, Placement, Request, Sample, Target, Winds},
 };
-use std::{
-    hash::{DefaultHasher, Hash, Hasher},
-    time::Instant,
-};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 const ROUND: u32 = gun::KIT_FIRST + 1;
 const SPEED: i32 = 850_000;
@@ -39,16 +39,6 @@ const SPEED: i32 = 850_000;
 const NOW: u64 = 1_000_001;
 
 const NEIGHBOUR: u32 = CLONE + 1;
-
-fn schedule() -> (u64, u64) {
-    let line = std::fs::read_to_string("/proc/thread-self/schedstat")
-        .expect("CLASH_REPLAY_SCHED requires Linux scheduler statistics");
-    let mut fields = line
-        .split_ascii_whitespace()
-        .take(2)
-        .map(|n| n.parse().unwrap());
-    (fields.next().unwrap(), fields.next().unwrap())
-}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Case {
@@ -249,20 +239,9 @@ fn run(now: u64, case: Case, posed: bool) -> (u64, u64) {
     // Subscribe only for the larger workload. Leave the original
     // single-target timing and event IDs unchanged.
     let history = yard.then(|| db.read(|r| r.strikes.subscribe()));
-    let cpu_start = std::env::var("CLASH_REPLAY_SCHED")
-        .is_ok_and(|s| s == "1")
-        .then(schedule);
-    let start = Instant::now();
+    let start = timer::Timer::start();
     strike::apply_shot(&db, ROUND, &req, &Winds::full(), now).unwrap();
-    let us = start.elapsed().as_micros();
-    if let Some((cpu, wait)) = cpu_start {
-        let (end_cpu, end_wait) = schedule();
-        println!(
-            "stats: replay cpu={}µs runnable={}µs",
-            (end_cpu - cpu) / 1000,
-            (end_wait - wait) / 1000
-        );
-    }
+    let us = start.finish();
     let booms = grenade::take_booms();
     db.read(|r| {
         let retained: Vec<_> = r.strikes.iter().map(Result::unwrap).collect();
