@@ -1808,50 +1808,59 @@ fn meetings_in(
         // the weapon, then (slice 3) the forearm: a voxel it meets sooner
         // is the forearm's
         for (on_arm, segments) in [(false, &blades), (true, &forearms)] {
-        for (instant, &(a, b)) in segments.iter().enumerate() {
+        // The exact clip and contact tests still see each instant
+        // in order for each voxel. Reject a whole run only if every
+        // segment in it misses this bone, including its thickest zone.
+        const BLOCK: usize = 12;
+        for (block, run) in segments.chunks(BLOCK).enumerate() {
+            let bounds = segment_bounds(run);
             for (bone, grid) in grids.iter().enumerate() {
                 let Some(grid) = grid else { continue };
-                let (la, lb) = (to_local(&bones[bone], a), to_local(&bones[bone], b));
-                // every cube of this bone lies in this box, grown
                 let lo = grid.lo.map(|c| f64::from(c) * size - grow);
-                let hi =
-                    [0, 1, 2].map(|i| f64::from(grid.lo[i] + grid.dim[i] as i32 - 1) * size + grow);
-                let Some((t0, t1)) = clip_segment(la, lb, lo, hi) else {
+                let hi = [0, 1, 2].map(|i| f64::from(grid.lo[i] + grid.dim[i] as i32 - 1) * size + grow);
+                if outside_bone(bounds, &bones[bone], lo, hi) {
                     continue;
-                };
-                let at = |t: f64| [0, 1, 2].map(|i| la[i] + (lb[i] - la[i]) * t);
-                let len = distance2(la, lb, lb).sqrt() * (t1 - t0);
-                let pieces = ((len / size).ceil() as usize).max(1);
-                for k in 0..pieces {
-                    let p = at(t0 + (t1 - t0) * k as f64 / pieces as f64);
-                    let q = at(t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64);
-                    // the cells whose grown cube meets this piece's box
-                    let range = |i: usize| {
-                        let from = ((p[i].min(q[i]) - grow) / size).ceil() as i32;
-                        let to = ((p[i].max(q[i]) + grow) / size).floor() as i32;
-                        from.max(grid.lo[i])..=to.min(grid.lo[i] + grid.dim[i] as i32 - 1)
+                }
+                for (j, &(a, b)) in run.iter().enumerate() {
+                    let instant = block * BLOCK + j;
+                    let (la, lb) = (to_local(&bones[bone], a), to_local(&bones[bone], b));
+                    let Some((t0, t1)) = clip_segment(la, lb, lo, hi) else {
+                        continue;
                     };
-                    for x in range(0) {
-                        for y in range(1) {
-                            for z in range(2) {
-                                let Some(i) = grid.at([x, y, z]) else {
-                                    continue;
-                                };
-                                let i = i + offset;
-                                let slot = first[i];
-                                if slot != usize::MAX && met[slot].0 <= instant {
-                                    continue;
-                                }
-                                let c = [x, y, z].map(|c| f64::from(c) * size);
-                                if let Some((zone, contact, dent, along, thrusting)) =
-                                    meet(segments, on_arm, instant, &bones[bone], la, lb, c)
-                                {
-                                    let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
-                                    if slot == usize::MAX {
-                                        first[i] = met.len();
-                                        met.push(hit);
-                                    } else {
-                                        met[slot] = hit;
+                    let at = |t: f64| [0, 1, 2].map(|i| la[i] + (lb[i] - la[i]) * t);
+                    let len = distance2(la, lb, lb).sqrt() * (t1 - t0);
+                    let pieces = ((len / size).ceil() as usize).max(1);
+                    for k in 0..pieces {
+                        let p = at(t0 + (t1 - t0) * k as f64 / pieces as f64);
+                        let q = at(t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64);
+                        // the cells whose grown cube meets this piece's box
+                        let range = |i: usize| {
+                            let from = ((p[i].min(q[i]) - grow) / size).ceil() as i32;
+                            let to = ((p[i].max(q[i]) + grow) / size).floor() as i32;
+                            from.max(grid.lo[i])..=to.min(grid.lo[i] + grid.dim[i] as i32 - 1)
+                        };
+                        for x in range(0) {
+                            for y in range(1) {
+                                for z in range(2) {
+                                    let Some(i) = grid.at([x, y, z]) else {
+                                        continue;
+                                    };
+                                    let i = i + offset;
+                                    let slot = first[i];
+                                    if slot != usize::MAX && met[slot].0 <= instant {
+                                        continue;
+                                    }
+                                    let c = [x, y, z].map(|c| f64::from(c) * size);
+                                    if let Some((zone, contact, dent, along, thrusting)) =
+                                        meet(segments, on_arm, instant, &bones[bone], la, lb, c)
+                                    {
+                                        let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
+                                        if slot == usize::MAX {
+                                            first[i] = met.len();
+                                            met.push(hit);
+                                        } else {
+                                            met[slot] = hit;
+                                        }
                                     }
                                 }
                             }
@@ -2211,6 +2220,38 @@ impl BoneGrid {
         let v = self.cells[self.index(c)?];
         (v > 0).then(|| v as usize - 1)
     }
+}
+
+fn segment_bounds(run: &[(V3, V3)]) -> (V3, V3) {
+    let (mut low, mut high) = (run[0].0, run[0].0);
+    for &(a, b) in run {
+        for i in 0..3 {
+            low[i] = low[i].min(a[i]).min(b[i]);
+            high[i] = high[i].max(a[i]).max(b[i]);
+        }
+    }
+    (low, high)
+}
+
+// Project the two extreme corners along each local axis. Keep subtraction,
+// multiplication and addition in to_local order so rounding cannot shrink
+// the bound past any transformed endpoint. Touching still counts.
+fn outside_bone((low, high): (V3, V3), m: &[f32; 16], lo: V3, hi: V3) -> bool {
+    let a = [0, 1, 2].map(|r| low[r] - f64::from(m[12 + r]));
+    let b = [0, 1, 2].map(|r| high[r] - f64::from(m[12 + r]));
+    for c in 0..3 {
+        let (mut min, mut max) = (0., 0.);
+        for r in 0..3 {
+            let t = f64::from(m[4 * c + r]);
+            let (u, v) = (t * a[r], t * b[r]);
+            min += u.min(v);
+            max += u.max(v);
+        }
+        if max < lo[c] || min > hi[c] {
+            return true;
+        }
+    }
+    false
 }
 
 /// World mm into the frame of the bone whose rigid matrix is `m`
@@ -8511,6 +8552,29 @@ mod tests {
                 }
             }
             group.reverse();
+        }
+    }
+
+    #[test]
+    fn bone_culling_keeps_rotated_contacts_and_boundary_touches() {
+        let mut pose = Pose::rest([72000, 1500, -620], 1700);
+        pose.angles_cdeg[0] = 2000;
+        let runs: Vec<_> = (0..41).map(|i| {
+            let n = f64::from(i);
+            ([72000. + n, 2000. - 4. * n, -610.], [71998., 2000. + n, -617. + n])
+        }).collect();
+        for m in &rig::matrices(&pose) {
+            for run in runs.chunks(12) {
+                let bounds = segment_bounds(run);
+                for &(a, b) in run {
+                    for contact in [a, b] {
+                        let pt = to_local(m, contact);
+                        assert!(!outside_bone(bounds, m, pt, pt));
+                        assert!(!outside_bone(bounds, m, pt.map(|v| v - 1.), pt));
+                    }
+                }
+                assert!(outside_bone(bounds, m, [1e6; 3], [1e7; 3]));
+            }
         }
     }
 
