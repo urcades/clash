@@ -3,6 +3,7 @@
 
 CLASH_TRACE_ROUNDS=1 FIXED_SEATS=1 CLOSE_SEATS=1 CADENCE_MS=90 bash tools/perf/shellshock.sh
 python3 tools/perf/round_trace.py /tmp/clash-bench.XXXXXX > rounds.csv
+python3 tools/perf/round_trace.py --volley-log matches.log 2,0,1040 duel > rounds.csv
 
 Use the directory printed by shellshock.sh or volley.py. shellshock.sh sets
 CLASH_STATS=1. Each volley uses one shooter and unique round IDs. Trigger,
@@ -84,13 +85,40 @@ def timeline(result, log):
         yield row
 
 
+def from_directory(directory):
+    result = json.loads((directory / "result.json").read_text())
+    return timeline(result, (directory / "server.log").read_text())
+
+
+def from_logs(selections):
+    """Join chosen cases from volley.py stderr, preserving unsuccessful attempts."""
+    seen = set()
+    for path, case, layout in selections:
+        found = False
+        for line in Path(path).read_text().splitlines():
+            build, pair, scenario, directory = line.split(maxsplit=3)
+            if scenario != case:
+                continue
+            found = True
+            key = (layout, build, int(pair))
+            if key in seen:
+                raise ValueError(f"duplicate volley {key}")
+            seen.add(key)
+            for n, row in enumerate(from_directory(Path(directory)), 1):
+                yield dict(layout=layout, build=build, pair=pair, number=n, **row)
+        if not found:
+            raise ValueError(f"{path} has no matches for {case}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("directory", type=Path)
-    directory = parser.parse_args().directory
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("directory", type=Path, nargs="?")
+    source.add_argument("--volley-log", action="append", nargs=3, metavar=("LOG", "CASE", "LAYOUT"),
+                        help="include one case from volley.py stderr, repeat for more layouts")
+    args = parser.parse_args()
     try:
-        result = json.loads((directory / "result.json").read_text())
-        rows = list(timeline(result, (directory / "server.log").read_text()))
+        rows = list(from_logs(args.volley_log) if args.volley_log else from_directory(args.directory))
     except (OSError, ValueError, KeyError) as error:
         parser.error(str(error))
     if all(row["accepted"] is None for row in rows):
