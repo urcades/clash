@@ -6,6 +6,8 @@
 
 Two comparisons answer different questions. The [first pass](performance-surge.md) shares body and gear projections through nested explosions. The live results below compare the original [944bc57](https://github.com/urcades/clash/commit/944bc57) with the complete set of changes at [547af1e](https://github.com/urcades/clash/commit/547af1e). The motion and simulation tests isolate the additional changes since [7e79fb1](https://github.com/urcades/clash/commit/7e79fb1).
 
+The [next experiment and raw timings](https://github.com/urcades/clash/blob/perf/clash-impact/docs/performance-impact.md) trace each primary impact and separate the CPU cost of nested grenades. The two-grenade result improved, but second confirmations slowed with a nearby third player. Those changes remain on `perf/clash-impact`.
+
 ## Queued shots against moving targets
 
 The [session](../game/src/session.rs) records when the command arrived. If the attacker is still resolving a detonation, the target's session can continue committing movement. The [hit validator](../game/src/dm.rs) checks the path up to the original receipt time. Previously the movement store discarded all but the newest half second. At a 450 ms rewind, just 50 ms of queueing could start erasing the evidence. With enough delay the entire stored path lay in the future. Clamping to the earliest surviving pose could reject a location the target had occupied or accept one it had only reached **after** the shot.
