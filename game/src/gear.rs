@@ -432,6 +432,143 @@ fn stash_place(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(Place
     Ok(None)
 }
 
+/// (Loot: Ed 2026-12-19, severed parts and whole organs taken up, "an
+/// intact head is maybe needed to complete the quest") Where a carried
+/// part's piece waits, mm below the world: it keeps its voxels, wounds and
+/// the body it was cut from (`pieces.origin`), drawn nowhere.
+pub const PARKED_Y: i32 = -1_000_000;
+/// Where a part just set down by a body with no stance waits for its
+/// place ([`place_unparked`]).
+pub const UNPARKED_Y: i32 = PARKED_Y + 1;
+/// The fewest voxels a severed piece has to be carried (fewer: a gib).
+pub const REMAINS_MIN_VOXELS: usize = 40;
+/// The first id of a carried part's item (its `home` names the piece:
+/// [`remains_piece`]).
+pub const REMAINS_FIRST: ItemId = PACK_FIRST + 3000;
+
+/// Whether loose body row `p` is a severed part someone carries.
+pub fn is_parked(p: &crate::schema::PieceRow) -> bool {
+    p.kind == crate::schema::Kind::Piece && p.at[1] == PARKED_Y
+}
+
+/// The piece a carried part's item row stands for (its `home`, as `-2 -
+/// piece`), or none: no other item's home is below -1.
+pub fn remains_piece(row: &ItemRow) -> Option<BodyId> {
+    (row.home < -1).then(|| BodyId::try_from(-2_i64 - i64::from(row.home)).ok()).flatten()
+}
+
+/// What severed piece `piece` is called by the parts it holds most of:
+/// a head, the torso, a left arm, a right hand...
+pub fn remains_name(r: &ArenaRead<'_>, piece: BodyId) -> fold3::Result<String> {
+    use crate::schema::VoxelKey;
+    let mut n = [0usize; 16];
+    let lo = VoxelKey { body: piece, part: 0, x: i16::MIN, y: i16::MIN, z: i16::MIN };
+    let hi = VoxelKey { body: piece, part: crate::schema::PartIx::MAX, x: i16::MAX, y: i16::MAX, z: i16::MAX };
+    for row in r.voxels.range(lo..=hi) {
+        let (k, _) = row?;
+        if let Some(c) = n.get_mut(k.part as usize) {
+            *c += 1;
+        }
+    }
+    let has = |p: usize| n[p] > 0;
+    let side = |l: usize, rr: usize| if n[l] >= n[rr] { "left" } else { "right" };
+    Ok(if has(0) {
+        "head".into()
+    } else if has(2) || has(3) {
+        "torso".into()
+    } else if has(12) || has(14) {
+        format!("{}-leg", side(12, 14))
+    } else if has(13) || has(15) {
+        format!("{}-foot", side(13, 15))
+    } else if has(4) || has(8) {
+        format!("{}-arm", side(4, 8))
+    } else if has(5) || has(9) {
+        format!("{}-forearm", side(5, 9))
+    } else if has(6) || has(10) {
+        format!("{}-hand", side(6, 10))
+    } else if has(7) || has(11) {
+        "fingers".into()
+    } else if has(1) {
+        "neck".into()
+    } else {
+        "remains".into()
+    })
+}
+
+/// Severed piece `piece` taken up into place `to`: an item named for it
+/// (its home naming the piece), the piece parked out of the world.
+fn park(tx: &mut ArenaWrite<'_>, piece: BodyId, to: Place) -> fold3::Result<()> {
+    // (a crumb stays gore: only a part of some size is carried)
+    let lo = crate::schema::VoxelKey { body: piece, part: 0, x: i16::MIN, y: i16::MIN, z: i16::MIN };
+    let hi = crate::schema::VoxelKey { body: piece, part: crate::schema::PartIx::MAX, x: i16::MAX, y: i16::MAX, z: i16::MAX };
+    if tx.read().voxels.range(lo..=hi).take(REMAINS_MIN_VOXELS).count() < REMAINS_MIN_VOXELS {
+        return refuse("that is too small to carry".into());
+    }
+    let name = remains_name(&tx.read(), piece)?;
+    let mut id = REMAINS_FIRST;
+    while tx.items.get(&id)?.is_some() {
+        id += 1;
+    }
+    if id >= crate::outfits::FIRST {
+        return refuse("you cannot carry more remains".into());
+    }
+    let Some(row) = tx.pieces.get(&piece)? else {
+        return refuse(format!("nothing lies as body {piece}"));
+    };
+    let home = i32::try_from(-2_i64 - i64::from(piece)).unwrap_or(i32::MIN);
+    tx.items.upsert(id, ItemRow { weapon: name, home, at: to })?;
+    let [_, _, _, qx, qy, qz, qw] = row.at;
+    tx.pieces.upsert(piece, crate::schema::PieceRow { at: [0, PARKED_Y, 0, qx, qy, qz, qw], vel: [0; 6], rested: true, ..row })
+}
+
+/// When item `item` is a carried part: it goes, and its piece is set back
+/// in the world at `by`'s feet (its stance), falling; the piece's id.
+pub(crate) fn unpark(tx: &mut ArenaWrite<'_>, item: ItemId, by: BodyId) -> fold3::Result<Option<BodyId>> {
+    let Some(row) = tx.items.get(&item)? else { return Ok(None) };
+    let Some(piece) = remains_piece(&row) else { return Ok(None) };
+    for hand in [LEFT, RIGHT] {
+        if tx.holds.get(&(by, hand))? == Some(item) {
+            tx.holds.remove(&(by, hand))?;
+        }
+    }
+    tx.items.remove(&item)?;
+    let Some(p) = tx.pieces.get(&piece)? else { return Ok(None) };
+    // (no stance kept, as the player's: set down at UNPARKED_Y, for the
+    // line's handler to move to where the body was seen: [`place_unparked`])
+    let at = match tx.read().stance.get(&by)? {
+        Some(s) => [s.pos_mm[0] + 300, s.pos_mm[1] + 700, s.pos_mm[2], p.at[3], p.at[4], p.at[5], p.at[6]],
+        None => [0, UNPARKED_Y, 0, p.at[3], p.at[4], p.at[5], p.at[6]],
+    };
+    tx.pieces.upsert(piece, crate::schema::PieceRow { at, vel: [0; 6], rested: false, ..p })?;
+    Ok(Some(piece))
+}
+
+/// Every part set down at [`UNPARKED_Y`] moved to `feet` (mm: where the
+/// body that set it down was last seen), falling from a little above.
+pub fn place_unparked(db: &Db<Arena>, feet: [i32; 3]) -> fold3::Result<()> {
+    let waiting: Vec<BodyId> = db.read(|r| {
+        let mut out = Vec::new();
+        for row in r.pieces.iter() {
+            let (id, p) = row?;
+            if p.kind == crate::schema::Kind::Piece && p.at[1] == UNPARKED_Y {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    })?;
+    if waiting.is_empty() {
+        return Ok(());
+    }
+    db.write(|tx| {
+        for (i, id) in waiting.iter().enumerate() {
+            let Some(p) = tx.pieces.get(id)? else { continue };
+            let at = [feet[0] + 300 + 250 * i as i32, feet[1] + 700, feet[2], p.at[3], p.at[4], p.at[5], p.at[6]];
+            tx.pieces.upsert(*id, crate::schema::PieceRow { at, ..p })?;
+        }
+        Ok(())
+    })
+}
+
 /// (Loot) The belt slot a thing of weapon `weapon` taken up goes to on
 /// `body`, if it has a home there and one is free: a roll in the pouches
 /// (`bandage::SLOTS`), a hand grenade in its loops (`grenade::FIRST..`), a
@@ -523,6 +660,16 @@ pub fn stash(db: &Db<Arena>, body: BodyId, loose: BodyId, now_ms: u64) -> Result
     db.write(|tx| {
         let r = tx.read();
         crate::rack::awake(&r, body)?;
+        // (loot: a part cut off a body, taken up as remains)
+        if tx.read().pieces.get(&loose)?.is_some_and(|p| p.kind == crate::schema::Kind::Piece) {
+            let Some((to, in_pack)) = stash_place(tx, body)? else {
+                return refuse("your slots are full".into());
+            };
+            crate::rack::recovered(&r, body, now_ms)?;
+            crate::rack::still_moving(&r, body, now_ms)?;
+            park(tx, loose, to)?;
+            return crate::rack::start_move_ms(tx, body, 2, now_ms, if in_pack { REACH_MS } else { 300 });
+        }
         let Some((item, row)) = bodies::item_on_floor(tx, loose)? else {
             return refuse(format!("nothing lies as body {loose}"));
         };
@@ -801,5 +948,36 @@ mod tests {
         assert!(db.read(|r| pockets_of(r, PLAYER)).unwrap().is_empty(), "not in a slot");
         assert_eq!(db.read(|r| crate::bandage::pouches_of(r, PLAYER)).unwrap().len(), 1, "back on the belt");
         crate::bodies::each_item_in_one_place(&db);
+    }
+
+    /// Loot: a severed head is carried as "head" (its piece parked, kept),
+    /// and set down again as the same piece.
+    #[test]
+    fn a_severed_head_is_carried_and_set_down() {
+        use crate::schema::{Kind, PieceRow, VoxelKey};
+        let db = spawned();
+        let piece = db
+            .write(|tx| -> fold3::Result<BodyId> {
+                let id = bodies::new_body(tx)?;
+                let lo = VoxelKey { body: crate::bodies::CLONE, part: 0, x: i16::MIN, y: i16::MIN, z: i16::MIN };
+                let hi = VoxelKey { body: crate::bodies::CLONE, part: 0, x: i16::MAX, y: i16::MAX, z: i16::MAX };
+                let head: Vec<_> = tx.read().voxels.range(lo..=hi).collect::<fold3::Result<_>>()?;
+                assert!(head.len() > REMAINS_MIN_VOXELS, "a head of {} voxels", head.len());
+                for (k, v) in head {
+                    tx.voxels.upsert(VoxelKey { body: id, ..k }, v)?;
+                }
+                tx.pieces.upsert(id, PieceRow { kind: Kind::Piece, origin: crate::bodies::CLONE, born_ms: 0, item: String::new(), frozen: Vec::new(), vel: [0; 6], at: [1000, 100, 1000, 0, 0, 0, 10000], rested: true })?;
+                Ok(id)
+            })
+            .unwrap();
+        crate::rack::put(&db, PLAYER, RIGHT, crate::rack::PutTo::Feet, 5_000).unwrap();
+        stash(&db, PLAYER, piece, 10_000).unwrap();
+        let carried = db.read(|r| pockets_of(r, PLAYER)).unwrap();
+        assert_eq!(carried.iter().map(|(_, _, w)| w.as_str()).collect::<Vec<_>>(), vec!["head"]);
+        assert!(db.read(|r| r.pieces.get(&piece)).unwrap().is_some_and(|p| is_parked(&p) && p.origin == crate::bodies::CLONE), "kept, parked, still the clone's");
+        unpocket(&db, PLAYER, carried[0].0, RIGHT, 20_000).unwrap();
+        crate::rack::put(&db, PLAYER, RIGHT, crate::rack::PutTo::Feet, 30_000).unwrap();
+        assert!(db.read(|r| r.items.get(&carried[0].1)).unwrap().is_none(), "the item goes");
+        assert!(db.read(|r| r.pieces.get(&piece)).unwrap().is_some_and(|p| !is_parked(&p)), "the head lies again");
     }
 }
