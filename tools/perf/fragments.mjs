@@ -9,8 +9,8 @@ import { execFileSync } from "node:child_process";
 const [before, after, count = "9", scenario, ...rest] = process.argv.slice(2);
 const pairs = Number(count);
 assert.ok(before && after && Number.isSafeInteger(pairs) && pairs > 0 &&
-  (!scenario || scenario === "--crossfire") && rest.length === 0,
-  "usage: node tools/perf/fragments.mjs BEFORE AFTER [PAIRS [--crossfire]]");
+  (!scenario || scenario === "--crossfire" || scenario === "--nearby") && rest.length === 0,
+  "usage: node tools/perf/fragments.mjs BEFORE AFTER [PAIRS [--crossfire|--nearby]]");
 const expected = new Map();
 const stages = process.env.CLASH_STATS === "1" ? ["begin", "setup", "armour", "contact", "damage", "tail"] : [];
 const schedule = process.env.CLASH_REPLAY_SCHED === "1" ? ["cpu", "runnable"] : [];
@@ -41,19 +41,19 @@ function run(binary) {
     assert.ok(match, line);
     const [, signature, name, hits, shattered, us] = match;
     const first = ["standing", "stepping", "turning"].includes(name);
-    assert.equal(Number(hits), first ? 1 : { bare: 60, power: 60, chain: 123, crossfire: 489 }[name]);
+    assert.equal(Number(hits), first ? 1 : { bare: 60, power: 60, chain: 123, crossfire: 489, nearby: 285 }[name]);
     if (first) assert.ok(Number(shattered) > 0, "no armour lost in " + name);
     assert.ok(!result.has(name), "duplicate case " + name);
     if (!expected.has(name)) expected.set(name, signature);
     assert.equal(signature, expected.get(name), "strike order or state changed for " + name);
-    if (stages.length) assert.equal(strikes, first ? 0 : { chain: 120, crossfire: 480 }[name] ?? 60);
+    if (stages.length) assert.equal(strikes, first ? 0 : { chain: 120, crossfire: 480, nearby: 276 }[name] ?? 60);
     assert.equal(counters.length, schedule.length, "missing replay scheduler counters");
     result.set(name, { us: Number(us), metrics: [...totals, ...counters] });
     counters = [];
     strikes = 0;
     totals.fill(0);
   }
-  samples ??= scenario ? { crossfire: [[], []] } :
+  samples ??= scenario ? { [scenario.slice(2)]: [[], []] } :
     result.has("standing") ? { standing: [[], []], stepping: [[], []], turning: [[], []] } :
     result.has("chain") ? { chain: [[], []] } : { bare: [[], []], power: [[], []] };
   assert.deepEqual([...result.keys()], Object.keys(samples));
