@@ -105,6 +105,23 @@ fn shot_reply_follows_commit_and_precedes_belt_explosion() {
     assert_eq!(replies.into_inner(), vec![crate::wire::shot(round, &struck)]);
 }
 
+#[test]
+fn hand_contact_triggers_a_primed_grenade_without_a_belt_graze() {
+    use crate::{anatomy, grenade, pose, strike};
+    let db = arena();
+    db.write(|tx| grenade::stock(tx, CLONE, 1)).unwrap();
+    let item = grenade::prime(&db, CLONE, T0 - 100).unwrap();
+    assert!(db.read(|r| grenade::worn(r, CLONE)).unwrap().is_empty());
+    let placed = db.read(|r| pose::place(r, CLONE, &clone_pose().clamped())).unwrap();
+    let hand: Vec<_> = placed.iter().filter(|p| p.key.part == anatomy::LEFT_HAND).collect();
+    let at = hand[hand.len() / 2].world_mm.map(f64::from);
+    let from = [0, 1, 2].map(|k| at[k] - FORE[k] * 10_000.0);
+    let round = fired(&db, from, FORE, AT_10, 40);
+    let req = shot_req(at, FORE, AT_10, 150.0, 550.0);
+    strike::apply_shot(&db, round, &req, &Winds::full(), T0).unwrap();
+    assert!(db.read(|r| r.items.get(&item)).unwrap().is_none());
+}
+
 fn voxels(db: &Db<Arena>) -> BTreeMap<VoxelKey, VoxelRow> {
     db.read(|r| {
         let lo = VoxelKey { body: CLONE, part: 0, x: i16::MIN, y: i16::MIN, z: i16::MIN };
