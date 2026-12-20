@@ -3042,29 +3042,58 @@ pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms
     apply_as(db, req, &Winds::full(), now_ms, 1000, false, shot, None, None, true, None, None)
 }
 
-/// A single burst against one target. Each fragment still sees the latest
-/// committed body and runs all the same checks as apply_give_in.
+/// A synchronous chain of grenade detonations. A nested burst can strike
+/// another fighter and then come back to the first. Keep their projections
+/// separate, and only until the outermost call returns. No transaction or
+/// lock spans two strikes.
 pub(crate) struct FragmentBatch<'db> {
     db: &'db Db<Arena>,
-    placement: pose::FragmentPlacement<'db>,
-    layers: Option<fragment_armour::Layers>,
+    targets: Vec<(BodyId, Box<FragmentGeometry<'db>>)>,
     debris: Option<fragment_debris::Count>,
     rules: Option<fragment_rules::Rules>,
-    grids: [ContactGrid; 2],
     cost: crate::benchstat::StrikeCost,
+}
+
+struct FragmentGeometry<'db> {
+    placement: pose::FragmentPlacement<'db>,
+    layers: Option<fragment_armour::Layers>,
+    grids: [ContactGrid; 2],
 }
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, placement: pose::FragmentPlacement::new(db), layers: None, debris: None, rules: None, grids: Default::default(), cost: Default::default() }
+        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default() }
+    }
+
+    pub(crate) fn db(&self) -> &'db Db<Arena> {
+        self.db
+    }
+
+    // Both the blast and fragment loops visit only FIGHTERS (at most six).
+    // The caller has exactly one posed target. Each cache validates its
+    // inputs and drains intervening committed changes under the writer.
+    fn target(&mut self, body: BodyId) -> &mut FragmentGeometry<'db> {
+        if let Some(i) = self.targets.iter().position(|(id, _)| *id == body) {
+            return &mut self.targets[i].1;
+        }
+        self.targets.push((body, Box::new(FragmentGeometry {
+            placement: pose::FragmentPlacement::new(self.db),
+            layers: None,
+            grids: Default::default(),
+        })));
+        &mut self.targets.last_mut().unwrap().1
     }
 
     pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<(), String> {
         apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self)).map(|_| ())
     }
 
-    pub(crate) fn finish(self) {
-        self.cost.report("fragments");
+    // Keep the existing one line per burst and target. A nested burst
+    // reports its own costs before the outer loop resumes.
+    pub(crate) fn series(&mut self, run: impl FnOnce(&mut Self)) {
+        let outer = std::mem::take(&mut self.cost);
+        run(self);
+        std::mem::replace(&mut self.cost, outer).report("fragments");
     }
 }
 
@@ -3121,6 +3150,20 @@ pub fn apply_landing_at(
     ground: &Ground,
     now_ms: u64,
 ) -> Result<Struck, String> {
+    landing_in(db, body, at, path, span_ms, ground, now_ms, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn landing_in(
+    db: &Db<Arena>,
+    body: BodyId,
+    at: Placement,
+    path: Vec<Sample>,
+    span_ms: i32,
+    ground: &Ground,
+    now_ms: u64,
+    batch: Option<&mut FragmentBatch<'_>>,
+) -> Result<Struck, String> {
     let req = Request {
         attacker: body,
         weapon: FALL.into(),
@@ -3135,7 +3178,7 @@ pub fn apply_landing_at(
         weapons: Vec::new(),
         hand: None,
     };
-    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, None)
+    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, batch)
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
@@ -3270,7 +3313,7 @@ fn apply_as(
                     posed.push((t.body, pose));
                     let bones = rig::matrices(&pose);
                     let placed = match batch.as_deref_mut() {
-                        Some(b) => b.placement.place(db, tx, t.body, &pose, &bones)?,
+                        Some(b) => b.target(t.body).placement.place(db, tx, t.body, &pose, &bones)?,
                         None => pose::place_with(&r, t.body, &bones)?,
                     };
                     placed_bodies.push((
@@ -3649,7 +3692,7 @@ fn apply_as(
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
         if let Some(t) = &mut timer { t.before_armour(); }
-        let layers = batch.as_deref_mut().map(|b| &mut b.layers);
+        let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
         let inventories = target_items(&r, &placed_bodies)?;
         let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
         if let Some(t) = &mut timer { t.placed(); }
@@ -3774,7 +3817,7 @@ fn apply_as(
                 keen,
                 worn.as_ref(),
                 arm.as_ref(),
-                batch.as_deref_mut().map(|b| &mut b.grids),
+                batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).grids),
             )
         };
         // (the force model, slice 3: a live path that meets a held weapon
@@ -5211,14 +5254,15 @@ fn apply_as(
             .line(&tx.read())?);
         }
         if let Some(batch) = batch.as_deref_mut() {
-            if let Some(layers) = &mut batch.layers {
+            let geometry = batch.target(req.targets[0].body);
+            if let Some(layers) = &mut geometry.layers {
                 layers.recycle(armoured, worn);
             }
             if placed_bodies.len() == 1
                 && let Some((_, pose)) = posed.first()
                 && let Some((body, placed, ..)) = placed_bodies.pop()
             {
-                batch.placement.recycle(body, pose, placed);
+                geometry.placement.recycle(body, pose, placed);
             }
         }
         if let Some(t) = &mut timer { t.leaving(); }
@@ -5250,12 +5294,16 @@ fn apply_as(
         if let Some(reply) = reply {
             reply(struck);
         }
-        if let Some(cost) = cost { cost.record(batch.map(|b| &mut b.cost)); }
+        if let Some(cost) = cost {
+            // Blast pressure uses the geometry cache too, but isn't a fragment.
+            cost.record(if fall.is_some() { None } else { batch.as_deref_mut().map(|b| &mut b.cost) });
+        }
         if let Some(line) = line {
             crate::blowlog::write(&line);
         }
-        for (item, at) in set_off.into_inner() {
-            let _ = crate::grenade::set_off(db, item, at, now_ms);
+        let grenades = set_off.into_inner();
+        if !grenades.is_empty() {
+            crate::grenade::chain(db, batch, grenades, now_ms);
         }
     }
     done
@@ -6968,10 +7016,7 @@ fn place_armour(
                 }
                 let Some(ArmourMaterial { value: Some(material), plate, soft }) = &mats[i] else { continue };
                 let bone = rig::bone_of(v.part, v.y);
-                let m = &bones[bone];
-                let s = VOXEL_MM as f32;
-                let l = [f32::from(v.x) * s, f32::from(v.y) * s, f32::from(v.z) * s];
-                let world_mm = [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i]);
+                let world_mm = pose::cell_world(&bones[bone], v.x, v.y, v.z);
                 let list = all.get_or_insert_with(|| placed.clone());
                 list.push(Placed {
                     key: VoxelKey { body: *body, part: v.part, x: v.x, y: v.y, z: v.z },

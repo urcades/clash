@@ -264,6 +264,30 @@ pub fn cook_off(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(usize, usi
 /// at `at` (mm): the blast ([`crate::blast::explode`]), then its
 /// fragments ([`fragments`]).
 pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+    set_off_in(&mut crate::strike::FragmentBatch::new(db), item, at, now_ms)
+}
+
+// A first detonation owns the scratch space. Nested detonations borrow it
+// after the triggering strike has committed and returned its projections.
+pub(crate) fn chain(
+    db: &Db<Arena>,
+    batch: Option<&mut crate::strike::FragmentBatch<'_>>,
+    grenades: Vec<(ItemId, [i32; 3])>,
+    now_ms: u64,
+) {
+    let run = |batch: &mut crate::strike::FragmentBatch<'_>| {
+        for (item, at) in grenades {
+            let _ = set_off_in(batch, item, at, now_ms);
+        }
+    };
+    match batch {
+        Some(batch) => run(batch),
+        None => run(&mut crate::strike::FragmentBatch::new(db)),
+    }
+}
+
+fn set_off_in(batch: &mut crate::strike::FragmentBatch<'_>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+    let db = batch.db();
     let by = db.read(|r| -> fold3::Result<BodyId> {
         Ok(match r.items.get(&item)?.map(|i| i.at) {
             Some(Place::Belt { body, .. }) => body,
@@ -282,7 +306,7 @@ pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Resul
     {
         b.push(at);
     }
-    Ok((blocks, strike_round(db, by, item, at, &near, now_ms)))
+    Ok((blocks, strike_round(batch, by, item, at, &near, now_ms)))
 }
 
 /// A hand grenade `item` (thrown by `by`) has burst at `at` and broken the
@@ -290,11 +314,11 @@ pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Resul
 /// pushes the bodies `near` (a slow, wide one): Ed, 2026-12-18, "a pretty
 /// long delay between them exploding near an enemy and the enemy
 /// reflecting the damage". The bodies the blast struck.
-fn strike_round(db: &Db<Arena>, by: BodyId, item: ItemId, at: [i32; 3], near: &crate::blast::Near, now_ms: u64) -> usize {
+fn strike_round(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, item: ItemId, at: [i32; 3], near: &crate::blast::Near, now_ms: u64) -> usize {
     let t = std::time::Instant::now();
-    let hits = fragments(db, by, at, u64::from(item) ^ now_ms, now_ms);
+    let hits = fragments_in(batch, by, at, u64::from(item) ^ now_ms, now_ms);
     let frags_ms = t.elapsed().as_millis();
-    let struck = crate::blast::blows(db, near, at, now_ms);
+    let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch));
     println!("grenade: {item} burst at {} {} {}: {hits} fragments struck in {frags_ms} ms, the blast {struck} bodies in {} ms more", at[0], at[1], at[2], t.elapsed().as_millis() - frags_ms);
     struck
 }
@@ -311,7 +335,7 @@ pub fn burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<
     if let Ok(mut t) = THROWN.lock() {
         t.remove(&item);
     }
-    Ok((blocks, strike_round(db, by, item, at, &near, now_ms)))
+    Ok((blocks, strike_round(&mut crate::strike::FragmentBatch::new(db), by, item, at, &near, now_ms)))
 }
 
 /// (Ed, 2026-12-18: a thrown hand grenade bounces and rolls, and bursts
@@ -618,7 +642,12 @@ fn trace<const CAPPED: bool>(
 /// A grenade's fragments from `at` (mm), thrown by `by` (0: none), strike
 /// every body they meet. The strikes made.
 pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u64) -> usize {
+    fragments_in(&mut crate::strike::FragmentBatch::new(db), by, at, seed, now_ms)
+}
+
+fn fragments_in(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u64) -> usize {
     use crate::strike::{Placement, Request, Sample, Target};
+    let db = batch.db();
     let dirs = directions(seed);
     let a = at.map(f64::from);
     // how far over the floor it burst (a ground column under it, else its own height)
@@ -692,7 +721,6 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             Ok(ids)
         });
         let Ok(frags) = made else { continue };
-        let mut batch = crate::strike::FragmentBatch::new(db);
         // The target and weapon are common to all the shots. Refill
         // the path in place after the preceding strike has returned.
         let span_ms = 1;
@@ -709,26 +737,27 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             weapons: Vec::new(),
             hand: None,
         };
-        for (&(d, t, speed), &frag) in shots.iter().zip(&frags) {
-            // a fragment: a slug in flight (slowed by how far it came), its
-            // line through the body
-            // (the path's span a whole number of ms at the fragment's speed,
-            // so the speed the strike reads from it is the fragment's)
-            let len = speed * f64::from(span_ms) / 1000.0;
-            let after = (len * 0.5).min(300.0);
-            let before = len - after;
-            req.path.clear();
-            for i in 0..41 {
-                let u = t - before + (before + after) * f64::from(i) / 40.0;
-                let tip = [0, 1, 2].map(|k| (a[k] + d[k] * u) as f32);
-                let base = [0, 1, 2].map(|k| tip[k] - (d[k] * 13.0) as f32);
-                req.path.push(Sample { base, tip });
+        batch.series(|batch| {
+            for (&(d, t, speed), &frag) in shots.iter().zip(&frags) {
+                // a fragment: a slug in flight (slowed by how far it came), its
+                // line through the body
+                // (the path's span a whole number of ms at the fragment's speed,
+                // so the speed the strike reads from it is the fragment's)
+                let len = speed * f64::from(span_ms) / 1000.0;
+                let after = (len * 0.5).min(300.0);
+                let before = len - after;
+                req.path.clear();
+                for i in 0..41 {
+                    let u = t - before + (before + after) * f64::from(i) / 40.0;
+                    let tip = [0, 1, 2].map(|k| (a[k] + d[k] * u) as f32);
+                    let base = [0, 1, 2].map(|k| tip[k] - (d[k] * 13.0) as f32);
+                    req.path.push(Sample { base, tip });
+                }
+                if batch.strike(frag, &req, now_ms).is_ok() {
+                    struck += 1;
+                }
             }
-            if batch.strike(frag, &req, now_ms).is_ok() {
-                struck += 1;
-            }
-        }
-        batch.finish();
+        });
         // (spent: whatever is left of them goes)
         let _ = db.write(|tx| {
             for &frag in &frags {
