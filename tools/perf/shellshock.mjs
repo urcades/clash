@@ -1,0 +1,171 @@
+// Two stationary clients against a disposable Linux server. Run via shellshock.sh.
+// CPU and bot thread counters come from the server process, excluding this client.
+import { readFileSync, readdirSync } from "node:fs";
+import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const pid = process.env.SERVER_PID, bots = +process.env.BOTS, kind = +process.env.KIND;
+const directory = `/proc/${pid}/task/`;
+function usage() {
+  const bot = {};
+  const ticks = readFileSync(`/proc/${pid}/stat`, "utf8").split(" ");
+  for (const tid of readdirSync(directory)) {
+    const path = directory + tid + "/";
+    try {
+      if (readFileSync(path + "comm", "utf8").startsWith("bots ")) {
+        bot[tid] = Number(readFileSync(path + "schedstat", "utf8").split(" ")[0]) / 1e6;
+      }
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e; // A thread exited during sampling.
+    }
+  }
+  return { cpu: Number(ticks[13]) + Number(ticks[14]), bot, at: performance.now() };
+}
+let weather;
+globalThis.window = globalThis;
+await import("../../game/client/dm.js");
+await import("../../game/client/net.js");
+const { Dm, Net } = window;
+const humans = 2, expected = humans + bots;
+const port = Number(process.env.PORT || 8090);
+assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
+const host = "127.0.0.1:" + port;
+const now = () => performance.now();
+const ms = n => Math.round(n * 10) / 10;
+const windowMs = +(process.env.WINDOW_MS || 5500);
+const players = [], errors = [], poses = [], fired = [], shot = [];
+const triggers = new Map(), contacts = new Map();
+let start, lastPose, changed = 0;
+
+async function seat(name) {
+  const who = name + Date.now();
+  const url = "http://" + host + Dm.joinUrl({ name, gunsKit: 5 }, who, true);
+  const signal = AbortSignal.timeout(15000);
+  let retry = 100;
+  for (;;) {
+    const res = await fetch(url, { signal, redirect: "error" });
+    const body = await res.text();
+    const wait = body.startsWith("dm wait:");
+    if (wait) {
+      await sleep(retry, undefined, { signal });
+      retry = Math.min(1000, 2 * retry);
+      continue;
+    }
+    assert.ok(res.ok, body);
+    const p = Dm.joined(body);
+    assert.ok(p, body);
+    const foot = p.pos.map(x => Math.round(x * 1000));
+    return { who, id: p.id, foot, pose: [...foot, Math.round(p.yaw * 1000), ...Array(38).fill(0)] };
+  }
+}
+
+const initial = await Promise.all(["first", "second"].map(name => seat(name)));
+const [shooter, target] = initial;
+function connect(p) {
+  players.push(p);
+  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + "&mode=guns&vox=1");
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    ws.send("arrows~");
+    ws.send("items");
+    const pose = "dm-at " + p.pose.join(" ");
+    p.timer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send(pose); }, 33);
+  };
+  ws.onerror = () => errors.push("socket error for " + p.who);
+  ws.onmessage = ({ data }) => {
+    const t = now();
+    const measuring = start !== undefined && t - start <= windowMs;
+    if (typeof data !== "string") {
+      if (!measuring) return;
+      const view = new DataView(data);
+      if (p === shooter && view.getUint8(0) === 7) {
+        if (lastPose !== undefined) poses.push(t - lastPose);
+        lastPose = t;
+      }
+      if (p === target && (view.getUint8(0) & 127) === 2 && view.getUint32(1, true) === target.id) changed++;
+      return;
+    }
+    const [kind, line] = data.split("\n", 2);
+    if (p === shooter && kind === "weather") weather = line;
+    if (kind === "dm-ping") ws.send("dm-pong " + line);
+    if (kind === "error") errors.push(data.trim());
+    if (kind === "floor") p.ready ??= t;
+    if (p !== shooter) return;
+    if (kind === "dm") p.roster = [...Net.decode(data).roster.values()];
+    if (kind === "floor" && start === undefined) p.arrows = Net.decode(data).arrows;
+    if (kind === "holds") {
+      p.gun = data.split("\n").map(s => s.split(" ")).find(a => +a[0] === p.id && a[3] === "rifle")?.[2];
+    }
+    if (measuring && (kind === "fired" || kind === "shot")) {
+      const id = +line.split(" ", 1)[0];
+      const sent = kind === "fired" ? triggers : contacts;
+      if (sent.has(id)) {
+        (kind === "fired" ? fired : shot).push(t - sent.get(id));
+        sent.delete(id);
+      }
+    }
+  };
+}
+
+// Synthetic nine-sample contact path after 850 m/s flight.
+// Contact latency starts when we submit the path, after the flight.
+async function shoot(round, i) {
+  const from = shooter.foot.map((x, k) => k === 1 ? x + 1250 : x);
+  const aim = target.foot.map((x, k) => k === 1 ? x + Number(process.env.HEIGHT_MM || 1050) + i * 15 : x);
+  const d = aim.map((x, k) => x - from[k]), distance = Math.hypot(...d);
+  const unit = d.map(x => x / distance);
+  triggers.set(round, now());
+  shooter.ws.send(["fire", shooter.id, round, ...from, ...unit.map(v => Math.round(v * 1000)), 0, 0, 0].join(" "));
+  await sleep(Math.ceil(distance / 850));
+  const at = mm => aim.map((x, k) => Math.round(x + unit[k] * mm));
+  const path = [];
+  for (let j = -4; j <= 4; j++) path.push(...at(j * 100 - 15), ...at(j * 100));
+  contacts.set(round, now());
+  shooter.ws.send(["shot", round, shooter.id, "rifle-round", "shot", "point", 0, 0, 1, 9, ...path, 1, target.id, "A", ...target.pose].join(" "));
+}
+
+function summary(samples) {
+  samples = [...samples].sort((a, b) => a - b);
+  const pct = q => samples.length ? ms(samples[Math.ceil(samples.length * q) - 1]) : null;
+  return { n: samples.length, p50: pct(.5), p95: pct(.95), max: pct(1) };
+}
+
+try {
+  initial.forEach(connect);
+  const warmup = now();
+  while (initial.some(p => !p.ready) || shooter.roster?.length !== expected || now() - warmup < Number(process.env.WARMUP_MS || 3800)) {
+    assert.ok(now() - warmup < 30000, "waiting for inventories and roster " + JSON.stringify(shooter.roster));
+    await sleep(25);
+  }
+  const roster = shooter.roster;
+  assert.equal(roster.filter(name => /^Bot \d+$/.test(name)).length, expected - humans);
+  const rounds = [...shooter.arrows].filter(([, a]) => a.kind === "quiver" && a.bow === +shooter.gun && a.slot < 30)
+    .sort((a, b) => a[1].slot - b[1].slot).slice(0, 12);
+  assert.equal(rounds.length, 12);
+  assert.equal(Number(weather.split(" ")[0]),kind,weather);
+  const u=usage();
+  start = now();
+  for (const [i, [round]] of (process.env.QUIET === "1" ? [] : rounds).entries()) {
+    const t = now();
+    await shoot(round, i);
+    await sleep(Math.max(0, 110 - (now() - t)));
+  }
+  await sleep(Math.max(0, windowMs - (now() - start)));
+  const v = usage(), elapsed = v.at - u.at;
+  const botMs = Object.keys(v.bot).map(t => v.bot[t] - (u.bot[t] || 0));
+  const cpuPct = (v.cpu - u.cpu) * 100000 / (+process.env.HZ * elapsed);
+  console.log(JSON.stringify({
+    bots, kind, weather, cpuPct, botMs, wallMs: elapsed, height: +process.env.HEIGHT_MM,
+    roster, errors: errors.slice(0, 4), changed, fired, shot,
+    shotMs: summary(shot), firedMs: summary(fired), poseGapMs: summary(poses),
+  }));
+  assert.deepEqual(errors, []);
+  assert.ok(poses.length > 30 && (process.env.QUIET === "1" || changed > 0), "missing poses or target voxel changes");
+  assert.equal(fired.length, process.env.QUIET === "1" ? 0 : 12);
+  assert.equal(shot.length, process.env.QUIET === "1" ? 0 : 12);
+} finally {
+  for (const p of players) {
+    clearInterval(p.timer);
+    p.ws.close();
+  }
+}

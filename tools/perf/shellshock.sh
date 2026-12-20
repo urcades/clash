@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Local Linux loopback only. Run at repo root with Node 24 and the Rust toolchain.
+set -euo pipefail
+unset BOG_DATA_DIR CLASH_NODE CLASH_BOTS CLASH_BOT_HOSTS DUEL_PLACE GRID_WHOLE
+export KIND=${KIND:-0} BOTS=${BOTS:-0} PORT=${PORT:-19425} HZ=$(getconf CLK_TCK)
+export WINDOW_MS=${WINDOW_MS:-5500} HEIGHT_MM=${HEIGHT_MM:-1050}
+cargo build --locked --release -p duel --bin duel --example perf-seed
+release=$(realpath "${CARGO_TARGET_DIR:-target}/release")
+work=$(mktemp -d /tmp/clash-bench.XXXXXX)
+echo "Benchmark files in $work" >&2
+server=() client=()
+if [[ -n ${SERVER_CPU:-} ]]; then server=(taskset -c "$SERVER_CPU"); fi
+if [[ -n ${CLIENT_CPU:-} ]]; then client=(taskset -c "$CLIENT_CPU"); fi
+(cd "$work" && "$release/examples/perf-seed" "$KIND" "$BOTS" >seed.log)
+(cd "$work" && exec "${server[@]}" env CLASH_STATS=1 "$release/duel" >server.log 2>&1) &
+export SERVER_PID=$!
+trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT
+for i in {1..150}; do
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then tail "$work/server.log" >&2; exit 1; fi
+    if grep -qF "serving on http://127.0.0.1:$PORT" "$work/server.log" &&
+        curl -fs --noproxy '*' --max-time 1 "http://127.0.0.1:$PORT/healthz" >/dev/null; then
+        timeout 115 "${client[@]}" node tools/perf/shellshock.mjs | tee "$work/result.json"
+        grep 'fragments struck' "$work/server.log" >&2 || true
+        exit 0
+    fi
+    sleep .1
+done
+echo "Server failed to start" >&2
+exit 1
