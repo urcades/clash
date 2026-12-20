@@ -41,7 +41,7 @@ use std::collections::HashMap;
 use fold3::schema::Db;
 
 use crate::place::{Basin, Built};
-use crate::schema::{Arena, ArenaRead, ArenaWrite, BlockState, BodyId, Tissue, WaterRow};
+use crate::schema::{Arena, ArenaRead, ArenaWrite, BlockState, BodyId, WaterRow};
 use crate::tuning;
 
 /// The material whose blocks over water crack under weight, known by name.
@@ -182,27 +182,15 @@ pub fn density(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<i64>> {
     Ok(mass_and_room(r, body)?.map(|(mass_g, room_mm3)| mass_g * 1_000_000 / room_mm3.max(1)))
 }
 
-// The float feed runs on intact changes, including hits on dry land. Compute
-// fall::mass_g alongside volume so a single snapshot needs only one pass over
-// each fighter's tissue, weapons and armour. As in fall::mass_g, round body
-// and armour separately to grams, and each armour cell's volume to mm³.
+// The float feed runs on intact changes, even on dry land. Read the
+// compact counts for each fighter instead of walking their voxel tables.
 fn mass_and_room(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<(i64, i64)>> {
     use crate::items::MATERIALS;
-    use crate::schema::{PartIx, Place, VoxelKey};
-    let at = |part: PartIx, c: i16| VoxelKey { body, part, x: c, y: c, z: c };
-    let kind = crate::creature::of(r, body)?;
-    let (mut n, mut body_mg) = (0i64, 0i64);
-    for row in r.voxels.range(at(0, i16::MIN)..=at(PartIx::MAX, i16::MAX)) {
-        let tissue = row?.1.tissue;
-        body_mg += crate::build::kind_voxel_mg(kind, tissue);
-        if tissue != Tissue::Armor {
-            n += 1;
-        }
-    }
+    use crate::schema::Place;
+    let (mut mass_g, n) = crate::build::body_mass_and_cells(r, body)?;
     if n == 0 {
         return Ok(None);
     }
-    let mut mass_g = body_mg / 1000;
     let mut armour_mg = 0i64;
     let v = i64::from(crate::voxels::VOXEL_MM);
     let air_ml = tuning::value_in(r, "water.air_ml")? / 1000;
@@ -220,31 +208,21 @@ fn mass_and_room(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<(i64, 
             && b == body
         {
             let share = crate::outfits::voxel_mg(&item.weapon);
-            // A material's contribution is constant within each piece.
-            // The extra slot gives unknown materials the steel fallback.
-            let mut contributions = [None; MATERIALS.len() + 1];
-            for row in r.item_voxels.range((id, 0)..=(id, u16::MAX)) {
-                let index = usize::from(row?.1.material).min(MATERIALS.len());
-                let (mg, mm3) = match contributions[index] {
-                    Some(pair) => pair,
-                    None => {
-                        let name = MATERIALS.get(index).copied().unwrap_or("steel");
-                        let (mg, material) = match (share, name) {
-                            (Some(mg), _) => (mg, name),
-                            (_, "mail") => (mail, name),
-                            (_, "cloth") => (cloth, name),
-                            (_, "ceramic") => (ceramic, name),
-                            (_, "aramid") => (aramid, name),
-                            _ => (plate, "steel"),
-                        };
-                        let d = r.item_materials.get(&material.to_string())?.map_or(7800, |m| i64::from(m.density)).max(1);
-                        let pair = (mg, mg * 1000 / d);
-                        contributions[index] = Some(pair);
-                        pair
-                    }
+            for row in r.material_cells.range((id, 0)..=(id, u8::MAX)) {
+                let ((_, index), count) = row?;
+                let name = MATERIALS.get(index as usize).copied().unwrap_or("steel");
+                let (mg, material) = match (share, name) {
+                    (Some(mg), _) => (mg, name),
+                    (_, "mail") => (mail, name),
+                    (_, "cloth") => (cloth, name),
+                    (_, "ceramic") => (ceramic, name),
+                    (_, "aramid") => (aramid, name),
+                    _ => (plate, "steel"),
                 };
-                armour_mg += mg;
-                room_mm3 += mm3;
+                let d = r.item_materials.get(&material.to_string())?.map_or(7800, |m| i64::from(m.density)).max(1);
+                armour_mg += mg * count;
+                // The old scan truncated volume per cell, mass per suit.
+                room_mm3 += (mg * 1000 / d) * count;
             }
             continue;
         }

@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fold3::schema::{Change, Db, Subscription};
 use kit::ws::{Outbox, Prepared};
@@ -33,6 +33,30 @@ use crate::wire;
 const FRAME: Duration = Duration::from_millis(16);
 /// How often a single-source feed checks for shutdown.
 const POLL: Duration = Duration::from_millis(200);
+
+// Only for replaceable snapshots and the inventory drain. Under a burst
+// the reader can otherwise preempt the writer once per fragment and build
+// many full snapshots in one display frame. Never wait for the first
+// update, never hold a database snapshot or listener lock while waiting,
+// and never move the deadline forward when more commits arrive.
+#[derive(Default)]
+struct SnapshotPacer(Option<Instant>);
+
+impl SnapshotPacer {
+    fn remaining(&self, now: Instant) -> Duration {
+        self.0.map_or(Duration::ZERO, |last| {
+            (FRAME / 2).saturating_sub(now.saturating_duration_since(last))
+        })
+    }
+
+    fn ready(&mut self) {
+        let remaining = self.remaining(Instant::now());
+        if !remaining.is_zero() {
+            std::thread::sleep(remaining);
+        }
+        self.0 = Some(Instant::now());
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -242,6 +266,14 @@ impl<S: Send + Sync + 'static> Feed<S> {
 
     /// The thread that reads this feed's frame once per wake-up of `sub`.
     fn run(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        self.forward(sub, db, stop, None);
+    }
+
+    fn snapshots(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        self.forward(sub, db, stop, Some(SnapshotPacer::default()));
+    }
+
+    fn forward(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>, mut pace: Option<SnapshotPacer>) {
         crate::place::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 let epoch = match sub.wait() {
@@ -249,6 +281,9 @@ impl<S: Send + Sync + 'static> Feed<S> {
                     Ok(None) => continue,
                     Err(()) => break,
                 };
+                if let Some(pace) = &mut pace {
+                    pace.ready();
+                }
                 let Some(db) = db.upgrade() else { break };
                 let built = db.read(self.read);
                 drop(db);
@@ -703,14 +738,21 @@ impl Items {
         stop: Arc<AtomicBool>,
     ) {
         crate::place::spawn(move || {
+            let mut pace = SnapshotPacer::default();
             while !stop.load(Ordering::Relaxed) {
                 let mut seen: Vec<(u64, Vec<ItemId>, bool)> = Vec::new();
-                // Wait on item moves (fire, reload, pickup). Bound the delay
-                // for voxel-only damage and initial requests to one frame.
+                // Wake on item moves (fire, reload, pickup), and check
+                // voxel-only damage and initial requests each frame.
                 let first = match items_sub.recv_timeout(FRAME) {
                     Ok(c) => c,
                     Err(_) => break,
                 };
+                // Pace the drain, including ammo deltas. Moves still drain
+                // in epoch order. A mixed update uses the full floor as
+                // before. The direct fire and hit replies bypass this feed.
+                if first.is_some() {
+                    pace.ready();
+                }
                 let mut edits = HashMap::<ItemId, ArmourEdits>::new();
                 loop {
                     match voxels_sub.try_recv() {
@@ -1194,7 +1236,7 @@ impl Hub {
             t(Text::Rack).run(RackWake(r.items.subscribe()), w.clone(), st.clone());
             t(Text::Blocks).run(r.place_changes.subscribe(), w.clone(), st.clone());
             t(Text::Water).run((r.water.subscribe(), r.sluice.subscribe()), w.clone(), st.clone());
-            t(Text::Float).run(EquipmentWake(r.intact.subscribe(), r.items.subscribe()), w.clone(), st.clone());
+            t(Text::Float).snapshots(EquipmentWake(r.intact.subscribe(), r.items.subscribe()), w.clone(), st.clone());
             t(Text::Weather).run(r.run_weather.subscribe(), w.clone(), st.clone());
             t(Text::Mech).run(r.mechs.subscribe(), w.clone(), st.clone());
             t(Text::Breaks).run(r.breaks.subscribe(), w.clone(), st.clone());
@@ -1208,21 +1250,21 @@ impl Hub {
             // it a look chosen on the new-game screens reached no page)
             t(Text::Kind).run((r.profiles.subscribe(), r.bodies.subscribe(), r.tuning.subscribe()), w.clone(), st.clone());
             // (blood, slice 1) the frame names who is undead, from `profiles`
-            t(Text::Blood).run((r.blood.subscribe(), r.profiles.subscribe()), w.clone(), st.clone());
+            t(Text::Blood).snapshots((r.blood.subscribe(), r.profiles.subscribe()), w.clone(), st.clone());
             // (slice 4) retching and breath follow their rows and the wounds
-            t(Text::Organs).run((r.retches.subscribe(), r.breaths.subscribe(), r.wounds.subscribe()), w.clone(), st.clone());
+            t(Text::Organs).snapshots((r.retches.subscribe(), r.breaths.subscribe(), r.wounds.subscribe()), w.clone(), st.clone());
             // (grappling, slice 1) the holds that stand: their rows, and
             // what lets one go (a hand cut or filled, a death, a faint)
             t(Text::Grabs).run((r.grabs.subscribe(), r.holds.subscribe(), r.caps.subscribe()), w.clone(), st.clone());
             // (slice 3) pain follows its rows and the wounds (their ache)
-            t(Text::Pain).run((r.pains.subscribe(), r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
+            t(Text::Pain).snapshots((r.pains.subscribe(), r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
             // (the bow, slice 3: and `items`: an arrow lodged in a wound,
             // or pulled from it, changes its line)
-            t(Text::Wounds).run(WoundsWake(r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
+            t(Text::Wounds).snapshots(WoundsWake(r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
             t(Text::Tuning).run(r.tuning.subscribe(), w.clone(), st.clone());
             // the caps frame carries `part_works`, `caps` and the lung
             // share (from `intact`)
-            t(Text::Caps).run((r.caps.subscribe(), r.part_works.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
+            t(Text::Caps).snapshots((r.caps.subscribe(), r.part_works.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
             hub.items.clone().run(r.item_voxels.subscribe(), r.items.subscribe(), w.clone(), st.clone());
             Ok(())
         })?;
@@ -1365,6 +1407,18 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel};
 
     #[test]
+    fn snapshots_start_immediately_and_a_burst_has_a_fixed_deadline() {
+        let start = Instant::now();
+        let mut pace = SnapshotPacer::default();
+        assert_eq!(pace.remaining(start), Duration::ZERO);
+        pace.0 = Some(start);
+        for ms in [0, 1, 4, 7, 8, 9, 50] {
+            let since = Duration::from_millis(ms);
+            assert_eq!(pace.remaining(start + since), (FRAME / 2).saturating_sub(since));
+        }
+    }
+
+    #[test]
     fn blocks_go_as_what_changed_and_whole_after_a_reset() {
         let f = |t: &str| t.to_string();
         let a = f("blocks\n3 1 0\n9 4 0\n");
@@ -1481,6 +1535,36 @@ mod tests {
         let out = Outbox::test(tx);
         let flag = || Arc::new(AtomicBool::new(false));
         (join(db, &out, flag(), flag()).unwrap(), out, rx)
+    }
+
+    #[test]
+    fn rapid_blood_updates_reach_live_and_joining_pages_without_a_later_wake() {
+        let db = Arc::new(crate::schema::memory());
+        let change = |left_ul| {
+            db.write(|tx| tx.blood.upsert(1, crate::schema::Blood {
+                full_ul: 1000, left_ul, settled_ms: 0,
+            })).unwrap();
+        };
+        let (a, _ao, ra) = page(&db);
+        a.start_text(Text::Blood, db.snapshot().epoch(), db.read(s::blood_frame).unwrap());
+        change(990);
+        let first = encode(&Frame::Text(db.read(s::blood_frame).unwrap()));
+        assert_eq!(ra.recv_timeout(Duration::from_secs(2)).unwrap(), first);
+
+        let (b, _bo, rb) = page(&db);
+        let since = db.snapshot().epoch();
+        let initial = db.read(s::blood_frame).unwrap();
+        for n in 1..=60 {
+            change(990 - n);
+        }
+        b.start_text(Text::Blood, since, initial);
+        let last = encode(&Frame::Text(db.read(s::blood_frame).unwrap()));
+        assert_ne!(first, last);
+        for rx in [&ra, &rb] {
+            let sent = given(rx, 500);
+            assert_eq!(sent.last(), Some(&last));
+            assert!(!sent.contains(&first));
+        }
     }
 
     /// The tuning frame (its changed knobs, at a commit to `tuning`) through one
