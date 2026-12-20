@@ -3939,9 +3939,15 @@ fn apply_as(
             }
         }
         if let Some(w) = &worn {
-            for &(g, j, hit) in &outcome.armour {
-                let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
-                let key = (cell.item, cell.index);
+            // A shattered plate can touch hundreds of cells. Keep the
+            // contact log in impact order, but group the writes by key.
+            // Stable order matters for repeated hits on the same cell.
+            let mut hits: Vec<_> = outcome.armour.iter().filter_map(|&(g, j, hit)| {
+                let cell = w.cells.get(g)?.get(j)?;
+                Some(((cell.item, cell.index), hit))
+            }).collect();
+            hits.sort_by_key(|&(key, _)| key);
+            for (key, hit) in hits {
                 let Some(v) = tx.item_voxels.get(&key)? else { continue };
                 match hit {
                     ArmourHit::Marked(level) => {
@@ -3957,7 +3963,7 @@ fn apply_as(
                     }
                 }
                 if !matches!(hit, ArmourHit::Marked(_)) && v.state != crate::items::PUSHED {
-                    *torn.entry(cell.item).or_insert(0) += 1;
+                    *torn.entry(key.0).or_insert(0) += 1;
                 }
             }
             if let (Some(item), Some(own)) = (striking.item, r.weapons.get(&req.weapon)?) {
@@ -4051,12 +4057,16 @@ fn apply_as(
             placed_bodies.iter().flat_map(|(_, placed, ..)| placed).map(|p| (&p.key, &p.row)).collect()
         };
 
+        // Through the connectivity walk, the authoritative inputs are
+        // the pre-strike snapshot, effects and the surviving cells. Stage
+        // the table edits in this transaction until the first live read.
+        let mut tissue = Vec::with_capacity(outcome.effects.len());
         let (mut removed, mut crushed) = (0u32, 0u32);
         for (i, (key, effect)) in outcome.effects.iter().enumerate() {
             let counted = u32::from(i < blade_did);
             match effect.after(rows[key]) {
                 None => {
-                    tx.voxels.remove(key)?;
+                    tissue.push((key.clone(), None));
                     removed += counted;
                 }
                 Some(row) => {
@@ -4065,7 +4075,7 @@ fn apply_as(
                     }
                     // (modern guns, slice 2a: seared round its track)
                     let row = if seared && matches!(effect, Effect::Crushed | Effect::Dented(_)) { VoxelRow { state: crate::schema::VoxelState::Charred, mark: 0, ..row } } else { row };
-                    tx.voxels.upsert(key.clone(), row)?;
+                    tissue.push((key.clone(), Some(row)));
                 }
             }
         }
@@ -4089,7 +4099,7 @@ fn apply_as(
             for n in rim {
                 let row = rows[&n];
                 if row.state != crate::schema::VoxelState::Charred {
-                    tx.voxels.upsert(n.clone(), VoxelRow { state: crate::schema::VoxelState::Charred, mark: 0, ..row.clone() })?;
+                    tissue.push((n, Some(VoxelRow { state: crate::schema::VoxelState::Charred, mark: 0, ..row.clone() })));
                 }
             }
         }
@@ -4165,7 +4175,7 @@ fn apply_as(
                     origin,
                     cells,
                 };
-                let (split, gone, made) = freed.commit(tx, req, &outcome, &sever_knobs, now_ms)?;
+                let (split, gone, made) = freed.commit(tx, req, &outcome, &sever_knobs, now_ms, &mut tissue)?;
                 removed += gone;
                 // (the bow: an arrow lodged in it goes with its part)
                 if !crate::shot::lodged_in(&tx.read(), *body)?.is_empty() {
@@ -4415,6 +4425,9 @@ fn apply_as(
                 blunt.inner_wounds(tx, &mut ledger, &bleed, (req.attacker, &req.weapon), now_ms)?;
             }
         }
+        // swell and release consult live views of the body. Every
+        // removal, transfer and replacement must be visible by now.
+        write_tissue(tx, tissue)?;
         let struck_bodies: Vec<BodyId> = placed_bodies
             .iter()
             .map(|(body, _, _, _)| *body)
@@ -7183,6 +7196,25 @@ struct Freed<'a> {
     cells: &'a [sever::Cell],
 }
 
+// Fold3's typed table writes read the previous value. An out-of-order
+// edit makes that next read remerge the pending run. Sorting *all* edits
+// once avoids rebuilding a growing run for each cell of a severed limb.
+// A stable sort keeps a crush followed by a removal in precisely that
+// order. No edits cross strike or transaction boundaries.
+fn write_tissue(
+    tx: &ArenaWrite<'_>,
+    mut edits: Vec<(VoxelKey, Option<VoxelRow>)>,
+) -> fold3::Result<()> {
+    edits.sort_by(|a, b| a.0.cmp(&b.0));
+    for (key, row) in edits {
+        match row {
+            Some(row) => tx.voxels.upsert(key, row)?,
+            None => { tx.voxels.remove(&key)?; }
+        }
+    }
+    Ok(())
+}
+
 impl Freed<'_> {
     /// Walk the body for what came loose and write it: crumbs removed,
     /// each free group moved to a new body with a `pieces` row and its
@@ -7196,6 +7228,7 @@ impl Freed<'_> {
         outcome: &Outcome,
         knobs: &SeverKnobs,
         now_ms: u64,
+        tissue: &mut Vec<(VoxelKey, Option<VoxelRow>)>,
     ) -> fold3::Result<(sever::Split, u32, Vec<(BodyId, Vec<VoxelKey>)>)> {
         let cells = self.cells;
         // skin holds in a row nothing has been taken from (against the
@@ -7216,7 +7249,7 @@ impl Freed<'_> {
         );
         let mut gone = 0u32;
         for &i in split.crumbs.iter().chain(&split.torn) {
-            tx.voxels.remove(&cells[i].key)?;
+            tissue.push((cells[i].key.clone(), None));
             gone += 1;
         }
         if split.free.is_empty() {
@@ -7244,15 +7277,6 @@ impl Freed<'_> {
         };
         let blade = blade_velocity(&req.path, req.span_ms, interval);
 
-        // Every old key is removed before any new key is written: in fold3,
-        // alternating removes and inserts in one transaction costs time
-        // that grows with the square of the rows touched (about 26 µs a
-        // voxel at 4000 voxels, against 0.6 µs with all removes first).
-        for group in &split.free {
-            for &i in group {
-                tx.voxels.remove(&cells[i].key)?;
-            }
-        }
         let mut made = Vec::new();
         // (the shape it was made in: slice 3)
         let figures = crate::growth::formed(&tx.read(), self.body)?;
@@ -7268,7 +7292,8 @@ impl Freed<'_> {
                     body: id,
                     ..c.key.clone()
                 };
-                tx.voxels.upsert(key.clone(), c.row.clone())?;
+                tissue.push((c.key.clone(), None));
+                tissue.push((key.clone(), Some(c.row.clone())));
                 if let Some(n) = count.get_mut(c.key.part as usize) {
                     *n += 1;
                 }
@@ -8342,6 +8367,53 @@ mod tests {
         let db = schema::memory();
         bodies::spawn(&db, PLAYER, "player").unwrap();
         db.read(|r| body_cells(r, PLAYER)).unwrap()
+    }
+
+    #[test]
+    fn sorted_tissue_matches_direct_writes_and_live_views() {
+        let run = |sorted: bool| {
+            let db = schema::memory();
+            bodies::ensure_spawned(&db).unwrap();
+            let changes = db.read(|r| r.voxels.subscribe());
+            let live = db.write(|tx| {
+                let mut edits = Vec::new();
+                for body in [CLONE, PLAYER] {
+                    let cells = body_cells(&tx.read(), body)?;
+                    for (i, (key, row, _)) in cells.into_iter().rev().step_by(53).enumerate() {
+                        let crushed = VoxelRow { state: VoxelState::Crushed, ..row.clone() };
+                        edits.push((key.clone(), Some(crushed.clone())));
+                        if i % 2 == 0 {
+                            // Damage, then detach or destroy the same cell.
+                            edits.push((key.clone(), None));
+                            if i % 4 == 0 {
+                                edits.push((VoxelKey { body: body + 1000, ..key }, Some(crushed)));
+                            }
+                        } else {
+                            edits.push((key, Some(VoxelRow { mark: 1, ..row })));
+                        }
+                    }
+                }
+                if sorted {
+                    write_tissue(tx, edits)?;
+                } else {
+                    for (key, value) in edits {
+                        if let Some(row) = value {
+                            tx.voxels.upsert(key, row)?;
+                        } else {
+                            tx.voxels.remove(&key)?;
+                        }
+                    }
+                }
+                let counts = tx.intact.iter().collect::<fold3::Result<Vec<_>>>()?;
+                Ok((counts, caps::read_in(tx, PLAYER)?, caps::read_in(tx, CLONE)?))
+            }).unwrap();
+            let committed = db.read(|r| r.intact.iter().collect::<fold3::Result<Vec<_>>>()).unwrap();
+            assert_eq!(live.0, committed);
+            let delta = changes.try_recv().unwrap().unwrap().changes;
+            assert!(changes.try_recv().unwrap().is_none());
+            (live, delta)
+        };
+        assert_eq!(run(true), run(false));
     }
 
     /// The body rows (cell y) holding `part`'s Nerve voxels, low to high.
