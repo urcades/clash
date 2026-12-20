@@ -5047,8 +5047,16 @@ fn apply_as(
             }
             .line(&tx.read())?);
         }
-        if let Some(layers) = batch.as_deref_mut().and_then(|b| b.layers.as_mut()) {
-            layers.recycle(armoured, worn);
+        if let Some(batch) = batch.as_deref_mut() {
+            if let Some(layers) = &mut batch.layers {
+                layers.recycle(armoured, worn);
+            }
+            if placed_bodies.len() == 1
+                && let Some((_, pose)) = posed.first()
+                && let Some((body, placed, ..)) = placed_bodies.pop()
+            {
+                batch.placement.recycle(body, pose, placed);
+            }
         }
         if let Some(t) = &mut timer { t.leaving(); }
         Ok(Struck {
