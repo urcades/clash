@@ -414,9 +414,9 @@ test("the_hint_offers_e_and_e_plus_click", () => {
   assert.equal(Hud.swapBox({ offer: null }), null);
 });
 
-test("a_put_refusal_shows_on_the_swap_line", () => {
+test("refusals are visible even when there is no interaction prompt", () => {
   const texts = (ctx) => ctx.calls.filter((c) => c[0] === "fillText").map((c) => c[1]);
-  for (const error of ["put: hand 0 holds nothing", "swap: the other hand is not free"]) {
+  for (const error of ["put: hand 0 holds nothing", "swap: the other hand is not free", "Flinched before firing"]) {
     const box = Hud.swapBox({ offer: null, error });
     assert.equal(box.error, error);
     const ctx = recorder();
