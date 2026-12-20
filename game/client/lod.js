@@ -83,7 +83,7 @@ window.Lod = (() => {
       for (const p of pieces.values()) {
         const n = p.faces, [cx, cy, cz] = p.cube;
         p.mesh = { key: m.key, box: [cx * size, cy * size, cz * size, (cx + 1) * size, (cy + 1) * size, (cz + 1) * size],
-          pos: new Float32Array(12 * n), uv: new Uint16Array(16 * n), info: new Uint8Array(16 * n), block: new Uint32Array(4 * n), index: quads(n), faces: n };
+          pos: new Float32Array(12 * n), uv: new Uint16Array(16 * n), info: new Uint8Array(16 * n), block: new Uint32Array(4 * n), index: m.index === null ? null : quads(n), faces: n };
       }
       // then each face (or its part in a cube) copied into its piece
       for (let j = 0; j < parts.length; j += 6) {

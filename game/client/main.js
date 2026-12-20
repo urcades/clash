@@ -5969,7 +5969,7 @@ const duelMain = (DM) => {
       return;
     }
     placeLoad = { id: ++placeJobs, msg, task: Place.later(msg.plan), b: null, changes: [], came: [], local: new Set(), done: false, t0: performance.now() };
-    w.postMessage({ t: "build", id: placeLoad.id, text: msg.plan, lod: lodEnabled, focus: DM && DM.pos ? [DM.pos[0], DM.pos[2]] : null });
+    w.postMessage({ t: "build", id: placeLoad.id, text: msg.plan, lod: lodEnabled, sharedQuads: true, focus: DM && DM.pos ? [DM.pos[0], DM.pos[2]] : null });
   }
   // the built place `b` used: the server's, drawn with `meshes` (the rest
   // to come), the fight's changes made so (`msg`'s, then `later`'s)

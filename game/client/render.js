@@ -2704,7 +2704,9 @@ void main() {
     return t;
   }
   function dropChunk(gl, c) {
-    gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao);
+    gl.deleteBuffer(c.buf);
+    if (c.ibuf) gl.deleteBuffer(c.ibuf); // shared quad indices live with the arena
+    gl.deleteVertexArray(c.vao);
     for (const l of c.lods || []) if (l && l.vao) dropChunk(gl, l);
   }
   // (far chunks) the meshes cut into cubes when the place is drawn simply far off
@@ -2712,7 +2714,7 @@ void main() {
   // synchronous fallback still arrive as whole columns.
   const pieces = (a, meshes) => (a.lod && !meshes[0]?.box ? window.Lod.split(meshes, a.lod.size) : meshes);
   function uploadPiece(gl, a, m) {
-    const c = uploadChunk(gl, m);
+    const c = uploadChunk(gl, m, a);
     if (a.lod && m.box) {
       c.box = m.box;
       c.ground = m.data ? m.ground : window.Lod.ground(m, a.lod.groundCount);
@@ -2757,7 +2759,7 @@ void main() {
     }
     const at = new Map(a.chunks.map((c, i) => [c.key, i]));
     for (const m of meshes) {
-      const c = uploadChunk(gl, m), i = at.get(m.key);
+      const c = uploadChunk(gl, m, a), i = at.get(m.key);
       if (i !== undefined) { dropChunk(gl, a.chunks[i]); a.chunks[i] = c; } else { at.set(m.key, a.chunks.length); a.chunks.push(c); }
     }
     a.version++; // (L1: the shadows drawn again)
@@ -2904,9 +2906,12 @@ void main() {
   // (4 bytes), (bodies, slice 3) its block (u32))
   // (load in the background: a chunk the place's worker packed, Place.pack,
   // comes with its `data` and bounds; one from Place.mesh is packed here)
-  function uploadChunk(gl, m) {
+  function uploadChunk(gl, m, arena = null) {
     const { data, lo, hi } = m.data ? m : window.Place.pack(m);
-    const vao = gl.createVertexArray(), buf = gl.createBuffer(), ibuf = gl.createBuffer();
+    // Only negotiated worker quads share the index buffer. Keep explicit
+    // index data (older workers, edits and other meshes) exactly as supplied.
+    const shared = arena && m.index === null;
+    const vao = gl.createVertexArray(), buf = gl.createBuffer(), ibuf = shared ? null : gl.createBuffer();
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
@@ -2918,11 +2923,22 @@ void main() {
     gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 28, 20);
     gl.enableVertexAttribArray(3);
     gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, 28, 24);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
+    if (shared) {
+      // Grow the same WebGLBuffer so previously bound VAOs remain valid.
+      const q = arena.quads || (arena.quads = { buffer: gl.createBuffer(), capacity: 0 });
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, q.buffer);
+      if (q.capacity < m.faces) {
+        const capacity = 2 ** Math.ceil(Math.log2(Math.max(1024, m.faces)));
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, window.Place.quadIndices(capacity), gl.STATIC_DRAW);
+        q.capacity = capacity;
+      }
+    } else {
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
+    }
     gl.bindVertexArray(null);
     // (L2: its bounds, m, for the flames' shadows)
-    return { key: m.key, vao, buf, ibuf, count: m.index.length, lo, hi };
+    return { key: m.key, vao, buf, ibuf, count: shared ? 6 * m.faces : m.index.length, lo, hi };
   }
   // (the yard, worn) which patterns take the wear: stone's (flags, cobbles,
   // ashlar, rock); statues and their hollows are carved (no worn edges or

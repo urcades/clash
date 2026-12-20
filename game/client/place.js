@@ -1023,6 +1023,18 @@ window.Place = (() => {
     }
     return true;
   }
+  // Every quad uses the same prefix. A worker may omit this array when
+  // the page has negotiated a shared element buffer (index === null).
+  function quadIndices(faces) {
+    const index = new Uint32Array(6 * faces);
+    for (let q = 0, i = 0; q < faces; q++) {
+      const v = 4 * q;
+      index[i++] = v; index[i++] = v + 1; index[i++] = v + 2;
+      index[i++] = v; index[i++] = v + 2; index[i++] = v + 3;
+    }
+    return index;
+  }
+
   function mesh(b, opts = {}) {
     const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
     const { keys = null, skip = null, only = null, whole = false } = opts;
@@ -1180,8 +1192,7 @@ window.Place = (() => {
     }
     const out = [];
     for (const c of chunks.values()) {
-      const index = new Uint32Array(6 * c.faces);
-      for (let q = 0; q < c.faces; q++) index.set([4 * q, 4 * q + 1, 4 * q + 2, 4 * q, 4 * q + 2, 4 * q + 3], 6 * q);
+      const index = opts.sharedQuads ? null : quadIndices(c.faces);
       out.push({ key: c.key, pos: Float32Array.from(c.pos), uv: Uint16Array.from(c.uv), info: Uint8Array.from(c.info), block: Uint32Array.from(c.block), index, faces: c.faces });
     }
     // (a chunk asked for with nothing left in it: empty, so its old faces go)
@@ -1285,6 +1296,6 @@ window.Place = (() => {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, later, flat, current, use, listen, mesh, CHUNK,
     near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, climbAt, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
-    apply, chunkKey, chunkMm, touching, redraw, pack, takeChunks,
+    apply, chunkKey, chunkMm, touching, redraw, pack, takeChunks, quadIndices,
   };
 })();
