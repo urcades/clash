@@ -16,16 +16,123 @@ later work may already have done.
 Cross-checked against the weather project and its fix-ups (generations 37 and
 38) on 2026-12-09: no item is wholly cleared; six are partly done and say so.
 
+Brought up to date on 2026-12-19 (through PR #199, generation 106): section
+0 records what was built since, much of it outside this list, and where the
+game turned (the Tower is now its world); four items are cleared and about
+thirty are marked partly done or to check; section 9 holds what the recent
+threads left open.
+
 | Tier | Items | In short |
 |---|---|---|
-| 1. Judge in play first | 9 | The flail and the sound pass, unplayed; a few older calls with no verdict on record. |
-| 2. Fix-ups | 37 | Things that look or act wrong: tests failing on main, ragdolls passing through, lost marks, gaps in the server's checks. |
+| 0. Since the list was made | n/a | What 2026-12-11 to 12-19 built, mostly outside this list, and where the game turned. |
+| 1. Judge in play first | 11 groups | The flail and the sound pass, unplayed; a few older calls with no verdict on record. |
+| 2. Fix-ups | 38 | Things that look or act wrong: tests failing on main, ragdolls passing through, lost marks, gaps in the server's checks. |
 | 3. Tuning | 20 | Starting-point numbers never tuned, and constants that should be knobs. |
 | 4. Small improvements | 70 | Finishing touches: a missing look, a missing case, the clone not doing what the player can. |
 | 5. Quality of life | 13 | Controls, readouts, menus and keys. |
-| 6. Larger additions | 36 | New mechanics inside the systems we have. |
-| 7. New projects | 9 | Ideas big enough for their own design conversation. |
+| 6. Larger additions | 37 | New mechanics inside the systems we have. |
+| 7. New projects | 7 | Ideas big enough for their own design conversation. |
 | 8. Open questions | 12 | Decisions only the owner can make. |
+| 9. Left by the work since | 25 | The Tower's next places, its story mode, Shellshock's leftovers, bodies and beasts. |
+
+---
+
+## 0. Since the list was made (2026-12-11 to 2026-12-19)
+
+Brought up to date on 2026-12-19, through PR #199 (generation 106). Most of
+the work since 2026-12-11 was outside this list. It is recorded here so the
+list stays the one place to see what is done and what is left. Each PR's
+details are in `docs/BACKLOG.md`'s status table.
+
+**Where the game turned**
+
+- **The Tower is the game's world** (Ed, 2026-12-18). The modes become places
+  in it: Shellshock is a round floor of the Tower (floor 20, the wheel), the
+  melee deathmatch is to be another floor, the ring a sunken pit in a ruined
+  quarter of the ground town, and the field is to be removed. The Tower's
+  story mode (one tower per player, a run with no reset, wounds that last,
+  a town as the only safe place, monsters, altars, coin) is specified, not
+  built: "The Tower: story mode spec" (Claude artifact, 2026-12-17). Its
+  coarse structure is locked (the Broken tower, 96 m floors, 10 bands, the
+  cloud deck from floor 21 to 40, the Sea to Sierra land).
+- **Guns became a main mode, not an Easter egg.** Shellshock, a guns-only
+  deathmatch in power armour, is the most played mode; the Tower itself keeps
+  to no guns.
+- **The Dwarf Fortress gaps were closed one by one** (review, 2026-12-17):
+  grappling, tendons and the feeling nerve, an organ's own material, harder
+  blows on the downed, non-human bodies (the dog), crippling over killing,
+  more expressive gibs.
+- **Two older calls were overturned**: the inventory has carried slots now
+  (the grid bag was turned down in 2026-12), and the hub has shops.
+
+**Built outside this list**
+
+- Hits and cuts: instant hits (a page's own blow felt and cut at contact,
+  2026-12-11); deeper cuts, slices 1 to 7 (the blow log, edges round bone,
+  light cuts through cloth, a swing fits its range, a step back when too
+  near, 2026-12-14); blades turned by armour stop, spark and ring (#72).
+- Networking and the server: faster networking (#52, #55, #56, #59, #68),
+  rewound hits and faster round judging (#71, #87), falls held to their time
+  in the air (#70), the deathmatch reset under the 64 MB limit (#75, #115),
+  the water grid touching only changed chunks (#102, #107, #110), smaller
+  sends (#112), block damage as deltas (#168), level plans as cached files
+  (#169), bodies freed from walls (#92), dead fighters' gear dropped where
+  they fall (#108).
+- The shared Rust core and native bots: slices 1 to 5r (#61, #74, #79), bots
+  inside the server for guns and melee (#81, #95), throwing (#114), guards
+  (#116), corpses laid at death (#93, #99).
+- Shellshock: the mode (#54), bots in modern armour (#80), bots grip guns as
+  guns (#67), muzzle flashes (#77), blood on power armour and corpses that
+  keep taking shots (#78), near-miss cracks and clicky reloads (#76), hit
+  feedback on armour (#111), loot strewn each round (#113), automatic fire
+  keeps its cadence (#101); its own 96 m yard (#100) worn and decorated
+  (#118 to #126, #139), then a floor of the Tower (#183, #185, #187, #188),
+  then the wheel (#196) with the Tower, town, clouds and night lights round
+  it (#199).
+- Guns: the gun range with magazines and racks of guns (#73, #85); eleven
+  modern and energy guns (#86, #90, #91, #94), the beam since taken out of
+  play (#105); frag grenades on the body, cooked, thrown or set off by a
+  round (#146, #191, #194); bullets bite per-calibre craters into walls
+  (#189, #197); grenades dig craters (#161); close heavy rounds spatter the
+  wall behind (#159); knockback by true momentum (#151).
+- Bodies: crippling (give in with K, desperate one-armed fire, felt wounds,
+  bots hunting the downed: #127, #146); expressive gibs (#128); each organ
+  its own material and harder blows on the downed (#130); tendons and the
+  feeling nerve (#132); grappling, slices 1 to 3 and its hint (#129, #131,
+  #137, #140); falls that kill, terminal velocity and a scream on the way
+  down (#147, #152); getting up, crawling and the army crawl through real
+  poses (#153 to #155); cries shaped by distance, walls and weather (#156).
+- Beasts: the meadow and the dog that falls, trots, is petted, bites,
+  latches and shakes, a pack that eats the dead, deer to hunt (#133, #136,
+  #143, #148, #160, #163).
+- The look: hair, faces and beards (#53); 53 outfits on the Look screen and
+  as real worn items (#58, #63, #66); the painted look always on (#60, #62);
+  light in fog without hard edges (#65); lightning and thunder that light the
+  level (#135, #192); a look of its own for each duel opponent (#175).
+- Interface: the HUD's bottom bar (#82, #98); R reloads and Esc opens a menu
+  (#83); flat death screen, report and match-over card (#88, #106); 1 to 9
+  quick-switch (#157); TAB remade as a body-shaped grid (#195); eight carried
+  slots, packs by slot, the parcel as a real item (#198).
+- The Tower: walk it to the cloud deck (#144); the root city ported in with
+  its canal gate, statues, townsfolk, lamps, interiors, skyline and far
+  facades (#164, #165, #177 to #182); thick fog that ebbs (#171); snow on the
+  town (#184); rain no longer whites out lamps (#186); the hub's talk, a
+  smith's shop and a fetch errand (#190).
+- Loading: no bare-room flash on joining (#166); faces hidden by neighbours
+  skipped (#167); levels built in slices and meshed in a worker, nearest
+  first (#170); far chunks drawn simply (#173).
+
+**Cleared from the list below** (taken out, not only marked)
+
+- The deathmatch's "not played by the owner": played since 2026-12-15.
+- The bots' helper's cost of 40 % of a core and 500 MB: bots run natively in
+  the server (#81, #95).
+- Arena selection (section 7): built, and now folding into the Tower.
+- Bodies stuck in walls after a shot or a fall (found 2026-12-17): fixed
+  (#92).
+
+Partly done items keep their place below with a "partly done" note naming
+the PR.
 
 ---
 
@@ -49,7 +156,7 @@ section 8)
 **The deathmatch** (generations 40 to 54; `docs/superpowers/specs/2026-12-09-deathmatch-design.md`,
 section 9)
 
-- Not played by the owner. Measured at 60 fps with six fighting and 50 corpses
+- Measured at 60 fps with six fighting and 50 corpses
   (day and night snow, 1024x768, one Mac); not checked full screen, on retina,
   or on another graphics card (guess: over 16 ms at twice 1920x1080).
 - Not checked: a corpse in armour up close; the owner's own death and respawn
@@ -60,10 +167,12 @@ section 9)
 - A respawn reloads the page (a few seconds).
 - Scores are in the durable store now (rules as data, slice 5): a restart
   carries the match on.
-- The bots' helper costs about 40 % of a core and 500 MB; the image is 194 MB
-  of the 200 allowed (trimmed 2026-12-10).
+- The image is 194 MB of the 200 allowed (trimmed 2026-12-10). (The bots'
+  helper's cost is gone: bots run natively in the server, #81, #95.)
 - Laying 50 corpses at once stalls the server and the bots' queued lines are
   then refused as too fast (paint, wraps); a fix was being built 2026-12-10.
+  (check: native bots, #93's corpse laid at death and #115's reset may have
+  ended this)
 - A bot once fell through the floor while limp; a bot swung a spear one-handed
   and was refused (the duel's clone shows the same warning); a leftover bow
   piece with no item lying as it (cause not found).
@@ -81,7 +190,8 @@ section 9)
 **Rules as data** (generations 62 to 69; `docs/superpowers/specs/2026-12-10-rules-as-data-design.md`,
 section 13)
 
-- Not played by the owner. Changes to judge: rain now soaks the bots (the page
+- Played only as far as the deathmatch plays since 2026-12-15. Changes to
+  judge: rain now soaks the bots (the page
   soaked only the player and the clone); a body dropped in from 4 m at spawn
   takes no fall damage; a deathmatch blow 1 m beside its target is refused
   (main took it); weather changes reach warmth at once, not eased over 3 s;
@@ -94,7 +204,8 @@ section 13)
   tested with simulated lag, not real jitter; ragdoll and piece targets not
   checked. `dm.lag_ms` plus interp plus band past about 400 ms reads beyond
   the store's 500 ms.
-- A restart drops the bots (new ones come in, tallies kept); a human page
+- A restart drops the bots (new ones come in, tallies kept) (check: native
+  bots since #81); a human page
   that never comes back is laid at its spawn point; a bot's running life isn't
   counted as its longest; not checked: a restart during the end-of-match
   board, or on the live site.
@@ -165,13 +276,16 @@ each slice's "As built" note)
   may need lowering. (slice 7)
 - Fog banks read as gentle variation, not walls (`fog.bank_pm`). (slice 5)
 - Breath puffs are small; snow shows faint straight lines across its surface;
-  torch-halo shots showed faint streaks on a tower. (slices 6, 3, L3)
-- None of the weather sounds were heard by ear; 60 fps never measured in a visible
+  torch-halo shots showed faint streaks on a tower. (slices 6, 3, L3) (partly
+  done: light in fog lost its hard edges, #65; snow settles on the Tower
+  town, #184)
+- None of the weather sounds were heard by ear (thunder came with lightning,
+  #135, #192); 60 fps never measured in a visible
   window (every builder's pane was hidden).
 - Over budget, briefly: turning the wind's direction remeshes drifts at about 10 ms
   a worker step for 12 s; a very heavy bleed in rain about 3 ms a worker step.
-- Rain fills hashed hollows only (rain everywhere cost 27 ms a step); the rest of
-  the ground only looks wet. Lying snow is a shared amount, only touched columns
+- Rain no longer pools in hollows at all (#117 took the puddles out; rain
+  everywhere cost 27 ms a step); the ground only looks wet. Lying snow is a shared amount, only touched columns
   stored. The field's stream, race, ditch, cistern and undercroft stay
   level-driven (making them voxel water would move pinned tests).
   (Snow on bodies and the view, listed here before, was built by fix-up 3.)
@@ -196,6 +310,8 @@ each slice's "As built" note)
 
 - Every level is a first guess, to be tuned by ear, including the interface's own
   volume and the held sounds and priorities. (project 1; sound spec, section 10)
+  (partly done: gun cracks and reloads retuned, #76; cries shaped by distance,
+  walls and weather, #156; the sound and interface sliders moved into TAB, #82)
 - The clone now hears every new world sound (bows drawing, reloads, the bell) at
   loudnesses set in `noise.js`. How it reacts is to be judged in play. (project 1;
   sound spec)
@@ -228,9 +344,16 @@ Wrong behaviour, bugs, and things that look or act broken.
   `a_strong_enough_body_unlocks_a_great_weapons_one_hand`) still expect the old
   parts lists and grams. An earlier check put some client failures down to cloud
   machines (pose pins, timing); worth sorting which is which. (side list: items as
-  matter; side list: ranged part 3; status)
+  matter; side list: ranged part 3; status) Threads since 2026-12-17 also
+  found these failing on main: `dm::tests::a_blow_is_checked_where_the_target_was_when_the_attacker_saw_it`,
+  `connect_gets_full_state` (tuning count), `seed_writes_every_material`,
+  `the_kind_and_undead_lines`, and three dm/wire lib tests (2026-12-19).
+- The page's digest of the yard differs from the server's (counts match).
+  (level loading, 2026-12-18)
 - A deploy that bumps the save format still wipes the floor and everything lying on
-  it. (project 6, persistence)
+  it. (project 6, persistence) Since 2026-12-17 a bump moves the old store
+  aside (`*.v<old>-<secs>`) instead of failing to open it (#142); nothing is
+  carried over. This matters more now that the Tower is to keep a run.
 
 **The flail**
 
@@ -271,7 +394,9 @@ Wrong behaviour, bugs, and things that look or act broken.
 - A menu-dressed clone mid-trip keeps dressing; a menu that strips it bare
   mid-fight reads as lost pieces. (side list: armour stand)
 - Bullet holes are lost on a reload (the block's chip is kept). (side list: ranged
-  part 3)
+  part 3) (partly done: rounds bite real per-calibre craters into walls, #189,
+  and bots' and others' rounds bite too, #197; the bites are still the page's
+  own, so a reload or a new joiner loses them: bullet bites slice 2)
 - A round meets a block at its muzzle speed, not the speed it arrived at, so a
   rifle round through stone at range is judged too hard. (side list: ranged part 3)
 - A throw the server refuses: a mace and a morning star, one in each hand, seemed to
@@ -282,7 +407,8 @@ Wrong behaviour, bugs, and things that look or act broken.
 
 - The server does not know the walls: only the browser cuts a swing short, and a
   blade that starts inside a wall is not stopped. (project 3; side list) (check:
-  the arena's slices may have given the server the place's blocks)
+  the arena's slices may have given the server the place's blocks; the native
+  bots' live contacts do meet walls, #95, but only for bots)
 - A page can leave a fall unreported; the server only caps a reported one. (side
   list: arena slices 2 and 3)
 - The server holds, rests and lands bodies by the place's original plan, not its
@@ -409,7 +535,9 @@ Finishing touches to systems that work.
   (check: may be helped by the ladder's temperament)
 - It does not choose the batch 2 weapons. (project 2) (check: may be done by the
   ladder's kit at the bell)
-- It never puts on a pack or loots. (project 6, inventory)
+- It never puts on a pack or loots. (project 6, inventory) The deathmatch bots
+  don't pick anything up either: not the guns and ammo strewn each round
+  (#113). This is the scavengers' and thieves' mind in the Tower.
 - It never goes to the rack for throwing knives or javelins. (side list: ranged
   part 3)
 - It stands still to draw a bow, and never answers your bow with its own. (side
@@ -431,7 +559,9 @@ Finishing touches to systems that work.
   hides you from it by the one sight measure, and at night it fetches a sconce
   torch and lights it at a fire)
 - It does not plan around pain or retching beyond its refusals, and does not know of
-  broken ribs or skull. (side list: blood; side list: project 12)
+  broken ribs or skull. (side list: blood; side list: project 12) (partly done:
+  native bots feel their wounds and give in when hopeless, #146; bots hunt
+  the downed, #127; the clone and bots grapple, #140)
 - It walks back from its stand, so its first blow comes about 10 s later. (side
   list: armour stand) (check: the ring has no stand trips)
 
@@ -472,7 +602,8 @@ Finishing touches to systems that work.
 - Drawn against hit: a curved tip or an axe's beard is drawn a little off where it
   hits. (project 2) (check: may be done by weapon damage slice 2's worn item)
 
-**Inventory**
+**Inventory** (check each against #195 and #198, which remade TAB and gave the
+body eight carried slots and packs by slot)
 
 - A pouch thing is drawn where a roll hangs, upright. (project 6, inventory)
 - A blow does not meet what hangs on the body (only the stowed item is solid).
@@ -488,6 +619,9 @@ Finishing touches to systems that work.
 **Bodies, blood and the insides**
 
 - Arteries and the four new organs draw as muscle and gut. (side list: blood)
+  Each organ has its own material now (#130) and spills are bigger (#128),
+  but the colours still wait (they would move a pinned look). Tendons and the
+  feeling nerve have colours of their own (#132).
 - The forearm and wrist hold almost no artery voxels; the trunk artery has a gap
   through the gut. (side list: blood)
 - A blade passing a belt roll without touching the body never hits it. (side list:
@@ -511,7 +645,8 @@ Finishing touches to systems that work.
 
 - The pelvis does not turn to the travel. (side list: project 12)
 - The jump reaches 1.2 m for every body; nothing in the field is climbable between
-  1.2 and 2 m. (side list: arena slice 1)
+  1.2 and 2 m. (side list: arena slice 1) (partly done: ladders climb, #125;
+  bodies crawl and get up through real poses, #153 to #155)
 
 **The place and hazards**
 
@@ -520,14 +655,17 @@ Finishing touches to systems that work.
   (partly done by weather slices 2 and 7: oil on water floats and burns; open
   ground looks wet in rain)
 - Fire: braziers and candles burn contained; burnt timber is gone, not charcoal; no
-  embers; a pot on its shelf does not break. (side list: hazards)
+  embers; a pot on its shelf does not break. (side list: hazards) (partly done:
+  energy hits leave glowing embers and scorch, #91; the flamethrower's oil
+  lingers and burns, #90)
 - Mechanisms: turning parts stay solid where built; the wheel's paddles carry no
   one; doors cannot be barred; the chandelier does not scatter its candles. (side
   list: hazards)
 - The place does not mark thrown things; edge bites in blocks only in clicked
   swings. (side list: arena slices 4 and 5) (partly done by fix-up 8: every
   swing's blow on a wall or floor is now heard and leaves a scratch, dent or
-  scrape; these are the page's scuffs, not bites taken out of the block)
+  scrape; these are the page's scuffs, not bites taken out of the block;
+  rounds bite real craters since #189, grenades dig bowls since #161)
 
 **The ladder**
 
@@ -535,7 +673,8 @@ Finishing touches to systems that work.
   wounds); walking out it may stop to pick a weapon up. (project 9)
 - Blood on the opponent's weapons is not kept. (project 9)
 - The after-fight report is unchanged (the run's lines are on the death screen).
-  (project 9)
+  (project 9) (partly done: both flattened to the bar's type, #88; repeated
+  lines like "A hard fall on the X: bruised." are not merged yet)
 
 **Readout and logs**
 
@@ -565,7 +704,8 @@ Controls, readouts, menus and convenience.
 
 **Readouts and menus**
 
-- No carried-weight line in TAB. (project 6, inventory)
+- No carried-weight line in TAB. (project 6, inventory) (check: #198 weighs
+  what is carried against the body's muscle)
 - The weight readout is the weight at spawn: it does not change as a body loses
   parts or at the terminal. (side list: stats; project 9)
 - The terminal shows figures, not what a point will make them. (project 9)
@@ -575,7 +715,8 @@ Controls, readouts, menus and convenience.
 - The automaton's pry has no progress on the HUD and no reach check. (side list:
   creatures)
 - A debug readout of the player's figures sits at the lower centre edge: remove it
-  when the game leaves the test arena. (side list: stats)
+  when the game leaves the test arena. (side list: stats) (check: the HUD bar,
+  #82, put your figures in its lower left)
 - The backtick menu's change of frame, muscle or fat is a full rebuild that wipes
   wounds and starts the life's growth over. (side list: stats)
 - `R` clears the spared opponents' waiting rows. (project 9) (guess: may be wanted
@@ -584,7 +725,9 @@ Controls, readouts, menus and convenience.
 **Keys**
 
 - Nobody has allocated keys across what is left (a wrap key, suit cycling, test
-  aids). `CLAUDE.md` lists I, M, O, U, Y and digits as free; `BACKLOG.md` says O,
+  aids). Taken since: R reloads and Esc opens the menu (#83), 1 to 9
+  quick-switch (#157), K held gives in (#127), E with a hand's button grabs
+  (#129), U hones. `CLAUDE.md` lists I, M, O, U, Y and digits as free; `BACKLOG.md` says O,
   E, Y, M and U are taken. Settle the list; test aids could move to the tuning
   panel. (open questions)
 
@@ -613,6 +756,9 @@ New mechanics inside the systems we have.
   their old rows). (project 13)
 - On-body magazines as matter: shot, exploding, cut or battered, dropped; picking
   one up puts it on the body; a plate carrier adds places. (owner, 2026-12-08)
+  (partly done: magazines are items with real rounds in chest-rig pouches,
+  #73, picked off racks, #85; a grenade on the body goes off when shot, #146.
+  Not yet: a magazine shot or battered)
 
 **Armour**
 
@@ -623,6 +769,8 @@ New mechanics inside the systems we have.
 
 - Healing over time, or by rest or bandages (set aside when healing after each kill
   was picked). Fire and cauterising, undesigned. (side list: stats; project 5)
+  Reopened by the Tower: wounds last a run and an inn's night mends them
+  (Tower spec, 2026-12-17). Energy wounds are cauterised already (#86).
 - Nothing mends a bone. (side list: project 12)
 - Ragdolls: broken bones as loose hinges; corpses that burn. (side list:
   project 11)
@@ -662,14 +810,19 @@ New mechanics inside the systems we have.
 
 - Climbing and more involved traversal: "definitely want to support climbing or
   more involved traversal at some point"; climbing ropes and chains. (owner,
-  2026-12-06; side list: arena)
+  2026-12-06; side list: arena) (partly done: ladders, #125; crawling, #154,
+  #155. The Tower spec adds placed ropes and deployable ladders that stay
+  for later adventurers)
 - Structural stress ("later for sure"): knocked-out blocks as rubble, pieces that
-  topple. (owner, 2026-12-06; side list: arena)
+  topple. (owner, 2026-12-06; side list: arena) (partly done: grenades dig
+  craters and the ground sinks, #161; cages fall with their chains, #161)
 - Moving surfaces. (project 10; side list: arena)
 - A deliberate shove off a ledge. (side list: arena)
 - Loose pieces of the place as improvised weapons. (side list: arena)
 - Falling onto another body. (side list: arena slices 2 and 3)
-- No knock-down on ice (the game has no temporary knock-down). (side list: hazards)
+- No knock-down on ice. (side list: hazards) The game has temporary
+  knock-downs now (a wrestling throw, #131; getting up through real poses,
+  #153), so this is smaller than it was.
 - Death in icy water, and water freezing in the cold. (side list: hazards)
   (partly done by weather slice 6: chill, shivering, numb hands and a tiring
   cold body are built, one rule for both bodies)
@@ -711,13 +864,8 @@ New mechanics inside the systems we have.
 
 Each needs its own design conversation first.
 
-- **Arena selection.** "We should allow for the ability to select an arena": the
-  original minimal square duelling chamber, the ruin refined, and a firearms-only
-  arena (the long ring: cover, thin walls, glass) where both bodies wear modern gear
-  (camo fatigues, knee pads, steel-toe boots, a plate carrier, MOLLE webbing, a
-  modern helmet). The chooser gains a place choice. (owner, 2026-12-08; ladder
-  spec, section 11)
-- **The practice arena.** No enemy, hazards kept, "to dial in all kinds of
+- **The practice arena.** (partly done: the gun range, #73; the meadow,
+  #133; walking the Tower, #144) No enemy, hazards kept, "to dial in all kinds of
   movement" (walking, running, jumping, falls, climbing, scaling, crawling,
   rolling); maybe NPCs with a little talk, or one that triggers outfit changes.
   (owner, 2026-12-08)
@@ -729,7 +877,8 @@ Each needs its own design conversation first.
   coarser/cheaper hook/blade hand"; the same for legs. A rough idea, to be
   refined. There are no altars in the game yet: the ladder's terminal is
   where points are spent today (guess: the altar is that, or replaces it).
-  (owner, 2026-12-09)
+  (owner, 2026-12-09) The Tower spec now has altars strewn through the tower
+  for lasting gains (2026-12-17).
 - **Levelling up beyond the terminal.** "Think like elden ring, but the stat
   increases actually change your body". (owner, 2026-11-19)
 - **Recorded sound and music.** Recorded or designed samples to replace the
@@ -739,7 +888,8 @@ Each needs its own design conversation first.
   bigger body. Left from the first passes: the rifle's support hand lands near the
   magazine (5 to 8 cm short); the bows' hands not touched. (owner, 2026-12-08;
   side list)
-- **Non-humanoid bodies.** Flying creatures, animals, robots, many-legged creatures,
+- **Non-humanoid bodies.** (partly done: the dog that bites, latches and eats
+  the dead, and deer to hunt, in the meadow, #133 to #163) Flying creatures, animals, robots, many-legged creatures,
   chimeras, giants, children, any body with its own rig, height or pivots; slimes,
   caustic blood, dragons; the player as a creature. (project 8; creatures spec,
   section 17)
@@ -751,7 +901,9 @@ Each needs its own design conversation first.
 Only the owner can settle these.
 
 - **Ticks:** would a tick-based model of time help anything? (open questions)
-- Should blood loss decide a fight, or mostly weaken? (open questions)
+- Should blood loss decide a fight, or mostly weaken? (open questions) (partly
+  answered: Ed likes the crippling that emerges in Shellshock, and heart hits
+  still bleed out, his pick in #87)
 - Should a lost finger bleed as a one-minute wound? (open questions)
 - Should the sword's thrust be a true puncture in flesh? (open questions)
 - May either fighter use either rack? Built that way without a ruling. (open
@@ -773,6 +925,111 @@ Only the owner can settle these.
 
 ---
 
+## 9. Left by the work since
+
+What the threads of 2026-12-11 to 2026-12-19 left open. Grouped by area;
+each says what kind of work it is.
+
+**Making the Tower the world** (thread "Make the Tower the game's world")
+
+- The melee deathmatch as its own Tower floor, revamped. (first pass
+  built: the hall stands on floor 12, the King's Guard's barracks, inside
+  the Tower's arched wall under a torn ceiling; bridges and planks over the
+  moat, eight hollow barracks with roofs you can climb, pells and braziers,
+  spawns 13 to 24 out on the floor; tools/hall-floor.py writes
+  hall-floor.txt. The Mausoleum is the second melee floor (floor 13,
+  place `crypt`, tools/crypt-floor.py from the town-map diorama's floor B:
+  burial pillars with faces, the ossuary shaft, saints' enclosures, angel
+  and skeleton statues, the gallery, a graveyard to the wall); the melee
+  match is two matches (`dm::Floors`, stores `deathmatch` and
+  `deathmatch-crypt`): a page plays where it has a seat, else where people
+  are, else the next floor in turn. Left: more cover and detail on the
+  hall's outer floor; a way to pick a floor on the title; tuning from play)
+- The ring and the 1v1 arena as a sunken pit in a ruined quarter of the
+  ground town, terracotta and patina. (first pass built in the Tower
+  place: the Pit at (0, -272), tools/tower-pit.py, 18 brick terraces down
+  to the ring at -8.6 m with the ring's own walls and gates, a broken
+  arcade, the bronze king fallen, the cistern house; tower-city.mjs carves
+  the basin. Bouts are fought there now. New Game enters the Tower town
+  (`/?tower=1&new=1`, body, look and kit chosen there, on Hall Square):
+  the Pit is found while playing, not pointed to (Ed 2026-12-19: every
+  mode built into the Tower's world leaves the title, the Tower is the
+  entry point; `&at=pit` still starts a check on its rim); body 2 is your opponent at the ring's
+  far gate (the tower's `clone` mark; no longer a dog at the hub's gate)
+  and fights while you are inside the ring's square. The old ring place
+  is retired from the title (still the server's default place). Left: the
+  ladder's terminal, bell and portcullis in the Pit; the guild and night
+  pits; the Cistern ring below; removing the ring place)
+- Remove the field (`DUEL_PLACE=field`) entirely. (clean-up, not started)
+- Where the gun range and the meadow go: a town training yard and farmland
+  outside the walls were proposed, not confirmed. (owner's call)
+- The title leads with the Tower. (small)
+- Walking between the places, later. (larger)
+- The wheel: the old yard's worn detail (statues, capitals, vaults and iron,
+  the garden, candles, wear paint) went with it (#196) and is not on the
+  wheel yet; tuning from play; a floating rail near the garden hole. (small
+  to medium)
+
+**The Tower's story mode** (spec 2026-12-17; nothing built)
+
+- The master plan: a coarse whole-tower model in the repo (2 to 4 m cells,
+  which parts are enclosed, caved in, floating or open), then floor design
+  inside it. Spec slices: 0 measure a bare 96 m drum, 1 one climbable floor,
+  2 run and tower stores plus the town, 3 five floors with monsters, 4
+  wounds and trade, 5 placed ropes and ladders, 6 the top and the descent,
+  7 across runs.
+- The first span's 24 quests, the maiden's rescue, five factions, three
+  human enemies (scavengers, thieves, stalkers): written ("The first span:
+  lore and quest threads", Claude Doc). Ed: build quests only once floors 1
+  to 4 are laid out. The doc's open questions are unanswered.
+- Monster minds (skeletons, undead, orcs, automata, beasts) and human
+  enemies that fight like the bots; coin as weighted items; altars; the inn.
+- Streaming nearby chunks: designed, parked by Ed until the Tower grows past
+  today's limits. The first look still hitches while far cubes simplify on
+  the main thread (#173). Merging flat runs of faces is parked off by
+  default (draft #176).
+
+**Shellshock and guns**
+
+- The beam gun, out of play since #105 (a bot's beam froze the match); to
+  be redone.
+- Bullet bites, slice 2: the server keeps bites (joiners and reloads see
+  them) and rounds go through holes; slice 3: worn blocks weaken.
+- Bots pick nothing up (the strewn loot's counts are guesses to tune), and
+  don't throw grenades.
+- A hit marker that tells armour from flesh.
+- Other players' reloads are not heard.
+- The gun range: no scopes, suppressors, lights or shell carriers; the
+  opponent keeps off the racks.
+- Server costs still open: the bots' own frame cost, the fourth player's
+  roster pause (#102); a step over a big flood is slow (#110); the first
+  reset after a restart rewrites every changed item's voxels, about 9 s
+  (#115). The hot lane (draft #97: the match no longer waits on its own
+  writes) is not merged.
+- Native bots: both cores (slice 6f); cowering, loose pieces settling, heat
+  and paint lines are the page's only (#95).
+
+**Bodies and beasts**
+
+- Rolling over while prone (needs a root yaw offset through motion, `dm-at`,
+  pieces and the Rust core).
+- Grappling, tendons and the downed bonus: built, not yet judged in play;
+  the grappling minds' `MIND_*` knobs to tune.
+- Beasts: about half of a dog's gnaws on a corpse miss; a beast's parts are
+  named as a man's ("left hand"); seams show at the shoulders and hips; more
+  kinds (wolves, boar, monsters); eating that feeds nourishment and growth
+  (Ed's idea, 2026-12-18).
+- Wound marks on the HUD's small body not seen in play (#82).
+
+**The look**
+
+- Outfits are cut for the default man's body; cold ignores outfit items; the
+  Look screen lacks the 16 newest outfits (#63).
+- The cosmetics sandbox's clothing over armour (draft #51) and the painted
+  diorama's corner shading and soft edges (draft #57) stay experiments.
+
+---
+
 ## Considered and not chosen, and set aside
 
 What was turned down stays in `docs/BACKLOG.md`, section "Considered and not
@@ -781,9 +1038,12 @@ chosen". It is not copied here.
 Set aside by the owner, with the reason:
 
 - **Mobs:** "that can wait for a 'real' level". The creatures design's section 13
-  lists the seams. (owner, 2026-12-07)
+  lists the seams. (owner, 2026-12-07) The Tower is that level now: its first
+  span names scavengers, thieves and stalkers that fight like the bots.
 - **The field and ruin:** on ice; the owner wants "sparer/more minimal" places for
   now. Many of the hazards' and arena's items above live there. (ladder spec)
+  Ed, 2026-12-18: remove the field entirely. Items that live only there (the
+  cistern, the lift shaft, the bridge, the stream) retire with it.
 - **The keyed heavy slash crossing high, and the carry-through:** "it's fine as is".
   (owner, 2026-11-20)
 - **The dagger and gloves against a mover:** left as they are. (owner, project 12)
@@ -793,7 +1053,13 @@ Set aside by the owner, with the reason:
   creatures)
 - **Healing after each kill** was picked over healing over time. (owner, stats)
 - **A grid bag** for the inventory: turned down; places are on the doll. (owner,
-  inventory spec)
-- **Firearms** are an experiment and an Easter egg, not the direction. (principles)
+  inventory spec) Overtaken 2026-12-19: Ed asked for eight carried slots and
+  packs that add slots (#198).
+- **Firearms** were an experiment and an Easter egg, not the direction.
+  (principles) Overtaken: Shellshock, the gun range and eleven modern guns made
+  guns a main mode (2026-12-15 on). The Tower itself keeps to no guns (at most
+  a crossbow, musket or slow single-shot rifle).
 - **Not wanted for now by the inventory design:** containers in containers, chests
   in the arena, trading, stacks beyond arrows and rounds. (inventory spec)
+  Trading has come in with the Tower's hub: a smith's shop (#190) and packs
+  sold at the outfitter (#198).

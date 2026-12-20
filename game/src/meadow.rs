@@ -22,14 +22,12 @@ pub const PACK: BodyId = 4;
 /// of the pack made (extra fighters, each then a dog: [`beast`]), and a deer. Elsewhere
 /// nothing.
 pub fn ready(db: &Db<Arena>) -> fold3::Result<()> {
-    // (the tower greybox: its body 2 a dog at the gate too)
-    if !crate::place::is_meadow() && !crate::place::is_tower() {
-        return Ok(());
-    }
-    beast(db, CLONE)?;
+    // (the Tower's world, 2026-12-19: the tower's body 2 is no longer a dog
+    // at the gate but your opponent in the Pit, with the arena's sword and shield)
     if !crate::place::is_meadow() {
         return Ok(());
     }
+    beast(db, CLONE)?;
     for body in CLONE + 1..=crate::bodies::MAX_FIGHTERS {
         if !db.read(|r| r.bodies.contains(&body))? {
             let (made, _) = crate::fighters::add(db, u64::from(body) * 7919).map_err(|e| fold3::Error::reject(std::io::Error::other(e)))?;
@@ -54,7 +52,7 @@ pub fn kind_at(body: BodyId) -> u8 {
 /// fighter added in the meadow (the page keeps its pack: `fighter`) is
 /// one. Elsewhere nothing.
 pub fn beast(db: &Db<Arena>, body: BodyId) -> fold3::Result<()> {
-    if !crate::place::is_meadow() && !crate::place::is_tower() {
+    if !crate::place::is_meadow() {
         return Ok(());
     }
     let kind = kind_at(body);

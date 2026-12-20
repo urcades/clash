@@ -161,6 +161,12 @@ for (const sx of [-1, 1]) carve({ x0: sx > 0 ? 3 : -5, x1: sx > 0 ? 5 : -3, ...A
 // the outfitter): all but its own walls, beams and furnishings (B.kept)
 const kept = (b) => b.i !== undefined && (B.kept || []).some(([a, z]) => b.i >= a && b.i < z);
 for (const r of B.interiors || []) carve({ x0: r.x0 + 0.01, x1: r.x1 - 0.01, y0: 0.15, y1: r.ceil - 0.01, z0: r.z0 + 0.01, z1: r.z1 - 0.01 }, kept);
+// (the Tower's world, 2026-12-19) the Pit's basin in the south quarter
+// (tools/tower-pit.py, x -64 to 64 m, z -336 to -208 m in the plan): the
+// houses and the paving carved out of it, down to the canal's bed
+const PIT = { x0: -64, x1: 64, y0: BED - 0.1, y1: 400, z0: -336 + TZ, z1: -208 + TZ };
+const inPit = (x, z) => x > PIT.x0 && x < PIT.x1 && z > PIT.z0 && z < PIT.z1;
+carve(PIT);
 // the wicket door in the portal's bronze doors (zf = TZ + 51.5)
 { const zf = TZ + 51.5, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
 
@@ -232,7 +238,7 @@ for (const l of lines) out.push(l);
 // the Tower precinct's fire bowls and beacons (brazier-*: wide, day and night)
 let lamps = 0;
 for (const [x, y, z, kind] of B.lights) {
-  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z)) continue;
+  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z) || inPit(x, z)) continue;
   // (Ed 2026-12-18: "a gradient of grandiosity to decrepit presentation as
   // the tower is scaled") past floor 1 (y > 150 m) a lamp is a guttering
   // candle's light: dim, short, the murk kept

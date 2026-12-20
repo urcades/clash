@@ -622,6 +622,36 @@ const duelMain = (DM) => {
     Readout.push(seenLog, { key: "parcel", one: "You stow the parcel. It's heavier than it looks." }, now, readoutKnobs);
     return true;
   }
+  // (the Tower's world, Ed 2026-12-19: "in order to play the 1v1 arena, I
+  // need to walk to it now from the tower" ... "yes, to the end") The 1v1
+  // is fought in the Pit, the ring sunk into the town's south quarter
+  // (tools/tower-pit.py): body 2 stands at its far gate (the plan's `clone`
+  // mark), passive; walk down the terraces and into the ring's square and
+  // it fights; step out and it stands down. (`&at=pit`: a check's start on
+  // the Pit's rim, `pit-start`; New Game, `&new=1`, starts on Hall Square:
+  // the Pit is found, not pointed to)
+  const PIT_START = TOWER && typeof location !== "undefined" && new URLSearchParams(location.search).get("at") === "pit";
+  const NEW_GAME = TOWER && typeof location !== "undefined" && (new URLSearchParams(location.search).has("new") || PIT_START);
+  const pit = { in: false, startDue: null };
+  function pitFrame(now) {
+    if (!TOWER || !serverPlace) return;
+    const a = serverPlace.anchors;
+    const mid = a && a.get && a.get("pit-middle");
+    if (pit.startDue !== null && now >= pit.startDue) {
+      pit.startDue = null;
+      const st = a && a.get && a.get("pit-start");
+      if (st) { player.p = [st[0] / 1000, st[1] / 1000, st[2] / 1000]; player.v = [0, 0, 0]; input.yaw = st[3] / 1000; }
+    }
+    if (!mid || chooser.open) return;
+    const [mx, my, mz] = [mid[0] / 1000, mid[1] / 1000, mid[2] / 1000];
+    const inside = Math.abs(player.p[0] - mx) < 12 && Math.abs(player.p[2] - mz) < 12 && player.p[1] < my + 3;
+    if (inside !== pit.in) {
+      pit.in = inside;
+      fighting = inside;
+      modeNote = { text: inside ? "a bout in the Pit" : "out of the ring: the bout stands down", since: now };
+      if (inside) { cb.mind = Mind.rested(now, mindKnobs, Math.random); cb.sensesPrime = true; }
+    }
+  }
   function errandFrame() {
     if (!TOWER) return;
     talkFlags.parcelGot = carriesParcel();
@@ -1513,6 +1543,8 @@ const duelMain = (DM) => {
     chooserFighting = fighting;
     fighting = false;
     Chooser.setOpen(chooser, true, origins || null);
+    // (the Tower's world: New Game's `/?tower=1&new=1` goes straight to the body)
+    if (TOWER && NEW_GAME && chooser.step === "title") { Chooser.key(chooser, "Enter"); Chooser.draw(chooser); }
     barUp = false; Bar.setShown(barDom, false); // (the new-game screens: the bar hides while they are open)
     Sound.ui("open"); // (the sound pass, slice 6)
     if (!Chooser.ready(chooser) && net && net.send("lineup")) chooser.asked = true;
@@ -1523,6 +1555,7 @@ const duelMain = (DM) => {
     barUp = true; Bar.setShown(barDom, true);
     Sound.ui("close"); // (the sound pass, slice 6)
     fighting = MEADOW || TOWER ? false : chooserFighting === null ? true : chooserFighting; // (beasts, slice 1: the meadow's beasts never fight)
+    pit.in = false; // (the Tower's world: back in the Pit's ring, the bout starts again)
     chooserFighting = null;
     cb.mind = Mind.rested(now, mindKnobs, Math.random);
     cb.feet = Feet.create();
@@ -1554,6 +1587,7 @@ const duelMain = (DM) => {
     for (const line of lines) net.send(line);
     net.send(`look ${PLAYER} ${Chooser.lookCode(chooser)}`);
     closeChooser(performance.now());
+    if (TOWER && PIT_START) pit.startDue = performance.now() + 1500; // (the Tower's world: then on to the Pit's rim)
     // (the weapon lab, slice 2: a page opened by the lab's "try it",
     // /?lab=<design>, puts the design in the player's right hand once)
     if (labAsked) { net.send(`lab ${labAsked} 1 1`); labAsked = null; }
@@ -15465,6 +15499,7 @@ const duelMain = (DM) => {
     if (placeCover) { ribbons.count = 0; glows.count = 0; return; }
     townFrame(bodies, eye, now); // (the hub's townsfolk)
     errandFrame();
+    pitFrame(now); // (the Tower's world: a bout in the Pit)
     Render.draw(renderer, {
       budget: frameBudget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),

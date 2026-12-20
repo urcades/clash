@@ -124,6 +124,8 @@ out.append("# its doc). The wall and the ceiling round the wheel (yard-wheel.txt
 out.append("material towerstone stone ashlar 162 152 136 9 2400")
 out.append("matter towerstone 0 0 0 1000 3 0")
 out.append(f"anchor tower-floor 0 {LIFT} {R_OUT} 0")
+# the page draws none of the ground: the wheel stands on the Tower's own floor, drawn by the Vista
+out.append("anchor ground-unseen 0 0 0 0")
 
 # (2026-12-19, the wheel: the floor itself is yard-wheel.txt's, out to the wall)
 
