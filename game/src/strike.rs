@@ -8314,6 +8314,63 @@ mod tests {
     }
 
     #[test]
+    fn posed_connections_match_the_ordered_rest_grid_after_damage() {
+        let db = schema::memory();
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        let mut pose = Pose::rest([100, 1500, -620], 1700);
+        pose.angles_cdeg[0] = 2000;
+        let placed = db.read(|r| pose::place(r, PLAYER, &pose)).unwrap();
+        let effects: FxMap<_, _> = placed.iter().step_by(7).enumerate().map(|(i, p)| {
+            (&p.key, [Effect::Removed, Effect::Crushed, Effect::Dented(1), Effect::Bruised(2)][i % 4])
+        }).collect();
+        let want: Cells = db.read(|r| body_cells(r, PLAYER)).unwrap().into_iter().filter_map(|(key, row, at)| {
+            let row = match effects.get(&key) {
+                Some(e) => e.after(&row)?,
+                None => row,
+            };
+            Some((key, row, at))
+        }).collect();
+        let got: Cells = surviving_cells(&placed, &effects).into_iter().map(|c| (c.key, c.row, c.at)).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn bounded_tears_match_full_part_search_including_ties_and_prior_damage() {
+        let db = schema::memory();
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        let pose = Pose::rest([0; 3], 0);
+        let mut placed = db.read(|r| pose::place(r, PLAYER, &pose)).unwrap();
+        for p in placed.iter_mut().step_by(11) {
+            p.row.state = VoxelState::Crushed;
+        }
+        let bodies = [(PLAYER, placed, rig::matrices(&pose), Origin {
+            frozen: pose.ints(), at: STILL, anchor: Anchor::Part(TORSO),
+        })];
+        let placed = &bodies[0].1;
+        let mut touched = FxSet::default();
+        for (i, anchor) in placed.iter().step_by(113).enumerate() {
+            let k = &anchor.key;
+            assert_eq!(find_voxel(&bodies, k), Some(anchor));
+            let reach = 3 + i as i32 % 3;
+            let mut want = Vec::new();
+            for p in placed {
+                if p.key.part != k.part || p.row.state != VoxelState::Intact || touched.contains(&p.key) {
+                    continue;
+                }
+                let d = [p.key.x - k.x, p.key.y - k.y, p.key.z - k.z].map(i32::from);
+                if d.iter().all(|v| v.abs() <= reach) {
+                    want.push((d.iter().map(|x| x*x).sum::<i32>(), !wounds::bleeds(p.row.tissue), p.key.clone()));
+                }
+            }
+            want.sort_unstable();
+            let expected: Vec<_> = want.into_iter().take(16).map(|(_, _, key)| (i, key)).collect();
+            let mut got = Vec::new();
+            assert_eq!(tear(&bodies, k, reach, 16, &mut touched, &mut got, i), expected.len());
+            assert_eq!(got, expected);
+        }
+    }
+
+    #[test]
     fn body_cells_are_the_rest_pose_grid() {
         let cells = fresh();
         let mut want: Vec<(PartIx, [i32; 3], Tissue)> = crate::voxels::placed();
