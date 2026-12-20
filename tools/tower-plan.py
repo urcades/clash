@@ -275,7 +275,7 @@ for (name, a, w, ah, great) in GATES:
             gx, gz = rx * (WR0 - 4 * M) + tx * sd * (w / 2 + 2.5 * M), rz * (WR0 - 4 * M) + tz * sd * (w / 2 + 2.5 * M)
             out.append(f"anchor {who} {int(gx)} 0 {int(gz)} {int(round(math.atan2(tx * sd, tz * sd) * 1000))}")
 # the corners outside the wall grassed over (the roads out of the great gates kept)
-GR = 8 * M
+GR = 4 * M
 for i in range(int(-(EDGE + 8 * M) // GR), int((EDGE + 8 * M) // GR)):
     x0 = i * GR
     z = None
