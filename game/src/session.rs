@@ -76,12 +76,15 @@ pub(crate) fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows = r.wounds.iter().collect::<fold3::Result<Vec<_>>>()?;
     // (the bow, slice 3: the wounds an arrow is lodged in)
     let mut plugged = std::collections::BTreeSet::new();
-    let mut bodies: Vec<BodyId> = rows.iter().map(|((b, _), _)| *b).collect();
-    bodies.dedup();
-    for body in bodies {
-        let wounds = crate::wounds::of(r, body)?;
-        for seq in crate::lodged::plugged(r, body, &wounds)? {
-            plugged.insert((body, seq));
+    // Fold3 iterates in (body, sequence) order, so each contiguous
+    // group already contains the rows needed to check for plugs.
+    for group in rows.chunk_by(|((a, _), _), ((b, _), _)| a == b) {
+        let ((body, _), _) = &group[0];
+        for arrow in crate::lodged::arrows_in(r, *body)? {
+            let wounds = group.iter().map(|((_, seq), wound)| (seq, wound));
+            if let Some(seq) = crate::lodged::plug_in(wounds, &arrow) {
+                plugged.insert((*body, seq));
+            }
         }
     }
     Ok(wire::wounds_plugged(&rows, &plugged))

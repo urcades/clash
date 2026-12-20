@@ -102,6 +102,18 @@ impl Wake for RackWake {
     }
 }
 
+// The wound frame only consults items to find a plugged wound. Keep
+// both ends of a move: pulling an arrow changes the old body's drain.
+struct WoundsWake<T>(Subscription<T>, Subscription<ItemChange>);
+impl<T: Send + 'static> Wake for WoundsWake<T> {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        let wounds = collect(&self.0, FRAME, |_| true)?;
+        Ok(wounds.max(collect(&self.1, Duration::ZERO, |(_, change)| {
+            change.before().into_iter().chain(change.after()).any(|row| matches!(row.at, crate::schema::Place::Lodged { .. }))
+        })?))
+    }
+}
+
 struct EquipmentWake<T>(Subscription<T>, Subscription<ItemChange>);
 impl<T: Send + 'static> Wake for EquipmentWake<T> {
     fn wait(&self) -> Result<Option<u64>, ()> {
@@ -781,12 +793,15 @@ impl Items {
             }
             return;
         }
-        let snap = db.snapshot();
+        // Release the Fold3 snapshot before the outboxes compress and
+        // queue their frames. An old live snapshot can delay layer folding.
+        let mut memo = ItemsMemo { edits, ..Default::default() };
         let outs = {
+            let snap = db.snapshot();
             let r = db.at(&snap);
-            let mut memo = ItemsMemo { edits, ..Default::default() };
             g.iter_mut().map(|l| Self::page(&r, &mut memo, l, snap.epoch())).collect::<Vec<_>>()
         };
+        drop(memo);
         let mut i = 0;
         g.retain_mut(|l| {
             let o = &outs[i];
@@ -1203,7 +1218,7 @@ impl Hub {
             t(Text::Pain).run((r.pains.subscribe(), r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
             // (the bow, slice 3: and `items`: an arrow lodged in a wound,
             // or pulled from it, changes its line)
-            t(Text::Wounds).run((r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
+            t(Text::Wounds).run(WoundsWake(r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
             t(Text::Tuning).run(r.tuning.subscribe(), w.clone(), st.clone());
             // the caps frame carries `part_works`, `caps` and the lung
             // share (from `intact`)
@@ -1407,6 +1422,31 @@ mod tests {
         assert!(edits.patch(7, &mut (19, 8)).is_none()); // too dense
         edits.record(23, 3, Change::Insert(cell(0)));
         assert!(edits.patch(7, &mut (19, 20)).is_none());
+    }
+
+    #[test]
+    fn wound_feed_skips_flight_but_keeps_lodging_pulling_and_deletion() {
+        use crate::schema::{ItemRow, Place};
+        let db = crate::schema::memory();
+        let wake = db.read(|r| WoundsWake(r.wounds.subscribe(), r.items.subscribe()));
+        let row = |at| ItemRow { weapon: crate::gun::RIFLE_ROUND.into(), home: 0, at };
+        let flying = row(Place::Flying { by: 1 });
+        let lodged = row(Place::Lodged { body: 2, part: crate::anatomy::TORSO, cell: [0; 3], dir: [0, 0, 1000] });
+        db.write(|tx| tx.items.upsert(71, row(Place::Quiver { bow: 9, slot: 0 }))).unwrap();
+        db.write(|tx| tx.items.upsert(71, flying.clone())).unwrap();
+        assert_eq!(wake.wait(), Ok(None));
+        db.write(|tx| {
+            tx.items.upsert(71, lodged.clone())?;
+            tx.items.upsert(72, flying.clone())
+        }).unwrap();
+        let lodged_epoch = db.snapshot().epoch();
+        db.write(|tx| tx.items.remove(&72)).unwrap();
+        assert_eq!(wake.wait(), Ok(Some(lodged_epoch)));
+        db.write(|tx| tx.items.upsert(71, flying)).unwrap();
+        assert_eq!(wake.wait(), Ok(Some(db.snapshot().epoch())));
+        db.write(|tx| tx.items.upsert(71, lodged)).unwrap();
+        db.write(|tx| tx.items.remove(&71)).unwrap();
+        assert_eq!(wake.wait(), Ok(Some(db.snapshot().epoch())));
     }
 
     #[test]
