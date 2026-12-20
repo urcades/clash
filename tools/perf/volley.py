@@ -25,9 +25,13 @@ def add_server_timings(row, log, shots, valid):
     # Ordered shot replies identify rounds only for a complete volley.
     # Join triggers by round ID in case another player's input intervened.
     fires = {e["round"]: e for e in stats(log, "fire") if e["body"] == 1}
+    projections = {e["round"]: e for e in stats(log, "projection")}
     for i in range(12):
         shot = shots[i] if valid else {}
         fire = fires.get(shot.get("round"), {})
+        projection = projections.get(shot.get("round"), {})
+        for key in ("pieces", "reused", "place_us"):
+            row[f"shot{i+1}_{key}"] = projection.get(key, "")
         for key in ("dispatch_us", "reply_us", "followup_us", "followup_cpu_us", "followup_runnable_us",
                     "primary_cpu_us", "primary_runnable_us"):
             row[f"shot{i+1}_{key}"] = shot.get(key, "")

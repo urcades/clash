@@ -1,4 +1,4 @@
-// Compare release builds of either perf-fragments or perf-chain.
+// Compare release builds of perf-fragments, perf-chain or perf-primary.
 // Run on the same machine with the same Rust toolchain. Children inherit CPU affinity.
 // With CLASH_STATS=1 include sums across committed fragment strikes. Armour is
 // already in setup. Outer grenade timers include nested bursts, so never sum those.
@@ -37,14 +37,16 @@ function run(binary) {
       });
     }
     if (!line.startsWith("case=")) continue;
-    const match = /^(case=(\w+) hits=(\d+) order=[0-9a-f]+ state=[0-9a-f]+) us=(\d+)$/.exec(line);
+    const match = /^(case=(\w+) hits=(\d+)(?: shattered=(\d+))? order=[0-9a-f]+ state=[0-9a-f]+) us=(\d+)$/.exec(line);
     assert.ok(match, line);
-    const [, signature, name, hits, us] = match;
-    assert.equal(Number(hits), { bare: 60, power: 60, chain: 123, crossfire: 489 }[name]);
+    const [, signature, name, hits, shattered, us] = match;
+    const first = ["standing", "stepping", "turning"].includes(name);
+    assert.equal(Number(hits), first ? 1 : { bare: 60, power: 60, chain: 123, crossfire: 489 }[name]);
+    if (first) assert.ok(Number(shattered) > 0, "no armour lost in " + name);
     assert.ok(!result.has(name), "duplicate case " + name);
     if (!expected.has(name)) expected.set(name, signature);
     assert.equal(signature, expected.get(name), "strike order or state changed for " + name);
-    if (stages.length) assert.equal(strikes, { chain: 120, crossfire: 480 }[name] ?? 60);
+    if (stages.length) assert.equal(strikes, first ? 0 : { chain: 120, crossfire: 480 }[name] ?? 60);
     assert.equal(counters.length, schedule.length, "missing replay scheduler counters");
     result.set(name, { us: Number(us), metrics: [...totals, ...counters] });
     counters = [];
@@ -52,6 +54,7 @@ function run(binary) {
     totals.fill(0);
   }
   samples ??= scenario ? { crossfire: [[], []] } :
+    result.has("standing") ? { standing: [[], []], stepping: [[], []], turning: [[], []] } :
     result.has("chain") ? { chain: [[], []] } : { bare: [[], []], power: [[], []] };
   assert.deepEqual([...result.keys()], Object.keys(samples));
   return result;
