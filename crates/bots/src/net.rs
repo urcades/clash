@@ -452,7 +452,8 @@ pub enum Msg {
     Wounds(Vec<Wound>),
     Paint(Vec<Paint>),
     Poses(Vec<PoseRow>),
-    ItemVoxels { item: u32, voxels: Vec<ItemVoxel> },
+    ItemVoxels { item: u32, voxels: Vec<ItemVoxel>, baseline: Option<(u64, Vec<u16>)> },
+    ItemPatch { item: u32, before: u64, epoch: u64, changes: Vec<(u16, Option<ItemVoxel>)> },
     Snapshot { body: u32, voxels: Vec<Voxel> },
     /// each change and whether it removed the voxel
     Changes { body: u32, changes: Vec<(Voxel, bool)> },
@@ -1384,18 +1385,80 @@ fn decode_poses(b: &[u8]) -> Option<Msg> {
 
 const HEADER: usize = 9;
 
-fn decode_item(b: &[u8]) -> Option<(u32, Vec<ItemVoxel>)> {
-    let item = u32le(b, 1);
-    let count = u32le(b, 5) as usize;
-    if b.len() < HEADER + 15 * count {
+const ITEM_RECORD: usize = 15;
+
+fn item_voxel(b: &[u8], at: usize, stride: usize) -> ItemVoxel {
+    let byte = |i: usize| b[at + i * stride];
+    let coord = |i| i16::from_le_bytes([byte(i), byte(i + 1)]);
+    ItemVoxel {
+        x: coord(0), y: coord(2), z: coord(4),
+        material: byte(6), purpose: byte(7), zone: byte(8), state: byte(9), mark: byte(10),
+        rgb: [byte(11), byte(12), byte(13)], part: byte(14),
+    }
+}
+
+// Like net.js, keep Fold3's sparse keys (key minus row index on the wire)
+// only for worn pieces. A plain item frame drops any previous baseline.
+fn decode_item(b: &[u8], item: u32, count: usize) -> Option<Msg> {
+    let keyed = b[0] == 136;
+    let columns = b[0] != 5;
+    let start = if keyed { HEADER + 8 } else { HEADER };
+    let stride = if columns { count } else { 1 };
+    let size = start + count * if keyed { ITEM_RECORD + 2 } else { ITEM_RECORD };
+    if b.len() < size || (columns && b.len() != size) || (keyed && count > 65536) {
         return None;
     }
-    let mut v = Vec::with_capacity(count);
-    for i in 0..count {
-        let at = HEADER + 15 * i;
-        v.push(ItemVoxel { x: i16le(b, at), y: i16le(b, at + 2), z: i16le(b, at + 4), material: b[at + 6], purpose: b[at + 7], zone: b[at + 8], state: b[at + 9], mark: b[at + 10], rgb: [b[at + 11], b[at + 12], b[at + 13]], part: b[at + 14] });
+    let baseline = if keyed {
+        let mut keys = Vec::with_capacity(count);
+        let base = start + count * ITEM_RECORD;
+        for i in 0..count {
+            let delta = u16::from_le_bytes([b[base + i], b[base + i + count]]);
+            let key = delta.checked_add(i as u16)?;
+            if keys.last().is_some_and(|&last| key <= last) {
+                return None;
+            }
+            keys.push(key);
+        }
+        Some((u64::from_le_bytes(b[HEADER..start].try_into().ok()?), keys))
+    } else {
+        None
+    };
+    let voxels = (0..count).map(|i| {
+        item_voxel(b, start + if columns { i } else { i * ITEM_RECORD }, stride)
+    }).collect();
+    Some(Msg::ItemVoxels { item, voxels, baseline })
+}
+
+fn decode_patch(b: &[u8], item: u32, count: usize) -> Option<Msg> {
+    let mut at = HEADER + 16;
+    if count > 65536 || b.len() < at + count * 3 {
+        return None;
     }
-    Some((item, v))
+    let before = u64::from_le_bytes(b[HEADER..HEADER + 8].try_into().ok()?);
+    let epoch = u64::from_le_bytes(b[HEADER + 8..at].try_into().ok()?);
+    if epoch <= before {
+        return None;
+    }
+    let mut changes = Vec::with_capacity(count);
+    for _ in 0..count {
+        let key = u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?);
+        let op = *b.get(at + 2)?;
+        if changes.last().is_some_and(|&(last, _)| key <= last) {
+            return None;
+        }
+        at += 3;
+        let voxel = match op {
+            0 => None,
+            1 if at + ITEM_RECORD <= b.len() => {
+                let v = item_voxel(b, at, 1);
+                at += ITEM_RECORD;
+                Some(v)
+            }
+            _ => return None,
+        };
+        changes.push((key, voxel));
+    }
+    (at == b.len()).then_some(Msg::ItemPatch { item, before, epoch, changes })
 }
 
 pub fn decode_binary(b: &[u8]) -> Option<Msg> {
@@ -1409,25 +1472,29 @@ pub fn decode_binary(b: &[u8]) -> Option<Msg> {
     if b.len() < HEADER {
         return None;
     }
-    if kind == 5 {
-        return decode_item(b).map(|(item, voxels)| Msg::ItemVoxels { item, voxels });
-    }
-    if kind != 1 && kind != 2 {
-        // (4 and 6, the lineup's: a player's page's only)
-        return None;
-    }
     let body = u32le(b, 1);
     let count = u32le(b, 5) as usize;
-    if b.len() < HEADER + 7 * count {
+    match kind {
+        5 | 133 | 136 => return decode_item(b, body, count),
+        9 => return decode_patch(b, body, count),
+        1 | 2 | 129 | 130 => {}
+        _ => return None,
+    }
+    let columns = kind & 128 != 0;
+    let size = HEADER + 7 * count;
+    if b.len() < size || (columns && b.len() != size) {
         return None;
     }
+    let stride = if columns { count } else { 1 };
     let vox = |i: usize| {
-        let at = HEADER + 7 * i;
-        Voxel { part: b[at], x: b[at + 1] as i8, y: b[at + 2] as i8, z: b[at + 3] as i8, tissue: b[at + 4], state: b[at + 5], mark: b[at + 6] }
+        let at = HEADER + if columns { i } else { 7 * i };
+        let byte = |k: usize| b[at + k * stride];
+        Voxel { part: byte(0), x: byte(1) as i8, y: byte(2) as i8, z: byte(3) as i8, tissue: byte(4), state: byte(5), mark: byte(6) }
     };
-    if kind == 1 {
+    if kind & 127 == 1 {
         Some(Msg::Snapshot { body, voxels: (0..count).map(vox).collect() })
     } else {
-        Some(Msg::Changes { body, changes: (0..count).map(|i| (vox(i), vox(i).state == 255)).collect() })
+        let changes = (0..count).map(vox).map(|v| (v, v.state == 255)).collect();
+        Some(Msg::Changes { body, changes })
     }
 }
