@@ -4,9 +4,17 @@
 Each --case is humans,bots,starting aim in mm. Example with Linux CPU pinning:
 SERVER_CPU=0 CLIENT_CPU=3 python3 tools/perf/volley.py OLD NEW SEED --case 2,3,1050
 Use separate PORT values for concurrent invocations. Keep failed trials in the output.
+
+For reproducible hand grenade directions, apply tools/perf/fragment-pattern.patch
+to disposable copies of both servers before building them. Pass --pattern-start
+1000001 to use the first perf-chain pattern in pair 1 and increment per pair.
+Only the direction seed is controlled. Compare opening_blow_hash on both sides
+to check for differences in logged combat, including concurrent bot activity.
 """
 import argparse
+from collections import Counter
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,13 +47,37 @@ def add_server_timings(row, log, shots, valid):
             row[f"fire{i+1}_{key}"] = fire.get(key, "")
 
 
-def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=None, nearby=False):
+def pattern_fields(log, pattern):
+    # The marker is present even when the aim misses all belt grenades.
+    if list(stats(log, "pattern")) != [{"value": pattern}]:
+        raise ValueError("expected the requested pattern from a fragment-pattern.patch server")
+    items = []
+    for event in stats(log, "pattern_item"):
+        if "item" not in event or event.get("seed") != event["item"] ^ pattern:
+            raise ValueError("incorrect grenade direction seed")
+        items.append(event["item"])
+    # Inner bursts finish before the burst that triggered them.
+    bursts = re.findall(r"^grenade: (\d+) burst at ", log, re.M)
+    if Counter(items) != Counter(map(int, bursts)):
+        raise ValueError("grenade pattern and completed burst logs disagree")
+    opening, end, _ = log.partition("stats: shot body=1 ")
+    blows = [s for s in opening.splitlines() if s.startswith("blow: ")]
+    digest = hashlib.blake2b("\n".join(blows).encode(), digest_size=16).hexdigest() if end and blows else ""
+    return dict(pattern=pattern, pattern_items=" ".join(map(str, items)),
+                opening_blow_count=len(blows) if end else "", opening_blow_hash=digest)
+
+
+def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=None, nearby=False,
+        pattern=None):
     humans, bots, height = map(int, scenario.split(","))
     env = dict(os.environ, SERVER_BIN=str(binary.resolve()), SEED_BIN=str(seed.resolve()),
                FIXED_SEATS="1", HUMANS=str(humans), BOTS=str(bots), HEIGHT_MM=str(height),
                KIND="0", WINDOW_MS="6500" if bots else "5500", QUIET="0",
                CLOSE_SEATS=str(int(close)), NEARBY_SEAT=str(int(nearby)), CADENCE_MS=str(cadence))
     env.pop("BOT_NICE", None)
+    env.pop("CLASH_BENCH_PATTERN", None)
+    if pattern is not None:
+        env["CLASH_BENCH_PATTERN"] = str(pattern)
     if after_cpus and build == "after":
         env["SERVER_CPU"] = after_cpus
     if nice is not None:
@@ -68,6 +100,13 @@ def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=No
                            f"launcher exit {trial.returncode}"))
     if "panicked at" in log:
         errors.append("server panic")
+    extra = {}
+    if pattern is not None:
+        try:
+            extra = pattern_fields(log, pattern)
+        except ValueError as error:
+            errors.append(str(error))
+            extra = dict(pattern=pattern, pattern_items="", opening_blow_count="", opening_blow_hash="")
     expected = ([[1, 60281, 3000, 40278, 393], [2, 71106, 3000, 14144, 1963]] if close else
                 [[1, -14144, 3000, 71106, -196], [2, 71106, 3000, 14144, 1374]])
     if nearby:
@@ -118,10 +157,11 @@ def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=No
         # of the opening handler even if the next shot misses every cell.
         opening = log.partition("stats: shot body=1 ")[0]
         row["first_bursts"] = " ".join(re.findall(r"(\d+) fragments struck in ", opening))
+    row.update(extra)
     return row
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("before", "after", "seed"):
         parser.add_argument(name, type=Path)
@@ -131,6 +171,8 @@ if __name__ == "__main__":
     parser.add_argument("--nearby", action="store_true",
                         help="close seats plus a third stationary rifleman 2.13 m from the target")
     parser.add_argument("--pairs", type=int, default=4)
+    parser.add_argument("--pattern-start", type=int, metavar="N",
+                        help="set grenade direction pattern to N + pair - 1 in both patched servers")
     parser.add_argument("--cadence-ms", type=int, default=0,
                         help="trigger interval in ms, allowing overlapping flights (0 keeps serial flight)")
     parser.add_argument("--after-bot-nice", type=int, choices=range(1, 20),
@@ -138,6 +180,8 @@ if __name__ == "__main__":
     parser.add_argument("--after-server-cpu", metavar="LIST",
                         help="override SERVER_CPU for the second build, e.g. 0,4 to compare CPU placement")
     args = parser.parse_args()
+    if args.pattern_start is not None and not (args.pairs > 0 and 0 <= args.pattern_start <= 2**64 - args.pairs):
+        parser.error("--pattern-start requires positive pairs and every pattern to fit in u64")
     if args.nearby:
         args.close = True
         args.case = args.case or ["3,0,1040"]
@@ -153,13 +197,18 @@ if __name__ == "__main__":
     writer = None
     builds = [("before", args.before), ("after", args.after)]
     for pair in range(1, args.pairs + 1):
+        pattern = args.pattern_start + pair - 1 if args.pattern_start is not None else None
         for case in args.case or ["2,3,1050"]:
             for name, server in builds:
                 row = run(name, pair, server, args.seed, case, args.close, args.cadence_ms,
-                          args.after_bot_nice, args.after_server_cpu, args.nearby)
+                          args.after_bot_nice, args.after_server_cpu, args.nearby, pattern)
                 if writer is None:
                     writer = csv.DictWriter(sys.stdout, fieldnames=list(row), lineterminator="\n")
                     writer.writeheader()
                 writer.writerow(row)
                 sys.stdout.flush()
         builds.reverse()
+
+
+if __name__ == "__main__":
+    main()
