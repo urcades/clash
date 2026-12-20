@@ -16,6 +16,10 @@ The [per-round diagnostic](performance-round-trace.md) separates slow replies fr
 
 The [profile-guided build comparison](performance-pgo.md) improved held-out combat replays by 17.9% but opening confirmations slowed in live duels. It includes a reproducible optional build and 40 local match attempts.
 
+The [collision and fracture experiments](https://github.com/urcades/clash/blob/perf/clash-burst-reuse/docs/performance-burst-reuse.md) cut median paired replay times by less than 1% across changing poses and fragment patterns. In 54 local Shellshock attempts all 18 follow-up shots with an armoured bystander missed 50 ms. Both combat changes remain experimental. The comparison tool now accepts custom build names.
+
+The [Fold3 checkpoint comparison](performance-checkpoint.md) found that an identical bystander replay slowed from 166.8 to 216.3 ms after one checkpoint. Armour preparation slowed in all 12 additional timed pairs. This branch adds the disk replay to measure the cost in future changes. Database defaults remain unchanged.
+
 ## Queued shots against moving targets
 
 The [session](../game/src/session.rs) records when the command arrived. If the attacker is still resolving a detonation, the target's session can continue committing movement. The [hit validator](../game/src/dm.rs) checks the path up to the original receipt time. Previously the movement store discarded all but the newest half second. At a 450 ms rewind, just 50 ms of queueing could start erasing the evidence. With enough delay the entire stored path lay in the future. Clamping to the earliest surviving pose could reject a location the target had occupied or accept one it had only reached **after** the shot.
