@@ -2,6 +2,8 @@
 use clash_bots::{Host, rng, net::{Floor, Msg, decode_binary}};
 
 const ITEM_RECORD: usize = 15;
+// Hosts in one process share the core's symbol table.
+static HOST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn frame(kind: u8, count: u8) -> Vec<u8> {
     vec![kind, 12, 0, 0, 0, count, 0, 0, 0]
@@ -26,6 +28,7 @@ fn columnar_frames_use_the_same_body_and_item_records() {
 
 #[test]
 fn armour_patches_preserve_key_order_and_reject_stale_or_missing_keys() {
+    let _host = HOST.lock().unwrap();
     let mut host = Host::new(true, Box::new(rng::Live::new(1)));
     host.opened(0.);
     let mut snapshot = frame(136, 3);
@@ -66,4 +69,41 @@ fn armour_patches_preserve_key_order_and_reject_stale_or_missing_keys() {
     host.binary(7., &patch);
     assert_eq!(host.world.cells[&12], [0]);
     assert_eq!(host.take_lines(), ["items"]);
+}
+
+#[test]
+fn ammo_edits_follow_the_floor_and_only_retire_the_affected_flights() {
+    use clash_bots::{net::Arrow, page::world::Flying};
+    let _host = HOST.lock().unwrap();
+    let mut host = Host::new(true, Box::new(rng::Live::new(1)));
+    host.opened(0.);
+    host.text(1., "floor\n6 42\narmour\n4 17 2 3\narrows\n0 10 7 0\n0 11 7 1\n0 12 7 2\n0 13 7 3\n");
+    for id in [10, 11, 12, 13] {
+        host.world.flying.insert(id, Flying { by: 4, round: true, ..Default::default() });
+    }
+    // 11 was spent before a confirmation. 12's quiver update predates
+    // the local shot. 13 missed this delta. 15 belongs to a different host.
+    host.text(2., "arrows~\narrows\n1 10 4\n-1 11\n0 12 7 2\n1 15 2\n");
+    assert!(host.world.flying[&10].confirmed);
+    assert!(!host.world.flying[&12].confirmed);
+    assert_eq!(host.world.flying.keys().copied().collect::<Vec<_>>(), [10, 12, 13]);
+    assert!(!host.world.arrows.contains_key(&11));
+    assert_eq!(host.world.arrows[&15], Arrow::Flying { by: 2 });
+    assert_eq!(host.world.arrows[&13], Arrow::Quiver { bow: 7, slot: 3 });
+    assert_eq!(host.world.armour[&4][0].item, 17);
+    assert_eq!(host.world.floor_items[&6], 42);
+
+    // A reload returns 10 to its quiver. 12 lodged without a flying
+    // update. A later full floor replaces the projection of 13 and 15.
+    host.text(3., "arrows~\narrows\n0 10 7 0\n3 12 6 1 0 0 0 0 0 1000\n1 13 4\n");
+    assert_eq!(host.world.flying.keys().copied().collect::<Vec<_>>(), [13]);
+    assert!(host.world.flying[&13].confirmed);
+    assert!(matches!(host.world.arrows[&12], Arrow::Lodged { body: 6, .. }));
+    host.text(4., "floor\narrows\n0 10 7 0\n");
+    assert!(host.world.flying.is_empty());
+    assert_eq!(host.world.arrows.len(), 1);
+    assert_eq!(host.world.arrows[&10], Arrow::Quiver { bow: 7, slot: 0 });
+    assert!(host.world.floor_items.is_empty());
+    assert!(host.world.armour.is_empty());
+    assert!(host.take_lines().is_empty());
 }
