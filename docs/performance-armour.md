@@ -1,5 +1,7 @@
 # Faster grenade chains and shorter waits for the next shot
 
+**Follow-up** — [Where the next Shellshock shot waits](performance-queue.md) measures the queue behind each blast, bot navigation and the cost of sending damage updates.
+
 **A rifle strike that set off two grenades fell from 534 ms to 211 ms in a fixed replay.** The ordered log still contained all 123 strikes. The largest stall came from how Clash moved thousands of tissue cells inside one strike. Changing the order of writes within that transaction cut the median time of the slowest fragment from 129 ms to 10 ms in a separate comparison.
 
 In two local Shellshock matches per build with two clients, three bots and one server CPU, the median wait after submitting the **next** shot fell from 885 to 491 ms. The first reply slowed from 52 to 64 ms. The improvement is concentrated in the backlog after an explosion. Half a second still falls well short of responsive arena combat.
