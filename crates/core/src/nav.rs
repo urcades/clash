@@ -334,97 +334,78 @@ impl Nav {
         let k = node / LEVELS;
         [self.cx(k % self.w), self.ny(node), self.cz(k / self.w)]
     }
-
-    #[inline]
-    fn step_to(&self, node: usize, d: usize) -> i64 {
-        let v = self.links[node * 8 + d];
-        if v == 0 {
-            return -1;
-        }
-        let k = node / LEVELS;
-        let i = (k % self.w) as i64 + i64::from(DIRS[d][0]);
-        let j = (k / self.w) as i64 + i64::from(DIRS[d][1]);
-        (j * self.w as i64 + i) * LEVELS as i64 + i64::from(v & 7) - 1
-    }
-    #[inline]
-    fn link_kind(&self, node: usize, d: usize) -> u8 {
-        self.links[node * 8 + d] >> 3
-    }
 }
 
-/// A search's scratch, kept between searches (`Nav`'s typed arrays).
+/// Expanding a node reads adjacent scores and stamps together. Keep
+/// parent links separate, as most neighbours already have a better path.
+#[derive(Clone, Copy, Default)]
+struct SearchNode {
+    shut: u32,
+    seen: u32,
+    g: f32,
+    danger_stamp: u32,
+    danger: f32,
+}
+
+/// A search's scratch, kept between searches.
 #[derive(Default)]
 pub struct Scratch {
-    gs: Vec<f32>,
+    nodes: Vec<SearchNode>,
     from: Vec<i32>,
-    seen: Vec<u32>,
-    shut: Vec<u32>,
     via: Vec<u8>,
-    dcache: Vec<f32>,
-    dstamp: Vec<u32>,
-    hf: Vec<f32>,
-    hv: Vec<i32>,
-    hn: usize,
+    // Heap entries are (priority, node). Reuse the high-water capacity
+    // across searches instead of reserving two entries per map slot.
+    heap: Vec<(f32, i32)>,
     stamp: u32,
 }
 
 impl Scratch {
     fn fit(&mut self, n: usize) {
-        if self.gs.len() < n {
-            self.gs = vec![0.0; n];
+        if self.nodes.len() < n {
+            self.nodes = vec![SearchNode::default(); n];
             self.from = vec![0; n];
-            self.seen = vec![0; n];
-            self.shut = vec![0; n];
             self.via = vec![0; n];
-            self.dcache = vec![0.0; n];
-            self.dstamp = vec![0; n];
-            self.hf = vec![0.0; n * 2];
-            self.hv = vec![0; n * 2];
         }
+        self.heap.clear();
     }
+
     fn push(&mut self, f: f64, v: i32) {
-        let mut i = self.hn;
-        self.hn += 1;
-        if i >= self.hv.len() {
-            let n = self.hv.len() * 2;
-            self.hf.resize(n.max(2), 0.0);
-            self.hv.resize(n.max(2), 0);
-        }
+        let mut i = self.heap.len();
+        self.heap.push((f as f32, v));
         while i > 0 {
             let p = (i - 1) >> 1;
-            if f64::from(self.hf[p]) <= f {
+            // Compare against the unrounded cost before storing it as f32.
+            if f64::from(self.heap[p].0) <= f {
                 break;
             }
-            self.hf[i] = self.hf[p];
-            self.hv[i] = self.hv[p];
+            self.heap[i] = self.heap[p];
             i = p;
         }
-        self.hf[i] = f as f32;
-        self.hv[i] = v;
+        self.heap[i] = (f as f32, v);
     }
+
     fn pop(&mut self) -> i32 {
-        let top = self.hv[0];
-        self.hn -= 1;
-        let f = f64::from(self.hf[self.hn]);
-        let v = self.hv[self.hn];
+        let top = self.heap[0].1;
+        let last = self.heap.pop().unwrap();
+        if self.heap.is_empty() {
+            return top;
+        }
         let mut i = 0;
         loop {
             let mut c = 2 * i + 1;
-            if c >= self.hn {
+            if c >= self.heap.len() {
                 break;
             }
-            if c + 1 < self.hn && self.hf[c + 1] < self.hf[c] {
+            if c + 1 < self.heap.len() && self.heap[c + 1].0 < self.heap[c].0 {
                 c += 1;
             }
-            if f64::from(self.hf[c]) >= f {
+            if self.heap[c].0 >= last.0 {
                 break;
             }
-            self.hf[i] = self.hf[c];
-            self.hv[i] = self.hv[c];
+            self.heap[i] = self.heap[c];
             i = c;
         }
-        self.hf[i] = f as f32;
-        self.hv[i] = v;
+        self.heap[i] = last;
         top
     }
 }
@@ -439,22 +420,17 @@ pub struct Waypoint {
 
 impl Nav {
     #[allow(clippy::too_many_arguments)]
-    fn cost(&self, s: &mut Scratch, a: usize, b: usize, d: usize, max_drop: f64, danger: &mut Option<&mut dyn FnMut(f64, f64, f64) -> f64>) -> f64 {
-        let dh = self.ny(b) - self.ny(a);
+    fn cost(&self, node: &mut SearchNode, stamp: u32, a: usize, b: usize, d: usize, kind: u8, max_drop: f64, danger: &mut Option<&mut dyn FnMut(f64, f64, f64) -> f64>) -> f64 {
         let len = if d < 4 { CELL } else { CELL * std::f64::consts::SQRT_2 };
-        let kind = self.link_kind(a, d);
         let risk = match danger {
             Some(f) => {
-                let dv = if s.dstamp[b] == s.stamp {
-                    f64::from(s.dcache[b])
-                } else {
+                if node.danger_stamp != stamp {
                     let k = b / LEVELS;
                     let v = f(self.cx(k % self.w), self.ny(b), self.cz(k / self.w));
-                    s.dstamp[b] = s.stamp;
-                    s.dcache[b] = (if v > 0.0 { v } else { 0.0 }) as f32;
-                    f64::from(s.dcache[b])
-                };
-                len * dv
+                    node.danger_stamp = stamp;
+                    node.danger = (if v > 0.0 { v } else { 0.0 }) as f32;
+                }
+                len * f64::from(node.danger)
             }
             None => 0.0,
         };
@@ -462,6 +438,7 @@ impl Nav {
             return len + JUMP_COST + risk;
         }
         if kind == 2 {
+            let dh = self.ny(b) - self.ny(a);
             return if -dh > max_drop { f64::INFINITY } else { len + DROP_COST * (1.0 - dh) + risk };
         }
         len + risk
@@ -493,23 +470,26 @@ impl Nav {
                 hypot(p[0] - gp[0], p[2] - gp[2])
             }
         };
-        s.hn = 0;
-        s.gs[st] = 0.0;
+        // A link encodes a level in the adjacent column. Compute each
+        // column stride once instead of decoding x and z at every edge.
+        let strides = DIRS.map(|[dx, dz]| (i64::from(dz) * self.w as i64 + i64::from(dx)) * LEVELS as i64);
+        s.nodes[st].g = 0.0;
         s.from[st] = -1;
-        s.seen[st] = stamp;
+        s.nodes[st].seen = stamp;
         s.push(h(st), st as i32);
         let mut looked = 0.0;
         let mut best = st;
         let mut bh = h(st);
-        while s.hn > 0 && looked < budget {
+        while !s.heap.is_empty() && looked < budget {
             let v = s.pop() as usize;
-            if s.shut[v] == stamp {
+            if s.nodes[v].shut == stamp {
                 continue;
             }
-            s.shut[v] = stamp;
+            s.nodes[v].shut = stamp;
+            let at = f64::from(s.nodes[v].g);
             looked += 1.0;
             if let Some(f) = visit.as_mut() {
-                f(v, f64::from(s.gs[v]));
+                f(v, at);
             }
             let hv = h(v);
             if hv < bh {
@@ -519,21 +499,26 @@ impl Nav {
             if v as i64 == goal {
                 return v;
             }
-            for d in 0..8 {
-                let u = self.step_to(v, d);
-                if u < 0 || s.shut[u as usize] == stamp {
+            let base = (v / LEVELS * LEVELS) as i64;
+            for (d, &link) in self.links[v * 8..v * 8 + 8].iter().enumerate() {
+                if link == 0 {
                     continue;
                 }
-                let u = u as usize;
-                let g = f64::from(s.gs[v]) + self.cost(s, v, u, d, max_drop, &mut danger);
+                let Ok(u) = usize::try_from(base + strides[d] + i64::from(link & 7) - 1) else { continue };
+                let node = &mut s.nodes[u];
+                if node.shut == stamp {
+                    continue;
+                }
+                let kind = link >> 3;
+                let g = at + self.cost(node, stamp, v, u, d, kind, max_drop, &mut danger);
                 if !(g <= max_cost) {
                     continue;
                 }
-                if s.seen[u] != stamp || g < f64::from(s.gs[u]) {
-                    s.seen[u] = stamp;
-                    s.gs[u] = g as f32;
+                if node.seen != stamp || g < f64::from(node.g) {
+                    node.seen = stamp;
+                    node.g = g as f32;
                     s.from[u] = v as i32;
-                    s.via[u] = self.link_kind(v, d);
+                    s.via[u] = kind;
                     s.push(g + h(u), u as i32);
                 }
             }
@@ -634,4 +619,61 @@ pub fn clear(
         q += 1.0;
     }
     (y - if c[1].is_finite() { c[1] } else { y }).abs() <= step + 0.05 || !c[1].is_finite()
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+
+    #[test]
+    fn equal_routes_cost_limits_and_a_change_of_level() {
+        let mut place = Place::default();
+        place.field = [0., 0., 0., 1.5, 10., 1.5];
+        let mut nav = Nav::new(&place, Body { hull: 0.4, height: 1.8, step: 0.3, jump: 0.6 });
+        // Nine columns. Both diagonals around the expensive centre lead
+        // to the east, which also has a second floor reached by a jump.
+        nav.done = true;
+        nav.count.fill(1);
+        nav.y.fill(0.);
+        for k in 0..9 {
+            for (d, &[dx, dz]) in DIRS.iter().enumerate() {
+                let (x, z) = ((k % 3) as i32 + dx, (k / 3) as i32 + dz);
+                if (0..3).contains(&x) && (0..3).contains(&z) {
+                    nav.links[k * LEVELS * 8 + d] = 1;
+                }
+            }
+        }
+        let west = 3 * LEVELS;
+        let centre = 4 * LEVELS;
+        let east = 5 * LEVELS;
+        let upper = east + 1;
+        nav.count[5] = 2;
+        nav.y[upper] = 1.0;
+        nav.links[centre * 8] = 2 | 8;
+        nav.links[upper * 8 + 1] = 1 | 16;
+        let mut scratch = Scratch::default();
+        let mut route = Vec::new();
+        let mut danger_at = Vec::new();
+        let mut danger = |x: f64, y: f64, z: f64| {
+            danger_at.push(nav.node_at([x, y, z]));
+            if x == 0.75 && z == 0.75 { 2. } else { 0. }
+        };
+        let mut find = |a, b, cost: bool| {
+            assert!(nav.find(&mut scratch, nav.node_xyz(a), nav.node_xyz(b), 1.5, 100.,
+                if cost { Some(&mut danger) } else { None }, &mut route));
+            route.iter().map(|w| (w.node, w.kind)).collect::<Vec<_>>()
+        };
+        // Keep the exact tie break and callback order of the original search.
+        assert_eq!(find(west, east, true), [(west, WALK), (7 * LEVELS, WALK), (east, WALK)]);
+        assert_eq!(find(west, upper, false), [(west, WALK), (centre, WALK), (upper, 1)]);
+        assert_eq!(find(upper, west, false), [(upper, WALK), (centre, 2), (west, WALK)]);
+        assert_eq!(danger_at, [24, 36, 0, 42, 6, 48, 30, 12]);
+
+        let mut near = Vec::new();
+        assert!(nav.reachable(&mut scratch, nav.node_xyz(upper), 100., 0.5, 100., None, &mut near));
+        assert_eq!(near, [(upper, 0.)]);
+        assert!(nav.reachable(&mut scratch, nav.node_xyz(west), 1.1, 1.5, 100., None, &mut near));
+        let diag = f64::from((CELL * std::f64::consts::SQRT_2) as f32);
+        assert_eq!(near, [(west, 0.), (centre, CELL), (36, CELL), (0, CELL), (42, diag), (6, diag)]);
+    }
 }
