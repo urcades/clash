@@ -14,7 +14,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The GUID every handshake appends to the client's key.
@@ -188,7 +188,9 @@ fn raw(opcode: u8, payload: &[u8], mask: Option<[u8; 4]>, fin: bool) -> Vec<u8> 
 
 /// A frame with `rsv1` set or not: set, its payload is compressed.
 fn raw_with(opcode: u8, payload: &[u8], mask: Option<[u8; 4]>, fin: bool, rsv1: bool) -> Vec<u8> {
-    let mut out = vec![(fin as u8) << 7 | (rsv1 as u8) << 6 | opcode];
+    // At most ten bytes of framing plus an optional four-byte mask.
+    let mut out = Vec::with_capacity(payload.len() + 14);
+    out.push((fin as u8) << 7 | (rsv1 as u8) << 6 | opcode);
     let m = (mask.is_some() as u8) << 7;
     match payload.len() {
         n if n < 126 => out.push(m | n as u8),
@@ -338,15 +340,41 @@ pub struct Outbox(Tx, bool);
 /// stamped with when it was queued (for [`waited`]), or a test's channel.
 #[derive(Clone)]
 enum Tx {
-    Live(Sender<(Instant, Vec<u8>)>),
+    Live(Sender<(Instant, Queued)>),
     Test(Sender<Vec<u8>>),
+}
+
+// Keep one-off frames owned. Each live recipient of a broadcast holds
+// just a reference to its negotiated encoding until the writer drains it.
+enum Queued {
+    Owned(Vec<u8>),
+    Shared(Arc<Vec<u8>>),
+}
+
+impl AsRef<[u8]> for Queued {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Owned(v) => v,
+            Self::Shared(v) => v,
+        }
+    }
 }
 
 impl Tx {
     fn send(&self, bytes: Vec<u8>) -> Result<(), ()> {
+        self.enqueue(Queued::Owned(bytes))
+    }
+
+    fn enqueue(&self, bytes: Queued) -> Result<(), ()> {
         match self {
             Tx::Live(tx) => tx.send((Instant::now(), bytes)).map_err(|_| ()),
-            Tx::Test(tx) => tx.send(bytes).map_err(|_| ()),
+            Tx::Test(tx) => {
+                let owned = match bytes {
+                    Queued::Owned(v) => v,
+                    Queued::Shared(v) => Arc::unwrap_or_clone(v),
+                };
+                tx.send(owned).map_err(|_| ())
+            }
         }
     }
 }
@@ -400,11 +428,13 @@ fn waited(wait: Duration, write: Duration, bytes: usize) {
     println!("{line}");
 }
 
-/// A text message made ready once for many sockets: as it is, and
-/// compressed if it's long enough to be worth it.
+/// One broadcast. A plain-only audience (e.g. native bots) never pays
+/// for deflate. Cache even an unsuccessful attempt for mixed audiences.
 pub struct Prepared {
-    plain: Vec<u8>,
-    squeezed: Option<Vec<u8>>,
+    opcode: u8,
+    payload_at: usize,
+    plain: Arc<Vec<u8>>,
+    squeezed: OnceLock<Option<Arc<Vec<u8>>>>,
 }
 
 impl Prepared {
@@ -419,8 +449,22 @@ impl Prepared {
     }
 
     fn of(opcode: u8, payload: &[u8]) -> Prepared {
-        let squeezed = (payload.len() >= SQUEEZE).then(|| squeeze(payload)).filter(|z| z.len() < payload.len()).map(|z| raw_with(opcode, &z, None, true, true));
-        Prepared { plain: raw(opcode, payload, None, true), squeezed }
+        let plain = Arc::new(raw(opcode, payload, None, true));
+        // Server frames are unmasked. Keep a single copy of the payload
+        // behind the variable-length header for any later compression.
+        Prepared { opcode, payload_at: plain.len() - payload.len(), plain, squeezed: OnceLock::new() }
+    }
+
+    fn bytes(&self, deflate: bool) -> &Arc<Vec<u8>> {
+        let payload = &self.plain[self.payload_at..];
+        if !deflate || payload.len() < SQUEEZE {
+            return &self.plain;
+        }
+        let compressed = self.squeezed.get_or_init(|| {
+            let z = squeeze(payload);
+            (z.len() < payload.len()).then(|| Arc::new(raw_with(self.opcode, &z, None, true, true)))
+        });
+        compressed.as_ref().unwrap_or(&self.plain)
     }
 }
 
@@ -437,13 +481,9 @@ impl Outbox {
 
     /// Queue a prepared message, compressed if this socket agreed to it.
     pub fn prepared(&self, p: &Prepared) -> bool {
-        let bytes = match (&p.squeezed, self.1) {
-            (Some(z), true) => z.clone(),
-            _ => p.plain.clone(),
-        };
-        self.0.send(bytes).is_ok()
+        let bytes = Arc::clone(p.bytes(self.1));
+        self.0.enqueue(Queued::Shared(bytes)).is_ok()
     }
-
 
     /// Queue a frame already encoded (`encode`): one encoding for many
     /// sockets.
@@ -457,7 +497,7 @@ impl Outbox {
         if self.1 && s.len() >= SQUEEZE {
             return self.prepared(&Prepared::text(s));
         }
-        self.0.send(encode(&Frame::Text(s.to_string()))).is_ok()
+        self.0.send(raw(1, s.as_bytes(), None, true)).is_ok()
     }
 
     /// An outbox whose frames go to `tx`, encoded: for apps' tests.
@@ -496,17 +536,17 @@ impl Socket {
         stream.write_all(handshake_for(offer).as_bytes())?;
         stream.set_nodelay(true)?;
         let mut writer = stream.try_clone()?;
-        let (tx, rx) = channel::<(Instant, Vec<u8>)>();
+        let (tx, rx) = channel::<(Instant, Queued)>();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             while let Ok((oldest, bytes)) = rx.recv() {
                 buf.clear();
-                buf.extend_from_slice(&bytes);
+                buf.extend_from_slice(bytes.as_ref());
                 // and whatever else is waiting, up to a quarter megabyte
                 while buf.len() < 256 * 1024
                     && let Ok((_, more)) = rx.try_recv()
                 {
-                    buf.extend_from_slice(&more);
+                    buf.extend_from_slice(more.as_ref());
                 }
                 let start = Instant::now();
                 if writer.write_all(&buf).is_err() {
@@ -671,6 +711,46 @@ mod tests {
         assert_eq!(Reader::deflating(&wire[..]).next().unwrap(), Frame::Text(long));
         // and a plain frame still reads plain
         assert_eq!(Reader::deflating(&encode_with(&Frame::Text("m 1".into()), k, true)[..]).next().unwrap(), Frame::Text("m 1".into()));
+    }
+
+    #[test]
+    fn broadcasts_defer_deflate_and_share_the_selected_encoding_in_fifo_order() {
+        let (tx, rx) = channel();
+        let plain = Outbox(Tx::Live(tx.clone()), false);
+        let zipped = Outbox(Tx::Live(tx), true);
+        let data = vec![7; 70_000];
+        let p = Prepared::binary(&data);
+        let before = Instant::now();
+        assert!(plain.prepared(&p));
+        assert!(plain.prepared(&p));
+        assert!(p.squeezed.get().is_none());
+        assert!(zipped.text("small"));
+        assert!(zipped.prepared(&p));
+        assert!(zipped.prepared(&p));
+        assert!(plain.prepared(&p));
+        let (when, frames): (Vec<_>, Vec<_>) = rx.try_iter().unzip();
+        assert_eq!(frames.len(), 6);
+        assert!(when[0] >= before && when.windows(2).all(|t| t[0] <= t[1]));
+        assert_eq!(frames[0].as_ref(), encode(&Frame::Binary(data.clone())));
+        assert_eq!(frames[2].as_ref(), encode(&Frame::Text("small".into())));
+        assert_eq!(frames[3].as_ref(), raw_with(2, &squeeze(&data), None, true, true));
+        for (i, j) in [(0, 1), (0, 5), (3, 4)] {
+            assert_eq!(frames[i].as_ref().as_ptr(), frames[j].as_ref().as_ptr());
+        }
+        drop(rx);
+        assert!(!plain.prepared(&p));
+        assert!(!zipped.prepared(&p));
+    }
+
+    #[test]
+    fn broadcasts_skip_short_payloads_and_remember_incompressible_ones() {
+        let short = Prepared::binary(&[0; SQUEEZE - 1]);
+        assert!(Arc::ptr_eq(short.bytes(true), short.bytes(false)));
+        assert!(short.squeezed.get().is_none());
+        let unique: Vec<_> = (0..=255u8).collect();
+        let p = Prepared::binary(&unique);
+        assert!(Arc::ptr_eq(p.bytes(true), p.bytes(false)));
+        assert!(matches!(p.squeezed.get(), Some(None)));
     }
 
     #[test]
