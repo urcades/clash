@@ -3586,6 +3586,7 @@ fn apply_as(
             Some(fb) => Some(flail_blow(&r, req, fb, &weapon, grip, now_ms)?),
             None => None,
         };
+        let mut projectile = None;
         let judged = if let Some((units, _)) = &flailed {
             Some(*units)
         } else if let Some(g) = fall {
@@ -3597,7 +3598,10 @@ fn apply_as(
             thrown_units
         } else if let Some(arrow) = shot {
             // (the bow: the arrow's mass by its speed, and the factor)
-            Some(shot_blow(&r, req, arrow, &weapon, now_ms)?)
+            let fast = rule("force.fast_mm_s") / 1000;
+            let blow = shot_blow(&r, req, arrow, &weapon, now_ms, fast)?;
+            projectile = Some((blow.mass_g, blow.speed_mm_s));
+            Some(blow.units)
         } else {
             None
         };
@@ -4237,20 +4241,29 @@ fn apply_as(
         // that plate stopped hands the body behind a blow)
         let mut round_stopped = false;
         if round_shot {
-            let ck = CavityKnobs {
-                fast_mm_s: rule("force.fast_mm_s") / 1000,
-                drag_pm: rule("shot.tissue_drag_pm"),
-                cavity_mj: rule("shot.cavity_j"),
-                neck_mm: rule("shot.neck_mm") / 1000,
-                hollow_pm: if crate::gun::hollow(&req.weapon) { rule("gun.hollow_pm") } else { 1000 }, // (slice 3: a rifle round is jacketed)
-                head_pm: rule("shot.head_cavity_pm"),
-                exit_pm: rule("shot.exit_pm"),
-                fragments: rule("shot.fragments"),
-                fragment_pm: rule("shot.fragment_pm"),
+            // The validated shot already measured this path and weighed
+            // this exact weapon. Other ways of judging a blow keep their
+            // own path and mass calculation.
+            let (mass_g, speed) = match projectile {
+                Some(pair) => pair,
+                None => (crate::arms::weight_in(&r, &weapon)?, path_speed(&req.path, req.span_ms)),
             };
-            let mass_g = crate::arms::weight_in(&r, &weapon)?;
-            let speed = path_speed(&req.path, req.span_ms);
-            round_stopped = round_cavity(&mut outcome, &placed_bodies, mass_g, speed, &ck);
+            // No channel can open without a tissue effect. Armour can
+            // still stop the projectile, bruise the fighter or shatter.
+            if !outcome.effects.is_empty() {
+                let ck = CavityKnobs {
+                    fast_mm_s: rule("force.fast_mm_s") / 1000,
+                    drag_pm: rule("shot.tissue_drag_pm"),
+                    cavity_mj: rule("shot.cavity_j"),
+                    neck_mm: rule("shot.neck_mm") / 1000,
+                    hollow_pm: if crate::gun::hollow(&req.weapon) { rule("gun.hollow_pm") } else { 1000 }, // (slice 3: a rifle round is jacketed)
+                    head_pm: rule("shot.head_cavity_pm"),
+                    exit_pm: rule("shot.exit_pm"),
+                    fragments: rule("shot.fragments"),
+                    fragment_pm: rule("shot.fragment_pm"),
+                };
+                round_stopped = round_cavity(&mut outcome, &placed_bodies, mass_g, speed, &ck);
+            }
             if outcome.stopped_pm >= 0 {
                 // (halted in what it met: nothing goes on)
                 outcome.left = 0;
@@ -4259,7 +4272,7 @@ fn apply_as(
             if let Some(w) = &worn {
                 behind_plate(&mut outcome, &placed_bodies, &armoured, w, mass_g, speed);
                 // (shellshock: brittle armour it met shatters round there)
-                let mm = crate::tuning::value_in(&r, "armour.shatter_mm")? as f64 / 1000.0;
+                let mm = rule("armour.shatter_mm") as f64 / 1000.0;
                 shatter(&mut outcome, &armoured, w, mm);
             }
         }
@@ -4280,6 +4293,11 @@ fn apply_as(
             _ => String::new(),
         };
         let mut armour_sides: Vec<crate::damage::Side> = Vec::new();
+        let wear_item = if batch.is_some() && (!outcome.turned.is_empty() || outcome.bone.is_some()) {
+            fragment_wear_item(striking.item, shot, &req.weapon)
+        } else {
+            striking.item
+        };
         let mut torn: HashMap<ItemId, usize> = HashMap::new();
         // (blades turned by armour, shown) the armour voxels that turned it
         let mut glanced: Vec<Glanced> = Vec::new();
@@ -4319,7 +4337,7 @@ fn apply_as(
                 }
             }
             if !outcome.turned.is_empty()
-                && let Some(item) = striking.item
+                && let Some(item) = wear_item
                 && let Some(own) = r.weapons.get(&req.weapon)?
             {
                 for &(_, _, along, lead, m) in &outcome.turned {
@@ -4338,7 +4356,7 @@ fn apply_as(
         wear_sides.extend(armour_sides);
         // (weapon damage, slice 4: bone marks the edge or point that met it,
         // at `wear.bone_pm` of the momentum then, bone leading blunt)
-        if let (Some(item), Some((along, lead, m))) = (striking.item, outcome.bone)
+        if let (Some(item), Some((along, lead, m))) = (wear_item, outcome.bone)
             && let Some(own) = r.weapons.get(&req.weapon)?
         {
             let bone_pm = crate::tuning::value_in(&r, "wear.bone_pm")?;
@@ -4483,7 +4501,7 @@ fn apply_as(
         // piece it met loose)
         let mut heavy: Vec<ItemId> = Vec::new();
         if let Some(w) = &worn {
-            let units = crate::tuning::value_in(&tx.read(), "armour.knock_units")? / 1000;
+            let units = rule("armour.knock_units") / 1000;
             if units > 0 {
                 for &(g, j, m) in &outcome.blunt_in {
                     let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
@@ -5240,12 +5258,8 @@ fn apply_as(
             // slug at 480 m/s barely rocks a man; with both it threw him
             // ~12 m/s across the yard)
             let true_units = |pm: i64| -> i64 {
-                let dt = f64::from(req.span_ms.max(1)) / 1000.0 / (req.path.len().max(2) - 1) as f64;
-                let fastest = req.path.windows(2).fold(0.0f64, |m, w| {
-                    let (a, b) = (w[0].tip, w[1].tip);
-                    m.max(f64::from(((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt()) / dt)
-                });
-                let fast = crate::shot::fast_pm(fastest as i64, shot_fast_mm_s).max(1000);
+                let speed = projectile.map_or_else(|| path_speed(&req.path, req.span_ms), |(_, speed)| speed);
+                let fast = crate::shot::fast_pm(speed, shot_fast_mm_s).max(1000);
                 pm.max(0) / fast
             };
             let mut wants: Vec<(BodyId, i64, [f64; 2], i64)> = Vec::new();
@@ -5599,6 +5613,21 @@ fn flail_blow(
     Ok((judged.units, crate::flail::head_row(&spec, &zone, &f.material, density)))
 }
 
+// Flight validation matched this projectile's committed item row to
+// the request. For a model-less fragment damage::plan cannot mark that
+// item. Other equipment and the armour itself still take full damage.
+fn fragment_wear_item(item: Option<ItemId>, shot: Option<ItemId>, weapon: &str) -> Option<ItemId> {
+    item.filter(|&id| {
+        shot != Some(id) || weapon != crate::grenade::FRAG_ROUND || crate::items::model(weapon).is_some()
+    })
+}
+
+struct ShotBlow {
+    units: i32,
+    mass_g: i64,
+    speed_mm_s: i64,
+}
+
 /// A shot's starting momentum, whole units ([`apply_shot`]): the arrow's
 /// mass (its `weapon` row's parts) × the fastest its tip goes over a step
 /// of `req.path` (over `span_ms`), × the speed factor. Refused when that
@@ -5606,7 +5635,14 @@ fn flail_blow(
 /// ([`crate::shot::most_after`], with [`crate::shot::SLACK_PM`]), or its
 /// path starts farther from where it was loosed than it could have flown
 /// by now (a second's slack and two metres).
-fn shot_blow(r: &ArenaRead<'_>, req: &Request, arrow: ItemId, weapon: &Weapon, now_ms: u64) -> fold3::Result<i32> {
+fn shot_blow(
+    r: &ArenaRead<'_>,
+    req: &Request,
+    arrow: ItemId,
+    weapon: &Weapon,
+    now_ms: u64,
+    fast_mm_s: i64,
+) -> fold3::Result<ShotBlow> {
     let Some(l) = r.loosed.get(&arrow)? else {
         return refuse(format!("arrow {arrow} was not loosed"));
     };
@@ -5637,10 +5673,13 @@ fn shot_blow(r: &ArenaRead<'_>, req: &Request, arrow: ItemId, weapon: &Weapon, n
     if far > most as f64 * flown_s + 2000.0 {
         return refuse(format!("the arrow cannot have flown {} mm yet", far as i64));
     }
-    let k = crate::shot::Knobs::read(r)?;
-    let mass = crate::arms::weight_in(r, weapon)?;
-    let pm = crate::shot::momentum_pm(mass, speed, k.fast_mm_s);
-    Ok(i32::try_from((pm + 500) / 1000).unwrap_or(i32::MAX))
+    let mass_g = crate::arms::weight_in(r, weapon)?;
+    let pm = crate::shot::momentum_pm(mass_g, speed, fast_mm_s);
+    Ok(ShotBlow {
+        units: i32::try_from((pm + 500) / 1000).unwrap_or(i32::MAX),
+        mass_g,
+        speed_mm_s: speed,
+    })
 }
 
 /// A thrown thing's starting momentum, whole units (throwing, slice 1,
