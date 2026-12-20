@@ -1782,9 +1782,10 @@ fn meetings_in(
     // squared distance to the blade then, and the zone and contact
     let mut met: Vec<(usize, f64, usize, usize, usize, Contact, u8, i32, bool)> = Vec::new();
     for (g, &(all_placed, bones)) in groups.iter().enumerate() {
-        // (instant, squared distance, zone, contact, dent, along, thrusting)
-        type First = (usize, f64, usize, Contact, u8, i32, bool);
-        let mut first: Vec<Option<First>> = vec![None; all_placed.len()];
+        // Most projectiles touch only a few cells. Keep only a slot per
+        // voxel and write contacts straight into the sparse list. A later
+        // forearm pass can replace a hit with an earlier one.
+        let mut first = vec![usize::MAX; all_placed.len()];
         // (items as matter, slice 3a-2: a body's worn armour, after its own
         // voxels, is searched on a grid of its own: cloth and mail lie on
         // the very cells of skin, and neither hides the other)
@@ -1827,22 +1828,21 @@ fn meetings_in(
                                     continue;
                                 };
                                 let i = i + offset;
-                                if first[i].is_some_and(|f| f.0 <= instant) {
+                                let slot = first[i];
+                                if slot != usize::MAX && met[slot].0 <= instant {
                                     continue;
                                 }
                                 let c = [x, y, z].map(|c| f64::from(c) * size);
                                 if let Some((zone, contact, dent, along, thrusting)) =
                                     meet(segments, on_arm, instant, &bones[bone], la, lb, c)
                                 {
-                                    first[i] = Some((
-                                        instant,
-                                        distance2(c, la, lb),
-                                        zone,
-                                        contact,
-                                        dent,
-                                        along,
-                                        thrusting,
-                                    ));
+                                    let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
+                                    if slot == usize::MAX {
+                                        first[i] = met.len();
+                                        met.push(hit);
+                                    } else {
+                                        met[slot] = hit;
+                                    }
                                 }
                             }
                         }
@@ -1852,11 +1852,6 @@ fn meetings_in(
         }
         }
         }
-        met.extend(first.iter().enumerate().filter_map(|(i, f)| {
-            f.map(|(instant, d2, zone, contact, dent, along, thrusting)| {
-                (instant, d2, g, i, zone, contact, dent, along, thrusting)
-            })
-        }));
     }
     // (solid bodies, slice 3: whatever meets first) what lies behind the
     // base (a grip, a forearm) and the weapon ahead of it: whichever meets
@@ -1884,6 +1879,8 @@ fn meetings_in(
             .then(x.1.total_cmp(&y.1))
             .then_with(|| armour(y.2, y.3).cmp(&armour(x.2, x.3)))
             .then_with(|| key(x.2, x.3).cmp(key(y.2, y.3)))
+            // Previously ties retained the group and voxel scan order.
+            .then_with(|| (x.2, x.3).cmp(&(y.2, y.3)))
     });
     let met = met
         .into_iter()
@@ -3396,10 +3393,16 @@ fn apply_as(
             }
         }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
+        // Tissue is repr(u8). Validate the same cells in the same order,
+        // without rehashing the same handful of materials per voxel.
+        let mut defined = [false; 256];
+        for tissue in materials.keys() {
+            defined[*tissue as usize] = true;
+        }
         if let Some(p) = placed_bodies
             .iter()
             .flat_map(|(_, placed, _, _)| placed)
-            .find(|p| !materials.contains_key(&p.row.tissue))
+            .find(|p| !defined[p.row.tissue as usize])
         {
             return refuse(format!("there is no material for {:?}", p.row.tissue));
         }
