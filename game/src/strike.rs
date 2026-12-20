@@ -491,7 +491,10 @@ pub struct ArmourKnobs {
 
 impl ArmourKnobs {
     pub fn read(r: &ArenaRead<'_>) -> fold3::Result<ArmourKnobs> {
-        let get = |key: &str| tuning::value_in(r, key);
+        Self::load(|key| tuning::value_in(r, key))
+    }
+
+    fn load(get: impl Fn(&str) -> fold3::Result<i64>) -> fold3::Result<Self> {
         Ok(ArmourKnobs {
             edge_pm: get("armour.edge_pm")?,
             dent_pm: get("armour.dent_pm")?,
@@ -3764,7 +3767,7 @@ fn apply_as(
             fresh = target_items(&r, &placed_bodies)?;
             &fresh
         };
-        let (armoured, mut worn) = place_armour(&r, &placed_bodies, inventories, layers)?;
+        let (armoured, mut worn) = place_armour(&r, &placed_bodies, inventories, &rules.armour, layers)?;
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
@@ -7055,9 +7058,10 @@ fn place_armour(
     r: &ArenaRead<'_>,
     placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
     inventories: &FxMap<BodyId, TargetItems>,
+    rules: &fragment_rules::Armour,
     mut cache: Option<&mut Option<fragment_armour::Layers>>,
 ) -> fold3::Result<(Vec<Option<Vec<Placed>>>, Option<Worn>)> {
-    let knobs = ArmourKnobs::read(r)?;
+    let knobs = rules.knobs;
     let mut out = Vec::new();
     let (mut start, mut cells) = (Vec::new(), Vec::new());
     let mut any = false;
@@ -7074,7 +7078,7 @@ fn place_armour(
             && let Some(slot) = cache.as_deref_mut()
             && let Some(layers) = slot
         {
-            if let Some((all, mine)) = layers.refresh(r, *body, bones, items, heavy, knobs, placed) {
+            if let Some((all, mine)) = layers.refresh(r, *body, bones, items, heavy, rules, placed) {
                 any = !mine.is_empty();
                 out.push(any.then_some(all));
                 cells.push(mine);
@@ -7125,7 +7129,7 @@ fn place_armour(
             && let Some(slot) = cache.as_deref_mut()
             && all.is_some()
         {
-            *slot = fragment_armour::Layers::capture(r, *body, bones, items, heavy, knobs, &mats);
+            *slot = fragment_armour::Layers::capture(r, *body, bones, items, heavy, rules, &mats);
         }
         out.push(all);
         cells.push(mine);
