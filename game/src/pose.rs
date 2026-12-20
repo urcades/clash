@@ -13,8 +13,10 @@ use crate::schema::{ArenaRead, BodyId, PartIx, VoxelKey, VoxelRow};
 use crate::voxels::VOXEL_MM;
 
 /// The largest position coordinate a pose may carry, in mm ((the tower
-/// greybox) 5 km: its town is 1.3 km across, its top 3.9 km up).
-pub const MAX_POS_MM: u64 = 5_000_000;
+/// greybox) 12 km: its town is 1.3 km across, its roof 9.6 km up (the
+/// design's 100 floors, 2026-12-20; it was 5 km for 40) and the ribbon
+/// over it to 10 km).
+pub const MAX_POS_MM: u64 = 12_000_000;
 /// The largest root lift a pose may carry, either way, in mm.
 pub const MAX_LIFT_MM: i32 = 2_000;
 /// The integers of a pose on the wire.
