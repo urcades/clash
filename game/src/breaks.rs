@@ -387,8 +387,8 @@ pub fn skull_of(cells: &[([i16; 3], VoxelRow)], cage: &Cage, crack_pm: i64, crus
 
 /// `break.skull_crack_pm` and `break.skull_crush_pm`, as `values` has
 /// them (thousandths of a thousandth).
-pub fn skull_pm(values: &[(String, i64)]) -> (i64, i64) {
-    let v = |key: &str, or: i64| values.iter().find(|(k, _)| k == key).map_or(or, |(_, v)| *v / 1000);
+pub fn skull_pm(values: &[(impl AsRef<str>, i64)]) -> (i64, i64) {
+    let v = |key: &str, or: i64| values.iter().find(|(k, _)| k.as_ref() == key).map_or(or, |(_, v)| *v / 1000);
     (v("break.skull_crack_pm", 40), v("break.skull_crush_pm", 300))
 }
 
@@ -410,7 +410,9 @@ fn recompute_cage(
     let now: Vec<(u8, Break)> = if part == TORSO {
         ribs_of(&mine, &cage)
     } else {
-        let (crack, crush) = skull_pm(&tuning::effective_in(&tx.read())?);
+        let r = tx.read();
+        let crack = tuning::value_in(&r, "break.skull_crack_pm")? / 1000;
+        let crush = tuning::value_in(&r, "break.skull_crush_pm")? / 1000;
         let b = skull_of(&mine, &cage, crack, crush);
         if b.level > 0 { vec![(0, b)] } else { Vec::new() }
     };
@@ -519,10 +521,10 @@ pub fn recompute_from_as(
 }
 
 /// `break.partly`, as `values` (the effective knobs) has it.
-pub fn partly_pm(values: &[(String, i64)]) -> i64 {
+pub fn partly_pm(values: &[(impl AsRef<str>, i64)]) -> i64 {
     values
         .iter()
-        .find(|(k, _)| k == "break.partly")
+        .find(|(k, _)| k.as_ref() == "break.partly")
         .map_or(500, |(_, v)| *v)
 }
 
@@ -538,7 +540,7 @@ pub fn recompute(
         .into_iter()
         .map(|(k, row, _)| (k, row))
         .collect();
-    let partly = partly_pm(&tuning::effective_in(&r)?);
+    let partly = tuning::value_in(&r, "break.partly")?;
     recompute_from(tx, body, parts, &cells, partly, true)
 }
 

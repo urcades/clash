@@ -57,8 +57,8 @@ pub struct Knobs {
 }
 
 impl Knobs {
-    pub fn from(values: &[(String, i64)]) -> Knobs {
-        let v = |key: &str| values.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v).max(0);
+    pub fn from(values: &[(impl AsRef<str>, i64)]) -> Knobs {
+        let v = |key: &str| values.iter().find(|(k, _)| k.as_ref() == key).map_or(0, |(_, v)| *v).max(0);
         Knobs {
             flesh: v("pain.flesh") / 1000,
             nerve: v("pain.nerve") / 1000,
@@ -85,7 +85,7 @@ impl Knobs {
     }
 
     pub fn read(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
-        Ok(Knobs::from(&crate::tuning::effective_in(r)?))
+        Ok(Knobs::from(&crate::tuning::snapshot_in(r)?))
     }
 
     /// At the knobs' defaults (tests and tools).

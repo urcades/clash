@@ -2894,10 +2894,14 @@ fn apply_as(
     let set_off: std::cell::RefCell<Vec<(ItemId, [i32; 3])>> = std::cell::RefCell::new(Vec::new());
     let done = db.write(|tx| {
         set_off.borrow_mut().clear();
+        // All stages read the same committed rules. Materialize them once
+        // under the writer, including any overrides made since the last hit.
+        let values = tuning::snapshot_in(&tx.read())?;
+        let rule = |key: &str| tuning::snapshot_value(&values, key);
         // (blood, slice 1) the bodies' blood is brought up to now first:
         // the attacker and every target (a loose one has none)
-        let bleed = crate::blood::Knobs::read(&tx.read())?;
-        let breath = crate::organs::Knobs::read(&tx.read())?;
+        let bleed = crate::blood::Knobs::from(&values);
+        let breath = crate::organs::Knobs::from(&values);
         for body in std::iter::once(req.attacker).chain(req.targets.iter().map(|t| t.body)) {
             crate::blood::settle(tx, body, now_ms, &bleed)?;
             // (slice 4: and its breath)
@@ -3234,7 +3238,7 @@ fn apply_as(
         // a blow on an opened body starts with more (stage 3B-3)
         let pk = parry::Knobs::read(&r)?;
         let wk = WindKnobs::read(&r)?;
-        let mut knobs = knobs_in(&r)?;
+        let mut knobs = knobs_from(&values);
         // (deeper cuts, slice 1: what set the force, for the blow log)
         let mut why = crate::blowlog::Force::default();
         // and a tired attacker's with less (stage 3C)
@@ -3292,7 +3296,7 @@ fn apply_as(
         // (the bow, slice 2, head shots: an arrow's point needs
         // `shot.skull_pm` of the skull's yield)
         if arrow_shot {
-            knobs.skull_pm = crate::shot::Knobs::read(&r)?.skull_pm;
+            knobs.skull_pm = rule("shot.skull_pm");
         }
         // (the bow, slice 3: an arrow lodged in the striking hand's arm, its
         // blow starts at `lodged.arm_pm`; exactly as before with none)
@@ -3336,11 +3340,10 @@ fn apply_as(
         if point_led
             && let Some(w) = worn.as_mut()
         {
-            let k = crate::shot::Knobs::read(&r)?;
             // (firearms, slice 1: a round's nose needs `gun.plate_pm` of
             // what any point needs against plate, not an arrow's share)
-            let plate_pm = if round_shot { crate::tuning::value_in(&r, "gun.plate_pm")? } else { k.plate_pm };
-            w.shot = Some(ShotArmour { skid_pm: k.skid_pm, plate_pm });
+            let plate_pm = rule(if round_shot { "gun.plate_pm" } else { "shot.plate_pm" });
+            w.shot = Some(ShotArmour { skid_pm: rule("shot.skid_pm"), plate_pm });
         }
         // (the owner's spear through plate: a piercing head, fully charged,
         // in both hands, its point fresh)
@@ -3398,7 +3401,7 @@ fn apply_as(
             (Some((.., m)), Some(fb)) => {
                 let head_g = crate::lab::flail_of(&req.weapon).map_or(0, |f| f.head_g);
                 let cost = crate::tuning::value_in(&r, crate::flail::WRAP_COST_KNOB)?;
-                let fast = crate::shot::Knobs::read(&r)?.fast_mm_s;
+                let fast = rule("force.fast_mm_s") / 1000;
                 let units = crate::flail::wrapped_units(fb.claim, req.span_ms, m.sample_pm, head_g, cost, fast);
                 Attack {
                     base_momentum: attack.base_momentum.min(units),
@@ -3799,7 +3802,7 @@ fn apply_as(
         // track: a wound channel)
         let mut outcome = outcome;
         if arrow_shot {
-            let brain = crate::shot::Knobs::read(&r)?.brain;
+            let brain = rule("shot.brain");
             wound_channel(&mut outcome, &placed_bodies, brain);
         }
         // (firearms, slice 1: a round sheds its energy in what it bores
@@ -3808,15 +3811,15 @@ fn apply_as(
         let mut round_stopped = false;
         if round_shot {
             let ck = CavityKnobs {
-                fast_mm_s: crate::shot::Knobs::read(&r)?.fast_mm_s,
-                drag_pm: crate::tuning::value_in(&r, "shot.tissue_drag_pm")?,
-                cavity_mj: crate::tuning::value_in(&r, "shot.cavity_j")?,
-                neck_mm: crate::tuning::value_in(&r, "shot.neck_mm")? / 1000,
-                hollow_pm: if crate::gun::hollow(&req.weapon) { crate::tuning::value_in(&r, "gun.hollow_pm")? } else { 1000 }, // (slice 3: a rifle round is jacketed)
-                head_pm: crate::tuning::value_in(&r, "shot.head_cavity_pm")?,
-                exit_pm: crate::tuning::value_in(&r, "shot.exit_pm")?,
-                fragments: crate::tuning::value_in(&r, "shot.fragments")?,
-                fragment_pm: crate::tuning::value_in(&r, "shot.fragment_pm")?,
+                fast_mm_s: rule("force.fast_mm_s") / 1000,
+                drag_pm: rule("shot.tissue_drag_pm"),
+                cavity_mj: rule("shot.cavity_j"),
+                neck_mm: rule("shot.neck_mm") / 1000,
+                hollow_pm: if crate::gun::hollow(&req.weapon) { rule("gun.hollow_pm") } else { 1000 }, // (slice 3: a rifle round is jacketed)
+                head_pm: rule("shot.head_cavity_pm"),
+                exit_pm: rule("shot.exit_pm"),
+                fragments: rule("shot.fragments"),
+                fragment_pm: rule("shot.fragment_pm"),
             };
             let mass_g = crate::arms::weight_in(&r, &weapon)?;
             let speed = path_speed(&req.path, req.span_ms);
@@ -3837,7 +3840,7 @@ fn apply_as(
         // skull into the brain
         // (not counted in the reply's `removed` and `crushed`: what the
         // blade did)
-        let driven = driven_in(&mut outcome, &placed_bodies, &r)?;
+        let driven = driven_in(&mut outcome, &placed_bodies, &r, &values)?;
         let blade_did = outcome.effects.len() - driven;
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
@@ -3918,7 +3921,7 @@ fn apply_as(
         // strike's reads are done, below)
         let mut thrown_lies: Option<(ItemId, [i32; 7])> = None;
         if let Some(arrow) = shot {
-            let stick = crate::shot::Knobs::read(&r)?.stick_voxels;
+            let stick = rule("shot.stick_voxels") / 1000;
             let fate = match in_shield.take() {
                 Some(f) => f,
                 // (firearms, slice 1: a round stays only where it was
@@ -4013,10 +4016,8 @@ fn apply_as(
         // What each struck body still holds: a body the blade removed
         // voxels from is walked for what came loose; a body that keeps
         // signal rows has its signal recomputed from what it kept.
-        let values = tuning::effective_in(&r)?;
         let sever_knobs = SeverKnobs::from(&values);
         let mut ledger = wounds::Ledger::new(max_wounds(&values));
-        let bleed = crate::blood::Knobs::from(&values);
         // (body, placed, bones, origin, cut, keeps signal, its cells as
         // committed before this strike less what the blade did)
         let mut struck = Vec::new();
@@ -4275,7 +4276,7 @@ fn apply_as(
                             })
                             .count() as i64
                     };
-                    let lung_pm = crate::organs::Knobs::from(&values).lung_pm;
+                    let lung_pm = breath.lung_pm;
                     let least = spawn * lung_pm / 2000;
                     if side(true) < least && side(false) < least {
                         lungs_gone.insert(*body);
@@ -4592,7 +4593,6 @@ fn apply_as(
         // intestines retches the body; a deep cut through the intestines
         // spills them (any blow that takes them away, Ed 2026-12-17); both lungs gone or the cord cut in the neck stops
         // the breath (not for a body this blow killed)
-        let ok4 = crate::organs::Knobs::from(&values);
         // (bodies, slice 4) the bodies this blow knocked out, for their harms
         let mut knocked: HashSet<BodyId> = HashSet::new();
         for body in &struck_bodies {
@@ -4622,8 +4622,8 @@ fn apply_as(
             if stomach || intestine {
                 let gut = [crate::anatomy::TORSO, crate::anatomy::HIPS];
                 if let Some(seq) = ledger.newest_in(&tx.read(), *body, &gut)? {
-                    crate::organs::retch(tx, *body, seq, stomach, now_ms, &ok4)?;
-                    if spilled >= ok4.spill_voxels {
+                    crate::organs::retch(tx, *body, seq, stomach, now_ms, &breath)?;
+                    if spilled >= breath.spill_voxels {
                         ledger.spill(&tx.read(), *body, seq)?;
                     }
                 }
@@ -4646,7 +4646,7 @@ fn apply_as(
                 }
             }
             if skull + brain > 0 {
-                let v = |key: &str| values.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v).max(0);
+                let v = |key: &str| values.iter().find(|(k, _)| *k == key).map_or(0, |(_, v)| *v).max(0);
                 // (fix-ups, call 5) a skull cracked before this blow goes
                 // at `down.ko_cracked_pm` of the line
                 let cracked = breaks_before
@@ -4781,7 +4781,7 @@ fn apply_as(
         } else {
             let r = tx.read();
             let k = crate::push::Knobs::read(&r)?;
-            let shot_fast_mm_s = if round_shot { crate::shot::Knobs::read(&r)?.fast_mm_s } else { 0 };
+            let shot_fast_mm_s = if round_shot { rule("force.fast_mm_s") / 1000 } else { 0 };
             let upk = crate::force::units_per_kns();
             // (the striker's weight behind a shield's shove, and behind a
             // clicked thrust in two hands: a one-handed stab has none)
@@ -5593,14 +5593,18 @@ fn behind_plate(
 ///
 /// Loose pieces are left alone. Read with the strike's own `r`. How many
 /// effects it put at the end of `outcome`'s.
-fn driven_in(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)], r: &ArenaRead<'_>) -> fold3::Result<usize> {
-    let values = tuning::effective_in(r)?;
-    let v = |key: &str| values.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v).max(0) / 1000;
+fn driven_in(
+    outcome: &mut Outcome,
+    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    r: &ArenaRead<'_>,
+    values: &[(&str, i64)],
+) -> fold3::Result<usize> {
+    let v = |key: &str| values.iter().find(|(k, _)| *k == key).map_or(0, |(_, v)| *v).max(0) / 1000;
     let (rib_lung, skull_brain) = (usize::try_from(v("break.rib_lung")).unwrap_or(0), usize::try_from(v("break.skull_brain")).unwrap_or(0));
     if rib_lung == 0 && skull_brain == 0 {
         return Ok(0);
     }
-    let (crack, crush) = breaks::skull_pm(&values);
+    let (crack, crush) = breaks::skull_pm(values);
     let cheb = |a: [i16; 3], b: [i16; 3]| (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).abs()).max().unwrap_or(0);
     let mut extra: Vec<(VoxelKey, u8)> = Vec::new();
     for (body, placed, _, _) in placed_bodies {
@@ -7005,11 +7009,11 @@ struct SeverKnobs {
 }
 
 impl SeverKnobs {
-    fn from(values: &[(String, i64)]) -> SeverKnobs {
+    fn from(values: &[(&str, i64)]) -> SeverKnobs {
         let get = |key: &str| {
             values
                 .iter()
-                .find(|(k, _)| k == key)
+                .find(|(k, _)| *k == key)
                 .map(|(_, v)| *v)
                 .expect("every sever knob is in tuning::KNOBS")
         };
@@ -7178,7 +7182,7 @@ fn swell(
     tx: &mut ArenaWrite<'_>,
     bodies: &[BodyId],
     shut: &[(BodyId, u8, u8)],
-    values: &[(String, i64)],
+    values: &[(&str, i64)],
     now_ms: u64,
 ) -> fold3::Result<()> {
     let knob = |level: u8| {
@@ -7218,10 +7222,10 @@ fn swell(
 }
 
 /// `blood.max_wounds` in whole wounds.
-pub(crate) fn max_wounds(values: &[(String, i64)]) -> usize {
+pub(crate) fn max_wounds(values: &[(impl AsRef<str>, i64)]) -> usize {
     values
         .iter()
-        .find(|(k, _)| k == "blood.max_wounds")
+        .find(|(k, _)| k.as_ref() == "blood.max_wounds")
         .map_or(0, |(_, v)| {
             usize::try_from(v.max(&0) / 1000).unwrap_or(usize::MAX)
         })
@@ -8135,16 +8139,14 @@ fn charge_allowed(claim: i32, ready: Option<u64>, knobs: &Knobs, now_ms: u64) ->
 }
 
 /// The `strike.*` tuning values as committed in `r`.
+#[cfg(test)]
 fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
-    let values = tuning::effective_in(r)?;
-    let get = |key: &str| {
-        values
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| *v)
-            .expect("every strike knob is in tuning::KNOBS")
-    };
-    Ok(Knobs {
+    Ok(knobs_from(&tuning::snapshot_in(r)?))
+}
+
+fn knobs_from(values: &[(&str, i64)]) -> Knobs {
+    let get = |key| tuning::snapshot_value(values, key);
+    Knobs {
         cut_cost: get("strike.cut_cost"),
         crush_cost: get("strike.crush_cost"),
         speed_gain: get("strike.speed_gain"),
@@ -8167,7 +8169,7 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
         // `apply_shot` lowers it for an arrow's point
         skull_pm: 1000,
         bone_drag_pm: get("strike.bone_drag_pm"),
-    })
+    }
 }
 
 /// Squared distance from `c` to the segment `a`–`b`.
@@ -21188,6 +21190,22 @@ mod apply_tests {
         let (left, vel) = severs(lo).unwrap();
         println!("just through: cut_cost {lo}, left {left}, vel {vel:?}");
         assert!(lin_speed(&vel) < 1200.0, "{vel:?}");
+    }
+
+    #[test]
+    fn consecutive_strikes_pick_up_tuning_changes() {
+        let db = arena();
+        let req = realistic(&db, LOWER_LEFT_ARM, forearm_mid(), "heavy", 0);
+        let through = |s: &Struck| s.stopped_pm < 0 && s.momentum - s.absorbed >= 8;
+        tuning::set(&db, "strike.cut_cost", 60).unwrap();
+        assert!(through(&apply(&db, &req, T0, 1000).unwrap()));
+
+        // Identical target, path and roll, but the following transaction
+        // has a higher cutting cost. A stale snapshot would still cut through.
+        bodies::reset(&db).unwrap();
+        bodies::put_back_clone_shield(&db).unwrap();
+        tuning::set(&db, "strike.cut_cost", 1000).unwrap();
+        assert!(!through(&apply(&db, &req, T0 + 5000, 1000).unwrap()));
     }
 
     /// A cut that stops inside the body frees nothing, or, if the walk
