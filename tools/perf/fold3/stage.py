@@ -21,6 +21,7 @@ SOURCE = f"git+{URL}?rev={REV}#{REV}"
 PATCHES = {
     "control": (),
     "sorted-edits": ("sorted-edits",),
+    "single-run": ("single-run",),
     "count": ("count",),
     "skip-empty": ("skip-empty",),
     "skip-unused": ("skip-empty", "skip-unused"),
