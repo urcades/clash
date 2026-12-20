@@ -2075,11 +2075,16 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             // speed it left at: `fired <round> <mm/s>`)
             Ok(ClientMsg::Fire(f)) => {
                 let body = f.body;
+                let start = crate::benchstat::on().then(std::time::Instant::now);
                 // (faster networking: judged by when its line came, so a
                 // backlog here doesn't bunch two shots into one cycle)
                 crate::gun::fire(&db, &f, at_ms)
                     .map(|speed| {
                         out.text(&format!("fired\n{} {speed}", f.round));
+                        if let Some(start) = start {
+                            println!("stats: fire body={body} round={} dispatch_us={} reply_us={}",
+                                f.round, start.saturating_duration_since(came).as_micros(), start.elapsed().as_micros());
+                        }
                         // (Shellshock) the other pages see its tracer
                         if let Some(seat) = &seat
                             && let Ok(Some(l)) = db.read(|r| r.loosed.get(&f.round))
@@ -2096,13 +2101,24 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 let start = std::time::Instant::now();
+                let replied = std::cell::Cell::new(None);
                 let reply = |s: &strike::Struck| {
                     if out.text(&wire::shot(arrow, s)) {
-                        crate::benchstat::shot_replied(start.elapsed());
+                        let elapsed = start.elapsed();
+                        replied.set(Some(elapsed));
+                        crate::benchstat::shot_replied(elapsed);
                     }
                 };
                 let judged = strike::apply_shot_with_reply(&db, arrow, &req, &winds, now_ms(), Some(&reply));
-                crate::benchstat::shot_judged(start.elapsed());
+                let elapsed = start.elapsed();
+                crate::benchstat::shot_judged(elapsed);
+                // The primary result is already enqueued. Secondary strikes
+                // still occupy this session before it can dispatch new input.
+                if crate::benchstat::on() && let Some(reply) = replied.get() {
+                    println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}",
+                        req.attacker, start.saturating_duration_since(came).as_micros(), reply.as_micros(),
+                        elapsed.saturating_sub(reply).as_micros());
+                }
                 judged.map(|s| shove(&s))
             }
             Ok(ClientMsg::Land(arrow, at)) => crate::throw::land(&db, arrow, at, false, now_ms()),
