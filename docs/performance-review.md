@@ -4,6 +4,8 @@
 
 This guide covers the integrated changes since [main at bb21a10](https://github.com/urcades/clash/commit/bb21a10). It links the measurements and describes the experiments that stayed out of the runtime. The source of truth for the simulation is still the server. There is no health score, change in projectile speed or reduction in the number of fragments. Tissue, armour, blood loss, pain, fractures and death remain part of the ordered simulation.
 
+**Size of the review.** Of 246 changed files, 109 are reports, traces and data under `docs/`, 52 are under `tools/` or example directories, and 16 more are dedicated tests. The other 69 include engine and browser code, inline tests, instrumentation and the WebAssembly asset. A useful first pass is `git diff origin/main...HEAD -- game/src crates game/client`. The measurements can then be read alongside each subsystem.
+
 ## How much improved
 
 These are local comparisons at different stages of the work. The first two rows compare directly against main. The later studies isolate particular changes, with their own reference builds, starting saves, CPU allocations and workloads. The percentages cannot be added or multiplied into an overall speedup.
@@ -35,6 +37,20 @@ The figures above come from Linux loopback Shellshock, replays and component pro
 5. **Check cross-room waits and compatibility.** [Socket writers](../crates/kit/src/ws.rs) share frame buffers and release the statistics lock before sorting a completed minute. [Routing](../game/src/lib.rs) skips floor locks for unrelated connections. A new arena initializes its motion store independently while same-arena callers share the initializer. Exercise old clients, compressed and plain recipients, reconnects and concurrent arenas. The short single-room trials cannot quantify these last changes.
 6. **Check the client and bots.** Compare [navigation and inventory](performance-queue.md), [weather, streaming and rendering](performance-follow-up.md), [terrain edits](performance-fragment.md) and [surface lighting](performance-primary.md). Check that a stale plan hint cannot select the wrong arena, that deferred chunks retain collision and that offscreen geometry can still cast shadows. Review the shared [navigation source](../crates/core/src/nav.rs) alongside the generated browser WebAssembly.
 
+## Where incremental updates help
+
+The [loose-piece probe](../game/src/feeds/piece_tests.rs) compared full and incremental representations on the same committed edit. All [600 measured pairs](performance-pieces.csv) produced equal maps and wire deltas, including the frozen poses. The benefit is largest when most pieces are unchanged. **Rewriting every piece at once was slower** with the incremental path. Resets and fights producing many moving pieces deserve particular attention.
+
+| Pieces | Changed | Pairs | Full median µs | Incremental median µs | Median paired change |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 | 1 | 200 | 12.46 | 3.90 | -69.1% |
+| 64 | 1 | 200 | 177.69 | 11.48 | -93.6% |
+| 512 | 1 | 80 | 1434.93 | 97.27 | -93.0% |
+| 512 | 32 | 80 | 928.17 | 131.36 | -86.2% |
+| 512 | 512 | 40 | 1625.63 | 1888.57 | +16.5% |
+
+This is an isolated comparison on [the piece branch](https://github.com/urcades/clash/commit/ff38e01). It uses the new serializer on both paths, alternates their order and discards one warm-up per case. Full reads, formats, parses and diffs the frame. Incremental receives the edit, updates the cached map, clones it and diffs. The percentage is the median of within-pair changes. The test ran on CPU 2 while client checks were running. Writes, initial snapshots, socket delivery and scheduling the feed thread were outside the measurement. These are component costs, with no claim about match latency. Reproduce with `cargo test --release --locked -p duel --lib -- --ignored --nocapture piece_projection_cost`.
+
 ## Save and rollout checks
 
 The [derived Fold3 schema](../game/src/schema.rs) moves **29 → 30** for tissue and material counts. The stored row format stays **102**. Budget for a one-time rebuild on open. A [six-client compatibility test](performance-queue.md#save-compatibility) reopened a disposable older save twice. A large production save still needs a rehearsal. Use a copy, verify seats, mass, buoyancy and injury output, and preserve the original for rollback. The Fold3 dependency revision and deployment build settings are unchanged.
@@ -49,7 +65,16 @@ Before deployment, compare both modes on the intended host with real browsers. R
 
 ## Verification
 
-The final combined room and feed sources passed **44 focused Rust tests** across the game and transport crates. One manual performance probe was ignored. All **38 Python tests** and **145 focused client tests** passed. Earlier [combat checks](performance-aftershock.md#verification) covered 324 selected Rust tests. Counts across passes overlap. The full Rust workspace suite was not rerun. A [known kill-credit test](performance-burst.md#correctness-checks-and-exceptions) also fails on the original baseline.
+The final combined room and feed sources passed **44 focused Rust tests** across the game and transport crates. One manual performance probe was ignored in that group. The piece branch separately passed 20 release tests and the manual comparison above. All **38 Python tests** and **145 focused client tests** passed. Earlier [combat checks](performance-aftershock.md#verification) covered 324 selected Rust tests. Counts across passes overlap. The full Rust workspace suite was not rerun. A [known kill-credit test](performance-burst.md#correctness-checks-and-exceptions) also fails on the original baseline.
+
+The broad client run used Node 24.24.0 with `node --test --test-concurrency=2 game/client/test/*.test.mjs` on each checkout. The runs overlapped on the same machine. They are useful for comparing failure names and unsuitable for estimating production performance.
+
+| Checkout | Passed | Failed | Total |
+| --- | ---: | ---: | ---: |
+| Main at bb21a10 | 1,812 | 13 | 1,825 |
+| Integration | 1,842 | 11 | 1,853 |
+
+Ten failures appeared in both runs, covering reticle and preview timing, breaks, kit decoding, clone and creature expectations and paired poses. Only main failed the resting-corpse timing test and two HUD/input assertions. The latter expectations were updated on this branch. **The only additional failure on the PR was [the_senses_are_cheap](../game/client/test/senses.test.mjs).** It requires less than 0.05 ms per simulated frame. With both broad runs finished, six isolated runs per checkout on CPU 2 passed 4/6 on the PR and 6/6 on main. The test, its threshold and `senses.js` are unchanged. The cause remains unresolved. Keep it visible in review.
 
 Run these focused checks from the repository root with the locked Rust dependencies, Python 3 and Node 24.
 
