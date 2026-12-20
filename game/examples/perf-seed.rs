@@ -1,4 +1,6 @@
 //! Prepare the fresh Yard used by tools/perf/shellshock.sh.
+//! CLASH_SEED_CHECKPOINT=1 puts the initial gear in a checkpoint table
+//! before the server opens this disposable match.
 use duel::{dm::Match, place, tuning, weather};
 
 fn main() {
@@ -60,4 +62,10 @@ fn main() {
     let weather = weather::Aid::Set(kind, if kind == 0 { 0 } else { 1000 }, 0);
     weather::aid(m.db(), weather, 1).unwrap();
     weather::aid(m.db(), weather::Aid::Hour(1200), 1).unwrap();
+    if std::env::var("CLASH_SEED_CHECKPOINT").as_deref() == Ok("1") {
+        let epoch = m.db().checkpoint().unwrap().expect("expected a saved Yard");
+        let stats = m.db().store().stats();
+        assert_eq!(stats.tables, 1);
+        println!("checkpoint epoch={epoch} tables={}", stats.tables);
+    }
 }

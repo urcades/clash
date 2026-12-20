@@ -110,6 +110,8 @@ def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=No
         for i in range(12):
             samples = result.get(key, [])
             row[f"{key}_{i+1}_ms"] = round(samples[i], 3) if i < len(samples) else ""
+    if env.get("CLASH_SEED_CHECKPOINT") == "1":
+        row["seed_checkpoint"] = 1
     if nearby:
         row["nearby"] = 1
         # Both other clients are stationary and never attack. Use the end

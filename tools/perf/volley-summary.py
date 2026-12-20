@@ -96,7 +96,7 @@ def summarize(file, paired, compare_affinity=False, budget=False, builds=("befor
     affinities = {}
     seen = set()
     reader = csv.DictReader(file)
-    layout = ["nearby"] if "nearby" in (reader.fieldnames or []) else []
+    layout = [k for k in ("nearby", "seed_checkpoint") if k in (reader.fieldnames or [])]
     if len(builds) < 2 or len(set(builds)) != len(builds):
         raise ValueError("select at least two distinct build labels")
     if compare_affinity and len(builds) != 2:
