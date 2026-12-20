@@ -4,15 +4,20 @@ set -euo pipefail
 unset BOG_DATA_DIR CLASH_NODE CLASH_BOTS CLASH_BOT_HOSTS DUEL_PLACE GRID_WHOLE
 export KIND=${KIND:-0} BOTS=${BOTS:-0} PORT=${PORT:-19425} HZ=$(getconf CLK_TCK)
 export WINDOW_MS=${WINDOW_MS:-5500} HEIGHT_MM=${HEIGHT_MM:-1050}
-cargo build --locked --release -p duel --bin duel --example perf-seed
-release=$(realpath "${CARGO_TARGET_DIR:-target}/release")
+# An A/B run can keep the seed binary fixed while alternating server builds.
+if [[ -z ${SERVER_BIN:-} || -z ${SEED_BIN:-} ]]; then
+    cargo build --locked --release -p duel --bin duel --example perf-seed
+fi
+release=${CARGO_TARGET_DIR:-target}/release
+server_bin=$(realpath "${SERVER_BIN:-$release/duel}")
+seed_bin=$(realpath "${SEED_BIN:-$release/examples/perf-seed}")
 work=$(mktemp -d /tmp/clash-bench.XXXXXX)
 echo "Benchmark files in $work" >&2
 server=() client=()
 if [[ -n ${SERVER_CPU:-} ]]; then server=(taskset -c "$SERVER_CPU"); fi
 if [[ -n ${CLIENT_CPU:-} ]]; then client=(taskset -c "$CLIENT_CPU"); fi
-(cd "$work" && "$release/examples/perf-seed" "$KIND" "$BOTS" >seed.log)
-(cd "$work" && exec "${server[@]}" env CLASH_STATS=1 "$release/duel" >server.log 2>&1) &
+(cd "$work" && "$seed_bin" "$KIND" "$BOTS" >seed.log)
+(cd "$work" && exec "${server[@]}" env CLASH_STATS=1 "$server_bin" >server.log 2>&1) &
 export SERVER_PID=$!
 trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT
 for i in {1..150}; do
