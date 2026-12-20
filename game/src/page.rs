@@ -2,6 +2,7 @@
 //! dependency order.
 
 use kit::http::{Response, fnv};
+use std::sync::LazyLock;
 
 const FILES: [&str; 109] = [
     // (Rust core, slice 1: first, so the place's queries find it)
@@ -117,7 +118,12 @@ const FILES: [&str; 109] = [
 ];
 
 fn script() -> String {
-    format!("window.CORE_WASM = \"{}\";\n{}", base64(CORE_WASM), FILES.join("\n"))
+    // Both worker URLs depend on their own bundle, including code which
+    // isn't on the page. A worker-only change must invalidate the page too.
+    format!(
+        "window.CORE_WASM = \"{}\";\nwindow.CLASH_WORKERS = {{grid:\"/grid-worker.js?h={:016x}\",place:\"/place-worker.js?h={:016x}\"}};\n{}",
+        base64(CORE_WASM), GRID_WORKER.version, PLACE_WORKER.version, FILES.join("\n")
+    )
 }
 
 /// (Rust core, slice 1) The shared core, built for the page
@@ -141,9 +147,33 @@ pub fn base64(bytes: &[u8]) -> String {
 /// (Faster networking) The script as it is sent: made once, without the
 /// lines that are only a comment (about 40 % of what a page downloads,
 /// gzipped, the first time).
-fn served() -> &'static str {
-    static SERVED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    SERVED.get_or_init(|| without_comment_lines(&script()))
+static GAME: LazyLock<Script> = LazyLock::new(|| Script::new(without_comment_lines(&script())));
+static GRID_WORKER: LazyLock<Script> = LazyLock::new(|| Script::worker(&WORKER_FILES));
+static PLACE_WORKER: LazyLock<Script> = LazyLock::new(|| Script::worker(&PLACE_WORKER_FILES));
+
+struct Script {
+    source: String,
+    version: u64,
+}
+
+impl Script {
+    fn new(source: String) -> Self {
+        Self { version: fnv(source.as_bytes()), source }
+    }
+
+    fn worker(files: &[&str]) -> Self {
+        Self::new(format!("self.window = self;\n{}", files.join("\n")))
+    }
+
+    fn response(&self, requested: Option<&str>) -> Response {
+        let hash = format!("{:016x}", self.version);
+        if requested.is_some_and(|h| h != hash) {
+            return Response::not_found();
+        }
+        let mut r = Response::file("text/javascript; charset=utf-8", self.source.as_bytes().to_vec());
+        r.headers.push(("ETag", format!("\"{hash}\"")));
+        r
+    }
 }
 
 /// `js` without its lines that hold only a `//` comment: those that start
@@ -292,7 +322,7 @@ pub fn without_comment_lines(js: &str) -> String {
 
 /// `GET /`: a full-window canvas and the script, versioned by its hash.
 pub fn page() -> Response {
-    let v = fnv(served().as_bytes());
+    let v = GAME.version;
     Response::html(format!(
         "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Duel</title>\n\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
@@ -305,7 +335,7 @@ pub fn page() -> Response {
 
 /// `GET /game.js`.
 pub fn game_js() -> Response {
-    Response::file("text/javascript; charset=utf-8", served().as_bytes().to_vec())
+    GAME.response(None)
 }
 
 /// Weather, slice 1b: the grid's worker (`GET /grid-worker.js`): the
@@ -318,8 +348,8 @@ const WORKER_FILES: [&str; 3] = [
 ];
 
 /// `GET /grid-worker.js`.
-pub fn grid_worker_js() -> Response {
-    Response::file("text/javascript; charset=utf-8", format!("self.window = self;\n{}", WORKER_FILES.join("\n")).into_bytes())
+pub fn grid_worker_js(version: Option<&str>) -> Response {
+    GRID_WORKER.response(version)
 }
 
 /// Load in the background: the place's worker (`GET /place-worker.js`):
@@ -329,8 +359,8 @@ pub fn grid_worker_js() -> Response {
 const PLACE_WORKER_FILES: [&str; 3] = [include_str!("../client/place.js"), include_str!("../client/lod.js"), include_str!("../client/place-worker.js")];
 
 /// `GET /place-worker.js`.
-pub fn place_worker_js() -> Response {
-    Response::file("text/javascript; charset=utf-8", format!("self.window = self;\n{}", PLACE_WORKER_FILES.join("\n")).into_bytes())
+pub fn place_worker_js(version: Option<&str>) -> Response {
+    PLACE_WORKER.response(version)
 }
 
 /// The weapon lab, slice 2: `GET /lab`, its own page.
@@ -364,6 +394,18 @@ pub fn lab_js() -> Response {
 #[cfg(test)]
 mod tests {
     use super::without_comment_lines as strip;
+
+    #[test]
+    fn worker_urls_match_the_exact_served_bytes() {
+        for (name, worker) in [("place", &*super::PLACE_WORKER), ("grid", &*super::GRID_WORKER)] {
+            let hash = format!("{:016x}", super::fnv(worker.source.as_bytes()));
+            assert!(super::GAME.source.contains(&format!("/{name}-worker.js?h={hash}")));
+            let response = worker.response(Some(&hash));
+            assert_eq!(response.binary.as_deref(), Some(worker.source.as_bytes()));
+            assert!(response.headers.contains(&("ETag", format!("\"{hash}\""))));
+            assert!(worker.response(Some("old")).status.starts_with("404"));
+        }
+    }
 
     #[test]
     fn only_lines_that_are_a_comment_in_code_go() {

@@ -281,9 +281,11 @@ window.Dm = (() => {
       delay = waiting ? Math.min(1000, delay * 2) : 100;
     };
     const tryJoin = () => {
-      fetch(joinUrl(c, w, guns(loc))).then((r) => r.text().then((text) => ({ ok: r.ok, text }))).then(({ ok, text }) => {
-        const j = ok ? joined(text) : null;
+      fetch(joinUrl(c, w, guns(loc))).then(async (r) => {
+        const text = await r.text(), j = r.ok ? joined(text) : null;
         if (!j) return retry(text);
+        // Overlap the map transfer with renderer startup and the handshake.
+        window.Net?.prefetchPlan?.(r.headers?.get("X-Clash-Plan"));
         if (note) note.remove();
         // (once: a game that fails to start is not started again)
         setTimeout(() => start({ ...j, who: w, name: c.name }), 0);

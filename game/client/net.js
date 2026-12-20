@@ -1049,6 +1049,13 @@ window.Net = (() => {
     }
     return plans.get(path);
   };
+  function prefetchPlan(path) {
+    // Only a successful authoritative place frame can use this text. A
+    // failed hint is evicted by planText so a later frame can retry.
+    if (typeof path === "string" && /^\/place\/[a-z]+\.txt\?h=[0-9a-f]{16}$/.test(path) && typeof fetch === "function") {
+      planText(path);
+    }
+  }
   function connect(url, handlers) {
     let socket = null;
     const open = () => {
@@ -1093,5 +1100,5 @@ window.Net = (() => {
     };
   }
 
-  return { decode, applyItemPatch, usableArms, connect };
+  return { decode, applyItemPatch, usableArms, connect, prefetchPlan };
 })();

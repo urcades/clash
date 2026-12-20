@@ -765,6 +765,11 @@ impl Match {
         self.port.store(port, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Optional load hint. The place frame still selects the authoritative plan.
+    pub(crate) fn plan_path(&self) -> String {
+        crate::place::plan_path(self.hall)
+    }
+
     /// (Shellshock) Whether this is the guns-only match.
     pub fn guns(&self) -> bool {
         self.guns

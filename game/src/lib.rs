@@ -115,8 +115,8 @@ pub fn app(db: Arc<Db<Arena>>) -> (Route, Box<kit::Sockets>) {
         match req.path.as_str() {
         "/" => page::page(),
         "/game.js" => page::game_js(),
-        "/grid-worker.js" => page::grid_worker_js(),
-        "/place-worker.js" => page::place_worker_js(),
+        "/grid-worker.js" => page::grid_worker_js(req.param("h")),
+        "/place-worker.js" => page::place_worker_js(req.param("h")),
         path => match body_id(path) {
             Some(id) => export(&export_db, id),
             None => Response::not_found(),
@@ -192,15 +192,19 @@ pub fn arenas_app_floors(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
             let p = |k: &str| req.param(k).unwrap_or("");
             let num = |k: &str| p(k).parse::<u8>().unwrap_or(u8::MAX);
             return match m.join_in(p("who"), p("name"), p("body"), num("form"), num("kit"), p("armour")) {
-                Ok((body, s)) => Response::text(format!("joined\n{body} {} {} {} {}\n", s.pos_mm[0], s.pos_mm[1], s.pos_mm[2], s.yaw_mrad)),
+                Ok((body, s)) => {
+                    let mut r = Response::text(format!("joined\n{body} {} {} {} {}\n", s.pos_mm[0], s.pos_mm[1], s.pos_mm[2], s.yaw_mrad));
+                    r.headers.push(("X-Clash-Plan", m.plan_path()));
+                    r
+                }
                 Err(why) => Response { status: "503 Service Unavailable", ..Response::text(format!("{why}\n")) },
             };
         }
         match req.path.as_str() {
         "/" => page::page(),
         "/game.js" => page::game_js(),
-        "/grid-worker.js" => page::grid_worker_js(),
-        "/place-worker.js" => page::place_worker_js(),
+        "/grid-worker.js" => page::grid_worker_js(req.param("h")),
+        "/place-worker.js" => page::place_worker_js(req.param("h")),
         path => match body_id(path) {
             Some(id) => match export_arenas.visit(req.param("arena").unwrap_or("")) {
                 Ok(lease) => export(lease.db(), id),

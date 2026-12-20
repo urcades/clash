@@ -1076,10 +1076,7 @@ const duelMain = (DM) => {
   // versioned as game.js is); where none can be made, or it breaks, here.
   let grid = null, gridAsked = -Infinity;
   const gridKnobs = { ...Grid.DEFAULTS };
-  const gridWorkerUrl = () => {
-    const s = typeof document !== "undefined" && document.querySelector('script[src*="/game.js"]');
-    return s ? s.src.replace("/game.js", "/grid-worker.js") : "/grid-worker.js";
-  };
+  const gridWorkerUrl = () => window.CLASH_WORKERS?.grid || "/grid-worker.js";
   function makeGrid(b, worker) {
     const g = (worker && Grid.remote(b, gridWorkerUrl())) || Grid.make(b);
     if (water) water.grid = g;
@@ -5944,7 +5941,7 @@ const duelMain = (DM) => {
   // local (keys drawn here), done (the worker has sent all), t0 })
   const PLACE_SLICE_MS = 8, PLACE_UPLOAD_FACES = 60000, PLACE_UPLOAD_CHUNKS = 96;
   let placeLoad = null, placeWorker = null, placeJobs = 0;
-  const placeWorkerUrl = () => gridWorkerUrl().replace("/grid-worker.js", "/place-worker.js");
+  const placeWorkerUrl = () => window.CLASH_WORKERS?.place || "/place-worker.js";
   function placeWorkerOf() {
     if (placeWorker !== null) return placeWorker || null;
     placeWorker = false;
