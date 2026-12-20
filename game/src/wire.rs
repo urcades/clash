@@ -1642,6 +1642,9 @@ pub enum ClientMsg {
     Stash(BodyId, BodyId),
     Buy(BodyId, String),
     Deliver(BodyId),
+    /// (The Shooting Gallery, 2026-12-20) `gallery <body> <gun>`: the body
+    /// handed a gun off the crews' table; `gallery 2 sword`: body 2 home.
+    Gallery(BodyId, String),
 }
 
 /// `loose <body> <arrow> <share_pm> <from x y z mm> <dir x y z × 1000>
@@ -2529,6 +2532,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["stash", body, loose] => Ok(ClientMsg::Stash(fighter(body)?, loose.parse().map_err(|_| format!("{loose:?} is not a body"))?)),
         ["buy", body, what @ ("pack" | "rucksack")] => Ok(ClientMsg::Buy(fighter(body)?, (*what).to_string())),
         ["deliver", body] => Ok(ClientMsg::Deliver(fighter(body)?)),
+        ["gallery", body, what] => Ok(ClientMsg::Gallery(fighter(body)?, (*what).to_string())),
+        ["gallery", ..] => Err("a gallery line is `gallery <body> <gun>` or `gallery 2 sword`".into()),
         ["pocket" | "unpocket" | "stash" | "buy" | "deliver", ..] => {
             Err("a pocket line is `pocket <body> <hand>`, `unpocket <body> <slot> <hand>`, `stash <body> <loose body>`, `buy <body> pack|rucksack` or `deliver <body>`".into())
         }

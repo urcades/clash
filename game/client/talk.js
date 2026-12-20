@@ -105,6 +105,32 @@ window.Talk = (() => {
         grim: { say: "That's the town. It was grand once. It's still grand, if you squint and don't count the empty windows.", choices: [ BYE ] },
       },
     },
+    // (the Shooting Gallery, Ed 2026-12-20: the crews' night gun yard in
+    // the Rag Warren, duels to the death)
+    "keeper-gallery": {
+      name: "Vesk, who runs the Gallery",
+      start: "hi",
+      nodes: {
+        hi: { say: "New face. Guns are on the table, they're loaded, they're lent. You walk into the lane holding one, somebody walks in at the other end holding another. One of you walks out.", choices: [
+          { say: "Who do I fight?", to: "who" },
+          { say: "What do I get?", to: "get" },
+          { say: "Is this allowed?", to: "law" },
+          BYE ] },
+        who: { say: "Whoever the crews bring. Pit fighters who got tired of losing to the guild's dull blades. Debtors. Volunteers, so they tell me.", choices: [ BYE ] },
+        get: { say: "You get to walk out. The house gets the rest. Take it up with the Hall if you don't like it. They won't come down here after dark either.", choices: [ BYE ] },
+        law: { say: "The guild keeps the Pit, the Hall keeps the guild, and nobody keeps the Warren. The gate's chained by day. That's as legal as we get.", choices: [ BYE ] },
+      },
+    },
+    "keeper-gallery-guard": {
+      name: "A crewman at the gate",
+      start: "hi",
+      nodes: {
+        hi: { say: "Gallery opens after dark. Before that it's a burnt-out block and you're a stranger standing in it.", choices: [
+          { say: "What happens after dark?", to: "dark" },
+          BYE ] },
+        dark: { say: "Vesk lends you a gun, and you find out if you're any good with it. Bring nothing you'd miss.", choices: [ BYE ] },
+      },
+    },
     "keeper-buyer": {
       name: "Tull, who buys things",
       start: "hi",
