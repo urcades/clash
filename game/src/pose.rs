@@ -247,7 +247,9 @@ pub(crate) struct FragmentPlacement<'db> {
 struct FragmentTarget {
     body: BodyId,
     pose: Pose,
-    voxels: Vec<Placed>,
+    // On loan while a strike is running. A rejected strike may never put
+    // the buffer back, in which case place() must start from a fresh scan.
+    voxels: Option<Vec<Placed>>,
     updates: fold3::schema::Subscription<(VoxelKey, fold3::schema::Change<VoxelRow>)>,
 }
 
@@ -270,14 +272,16 @@ impl<'db> FragmentPlacement<'db> {
         bones: &[[f32; 16]; BONES],
     ) -> fold3::Result<Vec<Placed>> {
         if !std::ptr::eq(self.db, db) {
+            self.target = None;
             return place_with(&tx.read(), body, bones);
         }
         if let Some(target) = &mut self.target
             && target.body == body
             && target.pose == *pose
-            && target.refresh()
+            && let Some(mut voxels) = target.voxels.take()
+            && target.refresh(&mut voxels)
         {
-            return Ok(target.voxels.clone());
+            return Ok(voxels);
         }
         self.target = None;
         let r = tx.read();
@@ -285,21 +289,54 @@ impl<'db> FragmentPlacement<'db> {
         self.target = Some(FragmentTarget {
             body,
             pose: *pose,
-            voxels: voxels.clone(),
+            voxels: None,
             updates: r.voxels.subscribe(),
         });
         Ok(voxels)
     }
+
+    /// Return the immutable input projection, never the result of damage.
+    /// Only committed changes in the subscription can alter it.
+    pub(crate) fn recycle(&mut self, body: BodyId, pose: &Pose, voxels: Vec<Placed>) {
+        if let Some(target) = &mut self.target
+            && target.body == body
+            && target.pose == *pose
+        {
+            target.voxels = Some(voxels);
+        }
+    }
 }
 
 impl FragmentTarget {
-    fn refresh(&mut self) -> bool {
+    fn refresh(&mut self, voxels: &mut Vec<Placed>) -> bool {
         loop {
             let commit = match self.updates.try_recv() {
                 Ok(Some(commit)) => commit,
                 Ok(None) => return true,
                 Err(_) => return false,
             };
+            // A fragment often marks or removes only one or two cells.
+            // Avoid scanning the whole body for a short list of changes.
+            // For bulk removals keep the single linear compaction below.
+            if commit.changes.len() <= 8 {
+                for (key, change) in commit.changes {
+                    if key.body != self.body || (key.part as usize) >= PARTS.len() {
+                        continue;
+                    }
+                    let Ok(i) = voxels.binary_search_by(|p| p.key.cmp(&key)) else {
+                        return false;
+                    };
+                    if change.before() != Some(&voxels[i].row) {
+                        return false;
+                    }
+                    if let Some(row) = change.after() {
+                        voxels[i].row = row.clone();
+                    } else {
+                        voxels.remove(i);
+                    }
+                }
+                continue;
+            }
             // Both sequences are ordered by VoxelKey. Replacements keep
             // their existing world coordinates. Compact deletions in one
             // pass, even if a whole limb came off. A new key (regrowth,
@@ -313,7 +350,7 @@ impl FragmentTarget {
                 continue;
             }
             let mut valid = true;
-            self.voxels.retain_mut(|p| {
+            voxels.retain_mut(|p| {
                 if !changes.peek().is_some_and(|(k, _)| *k == p.key) {
                     return true;
                 }
@@ -386,8 +423,11 @@ mod tests {
                     assert_eq!(*p, q);
                     assert_eq!(p.world_mm.map(f32::to_bits), q.world_mm.map(f32::to_bits));
                 }
+                cache.recycle(body, pose, actual);
                 Ok::<_, fold3::Error>(())
             };
+        // Do not recycle the first result, as if a strike had failed. The
+        // following check must refill, then reuse that second buffer.
         let initial = db
             .write(|tx| cache.place(&db, tx, PLAYER, &pose, &bones))
             .unwrap();
@@ -401,9 +441,24 @@ mod tests {
             compare(tx, &mut cache, PLAYER, &pose)
         })
         .unwrap();
+        let buffer = |c: &FragmentPlacement<'_>| {
+            c.target.as_ref().unwrap().voxels.as_ref().unwrap().as_ptr()
+        };
+        let previous = buffer(&cache);
         // Other writers can commit between fragments.
         db.write(|tx| tx.voxels.remove(&initial.last().unwrap().key))
             .unwrap();
+        db.write(|tx| compare(tx, &mut cache, PLAYER, &pose))
+            .unwrap();
+        assert_eq!(previous, buffer(&cache));
+        // A larger commit follows the linear compaction path.
+        db.write(|tx| {
+            for p in &initial[1..17] {
+                tx.voxels.remove(&p.key)?;
+            }
+            Ok(())
+        })
+        .unwrap();
         db.write(|tx| compare(tx, &mut cache, PLAYER, &pose))
             .unwrap();
         let refused = db.write(|tx| {
