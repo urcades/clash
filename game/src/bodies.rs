@@ -460,6 +460,11 @@ pub(crate) fn put_on_floor(
     vel: [i32; 6],
 ) -> fold3::Result<BodyId> {
     let weapon = tx.items.get(&item)?.map(|i| i.weapon).unwrap_or_default();
+    // (loot: a severed part carried is set down as the piece it was, not
+    // an item)
+    if let Some(piece) = crate::gear::unpark(tx, item, origin)? {
+        return Ok(piece);
+    }
     let id = new_body(tx)?;
     tx.pieces.upsert(
         id,
@@ -594,6 +599,11 @@ pub fn set_rest_posed(db: &Db<Arena>, id: BodyId, at: [i32; 7], pose: Option<&Po
             return Err(fold3::Error::reject(NotLoose(id)));
         };
         if frozen.is_some() && row.kind == Kind::Item {
+            return Err(fold3::Error::reject(NotLoose(id)));
+        }
+        // (loot: a severed part carried lies nowhere; a page's late word
+        // of its rest does not bring it back)
+        if crate::gear::is_parked(&row) {
             return Err(fold3::Error::reject(NotLoose(id)));
         }
         let frozen = frozen.clone().unwrap_or_else(|| row.frozen.clone());

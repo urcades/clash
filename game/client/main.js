@@ -1807,7 +1807,7 @@ const duelMain = (DM) => {
   // (the carried slots: and what is in them; the rucksack heavier, the
   // parcel of dyed wool heavy. Past what its strength carries easily,
   // CARRY_G × its muscle, a load weighs in whole: overburdened)
-  const GEAR_G = { roll: 60, quiver: 450, pack: 900, rucksack: 1900, parcel: 2500 };
+  const GEAR_G = { roll: 60, quiver: 450, pack: 900, rucksack: 1900, parcel: 2500, head: 5000, torso: 30000, neck: 1500, fingers: 150, remains: 2000, "left-leg": 11000, "right-leg": 11000, "left-foot": 1200, "right-foot": 1200, "left-arm": 4000, "right-arm": 4000, "left-forearm": 1800, "right-forearm": 1800, "left-hand": 500, "right-hand": 500 };
   const CARRY_G = 14000;
   const carryG = (id) => CARRY_G * (bodyFigures.get(id) && Number(bodyFigures.get(id).muscle) > 0 ? Number(bodyFigures.get(id).muscle) / 1000 : 1);
   const gearGrams = (id) => {
@@ -11077,8 +11077,16 @@ const duelMain = (DM) => {
       out.push({ id: piece.id, weapon: piece.item, pos: piece.sim ? piece.sim.c : piece.at, moving: !!piece.sim && !piece.sim.asleep });
     }
     for (const it of floorItems(true)) if (it.weapon === "debris") out.push(it);
+    // (loot: a severed part of some size, not a gib: gear::REMAINS_MIN_VOXELS)
+    for (const piece of Pieces.list(pieces)) {
+      if (piece.kind !== 1 || piece.parked || piece.rag || !piece.at || !piece.shape || piece.shape.n < REMAINS_MIN) continue;
+      const at = piece.sim ? piece.sim.c : piece.at;
+      out.push({ id: piece.id, weapon: "severed", pos: at, moving: !!piece.sim && !piece.sim.asleep });
+    }
     return out;
   }
+  const REMAINS_MIN = 40;
+
   // (loot) What a lying thing that is no weapon is called, and where hold E
   // sends it: a roll to the belt, a grenade to its loops, a pack or quiver
   // put on (when none is worn), anything else into the carried slots
@@ -11088,10 +11096,11 @@ const duelMain = (DM) => {
     if (!target || target.kind !== "floor" || !arms) return null;
     const w = target.weapon;
     if (arms.weapons[w] || Rack.isMag(w) || w === Rack.AMMO_BOX || w === "debris") return null;
-    const item = floorItem.get(target.id), shed = item !== undefined && shedBy.has(item);
+    const item = floorItem ? floorItem.get(target.id) : undefined, shed = item !== undefined && shedBy.has(item);
     const what = shed ? Doll.pieceWord(shedBy.get(item), Math.max(0, Doll.SUITS.indexOf(w))) : LOOT_WORDS[w] || w.replace(/-/g, " ");
     if (w === QUIVER_ITEM) return wornQuiver(PLAYER) === null ? { text: `hold E: put on the ${what}`, line: `gear 1 ${target.id}` } : { text: `a ${what}: you wear one already`, line: null };
     if (isPackItem(w)) return wornPack(PLAYER) === null ? { text: `hold E: put on the ${what}`, line: `gear 1 ${target.id}` } : { text: `hold E: put on the ${what} (open TAB to swap packs)`, line: null };
+    if (w === "severed") return { text: "hold E: take the severed part into your inventory", line: `stash 1 ${target.id}` };
     const where = w === "roll" ? "to your belt" : w === "frag" ? "to your belt" : "into your inventory";
     return { text: `hold E: take the ${what} ${where}`, line: `stash 1 ${target.id}` };
   }
@@ -13682,6 +13691,13 @@ const duelMain = (DM) => {
       if (item === undefined || piece.item === "debris" || !at) continue; // (loot: every lying thing)
       if (Math.hypot(at[0] - player.p[0], at[2] - player.p[2]) > Rack.ITEM_REACH) continue;
       feet.push(isWeapon ? { id: piece.id, weapon: piece.item } : isPack ? { id: piece.id, pack: piece.item } : isParcel || !(shedBy.has(item) || isQuiver) ? { id: piece.id, stash: piece.item } : isQuiver ? { id: piece.id, quiver: true } : { id: piece.id, piece: shedBy.get(item), suit: Math.max(0, Doll.SUITS.indexOf(piece.item)) });
+    }
+    // (loot: and a severed part of some size)
+    for (const piece of Pieces.list(pieces)) {
+      if (piece.kind !== 1 || piece.parked || piece.rag || !piece.shape || piece.shape.n < REMAINS_MIN) continue;
+      const at = piece.sim ? piece.sim.c : piece.at;
+      if (!at || Math.hypot(at[0] - player.p[0], at[2] - player.p[2]) > Rack.ITEM_REACH) continue;
+      feet.push({ id: piece.id, stash: "severed" });
     }
     const caps = playerRec.caps;
     const busy = strapState.since !== null ? (strapState.what === Doll.STRIP ? "Taking armour off…" : "Putting armour on…")

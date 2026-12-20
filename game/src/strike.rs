@@ -7950,7 +7950,8 @@ pub(crate) fn limit_pieces(
         let (id, p) = row?;
         // (persistence: a corpse or a dropped item is never taken; only
         // debris counts against the limit)
-        if p.kind != Kind::Piece {
+        // (loot: nor a severed part someone carries)
+        if p.kind != Kind::Piece || crate::gear::is_parked(&p) {
             continue;
         }
         total += 1;

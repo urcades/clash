@@ -38,6 +38,7 @@ window.Pieces = (() => {
   const EARLY_FRAMES = 5; // an early release waits this many `pieces` frames for its record
   const ITEM = 2; // a `pieces` line's kind for an item
   const BODY = 0; // a `pieces` line's kind for a corpse (stage 3E: a dead clone)
+  const PARKED_MM = -999000; // (loot) at or below: a carried part, drawn nowhere
   // the server's transform for an item no browser has placed: at the origin, unturned
   const zeroAt = (at) => at[0] === 0 && at[1] === 0 && at[2] === 0 && at[3] === 0 && at[4] === 0 && at[5] === 0;
 
@@ -71,6 +72,12 @@ window.Pieces = (() => {
         if (d.kind === ITEM && !rec.loaded && !zeroAt(d.at)) rec.placed = rec.go = true;
       }
       if (rec.frozen !== d.frozen && String(rec.frozen) !== String(d.frozen)) rec.bones = null;
+      // (loot: a severed part someone carries waits far below the world,
+      // gear::PARKED_Y; taken up or set down again, this browser's own sim
+      // of it gives way to the server's place)
+      const parked = d.kind !== ITEM && d.kind !== BODY && d.at[1] <= PARKED_MM;
+      if (!!rec.parked !== parked) { rec.sim = null; rec.placedHere = false; }
+      rec.parked = parked;
       Object.assign(rec, { kind: d.kind, origin: d.origin, bornMs: d.bornMs, item: d.item, live: true, frozen: d.frozen });
       if (!rec.sim) {
         const q = d.at.slice(3, 7), len = Math.hypot(...q) || 1;
