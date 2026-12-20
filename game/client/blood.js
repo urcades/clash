@@ -464,6 +464,35 @@ window.Blood = (() => {
     return PEAK[c] * Math.min(1, Math.max(0, size) / FULL_SIZE) * (k && Number.isFinite(k.rate) ? k.rate : 1) * (BURST_MS / 1000) * ((1 + BURST) / 2);
   }
 
+  // One-metre columns for a crowded frame. Grow the sphere by the
+  // voxel reach and a short drop's maximum travel on either horizontal
+  // axis. Its *start* column then contains every body it can meet,
+  // in caller order (including tied hits on skin and armour). Longer
+  // segments and unusually large bodies keep the ordinary sphere scan.
+  const SHORT_STEP = 0.25;
+  function bodyColumns(bodies, reach) {
+    const columns = new Map();
+    for (const b of bodies) {
+      if (!b.count) continue;
+      const r = b.radius + reach + SHORT_STEP;
+      if (!(r >= 0 && r <= 4)) return null;
+      const x0 = Math.floor(b.centre[0] - r), x1 = Math.floor(b.centre[0] + r);
+      const z0 = Math.floor(b.centre[2] - r), z1 = Math.floor(b.centre[2] + r);
+      if (!Number.isSafeInteger(x0) || !Number.isSafeInteger(x1) ||
+          !Number.isSafeInteger(z0) || !Number.isSafeInteger(z1)) return null;
+      for (let x = x0; x <= x1; x++) {
+        let row = columns.get(x);
+        if (!row) columns.set(x, row = new Map());
+        for (let z = z0; z <= z1; z++) {
+          const list = row.get(z);
+          if (list) list.push(b);
+          else row.set(z, [b]);
+        }
+      }
+    }
+    return columns;
+  }
+
   // Bodies as drops meet them, for one frame: `bodies` are { id, centre,
   // radius (their bounding sphere), world (voxel centres placed this
   // frame, flat), count, voxels (the voxel { part, x, y, z } at each
@@ -487,6 +516,8 @@ window.Blood = (() => {
   function hitter(bodies, voxelMetres, cache, levelAt) {
     const reach = 0.75 * voxelMetres, size = 4 * voxelMetres;
     const grids = new Map();
+    // Build on demand. Even a crowded arena can have no airborne drops.
+    let columns = bodies.length >= 8 ? undefined : null;
     if (cache) {
       const listed = new Set();
       for (const b of bodies) listed.add(b.id);
@@ -504,32 +535,41 @@ window.Blood = (() => {
       const n = Math.max(1, Math.ceil((2 * b.radius) / size) + 1);
       const cells = n * n * n, start = new Int32Array(cells + 1), at = new Int32Array(b.count);
       const w = b.world;
+      // A prone body's sphere reaches far above its occupied rows.
+      let bottom = n, top = -1;
       for (let i = 0; i < b.count; i++) {
         const cx = Math.floor((w[3 * i] - o[0]) / size), cy = Math.floor((w[3 * i + 1] - o[1]) / size), cz = Math.floor((w[3 * i + 2] - o[2]) / size);
         at[i] = cx >= 0 && cy >= 0 && cz >= 0 && cx < n && cy < n && cz < n ? (cx * n + cy) * n + cz : -1;
-        if (at[i] >= 0) start[at[i] + 1]++;
+        if (at[i] >= 0) {
+          start[at[i] + 1]++;
+          bottom = Math.min(bottom, cy);
+          top = Math.max(top, cy);
+        }
       }
       for (let c = 0; c < cells; c++) start[c + 1] += start[c];
       const fill = start.slice(0, cells), items = new Int32Array(start[cells]);
       for (let i = 0; i < b.count; i++) if (at[i] >= 0) items[fill[at[i]]++] = i;
-      g = { o, n, start, items };
+      g = { o, n, start, items, bottom, top };
       grids.set(b.id, g);
       if (cache && b.stamp !== undefined) cache.set(b.id, { world: b.world, stamp: b.stamp, count: b.count, grid: g });
       return g;
     }
     // the earliest voxel of b the segment comes within reach of, or null
-    function bodyHit(b, p0, p1) {
-      const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2], len2 = dx * dx + dy * dy + dz * dz;
+    function bodyHit(b, p0, p1, dx, dy, dz, len2) {
       // the sphere first
       const qx = b.centre[0] - p0[0], qy = b.centre[1] - p0[1], qz = b.centre[2] - p0[2];
       let t = len2 > 0 ? (qx * dx + qy * dy + qz * dz) / len2 : 0;
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz, r = b.radius + reach;
       if (ex * ex + ey * ey + ez * ez > r * r) return null;
-      const g = gridOf(b), w = b.world;
+      const g = gridOf(b);
+      const y0 = Math.max(g.bottom, Math.floor((Math.min(p0[1], p1[1]) - reach - g.o[1]) / size));
+      const y1 = Math.min(g.top, Math.floor((Math.max(p0[1], p1[1]) + reach - g.o[1]) / size));
+      if (y0 > y1) return null;
+      const w = b.world;
       const lo = (k) => Math.max(0, Math.floor((Math.min(p0[k], p1[k]) - reach - g.o[k]) / size));
       const hi = (k) => Math.min(g.n - 1, Math.floor((Math.max(p0[k], p1[k]) + reach - g.o[k]) / size));
-      const x0 = lo(0), x1 = hi(0), y0 = lo(1), y1 = hi(1), z0 = lo(2), z1 = hi(2);
+      const x0 = lo(0), x1 = hi(0), z0 = lo(2), z1 = hi(2);
       let best = -1, bestT = Infinity;
       const r2 = reach * reach;
       for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) for (let cz = z0; cz <= z1; cz++) {
@@ -557,9 +597,19 @@ window.Blood = (() => {
         const w = waterHit(p0, p1, levelAt);
         if (w && (!best || w.t <= best.t)) best = w;
       }
-      for (const b of bodies) {
+      let candidates = bodies;
+      const dx = p1[0] - p0[0], dz = p1[2] - p0[2];
+      if (columns !== null && Math.abs(dx) <= SHORT_STEP && Math.abs(dz) <= SHORT_STEP) {
+        if (columns === undefined) columns = bodyColumns(bodies, reach);
+        if (columns) {
+          candidates = columns.get(Math.floor(p0[0]))?.get(Math.floor(p0[2]));
+          if (!candidates) return best;
+        }
+      }
+      const dy = p1[1] - p0[1], len2 = dx * dx + dy * dy + dz * dz;
+      for (const b of candidates) {
         if (b.id === skip || (b.of !== undefined && b.of === skip) || !b.count) continue; // (`of`: an armour shell's body)
-        const h = bodyHit(b, p0, p1);
+        const h = bodyHit(b, p0, p1, dx, dy, dz, len2);
         if (h && (!best || h.t < best.t)) best = h;
       }
       return best;
