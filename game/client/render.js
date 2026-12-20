@@ -2708,12 +2708,14 @@ void main() {
     for (const l of c.lods || []) if (l && l.vao) dropChunk(gl, l);
   }
   // (far chunks) the meshes cut into cubes when the place is drawn simply far off
-  const pieces = (a, meshes) => (a.lod ? window.Lod.split(meshes, a.lod.size) : meshes);
+  // A worker batch already contains packed cubes. Live edits and the
+  // synchronous fallback still arrive as whole columns.
+  const pieces = (a, meshes) => (a.lod && !meshes[0]?.box ? window.Lod.split(meshes, a.lod.size) : meshes);
   function uploadPiece(gl, a, m) {
     const c = uploadChunk(gl, m);
     if (a.lod && m.box) {
       c.box = m.box;
-      c.ground = window.Lod.ground(m, a.lod.groundCount);
+      c.ground = m.data ? m.ground : window.Lod.ground(m, a.lod.groundCount);
       c.lods = LOD_CELLS.map(() => null);
       c.level = 0;
     }
@@ -2744,7 +2746,15 @@ void main() {
   function addChunks(r, meshes) {
     if (r.failed || !meshes.length) return;
     const gl = r.gl, a = r.arena;
-    if (a.lod) { updateChunks(r, meshes); return; } // (far chunks: a key is several cubes, all replaced)
+    if (a.lod) {
+      if (!meshes[0].box) { updateChunks(r, meshes); return; }
+      // Each worker cube is delivered once. A single key can straddle
+      // frames, so keep its earlier cubes. A local edit still replaces the
+      // entire key via updateChunks and invalidates pending pieces in main.
+      for (const m of meshes) a.chunks.push(uploadPiece(gl, a, m));
+      a.version++;
+      return;
+    }
     const at = new Map(a.chunks.map((c, i) => [c.key, i]));
     for (const m of meshes) {
       const c = uploadChunk(gl, m), i = at.get(m.key);

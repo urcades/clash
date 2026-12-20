@@ -1,5 +1,5 @@
 // Load in the background: a new place's faces drawn off the page's thread.
-// The server serves this as `/place-worker.js`, after place.js (and
+// The server serves this as `/place-worker.js`, after place.js and lod.js (and
 // `self.window = self`). When the `place` frame brings a new plan the page
 // builds it a slice at a time (Place.later) and sends the same text here;
 // the worker builds it too and draws its chunks (Place.mesh), nearest the
@@ -7,8 +7,8 @@
 // (Place.pack), its buffers handed over, not copied. The page puts them
 // on the GPU as they come.
 //
-// Messages in: `build` { id, text, focus ([x, z] m, or null: the plan's
-// `player` anchor) }, `focus` { id, at } (the chunks still to draw sorted
+// Messages in: `build` { id, text, lod, focus ([x, z] m, or null: the plan's
+// `player` anchor) }, `focus` { id, at, y } (the chunks still to draw sorted
 // again from there: the page's player once it is placed), `stop` { id }.
 // Out: `chunks` { id, chunks }, `done` { id, count, digest, ms },
 // `error` { id, message }.
@@ -34,6 +34,31 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       const ds = new Map(j.left.map((k) => [k, d(k)]));
       j.left.sort((a, c) => ds.get(a) - ds.get(c));
     }
+    function pack(j, keys) {
+      const meshes = P.mesh(j.b, { keys }).filter((m) => m.faces > 0);
+      if (!j.size) return meshes.map(P.pack);
+      // Split before packing. The page can upload each cube as-is and only
+      // keeps the ground subset for coarse LOD. Keep the original key so an
+      // edit can supersede all the cubes of a column, including ones in flight.
+      const chunks = [];
+      for (const m of meshes) {
+        for (const piece of window.Lod.split([m], j.size)) {
+          const c = P.pack(piece);
+          c.box = piece.box;
+          c.ground = window.Lod.ground(piece, j.b.groundCount);
+          chunks.push(c);
+        }
+      }
+      // When a column spans hundreds of floors the first frame should see
+      // the surfaces near the player, even if the rest take several frames.
+      const eye = [j.focus[0], j.y, j.focus[1]];
+      const distance = (c) => {
+        let d = 0;
+        for (let k = 0; k < 3; k++) d += Math.max(c.lo[k] - eye[k], 0, eye[k] - c.hi[k]) ** 2;
+        return d;
+      };
+      return chunks.sort((a, b) => distance(a) - distance(b));
+    }
     function next() {
       const j = job;
       if (!j) return;
@@ -45,22 +70,26 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       const keys = new Set(j.left.splice(0, j.batch));
       j.batch = Math.min(MOST, j.batch * 2);
       try {
-        const chunks = P.mesh(j.b, { keys }).filter((m) => m.faces > 0).map(P.pack);
+        const chunks = pack(j, keys);
         const moved = [];
-        for (const c of chunks) moved.push(c.data, c.index.buffer);
+        for (const c of chunks) {
+          moved.push(c.data, c.index.buffer);
+          const g = c.ground;
+          if (g) moved.push(g.pos.buffer, g.uv.buffer, g.info.buffer, g.block.buffer);
+        }
         self.postMessage({ t: "chunks", id: j.id, chunks }, moved);
       } catch (e) {
         self.postMessage({ t: "error", id: j.id, message: String((e && e.message) || e) });
         job = null;
         return;
       }
-      setTimeout(next, 0); // (a `focus` or `stop` heard between batches)
+      setTimeout(() => { if (job === j) next(); }, 0); // (a `focus` or `stop` heard between batches)
     }
     self.onmessage = (e) => {
       const m = e.data;
       if (m.t === "stop") { if (job && job.id === m.id) job = null; return; }
       if (m.t === "focus") {
-        if (job && job.id === m.id && Array.isArray(m.at)) { job.focus = m.at; sortFrom(job); }
+        if (job && job.id === m.id && Array.isArray(m.at)) { job.focus = m.at; job.y = m.y ?? job.y; sortFrom(job); }
         return;
       }
       if (m.t !== "build") return;
@@ -68,7 +97,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       try {
         const b = P.build(P.parse(m.text));
         const a = P.anchor(b, "player");
-        job = { id: m.id, b, left: keysOf(b), focus: Array.isArray(m.focus) ? m.focus : a ? [a.pos[0], a.pos[2]] : [0, 0], batch: FIRST, t0 };
+        job = { id: m.id, b, size: m.lod ? window.Lod.cubeSize(b) : 0, y: a ? a.pos[1] : 0, left: keysOf(b), focus: Array.isArray(m.focus) ? m.focus : a ? [a.pos[0], a.pos[2]] : [0, 0], batch: FIRST, t0 };
         sortFrom(job);
       } catch (e) {
         self.postMessage({ t: "error", id: m.id, message: String((e && e.message) || e) });
