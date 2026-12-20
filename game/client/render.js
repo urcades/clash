@@ -2688,7 +2688,7 @@ void main() {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
     for (const c of a.chunks.concat(a.falling, a.moving)) dropChunk(gl, c);
-    a.lod = lod && window.Lod ? { ...lod, queue: new Set() } : null;
+    a.lod = lod && window.Lod ? { ...lod, queue: new Set(), cellGroups: new Map(), drawId: 0 } : null;
     a.chunks = pieces(a, meshes).map((m) => uploadPiece(gl, a, m));
     a.falling = [];
     a.moving = [];
@@ -2728,7 +2728,10 @@ void main() {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
     if (a.lod) {
-      // (far chunks: a key is several cubes, all made again)
+      // New coarse meshes can reflect edits anywhere in the cube or its
+      // margin. Give them fresh groups. Existing meshes keep their old
+      // group references. Ordinary worker appends don't change the world.
+      a.lod.cellGroups.clear();
       const keys = new Set(meshes.map((m) => m.key));
       for (const c of a.chunks) if (keys.has(c.key)) { dropChunk(gl, c); a.lod.queue.delete(c); }
       a.chunks = a.chunks.filter((c) => !keys.has(c.key));
@@ -2777,6 +2780,7 @@ void main() {
     const a = r.arena, L = a.lod;
     if (!L) return list;
     L.queue.clear(); // (only what this frame wants)
+    const drawId = ++L.drawId;
     let n = 0;
     for (const c of list) {
       if (!c.lods) { list[n++] = c; continue; }
@@ -2793,6 +2797,16 @@ void main() {
         if (l) { use = l; break; }
         if (i === level) L.queue.add(c);
       }
+      // A coarse mesh begins with this piece's ground, followed by the
+      // same cells for every piece sharing the box, level and edit state.
+      // Keep the first visible copy. Another piece may lead next frame.
+      if (use.cellGroup) {
+        if (use.cellGroup.drawId === drawId) {
+          if (use.groundDraw) list[n++] = use.groundDraw;
+          continue;
+        }
+        use.cellGroup.drawId = drawId;
+      }
       if (use.count) list[n++] = use;
     }
     list.length = n;
@@ -2807,9 +2821,19 @@ void main() {
       L.queue.delete(c);
       for (let i = c.level; i > 0; i--) {
         if (c.lods[i - 1]) continue;
-        const m = L.coarse(c.box, c.ground, LOD_CELLS[i - 1]);
+        const cell = LOD_CELLS[i - 1], m = L.coarse(c.box, c.ground, cell);
         const l = uploadChunk(r.gl, m);
         l.key = c.key;
+        // Group on upload so selection needs no per-frame keys. Key the
+        // actual mesh, since the requested level may still be building.
+        const ground = c.ground ? 6 * c.ground.faces : 0;
+        if (m.box === c.box && l.count > ground) {
+          const key = cell + ":" + c.box.join(",");
+          let group = L.cellGroups.get(key);
+          if (!group) L.cellGroups.set(key, (group = { drawId: 0 }));
+          l.cellGroup = group;
+          if (ground) l.groundDraw = { vao: l.vao, count: ground };
+        }
         c.lods[i - 1] = l;
         break; // (the finer ones, if wanted, next time)
       }

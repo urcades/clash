@@ -207,7 +207,8 @@ window.Lod = (() => {
     }
     const pos = [], uv = [], info = [], block = [];
     let faces = 0;
-    // the ground's faces, as the piece has them (Lod.ground)
+    // Keep ground first. Render.lodChunks draws this prefix alone when
+    // another visible piece already submitted the cube's coarse cells.
     if (ground) {
       for (let i = 0; i < 4 * ground.faces; i++) {
         pos.push(ground.pos[3 * i], ground.pos[3 * i + 1], ground.pos[3 * i + 2]);
