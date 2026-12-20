@@ -14,6 +14,8 @@ The [Fold3 experiment](performance-fold-feeds.md) tests two ways to avoid unnece
 
 The [per-round diagnostic](performance-round-trace.md) separates slow replies from refused triggers. It also describes the new buffered WebSocket reader and its read-count checks.
 
+The [profile-guided build comparison](performance-pgo.md) improved held-out combat replays by 17.9% but opening confirmations slowed in live duels. It includes a reproducible optional build and 40 local match attempts.
+
 ## Queued shots against moving targets
 
 The [session](../game/src/session.rs) records when the command arrived. If the attacker is still resolving a detonation, the target's session can continue committing movement. The [hit validator](../game/src/dm.rs) checks the path up to the original receipt time. Previously the movement store discarded all but the newest half second. At a 450 ms rewind, just 50 ms of queueing could start erasing the evidence. With enough delay the entire stored path lay in the future. Clamping to the earliest surviving pose could reject a location the target had occupied or accept one it had only reached **after** the shot.
