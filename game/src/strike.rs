@@ -3155,14 +3155,20 @@ fn apply_as(
         // the hand the striker's own `clashes` row names, and whether this
         // strike lowers its guard: only a strike with an item that guards
         // does (stage 3D-3; with nothing held, as ever)
-        let attacker_held = wield::held_by(tx, req.attacker)?;
+        // A projectile has no striking hand. A quiet strike never lowers
+        // the guard, so its attacker's inventory cannot affect either test.
+        let attacker_held = if quiet && striking.hands.is_empty() {
+            Vec::new()
+        } else {
+            wield::held_by(tx, req.attacker)?
+        };
         let strike_hand = stop_hand_of_strike(
             &striking,
             crate::rack::is_worn(&weapon),
             req.hand,
             attacker_held.len(),
         );
-        let lowers_guard = {
+        let lowers_guard = !quiet && {
             let weighed = attacker_held
                 .iter()
                 .map(|h| Ok((h.clone(), crate::arms::weight_in(&r, &h.weapon)?)))
@@ -3303,7 +3309,7 @@ fn apply_as(
         // man's exactly as before)
         let kind_materials: HashMap<(u8, Tissue), Material> =
             r.kind_materials.iter().collect::<fold3::Result<_>>()?;
-        let lives = lives_before(&r, req)?;
+        let lives = lives_before(&r, &placed_bodies)?;
         // a blow on an opened body starts with more (stage 3B-3)
         let pk = parry::Knobs::read(&r)?;
         let wk = WindKnobs::read(&r)?;
@@ -4854,7 +4860,7 @@ fn apply_as(
         if let Some(until) = opened_until {
             striker = Some(parry::opened(striker, until));
         }
-        if !quiet && lowers_guard && before.is_some_and(|g| g.since_ms != 0) {
+        if lowers_guard && before.is_some_and(|g| g.since_ms != 0) {
             striker = striker.map(|g| Guard {
                 since_ms: 0,
                 down_ms: now_ms,
@@ -4985,6 +4991,9 @@ fn apply_as(
                 pieces: &pieces,
             }
             .line(&tx.read())?);
+        }
+        if let Some(layers) = batch.as_deref_mut().and_then(|b| b.layers.as_mut()) {
+            layers.recycle(armoured, worn);
         }
         if let Some(t) = &mut timer { t.leaving(); }
         Ok(Struck {
@@ -6624,10 +6633,9 @@ fn place_armour(
             && let Some(slot) = cache.as_deref_mut()
             && let Some(layers) = slot
         {
-            if layers.refresh(r, *body, bones, items, &heavy, knobs) {
-                let (all, mine) = layers.assemble(placed);
-                any |= all.is_some();
-                out.push(all);
+            if let Some((all, mine)) = layers.refresh(r, *body, bones, items, &heavy, knobs, placed) {
+                any = !mine.is_empty();
+                out.push(any.then_some(all));
                 cells.push(mine);
                 continue;
             }
@@ -6669,11 +6677,9 @@ fn place_armour(
         }
         if placed_bodies.len() == 1
             && let Some(slot) = cache.as_deref_mut()
-            && let Some(list) = &all
+            && all.is_some()
         {
-            *slot = fragment_armour::Layers::capture(
-                r, *body, bones, items, &heavy, knobs, &mats, &list[placed.len()..], &mine,
-            );
+            *slot = fragment_armour::Layers::capture(r, *body, bones, items, &heavy, knobs, &mats);
         }
         out.push(all);
         cells.push(mine);
@@ -7113,34 +7119,23 @@ fn most_frequent(counts: &[usize; 3]) -> Option<Contact> {
         })
 }
 
-/// Each target that is not loose and is alive as committed in `r`, with
-/// how many head voxels it has.
-fn lives_before(r: &ArenaRead<'_>, req: &Request) -> fold3::Result<HashMap<BodyId, usize>> {
+/// Count every head voxel, including crushed or charred ones. The pose
+/// already contains the same committed tissue in VoxelKey order. Armour
+/// has not been appended yet.
+fn lives_before(
+    r: &ArenaRead<'_>,
+    targets: &[PlacedBody],
+) -> fold3::Result<HashMap<BodyId, usize>> {
     let mut lives = HashMap::new();
-    for t in &req.targets {
-        let body = t.body;
+    for &(body, ref placed, ..) in targets {
         if crate::schema::is_loose(body) || caps::read(r, body)?.1 & (1 << caps::ALIVE) == 0 {
             continue;
         }
-        let head = r
-            .voxels
-            .range(part_range(body, HEAD))
-            .try_fold(0usize, |n, row| row.map(|_| n + 1))?;
+        const { assert!(HEAD == 0) };
+        let head = placed.partition_point(|p| p.key.part == HEAD);
         lives.insert(body, head);
     }
     Ok(lives)
-}
-
-/// Every voxel key of `body`'s `part`.
-fn part_range(body: BodyId, part: PartIx) -> std::ops::RangeInclusive<VoxelKey> {
-    let at = |c: i16| VoxelKey {
-        body,
-        part,
-        x: c,
-        y: c,
-        z: c,
-    };
-    at(i16::MIN)..=at(i16::MAX)
 }
 
 /// The identity transform: position 0, quaternion (0, 0, 0, 1) × 10000.
