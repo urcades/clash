@@ -37,9 +37,9 @@ function worker() {
   };
 }
 
-function loadAll(lod) {
+function loadAll(lod, sharedQuads = false) {
   const w = worker();
-  w.post({ t: "build", id: 1, text: plan, lod });
+  w.post({ t: "build", id: 1, text: plan, lod, sharedQuads });
   w.drain();
   assert.equal(w.messages.at(-1).digest, b.digest);
   return w.messages.flatMap((m) => m.chunks || []);
@@ -94,4 +94,53 @@ test("stopping a worker job leaves no later chunks or completion for that job", 
   w.drain();
   assert.ok(w.messages.every((m) => m.id === 2));
   assert.equal(w.messages.at(-1).digest, b.digest);
+});
+
+test("negotiated workers omit only the common index prefix, for both plain chunks and cubes", () => {
+  for (const lod of [false, true]) {
+    const old = loadAll(lod), compact = loadAll(lod, true);
+    assert.equal(old.length, compact.length);
+    for (const [i, m] of compact.entries()) {
+      assert.equal(m.index, null);
+      assert.deepEqual({ ...m, index: Place.quadIndices(m.faces) }, old[i]);
+    }
+  }
+});
+
+test("shared quad indices grow in place, survive chunk removal, and leave explicit topology alone", () => {
+  const deleted = [], uploads = [];
+  let bound, vao;
+  const gl = {
+    ARRAY_BUFFER: 1, ELEMENT_ARRAY_BUFFER: 2,
+    createVertexArray: () => ({}), createBuffer: () => ({}),
+    bindVertexArray(v) { vao = v; },
+    bindBuffer(target, buffer) {
+      bound = buffer;
+      if (target === this.ELEMENT_ARRAY_BUFFER) vao.elements = buffer;
+    },
+    bufferData(target, data) {
+      if (target === this.ELEMENT_ARRAY_BUFFER) { bound.data = data; uploads.push(bound); }
+    },
+    enableVertexAttribArray() {}, vertexAttribPointer() {}, vertexAttribIPointer() {},
+    deleteVertexArray() {}, deleteBuffer(v) { deleted.push(v); },
+  };
+  const r = { gl, arena: { version: 0, chunks: [], moving: [], falling: [] } };
+  const chunk = (key, faces) => ({ key, faces, data: new ArrayBuffer(4 * 28 * faces), index: null });
+  Render.setPlace(r, [chunk("a", 2)], [], b.field, null);
+  Render.addChunks(r, [chunk("b", 1200), chunk("c", 1)]);
+  assert.equal(uploads.length, 2);
+  assert.equal(uploads[0], uploads[1]);
+  const shared = uploads[0];
+  for (const c of r.arena.chunks) assert.equal(c.vao.elements, shared);
+  assert.deepEqual(r.arena.chunks.map((c) => c.count), [12, 7200, 6]);
+  assert.deepEqual([...shared.data.slice(0, 12)], [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+  assert.deepEqual([...shared.data.slice(7194, 7200)], [4796, 4797, 4798, 4796, 4798, 4799]);
+  const other = { ...chunk("a", 1), index: new Uint32Array([0, 2, 1]) };
+  Render.updateChunks(r, [other]);
+  assert.equal(r.arena.chunks[0].count, 3);
+  assert.equal(uploads[2].data, other.index);
+  Render.setPlace(r, [chunk("new", 3)], [], b.field, null);
+  assert.equal(r.arena.chunks[0].vao.elements, shared);
+  assert.ok(!deleted.includes(shared));
+  assert.ok(deleted.includes(uploads[2]));
 });

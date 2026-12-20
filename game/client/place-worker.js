@@ -7,7 +7,7 @@
 // (Place.pack), its buffers handed over, not copied. The page puts them
 // on the GPU as they come.
 //
-// Messages in: `build` { id, text, lod, focus ([x, z] m, or null: the plan's
+// Messages in: `build` { id, text, lod, sharedQuads, focus ([x, z] m, or null: the plan's
 // `player` anchor) }, `focus` { id, at, y } (the chunks still to draw sorted
 // again from there: the page's player once it is placed), `stop` { id }.
 // Out: `chunks` { id, chunks }, `done` { id, count, digest, ms },
@@ -35,7 +35,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       j.left.sort((a, c) => ds.get(a) - ds.get(c));
     }
     function pack(j, keys) {
-      const meshes = P.mesh(j.b, { keys }).filter((m) => m.faces > 0);
+      const meshes = P.mesh(j.b, { keys, sharedQuads: j.sharedQuads }).filter((m) => m.faces > 0);
       if (!j.size) return meshes.map(P.pack);
       // Split before packing. The page can upload each cube as-is and only
       // keeps the ground subset for coarse LOD. Keep the original key so an
@@ -73,7 +73,8 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
         const chunks = pack(j, keys);
         const moved = [];
         for (const c of chunks) {
-          moved.push(c.data, c.index.buffer);
+          moved.push(c.data);
+          if (c.index) moved.push(c.index.buffer);
           const g = c.ground;
           if (g) moved.push(g.pos.buffer, g.uv.buffer, g.info.buffer, g.block.buffer);
         }
@@ -97,7 +98,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       try {
         const b = P.build(P.parse(m.text));
         const a = P.anchor(b, "player");
-        job = { id: m.id, b, size: m.lod ? window.Lod.cubeSize(b) : 0, y: a ? a.pos[1] : 0, left: keysOf(b), focus: Array.isArray(m.focus) ? m.focus : a ? [a.pos[0], a.pos[2]] : [0, 0], batch: FIRST, t0 };
+        job = { id: m.id, b, sharedQuads: !!m.sharedQuads, size: m.lod ? window.Lod.cubeSize(b) : 0, y: a ? a.pos[1] : 0, left: keysOf(b), focus: Array.isArray(m.focus) ? m.focus : a ? [a.pos[0], a.pos[2]] : [0, 0], batch: FIRST, t0 };
         sortFrom(job);
       } catch (e) {
         self.postMessage({ t: "error", id: m.id, message: String((e && e.message) || e) });
