@@ -49,6 +49,17 @@ class FeedsTest(unittest.TestCase):
         for row in rows:
             self.assertEqual(row[2:], ["chain", "9", "3", "7"])
 
+    def test_custom_labels_preserve_directory_order(self):
+        builds = {"base": 19, "reuse": 11, "both": 15}
+        out = io.StringIO()
+        compare(builds, lambda value, _: [(("nearby",), [], (value,))],
+                "nearby", 6, csv.writer(out))
+        rows = list(csv.reader(io.StringIO(out.getvalue())))
+        self.assertEqual(rows[0][1], "base/reuse/both")
+        self.assertEqual(len({r[1] for r in rows}), 6)
+        for row in rows:
+            self.assertEqual(row[3:], ["19", "11", "15"])
+
     def test_log_mismatch_aborts_before_timing_is_written(self):
         def run(value, case):
             return [((case,), [value], (1,))]
