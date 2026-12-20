@@ -9,6 +9,7 @@ use crate::fxhash::{FxMap, FxSet};
 use fold3::schema::Db;
 
 mod fragment_armour;
+mod fragment_rules;
 
 use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
 use crate::clash::{self, Clash, State, WeaponState};
@@ -2967,13 +2968,14 @@ pub(crate) struct FragmentBatch<'db> {
     db: &'db Db<Arena>,
     placement: pose::FragmentPlacement<'db>,
     layers: Option<fragment_armour::Layers>,
+    rules: Option<fragment_rules::Rules>,
     grids: [ContactGrid; 2],
     cost: crate::benchstat::StrikeCost,
 }
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, placement: pose::FragmentPlacement::new(db), layers: None, grids: Default::default(), cost: Default::default() }
+        Self { db, placement: pose::FragmentPlacement::new(db), layers: None, rules: None, grids: Default::default(), cost: Default::default() }
     }
 
     pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<(), String> {
@@ -3107,21 +3109,23 @@ fn apply_as(
     // (crippling, round 2: the hand grenades the blow sets off, once written)
     let set_off: std::cell::RefCell<Vec<(ItemId, [i32; 3])>> = std::cell::RefCell::new(Vec::new());
     let mut timer = crate::benchstat::StrikeTimer::start();
+    // An aborted write does not spend its epoch. Return the rules to this
+    // batch only after Fold3 confirms the strike event committed.
+    let mut cache = batch.as_deref_mut().and_then(|b| b.rules.take());
     let done = db.write(|tx| {
         if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
-        // All stages read the same committed rules. Materialize them once
-        // under the writer, including any overrides made since the last hit.
-        let values = tuning::snapshot_in(&tx.read())?;
-        let rule = |key: &str| tuning::snapshot_value(&values, key);
+        let rules = fragment_rules::Rules::for_strike(&mut cache, tx)?;
+        let values = rules.values.as_slice();
+        let rule = |key: &str| tuning::snapshot_value(values, key);
         // (blood, slice 1) the bodies' blood is brought up to now first:
         // the attacker and every target (a loose one has none)
-        let bleed = crate::blood::Knobs::from(&values);
-        let breath = crate::organs::Knobs::from(&values);
+        let bleed = &rules.bleed;
+        let breath = &rules.breath;
         for body in std::iter::once(req.attacker).chain(req.targets.iter().map(|t| t.body)) {
-            crate::blood::settle(tx, body, now_ms, &bleed)?;
+            crate::blood::settle(tx, body, now_ms, bleed)?;
             // (slice 4: and its breath)
-            crate::organs::settle(tx, body, now_ms, &breath)?;
+            crate::organs::settle(tx, body, now_ms, breath)?;
         }
         let r = tx.read();
         if !r.bodies.contains(&req.attacker)? {
@@ -3454,18 +3458,14 @@ fn apply_as(
                 ready - now_ms
             ));
         }
-        let materials: HashMap<Tissue, Material> =
-            r.materials.iter().collect::<fold3::Result<_>>()?;
-        // (creatures, slice 1b: each struck body's kind, and the kinds' own
-        // matter: a voxel of an orc is judged by its hide and muscle; a
-        // man's exactly as before)
-        let kind_materials: HashMap<(u8, Tissue), Material> =
-            r.kind_materials.iter().collect::<fold3::Result<_>>()?;
+        let tables = fragment_rules::Tables::load(&mut rules.tables, &r)?;
+        let materials = &tables.materials;
+        let kind_materials = &tables.kind_materials;
         let lives = lives_before(&r, &placed_bodies)?;
         // a blow on an opened body starts with more (stage 3B-3)
-        let pk = parry::Knobs::read(&r)?;
-        let wk = WindKnobs::read(&r)?;
-        let mut knobs = knobs_from(&values);
+        let pk = tables.parry;
+        let wk = tables.wind;
+        let mut knobs = rules.strike;
         // (deeper cuts, slice 1: what set the force, for the blow log)
         let mut why = crate::blowlog::Force::default();
         // and a tired attacker's with less (stage 3C)
@@ -4078,7 +4078,7 @@ fn apply_as(
         // skull into the brain
         // (not counted in the reply's `removed` and `crushed`: what the
         // blade did)
-        let driven = driven_in(&mut outcome, &placed_bodies, &r, &values)?;
+        let driven = driven_in(&mut outcome, &placed_bodies, &r, values)?;
         if let Some(t) = &mut timer { t.carved(); }
         let blade_did = outcome.effects.len() - driven;
         // (items as matter, slice 3a-2) what the blow did to worn armour,
@@ -4270,8 +4270,8 @@ fn apply_as(
         // What each struck body still holds: a body the blade removed
         // voxels from is walked for what came loose; a body that keeps
         // signal rows has its signal recomputed from what it kept.
-        let sever_knobs = SeverKnobs::from(&values);
-        let mut ledger = wounds::Ledger::new(max_wounds(&values));
+        let sever_knobs = &rules.sever;
+        let mut ledger = wounds::Ledger::new(rules.max_wounds);
         // (body, placed, bones, origin, cut, keeps signal, its cells as
         // committed before this strike less what the blade did)
         let mut struck = Vec::new();
@@ -4325,7 +4325,7 @@ fn apply_as(
         // (blood, slice 4) the struck bodies left with neither lung
         let mut lungs_gone: HashSet<BodyId> = HashSet::new();
         let mut breaks_before: HashMap<BodyId, Vec<(breaks::BreakKey, crate::schema::Break)>> = HashMap::new();
-        let partly = breaks::partly_pm(&values);
+        let partly = rules.partly;
         for (body, placed, bones, origin, cut, keeps_signal, cells) in &struck {
             let (body, cut, keeps_signal) = (body, *cut, *keeps_signal);
             // its broken bones before this strike
@@ -4338,7 +4338,7 @@ fn apply_as(
                     origin,
                     cells,
                 };
-                let (split, gone, made) = freed.commit(tx, req, &outcome, &sever_knobs, now_ms, &mut tissue)?;
+                let (split, gone, made) = freed.commit(tx, req, &outcome, sever_knobs, now_ms, &mut tissue)?;
                 removed += gone;
                 // (the bow: an arrow lodged in it goes with its part)
                 let lodged = &inventories[body].lodged;
@@ -4409,7 +4409,7 @@ fn apply_as(
                     &opened,
                     &blade_of,
                     now_ms,
-                    &bleed,
+                    bleed,
                     (req.attacker, &req.weapon),
                 )?;
                 }
@@ -4559,7 +4559,7 @@ fn apply_as(
                     broken: &broken,
                     soft,
                 };
-                blunt.inner_wounds(tx, &mut ledger, &bleed, (req.attacker, &req.weapon), now_ms)?;
+                blunt.inner_wounds(tx, &mut ledger, bleed, (req.attacker, &req.weapon), now_ms)?;
             }
         }
         // swell and release consult live views of the body. Every
@@ -4570,7 +4570,7 @@ fn apply_as(
             .map(|(body, _, _, _)| *body)
             .filter(|body| !crate::schema::is_loose(*body))
             .collect();
-        swell(tx, &struck_bodies, &outcome.shut, &values, now_ms)?;
+        swell(tx, &struck_bodies, &outcome.shut, values, now_ms)?;
         let mut items = release(tx, req, &pieces, &kept_parts, now_ms)?;
         if let Some((item, at)) = thrown_lies {
             crate::throw::land_in(tx, item, at, false, now_ms)?;
@@ -4731,7 +4731,7 @@ fn apply_as(
         };
         blow.record_deaths(tx)?;
         // (blood, slice 3) each struck body's pain, flinch and surge
-        let pk3 = crate::pain::Knobs::from(&values);
+        let pk3 = &rules.pain;
         for body in &struck_bodies {
             let mut b = crate::pain::Blow::default();
             for ((k, e), _) in outcome.effects.iter().zip(&outcome.contacts) {
@@ -4780,7 +4780,7 @@ fn apply_as(
                 b.bone = true;
             }
             b.serious |= limb_off.contains(body);
-            crate::pain::take(tx, *body, b, now_ms, &pk3)?;
+            crate::pain::take(tx, *body, b, now_ms, pk3)?;
         }
         // (hazards, slice 3) a burning thing that struck (a lit torch, a hot
         // weapon, a lit arrow or a thrown torch) burns each body where it
@@ -4850,7 +4850,7 @@ fn apply_as(
             if stomach || intestine {
                 let gut = [crate::anatomy::TORSO, crate::anatomy::HIPS];
                 if let Some(seq) = ledger.newest_in(&tx.read(), *body, &gut)? {
-                    crate::organs::retch(tx, *body, seq, stomach, now_ms, &breath)?;
+                    crate::organs::retch(tx, *body, seq, stomach, now_ms, breath)?;
                     if spilled >= breath.spill_voxels {
                         ledger.spill(&tx.read(), *body, seq)?;
                     }
@@ -4906,7 +4906,7 @@ fn apply_as(
                 }
             }
             if let Some(seq) = crate::lodged::plug_of(&now, a)
-                && let Some(w) = crate::lodged::tear(&now[&seq], &bleed)
+                && let Some(w) = crate::lodged::tear(&now[&seq], bleed)
             {
                 tx.wounds.upsert((*body, seq), w)?;
             }
@@ -5155,6 +5155,9 @@ fn apply_as(
     // Fold3 can reject a write after the closure returns. Send only on commit.
     if let Ok(struck) = &done {
         let cost = timer.map(crate::benchstat::StrikeTimer::committed);
+        if let Some(batch) = batch.as_deref_mut() {
+            batch.rules = cache;
+        }
         if let Some(reply) = reply {
             reply(struck);
         }
