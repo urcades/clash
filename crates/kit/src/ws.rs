@@ -11,10 +11,10 @@
 //! does; a fragmented message is put back together, with control frames
 //! allowed between its pieces.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The GUID every handshake appends to the client's key.
@@ -188,7 +188,9 @@ fn raw(opcode: u8, payload: &[u8], mask: Option<[u8; 4]>, fin: bool) -> Vec<u8> 
 
 /// A frame with `rsv1` set or not: set, its payload is compressed.
 fn raw_with(opcode: u8, payload: &[u8], mask: Option<[u8; 4]>, fin: bool, rsv1: bool) -> Vec<u8> {
-    let mut out = vec![(fin as u8) << 7 | (rsv1 as u8) << 6 | opcode];
+    // At most ten bytes of framing plus an optional four-byte mask.
+    let mut out = Vec::with_capacity(payload.len() + 14);
+    out.push((fin as u8) << 7 | (rsv1 as u8) << 6 | opcode);
     let m = (mask.is_some() as u8) << 7;
     match payload.len() {
         n if n < 126 => out.push(m | n as u8),
@@ -338,15 +340,77 @@ pub struct Outbox(Tx, bool);
 /// stamped with when it was queued (for [`waited`]), or a test's channel.
 #[derive(Clone)]
 enum Tx {
-    Live(Sender<(Instant, Vec<u8>)>),
+    Live(Sender<(Instant, Queued)>),
     Test(Sender<Vec<u8>>),
+}
+
+// Keep one-off frames owned. Each live recipient of a broadcast holds
+// just a reference to its negotiated encoding until the writer drains it.
+type Frames = Arc<Vec<Arc<Vec<u8>>>>;
+
+enum Queued {
+    Owned(Vec<u8>),
+    Shared(Arc<Vec<u8>>),
+    Batch(Frames),
+}
+
+/// Drain available frames through the existing quarter-megabyte write
+/// threshold, including when a grouped handoff straddles the boundary.
+fn write_batches(
+    rx: std::sync::mpsc::Receiver<(Instant, Queued)>,
+    mut send: impl FnMut(Instant, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    const LIMIT: usize = 256 * 1024;
+    let mut buf = Vec::new();
+    while let Ok(first) = rx.recv() {
+        let mut oldest = first.0;
+        buf.clear();
+        for (stamp, queued) in std::iter::once(first).chain(rx.try_iter()) {
+            match queued {
+                Queued::Owned(v) => buf.extend_from_slice(&v),
+                Queued::Shared(v) => buf.extend_from_slice(&v),
+                Queued::Batch(frames) => {
+                    for frame in frames.iter() {
+                        if buf.len() >= LIMIT {
+                            send(oldest, &buf)?;
+                            buf.clear();
+                            oldest = stamp;
+                        }
+                        buf.extend_from_slice(frame);
+                    }
+                }
+            }
+            if buf.len() >= LIMIT {
+                break;
+            }
+        }
+        send(oldest, &buf)?;
+    }
+    Ok(())
 }
 
 impl Tx {
     fn send(&self, bytes: Vec<u8>) -> Result<(), ()> {
+        self.enqueue(Queued::Owned(bytes))
+    }
+
+    fn enqueue(&self, bytes: Queued) -> Result<(), ()> {
         match self {
             Tx::Live(tx) => tx.send((Instant::now(), bytes)).map_err(|_| ()),
-            Tx::Test(tx) => tx.send(bytes).map_err(|_| ()),
+            Tx::Test(tx) => {
+                let owned = match bytes {
+                    Queued::Owned(v) => v,
+                    Queued::Shared(v) => Arc::unwrap_or_clone(v),
+                    Queued::Batch(frames) => {
+                        // Test outboxes expose one event per wire frame.
+                        for frame in frames.iter() {
+                            tx.send(frame.as_ref().clone()).map_err(|_| ())?;
+                        }
+                        return Ok(());
+                    }
+                };
+                tx.send(owned).map_err(|_| ())
+            }
         }
     }
 }
@@ -361,9 +425,26 @@ struct Waits {
     since: Instant,
 }
 
+impl Waits {
+    fn new(since: Instant) -> Self {
+        Self { wait_us: Vec::new(), most_write_us: 0, most_bytes: 0, since }
+    }
+
+    fn record(&mut self, now: Instant, wait: Duration, write: Duration, bytes: usize) -> Option<Self> {
+        self.wait_us.push(u64::try_from(wait.as_micros()).unwrap_or(u64::MAX));
+        self.most_write_us = self.most_write_us.max(u64::try_from(write.as_micros()).unwrap_or(u64::MAX));
+        self.most_bytes = self.most_bytes.max(bytes);
+        // The first batch at or past the deadline still belongs to the old window.
+        if now.duration_since(self.since) < Duration::from_secs(60) {
+            return None;
+        }
+        Some(std::mem::replace(self, Self::new(now)))
+    }
+}
+
 fn waits() -> std::sync::MutexGuard<'static, Waits> {
     static W: OnceLock<Mutex<Waits>> = OnceLock::new();
-    W.get_or_init(|| Mutex::new(Waits { wait_us: Vec::new(), most_write_us: 0, most_bytes: 0, since: Instant::now() }))
+    W.get_or_init(|| Mutex::new(Waits::new(Instant::now())))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
@@ -372,14 +453,12 @@ fn waits() -> std::sync::MutexGuard<'static, Waits> {
 /// `write`. Once a minute, one line on the server's output:
 /// `ws: N batches · oldest frame waited p50 … p95 … p99 … max … ms (K over 50 ms) · slowest write … ms · biggest batch … KB`.
 fn waited(wait: Duration, write: Duration, bytes: usize) {
-    let mut w = waits();
-    w.wait_us.push(u64::try_from(wait.as_micros()).unwrap_or(u64::MAX));
-    w.most_write_us = w.most_write_us.max(u64::try_from(write.as_micros()).unwrap_or(u64::MAX));
-    w.most_bytes = w.most_bytes.max(bytes);
-    if w.since.elapsed() < Duration::from_secs(60) {
-        return;
-    }
-    let mut v = std::mem::take(&mut w.wait_us);
+    // Every socket writer uses this lock. Hand off the whole window
+    // before sorting so other rooms can keep writing during the report.
+    let mut current = waits();
+    let Some(w) = current.record(Instant::now(), wait, write, bytes) else { return };
+    drop(current);
+    let mut v = w.wait_us;
     v.sort_unstable();
     let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
     let line = format!(
@@ -393,18 +472,16 @@ fn waited(wait: Duration, write: Duration, bytes: usize) {
         w.most_write_us as f64 / 1000.0,
         w.most_bytes / 1024
     );
-    w.most_write_us = 0;
-    w.most_bytes = 0;
-    w.since = Instant::now();
-    drop(w);
     println!("{line}");
 }
 
-/// A text message made ready once for many sockets: as it is, and
-/// compressed if it's long enough to be worth it.
+/// One broadcast. A plain-only audience (e.g. native bots) never pays
+/// for deflate. Cache even an unsuccessful attempt for mixed audiences.
 pub struct Prepared {
-    plain: Vec<u8>,
-    squeezed: Option<Vec<u8>>,
+    opcode: u8,
+    payload_at: usize,
+    plain: Arc<Vec<u8>>,
+    squeezed: OnceLock<Option<Arc<Vec<u8>>>>,
 }
 
 impl Prepared {
@@ -419,8 +496,41 @@ impl Prepared {
     }
 
     fn of(opcode: u8, payload: &[u8]) -> Prepared {
-        let squeezed = (payload.len() >= SQUEEZE).then(|| squeeze(payload)).filter(|z| z.len() < payload.len()).map(|z| raw_with(opcode, &z, None, true, true));
-        Prepared { plain: raw(opcode, payload, None, true), squeezed }
+        let plain = Arc::new(raw(opcode, payload, None, true));
+        // Server frames are unmasked. Keep a single copy of the payload
+        // behind the variable-length header for any later compression.
+        Prepared { opcode, payload_at: plain.len() - payload.len(), plain, squeezed: OnceLock::new() }
+    }
+
+    fn bytes(&self, deflate: bool) -> &Arc<Vec<u8>> {
+        let payload = &self.plain[self.payload_at..];
+        if !deflate || payload.len() < SQUEEZE {
+            return &self.plain;
+        }
+        let compressed = self.squeezed.get_or_init(|| {
+            let z = squeeze(payload);
+            (z.len() < payload.len()).then(|| Arc::new(raw_with(self.opcode, &z, None, true, true)))
+        });
+        compressed.as_ref().unwrap_or(&self.plain)
+    }
+}
+
+/// A short ordered broadcast. Each audience shares a list of references
+/// to already framed messages. Deflate still applies to each individually.
+pub struct PreparedBatch<'a> {
+    messages: Vec<&'a Prepared>,
+    plain: OnceLock<Frames>,
+    squeezed: OnceLock<Frames>,
+}
+
+impl<'a> PreparedBatch<'a> {
+    pub fn new(messages: Vec<&'a Prepared>) -> Self {
+        Self { messages, plain: OnceLock::new(), squeezed: OnceLock::new() }
+    }
+
+    fn frames(&self, deflate: bool) -> &Frames {
+        let slot = if deflate { &self.squeezed } else { &self.plain };
+        slot.get_or_init(|| Arc::new(self.messages.iter().map(|p| p.bytes(deflate).clone()).collect()))
     }
 }
 
@@ -437,13 +547,18 @@ impl Outbox {
 
     /// Queue a prepared message, compressed if this socket agreed to it.
     pub fn prepared(&self, p: &Prepared) -> bool {
-        let bytes = match (&p.squeezed, self.1) {
-            (Some(z), true) => z.clone(),
-            _ => p.plain.clone(),
-        };
-        self.0.send(bytes).is_ok()
+        let bytes = Arc::clone(p.bytes(self.1));
+        self.0.enqueue(Queued::Shared(bytes)).is_ok()
     }
 
+    /// Queue several prepared messages in one handoff to the socket writer.
+    pub fn prepared_batch(&self, batch: &PreparedBatch<'_>) -> bool {
+        match batch.messages.as_slice() {
+            [] => true,
+            [p] => self.prepared(p),
+            _ => self.0.enqueue(Queued::Batch(batch.frames(self.1).clone())).is_ok(),
+        }
+    }
 
     /// Queue a frame already encoded (`encode`): one encoding for many
     /// sockets.
@@ -457,7 +572,7 @@ impl Outbox {
         if self.1 && s.len() >= SQUEEZE {
             return self.prepared(&Prepared::text(s));
         }
-        self.0.send(encode(&Frame::Text(s.to_string()))).is_ok()
+        self.0.send(raw(1, s.as_bytes(), None, true)).is_ok()
     }
 
     /// An outbox whose frames go to `tx`, encoded: for apps' tests.
@@ -484,8 +599,16 @@ pub enum Message {
 /// An open socket: frames read here, on the connection's thread, and
 /// sent through its [`Outbox`].
 pub struct Socket {
-    reader: Reader<TcpStream>,
+    reader: Reader<BufReader<TcpStream>>,
     out: Outbox,
+}
+
+// Keep read-ahead across recv calls. One socket read can supply the
+// header, mask, payload and any adjacent frames already available.
+// BufReader doesn't wait for the buffer to fill.
+fn client_reader<R: Read>(stream: R, deflate: bool) -> Reader<BufReader<R>> {
+    let input = BufReader::new(stream);
+    if deflate { Reader::deflating(input) } else { Reader::new(input) }
 }
 
 impl Socket {
@@ -496,27 +619,17 @@ impl Socket {
         stream.write_all(handshake_for(offer).as_bytes())?;
         stream.set_nodelay(true)?;
         let mut writer = stream.try_clone()?;
-        let (tx, rx) = channel::<(Instant, Vec<u8>)>();
+        let (tx, rx) = channel::<(Instant, Queued)>();
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            while let Ok((oldest, bytes)) = rx.recv() {
-                buf.clear();
-                buf.extend_from_slice(&bytes);
-                // and whatever else is waiting, up to a quarter megabyte
-                while buf.len() < 256 * 1024
-                    && let Ok((_, more)) = rx.try_recv()
-                {
-                    buf.extend_from_slice(&more);
-                }
+            let _ = write_batches(rx, |oldest, buf| {
                 let start = Instant::now();
-                if writer.write_all(&buf).is_err() {
-                    break;
-                }
+                writer.write_all(buf)?;
                 waited(start - oldest, start.elapsed(), buf.len());
-            }
+                Ok(())
+            });
             let _ = writer.shutdown(Shutdown::Both);
         });
-        let reader = if offer.deflate { Reader::deflating(stream) } else { Reader::new(stream) };
+        let reader = client_reader(stream, offer.deflate);
         Ok(Socket { reader, out: Outbox(Tx::Live(tx), offer.deflate) })
     }
 
@@ -551,6 +664,28 @@ impl Socket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_waits_rotate_whole_windows_including_the_boundary_batch() {
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        let ms = Duration::from_millis;
+        let mut current = Waits::new(start);
+        assert!(current.record(start, ms(51), ms(8), 300).is_none());
+        assert!(current.record(start + minute - ms(1), ms(50), ms(4), 200).is_none());
+        let first = current.record(start + minute, ms(7), ms(6), 400).unwrap();
+        assert_eq!(first.wait_us, [51_000, 50_000, 7_000]);
+        assert_eq!((first.most_write_us, first.most_bytes), (8_000, 400));
+
+        // The next writer can record against a fresh window while the
+        // previous writer still owns the unsorted samples.
+        assert!(current.record(start + minute, ms(1), ms(2), 100).is_none());
+        let second = current.record(start + minute * 2, ms(3), ms(5), 80).unwrap();
+        assert_eq!(second.wait_us, [1_000, 3_000]);
+        assert_eq!((second.most_write_us, second.most_bytes), (5_000, 100));
+        assert_eq!(first.wait_us.len() + second.wait_us.len(), 5);
+        assert!(current.wait_us.is_empty());
+    }
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
@@ -607,6 +742,79 @@ mod tests {
         assert!(Reader::new(&encode(&Frame::Text("x".into()))[..]).next().is_err());
         assert!(Reader::new(&raw(0, b"x", k, true)[..]).next().is_err());
         assert!(Reader::new(&encode_with(&Frame::Binary(vec![0; MAX_MESSAGE + 1]), k, true)[..]).next().is_err());
+    }
+
+    #[test]
+    fn buffered_input_keeps_adjacent_frames_in_order_across_short_reads() {
+        let k = Some([7, 2, 6, 5]);
+        let text = "a compressed message ".repeat(80);
+        let wire = [
+            encode_with(&Frame::Text("first".into()), k, true),
+            raw_with(1, &squeeze(text.as_bytes()), k, true, true),
+            encode_with(&Frame::Ping(vec![3]), k, true),
+            encode_with(&Frame::Binary(vec![9; 300]), k, true),
+            encode_with(&Frame::Close(Some(1000)), k, true),
+        ].concat();
+        for chunk in [1, 3, 7, wire.len()] {
+            let mut r = client_reader(Input { bytes: &wire, chunk, calls: 0 }, true);
+            assert_eq!(r.next().unwrap(), Frame::Text("first".into()));
+            assert_eq!(r.next().unwrap(), Frame::Text(text.clone()));
+            assert_eq!(r.next().unwrap(), Frame::Ping(vec![3]));
+            assert_eq!(r.next().unwrap(), Frame::Binary(vec![9; 300]));
+            assert_eq!(r.next().unwrap(), Frame::Close(Some(1000)));
+        }
+    }
+
+    // Count actual calls to the underlying Read without depending on
+    // how loopback TCP schedules writes or splits packets.
+    struct Input<'a> {
+        bytes: &'a [u8],
+        chunk: usize,
+        calls: usize,
+    }
+
+    impl Read for Input<'_> {
+        fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            let n = self.chunk.min(dst.len());
+            self.bytes.read(&mut dst[..n])
+        }
+    }
+
+    #[test]
+    fn buffered_input_read_counts() {
+        // A 42-word pose, trigger and nine-sample rifle hit like
+        // tools/perf/shellshock.mjs, each in its own masked frame.
+        let angles = " 125 -50 260 0 0 30 -120".repeat(5);
+        let mut shot = String::from("shot 4242 1 rifle-round shot point 0 0 1 9");
+        for i in -4..=4 {
+            let z = 3000 + i * 100;
+            shot.push_str(&format!(" 1000 1250 {} 1000 1250 {z}", z - 15));
+        }
+        shot.push_str(&format!(" 1 2 A 1000 0 3000 0 0 0 0{angles}"));
+        let frames = [
+            Frame::Text(format!("dm-at 1000 0 -2000 3142 0 0 0{angles}")),
+            Frame::Text("fire 1 4242 1000 1250 -2000 0 0 1000 0 0 0".into()),
+            Frame::Text(shot),
+        ];
+        let count = |messages: &[Frame]| {
+            let wire: Vec<_> = messages.iter().enumerate()
+                .flat_map(|(i, f)| encode_with(f, Some([1, 2, 3, i as u8]), true))
+                .collect();
+            let input = || Input { bytes: &wire, chunk: wire.len(), calls: 0 };
+            let mut raw = Reader::new(input());
+            let mut buffered = client_reader(input(), false);
+            for expected in messages {
+                assert_eq!(&raw.next().unwrap(), expected);
+                assert_eq!(&buffered.next().unwrap(), expected);
+            }
+            (raw.inner.calls, buffered.inner.get_ref().calls)
+        };
+        let separate = frames.each_ref().map(|f| count(std::slice::from_ref(f)));
+        let adjacent = count(&frames);
+        println!("underlying reads (raw, buffered) per frame {separate:?}, adjacent {adjacent:?}");
+        assert_eq!(separate, [(4, 1), (3, 1), (4, 1)]);
+        assert_eq!(adjacent, (11, 1));
     }
 
     #[test]
@@ -671,6 +879,106 @@ mod tests {
         assert_eq!(Reader::deflating(&wire[..]).next().unwrap(), Frame::Text(long));
         // and a plain frame still reads plain
         assert_eq!(Reader::deflating(&encode_with(&Frame::Text("m 1".into()), k, true)[..]).next().unwrap(), Frame::Text("m 1".into()));
+    }
+
+    #[test]
+    fn broadcasts_defer_deflate_and_share_the_selected_encoding_in_fifo_order() {
+        let (tx, rx) = channel();
+        let plain = Outbox(Tx::Live(tx.clone()), false);
+        let zipped = Outbox(Tx::Live(tx), true);
+        let data = vec![7; 70_000];
+        let p = Prepared::binary(&data);
+        let before = Instant::now();
+        assert!(plain.prepared(&p));
+        assert!(plain.prepared(&p));
+        assert!(p.squeezed.get().is_none());
+        assert!(zipped.text("small"));
+        assert!(zipped.prepared(&p));
+        assert!(zipped.prepared(&p));
+        assert!(plain.prepared(&p));
+        let (when, frames): (Vec<_>, Vec<_>) = rx.try_iter().unzip();
+        assert_eq!(frames.len(), 6);
+        assert!(when[0] >= before && when.windows(2).all(|t| t[0] <= t[1]));
+        let frames: Vec<&[u8]> = frames.iter().map(|frame| match frame {
+            Queued::Owned(v) => v.as_slice(),
+            Queued::Shared(v) => v.as_slice(),
+            Queued::Batch(_) => panic!("unexpected batch"),
+        }).collect();
+        assert_eq!(frames[0], encode(&Frame::Binary(data.clone())));
+        assert_eq!(frames[2], encode(&Frame::Text("small".into())));
+        assert_eq!(frames[3], raw_with(2, &squeeze(&data), None, true, true));
+        for (i, j) in [(0, 1), (0, 5), (3, 4)] {
+            assert_eq!(frames[i].as_ptr(), frames[j].as_ptr());
+        }
+        drop(rx);
+        assert!(!plain.prepared(&p));
+        assert!(!zipped.prepared(&p));
+    }
+
+    #[test]
+    fn prepared_batches_share_one_handoff_and_preserve_wire_frames_and_order() {
+        let (tx, rx) = channel();
+        let plain = Outbox(Tx::Live(tx.clone()), false);
+        let zipped = Outbox(Tx::Live(tx), true);
+        let data = vec![7; 4096];
+        let first = Prepared::binary(&data);
+        let second = Prepared::text("small");
+        let batch = PreparedBatch::new(vec![&first, &second]);
+        assert!(plain.prepared_batch(&batch));
+        assert!(first.squeezed.get().is_none());
+        assert!(plain.prepared_batch(&batch));
+        assert!(zipped.prepared_batch(&batch));
+        assert!(plain.text("end"));
+        let queued: Vec<_> = rx.try_iter().map(|(_, q)| q).collect();
+        assert_eq!(queued.len(), 4);
+        let [Queued::Batch(a), Queued::Batch(b), Queued::Batch(c), _] = &queued[..] else {
+            panic!("expected three grouped handoffs followed by one message");
+        };
+        assert!(Arc::ptr_eq(a, b));
+        assert!(Arc::ptr_eq(&a[0], first.bytes(false)));
+        assert!(Arc::ptr_eq(&c[0], first.bytes(true)));
+        assert!(Arc::ptr_eq(&a[1], &c[1]));
+        let (tx, drain) = channel();
+        let start = Instant::now();
+        let stamp = start + Duration::from_millis(1);
+        let prefix = 256 * 1024 - a[0].len();
+        tx.send((start, Queued::Owned(vec![0; prefix]))).unwrap();
+        for q in queued {
+            tx.send((stamp, q)).unwrap();
+        }
+        drop(tx);
+        let mut bytes = Vec::new();
+        let mut writes = Vec::new();
+        write_batches(drain, |oldest, buf| {
+            writes.push((oldest, buf.len()));
+            bytes.extend_from_slice(buf);
+            Ok(())
+        }).unwrap();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0], (start, 256 * 1024));
+        assert_eq!(writes[1].0, stamp);
+        let bytes = &bytes[prefix..];
+        let mut reader = Reader { deflate: true, ..Reader::of_server(&bytes[..]) };
+        for _ in 0..3 {
+            assert_eq!(reader.next().unwrap(), Frame::Binary(data.clone()));
+            assert_eq!(reader.next().unwrap(), Frame::Text("small".into()));
+        }
+        assert_eq!(reader.next().unwrap(), Frame::Text("end".into()));
+        assert!(reader.inner.is_empty());
+        drop(rx);
+        assert!(!plain.prepared_batch(&batch));
+        assert!(!zipped.prepared_batch(&batch));
+    }
+
+    #[test]
+    fn broadcasts_skip_short_payloads_and_remember_incompressible_ones() {
+        let short = Prepared::binary(&[0; SQUEEZE - 1]);
+        assert!(Arc::ptr_eq(short.bytes(true), short.bytes(false)));
+        assert!(short.squeezed.get().is_none());
+        let unique: Vec<_> = (0..=255u8).collect();
+        let p = Prepared::binary(&unique);
+        assert!(Arc::ptr_eq(p.bytes(true), p.bytes(false)));
+        assert!(matches!(p.squeezed.get(), Some(None)));
     }
 
     #[test]

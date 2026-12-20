@@ -405,6 +405,13 @@ window.Net = (() => {
           if (!n) continue;
           if (n[0] === -1 && n.length === 2) removed.push(n[1]);
           else if (n[0] === 0 && n.length === 4) arrows.set(n[1], { kind: "quiver", bow: n[2], slot: n[3] });
+          // With quivers=1 a full floor may group contiguous slots.
+          // Restore ID order before the usual prediction/reload handlers.
+          else if (kind === "floor" && n[0] === 6 && n.length === 5 &&
+                   n[1] >= 0 && n[1] + n[4] <= 0x100000000 && n[2] >= 0 && n[2] <= 0xffffffff &&
+                   n[3] >= 0 && n[4] >= 2 && n[3] + n[4] <= 256) {
+            for (let i = 0; i < n[4]; i++) arrows.set(n[1] + i, { kind: "quiver", bow: n[2], slot: n[3] + i });
+          }
           else if (n[0] === 1 && n.length === 3) arrows.set(n[1], { kind: "flying", by: n[2] });
           else if (n[0] === 2 && n.length === 9) arrows.set(n[1], { kind: "stuck", at: n.slice(2) });
           else if (n[0] === 3 && n.length === 10) arrows.set(n[1], { kind: "lodged", body: n[2], part: n[3], cell: n.slice(4, 7), dir: n.slice(7) });
@@ -1049,6 +1056,13 @@ window.Net = (() => {
     }
     return plans.get(path);
   };
+  function prefetchPlan(path) {
+    // Only a successful authoritative place frame can use this text. A
+    // failed hint is evicted by planText so a later frame can retry.
+    if (typeof path === "string" && /^\/place\/[a-z]+\.txt\?h=[0-9a-f]{16}$/.test(path) && typeof fetch === "function") {
+      planText(path);
+    }
+  }
   function connect(url, handlers) {
     let socket = null;
     const open = () => {
@@ -1093,5 +1107,5 @@ window.Net = (() => {
     };
   }
 
-  return { decode, applyItemPatch, usableArms, connect };
+  return { decode, applyItemPatch, usableArms, connect, prefetchPlan };
 })();

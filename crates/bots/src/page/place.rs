@@ -11,7 +11,8 @@ pub const Q: i64 = 25;
 pub const GONE: u8 = 4;
 pub const COL: i64 = 1000;
 pub const CLASSES: [&str; 3] = ["earth", "stone", "timber"];
-pub const PATTERNS: [&str; 13] = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain", "ice", "iron", "rope", "cloth", "coal", "water"];
+// Material indices follow game/client/place.js, including the Mausoleum's wax.
+pub const PATTERNS: [&str; 18] = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain", "ice", "iron", "rope", "cloth", "coal", "water", "megalith", "brick", "tile", "bands", "glow"];
 pub const MECH_KINDS: [&str; 4] = ["turn", "slide", "hinge", "swing"];
 pub const USE_ACTIONS: [&str; 9] = ["sluice", "lift", "drop", "wind", "door", "push", "bell", "terminal", "ammo"];
 
