@@ -178,6 +178,69 @@ carve(GALLERY);
 // the wicket door in the portal's bronze doors (zf = TZ + PORTAL)
 { const zf = TZ + PORTAL, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
 
+// ---- (Ed, 2026-12-20: "another large Gate opposite of the current/primary
+// gate, and an internal floor-level building layout that allows me to
+// literally pass through the tower in a straight line and beeline over to
+// the pit") the South Gate and the way through, the north side's mirrored.
+// In game metres (z north; g(z) is the diorama's z): an avenue through
+// floor 1 along the axis from the gate court's well south, x +-7.5, piers
+// along both sides; the South Gate's passage through the keep's wall,
+// walled and roofed as the gate court's; the gate's monoliths, open (no
+// doors); a stair down the podium's south face; a road south over the moat
+// on a bridge and through the south quarter's houses to the Pit's north
+// rim (z -208), fire bowls along it.
+{
+  const g = (z) => z + TZ, top = 8.4, AV = 7.5;
+  const RI = 78, PORTAL = 99.5, EDGE_TOP = 104, STAIR_END = EDGE_TOP + 42 * 0.45; // (city.js: 39, 48 + 3.5 and the plinth's top edge, doubled)
+  const MOAT_N = -166, MOAT_S = -185, RIM = -209;
+  // the avenue: everything over floor 1's ground cleared, but the well
+  const well = (b) => Math.hypot((b.x0 + b.x1) / 2, (b.z0 + b.z1) / 2 - g(RI - 17)) < 3.2 && b.y0 < 13;
+  carve({ x0: -AV, x1: AV, y0: top + 0.05, y1: 90, z0: g(-RI + 0.5), z1: g(RI - 0.5) }, well);
+  // the gate passage through the keep's wall and what stood before it on the podium
+  carve({ x0: -AV - 0.7, x1: AV + 0.7, y0: top + 0.05, y1: top + 29, z0: g(-EDGE_TOP), z1: g(-RI + 0.5) });
+  // the podium's edge and whatever stood in the stair's way and the road's, to the moat
+  carve({ x0: -8, x1: 8, y0: 0.05, y1: 60, z0: g(-STAIR_END - 0.5), z1: g(-EDGE_TOP) });
+  carve({ x0: -6.5, x1: 6.5, y0: 0.05, y1: 60, z0: g(MOAT_N), z1: g(-STAIR_END - 0.5) });
+  // south of the moat, the street cut through the south quarter to the Pit
+  carve({ x0: -6, x1: 6, y0: 0.05, y1: 60, z0: g(RIM), z1: g(MOAT_S) });
+  const add = (x0, y0, z0, x1, y1, z1, mat) => boxes.push({ x0, y0, z0: g(z0), x1, y1, z1: g(z1), mat });
+  // the avenue's floor and its piers, a lintel band along their tops
+  add(-AV, top, -RI + 0.5, AV, top + 0.05, RI - 20.5, "flags");
+  for (const sx of [-1, 1]) {
+    for (let z = -RI + 4; z <= RI - 22; z += 4) add(sx * AV - 0.5, top, z - 0.5, sx * AV + 0.5, top + 9, z + 0.5, "marble");
+    add(sx * AV - 0.6, top + 9, -RI + 3.4, sx * AV + 0.6, top + 9.8, RI - 21.4, "trim");
+  }
+  // the South Gate's passage: flags, side walls, roof (as the gate court's)
+  add(-AV, top, -PORTAL - 0.5, AV, top + 0.05, -RI + 0.5, "flags");
+  for (const sx of [-1, 1]) add(sx > 0 ? AV : -8.2, top, -PORTAL + 1.5, sx > 0 ? 8.2 : -AV, top + 29, -RI + 0.5, "stone");
+  add(-8.2, top + 29, -PORTAL + 1.5, 8.2, top + 31, -RI + 0.5, "stone");
+  // the gate's monoliths and lintel (the portal's, mirrored), open
+  const zf = -PORTAL, DW = 8, DH = 29;
+  for (const sx of [-1, 1]) { add(sx > 0 ? DW : -DW - 5, top, zf - 2.6, sx > 0 ? DW + 5 : -DW, top + DH, zf + 3.5, "stone"); add(sx > 0 ? DW : -DW - 5.6, top, zf - 3.2, sx > 0 ? DW + 5.6 : -DW, top + 1.2, zf + 3.5, "stone"); }
+  add(-DW - 7.5, top + DH, zf - 3.0, DW + 7.5, top + DH + 6.5, zf + 3.8, "stone");
+  add(-DW - 8.2, top + DH + 6.5, zf - 3.4, DW + 8.2, top + DH + 7.3, zf + 4.0, "trim");
+  for (let k = 0; k < 6; k++) { const hw = DW + 6 - k * 2.6; add(-hw, top + DH + 7.3 + k * 0.9, zf - 2.2, hw, top + DH + 8.2 + k * 0.9, zf + 3.6, "stone"); }
+  add(-5, top + DH + 1.2, zf - 3.15, 5, top + DH + 5.2, zf - 3.0, "gold");
+  // the podium's floor out to its edge, then the stair down: 42 steps of 200 mm on 450
+  add(-8, 0, -EDGE_TOP, 8, top, -PORTAL - 0.5, "stone");
+  for (let k = 0; k < 42; k++) add(-8, 0, -EDGE_TOP - (k + 1) * 0.45, 8, top - k * 0.2, -EDGE_TOP - k * 0.45, "stone");
+  for (const sx of [-1, 1]) for (let k = 0; k < 42; k += 6) { const z = -EDGE_TOP - k * 0.45; add(sx > 0 ? 8 : -9.6, 0, z - 2.7, sx > 0 ? 9.6 : -8, top - k * 0.2 + 1.0, z, "stone"); }
+  // the road to the moat, kerbed
+  add(-6, 0, MOAT_N, 6, 0.05, -STAIR_END, "flags");
+  for (const sx of [-1, 1]) add(sx > 0 ? 6 : -6.5, 0, MOAT_N, sx > 0 ? 6.5 : -6, 0.3, -STAIR_END, "trim");
+  // the bridge over the moat: a deck from quay to quay, parapets
+  add(-4, -0.6, MOAT_S - 1, 4, 0.05, MOAT_N + 1, "stone");
+  for (const sx of [-1, 1]) add(sx > 0 ? 3.6 : -4, 0.05, MOAT_S - 1, sx > 0 ? 4 : -3.6, 1.1, MOAT_N + 1, "stone");
+  // the street on to the Pit
+  add(-6, 0, RIM, 6, 0.05, MOAT_S - 1, "setts");
+  // fire bowls: along the avenue, in the gate, down the road and the street
+  for (const [x, z] of [[-6, 40], [6, 40], [-6, 0], [6, 0], [-6, -40], [6, -40], [-6, -90], [6, -90], [-5.2, -145], [5.2, -145], [-5.2, -198], [5.2, -198]]) {
+    const y = z > -PORTAL ? top : 0; // (on floor 1 and in the gate, else the street)
+    add(x - 0.5, y, z - 0.5, x + 0.5, y + 1.1, z + 0.5, "iron");
+    B.lights.push([x, y + 1.2, g(z), 4]);
+  }
+}
+
 // ---- water: the canal round the Tower and the fountains' streams (soft)
 for (const w of B.water) {
   if (w.quad) scan(w.quad, 1.0, (x0, x1, z0, z1) => boxes.push({ x0, y0: BED, z0, x1, y1: w.y, z1, mat: "water" }));

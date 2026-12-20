@@ -162,6 +162,39 @@ pub fn is_tower() -> bool {
     current() == 6
 }
 
+/// (The Tower's world, 2026-12-20: Ed's "implement the entire game loop of
+/// the original arena" in the Pit) Whether the ladder runs here: in the
+/// ring (and the range), and in the tower, whose Pit (the plan's
+/// `pit-middle` anchor) is the ring sunk into the town.
+pub fn has_ladder() -> bool {
+    is_ring() || (is_tower() && get().anchor("pit-middle").is_some())
+}
+
+/// The ladder's square's middle, mm (x, z): the Pit's middle in the tower,
+/// the place's middle in the ring. The ladder's rules measure from it.
+pub fn ladder_middle_mm() -> [i32; 2] {
+    if is_tower() {
+        if let Some(a) = get().anchor("pit-middle") {
+            return [a[0], a[2]];
+        }
+    }
+    [0, 0]
+}
+
+/// (The Tower's world) Whether a spawn at `at` (x, z mm) is the ladder's:
+/// anywhere in the ring; in the tower, in the Pit (a fall at the Shooting
+/// Gallery brings its next opponent as before, no bell).
+pub fn ladder_spawn(at: [i32; 2]) -> bool {
+    if is_ring() {
+        return true;
+    }
+    if !has_ladder() {
+        return false;
+    }
+    let [mx, mz] = ladder_middle_mm();
+    (at[0] - mx).abs() < 40_000 && (at[1] - mz).abs() < 40_000
+}
+
 /// (The gun range) The ring's square's inner faces, mm: x then z (the
 /// plan's `square` anchor; the ring's 12 m square without one).
 pub fn square_mm() -> [i32; 2] {

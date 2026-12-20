@@ -335,7 +335,7 @@ pub fn spawn_suited(
         lay_corpse(tx, CLONE, id, &corpse, now_ms)?;
         if spared {
             crate::ladder::wait(tx, id, bout, now_ms)?;
-        } else if crate::place::is_ring() {
+        } else if crate::place::ladder_spawn(spawn.at_mm) {
             crate::ladder::settle(tx)?;
         }
         // (bodies, slice 4: its harms go with its corpse; for its killer

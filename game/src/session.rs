@@ -1620,7 +1620,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             // once the dead one has lain for `spawn.delay_ms`
             Ok(ClientMsg::Spawn(spawn)) => {
                 postures.forget(Some(bodies::CLONE));
-                if crate::place::is_ring() && spawn_rate.allow(came) {
+                if crate::place::ladder_spawn(spawn.at_mm) && spawn_rate.allow(came) {
                     // (the ladder, slice 2: in the ring, only once the bell
                     // has rung; the rung's opponent, its kind, figures and
                     // suit by the ladder; its loadout as ever; its gate up)
@@ -1683,7 +1683,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                             send_ladder(&db, &out, if back.is_some() { "returns" } else { "spawned" });
                             Ok(())
                         })
-                } else if !crate::place::is_ring() && spawn_rate.allow(came) {
+                } else if !crate::place::ladder_spawn(spawn.at_mm) && spawn_rate.allow(came) {
                     // (a random loadout from every kind of item, drawn from
                     // this session's rolls)
                     let seed = rolls.next_u64();
