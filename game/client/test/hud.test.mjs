@@ -402,7 +402,11 @@ test("the_hint_offers_e_and_e_plus_click", () => {
     assert.equal(put.ring, false, "nothing fills: it happens on the click");
     const ctx = recorder();
     Hud.draw(ctx, { width: W, height: H, points: [], lines: [], reach: false, contact: null, swap: put });
-    assert.ok(texts(ctx).includes(put.text));
+    const [keys, action] = put.text.split(": ");
+    const drawn = texts(ctx);
+    const at = drawn.indexOf(keys.toUpperCase());
+    assert.ok(at >= 0);
+    assert.equal(drawn[at + 1], action);
   }
   // a weapon that cannot be taken: named, no ring
   assert.equal(Hud.swapBox({ offer: { text: "the spear needs both hands", take: false } }).ring, false);
