@@ -1,16 +1,21 @@
 //! A single target's worn layers for a grenade chain. Only the armour suffix
 //! is reusable. Its offset changes when tissue is removed between strikes.
+use super::fragment_rules::Armour;
 use super::{ArmourCell, ArmourKnobs, Bones, Placed, Worn};
 use crate::schema::{ArenaRead, BodyId, ItemId, ItemMaterial, ItemVoxel, VoxelState};
 use fold3::schema::{Change, Subscription};
 use std::collections::HashSet;
 
 pub(super) struct Layers {
+    // Like the tissue projection, positions can disappear but cannot
+    // move or gain neighbours without a fresh capture.
+    pub(super) source: std::sync::Arc<()>,
     body: BodyId,
     bones: Bones,
     items: Vec<ItemId>,
     heavy: HashSet<ItemId>,
     knobs: ArmourKnobs,
+    materials_since: u64,
     // Reclaim the two exact vectors read by the previous strike. The first
     // contains the body and the armour suffix, the second only armour.
     assembly: Option<(Vec<Placed>, Vec<ArmourCell>)>,
@@ -27,7 +32,7 @@ impl Layers {
         bones: &Bones,
         items: &[ItemId],
         heavy: &HashSet<ItemId>,
-        knobs: ArmourKnobs,
+        rules: &Armour,
         materials: &[Option<super::ArmourMaterial>],
     ) -> Option<Self> {
         // held_by and item_voxels supply increasing item and cell keys.
@@ -36,11 +41,13 @@ impl Layers {
             return None;
         }
         Some(Self {
+            source: std::sync::Arc::new(()),
             body,
             bones: *bones,
             items: items.to_vec(),
             heavy: heavy.clone(),
-            knobs,
+            knobs: rules.knobs,
+            materials_since: rules.since,
             assembly: None,
             updates: r.item_voxels.subscribe(),
             // Material tables seldom change. Checking the handful used here
@@ -70,7 +77,8 @@ impl Layers {
         }
     }
 
-    // The caller re-reads ownership, piece type and tuning on every hit.
+    // Revalidate materials after any gap in committed strikes. No strike
+    // changes item_materials, even when intervening strikes hit other bodies.
     // Fold3 publishes in key order before another writer can start. Drain
     // *all* commits, including any made by an inner explosion. On a miss
     // the caller discards this cache, even if a partial update was applied.
@@ -81,19 +89,20 @@ impl Layers {
         bones: &Bones,
         items: &[ItemId],
         heavy: &HashSet<ItemId>,
-        knobs: ArmourKnobs,
+        rules: &Armour,
         tissue: &[Placed],
     ) -> Option<(Vec<Placed>, Vec<ArmourCell>)> {
         if body != self.body
             || items != self.items
             || heavy != &self.heavy
-            || knobs != self.knobs
-            || self.materials.iter().any(|(name, previous)| {
+            || rules.knobs != self.knobs
+            || (self.materials_since != rules.since && self.materials.iter().any(|(name, previous)| {
                 !matches!(r.item_materials.get(name), Ok(current) if current == *previous)
-            })
+            }))
         {
             return None;
         }
+        self.materials_since = rules.since;
         let (mut all, mut cells) = self.assembly.take()?;
         let start = all.len() - cells.len();
         while let Some(commit) = self.updates.try_recv().ok()? {
@@ -188,9 +197,17 @@ mod tests {
         };
         dress(armour::POWER);
         let mut cache = None;
-        let compare = |slot: &mut Option<Layers>, pose: Pose| {
+        let mut rules = None;
+        let mut compare = |slot: &mut Option<Layers>, pose: Pose| {
             db.write(|tx| {
+                // Spend the epoch like an actual committed strike without
+                // changing a declared knob or the fighter's equipment.
+                let epoch = tx.epoch();
+                tx.tuning.upsert("body.test".into(), epoch as i64)?;
+                let armour =
+                    &crate::strike::fragment_rules::Rules::for_strike(&mut rules, tx)?.armour;
                 let r = tx.read();
+                assert_eq!(armour.knobs, ArmourKnobs::read(&r)?);
                 let tissue = pose::place(&r, CLONE, &pose)?;
                 let origin = Origin {
                     frozen: pose.ints(),
@@ -199,8 +216,8 @@ mod tests {
                 };
                 let target = [(CLONE, tissue, rig::matrices(&pose), origin)];
                 let inventories = target_items(&r, &target)?;
-                let (want, expected) = place_armour(&r, &target, &inventories, None)?;
-                let (got, actual) = place_armour(&r, &target, &inventories, Some(slot))?;
+                let (want, expected) = place_armour(&r, &target, &inventories, armour, None)?;
+                let (got, actual) = place_armour(&r, &target, &inventories, armour, Some(slot))?;
                 assert_eq!(actual.is_some(), expected.is_some());
                 assert_eq!(got, want);
                 if let Some(expected) = expected {
@@ -210,6 +227,7 @@ mod tests {
                     assert_eq!(actual.cells, expected.cells);
                 }
                 if let Some(layers) = slot {
+                    assert_eq!(layers.materials_since, armour.since);
                     layers.recycle(got, actual);
                 }
                 Ok(())
@@ -300,6 +318,10 @@ mod tests {
             cells.iter().any(|c| (c.item, c.index) == a)
         };
         assert!(!present(&cache));
+        let missing_since = cache.as_ref().unwrap().materials_since;
+        compare(&mut cache, pose);
+        assert!(!present(&cache));
+        assert_eq!(cache.as_ref().unwrap().materials_since, missing_since);
         db.write(|tx| {
             let key = items::MATERIALS[saved.material as usize].to_owned();
             let mat = tx.item_materials.get(&key)?.unwrap();
@@ -308,6 +330,11 @@ mod tests {
         .unwrap();
         compare(&mut cache, pose);
         assert!(present(&cache));
+        assert_ne!(cache.as_ref().unwrap().materials_since, missing_since);
+        db.write(|tx| tx.item_materials.remove(&String::new()))
+            .unwrap();
+        compare(&mut cache, pose);
+        assert!(!present(&cache));
         let mut rotated = Pose::rest([-23, 452, 117], 1130);
         rotated.angles_cdeg[0] = 2100;
         let previous = buffers(&cache);

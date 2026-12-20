@@ -256,6 +256,9 @@ pub(crate) struct FragmentPlacement<'db> {
 }
 
 struct FragmentTarget {
+    // A refresh may change marks or remove keys. Any insertion, reorder
+    // or lost subscription replaces this identity with a fresh one.
+    source: std::sync::Arc<()>,
     body: BodyId,
     pose: Pose,
     // On loan while a strike is running. A rejected strike may never put
@@ -301,12 +304,17 @@ impl<'db> FragmentPlacement<'db> {
         let r = tx.read();
         let voxels = place_with(&r, body, bones)?;
         self.target = Some(FragmentTarget {
+            source: std::sync::Arc::new(()),
             body,
             pose: *pose,
             voxels: None,
             updates: r.voxels.subscribe(),
         });
         Ok(voxels)
+    }
+
+    pub(crate) fn source(&self) -> Option<&std::sync::Arc<()>> {
+        self.target.as_ref().map(|t| &t.source)
     }
 
     /// Return the immutable input projection, never the result of damage.
