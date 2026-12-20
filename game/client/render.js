@@ -3101,15 +3101,28 @@ void main() {
   const IDENTITY2 = new Float32Array(32).fill(0).map((_, i) => (i % 16) % 5 === 0 ? 1 : 0);
   const LIFTED = new Float32Array(IDENTITY);
 
-  // (weather and light, slice L1) The sky map (Sky.map's: { x0, z0, cell,
-  // w, d, top }) uploaded, whole; null: none (every point sees the sky).
-  function setSkyMap(r, map) {
+  // Sky.touch supplies one rectangle per version. Replace the whole texture
+  // on a new map, a missed update, or a burst with too many separate uploads.
+  function setSkyMap(r, map, patches) {
     if (r.failed) return;
     const gl = r.gl;
-    if (!map) { r.sky.box = [0, 0, 0, 0]; return; }
+    if (!map) { r.sky.box = [0, 0, 0, 0]; r.sky.source = null; return; }
     gl.bindTexture(gl.TEXTURE_2D, r.sky.map);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, map.w, map.d, 0, gl.RED, gl.FLOAT, map.top);
+    if (patches && patches.length <= 32 && r.sky.source === map.top && r.sky.version + patches.length === map.version) {
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, map.w);
+      try {
+        for (const { x, y, w, h } of patches) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RED, gl.FLOAT, map.top, y * map.w + x);
+        }
+      } finally {
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      }
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, map.w, map.d, 0, gl.RED, gl.FLOAT, map.top);
+    }
+    r.sky.source = map.top;
+    r.sky.version = map.version;
     r.sky.box = [map.x0, map.z0, 1 / (map.w * map.cell), 1 / (map.d * map.cell)];
   }
 

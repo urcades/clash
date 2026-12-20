@@ -5915,9 +5915,9 @@ const duelMain = (DM) => {
     if (grid) Grid.placeChanged(grid); // (weather, slice 1: the grid's floors again)
     for (const k of mechChanged(changes) || []) keys.add(k); // (hazards, slice 4)
     drawPlaceChunks(keys);
-    let skyChanged = false;
-    for (const bx of skyMap ? boxes : []) skyChanged = Sky.touch(skyMap, b, bx) || skyChanged;
-    if (skyChanged) Render.setSkyMap(renderer, skyMap); // (L1: a roof broken lets the sky in)
+    const skyPatches = [];
+    for (const bx of skyMap ? boxes : []) Sky.touch(skyMap, b, bx, skyPatches);
+    if (skyPatches.length) Render.setSkyMap(renderer, skyMap, skyPatches); // (L1: a roof broken lets the sky in)
     for (const bx of nav ? boxes : []) Nav.touch(nav, bx[0] - 0.5, bx[1] - 0.5, bx[2] + 0.5, bx[3] + 0.5);
     // (a weapon lodged in a block now gone is free: its swing runs on)
     for (const [id, st] of stuckBy) {

@@ -32,9 +32,10 @@
 // point say how much of the sky it sees.
 //   Sky.map(built) → { x0, z0, cell, w, d, top (Float32Array, w × d, row
 //     by z), version }
-//   Sky.touch(map, built, box) → whether a column changed: the columns
+//   Sky.touch(map, built, box, patches?) → whether a column changed: the columns
 //     under box ([x0, z0, x1, z1], m) worked out again (a block broke,
-//     fell or opened), version bumped when one did.
+//     fell or opened), version bumped when one did. Appends the affected
+//     texture rectangle to patches, if supplied, on each version change.
 //   Sky.topAt(map, x, z) → the column's top (m; LOW outside or over nothing).
 window.Sky = (() => {
   const DEFAULT_HOUR = 10;
@@ -138,17 +139,28 @@ window.Sky = (() => {
     const { x0, z0, cell, w, top } = map;
     for (let j = j0; j <= j1; j++) top.fill(LOW, j * w + i0, j * w + i1 + 1);
     const B = built.blocks, lvl = built.level, off = built.off;
-    for (let id = 0; id < built.count; id++) {
-      if ((lvl && lvl[id] >= GONE) || (off && off[id])) continue;
+    const draw = (id) => {
+      if ((lvl && lvl[id] >= GONE) || (off && off[id])) return;
       const o = 7 * id;
       // (the columns whose centres the block covers)
       const a0 = Math.max(i0, Math.ceil((B[o] / 1000 - x0) / cell - 0.5)), a1 = Math.min(i1, Math.ceil((B[o + 3] / 1000 - x0) / cell - 0.5) - 1);
-      if (a0 > a1) continue;
+      if (a0 > a1) return;
       const c0 = Math.max(j0, Math.ceil((B[o + 2] / 1000 - z0) / cell - 0.5)), c1 = Math.min(j1, Math.ceil((B[o + 5] / 1000 - z0) / cell - 0.5) - 1);
-      if (c0 > c1) continue;
+      if (c0 > c1) return;
       const y = B[o + 4] / 1000;
       for (let j = c0; j <= c1; j++) for (let i = a0, k = j * w + a0; i <= a1; i++, k++) if (y > top[k]) top[k] = y;
+    };
+    if (!built.cols || !built.ground || (i0 === 0 && j0 === 0 && i1 === w - 1 && j1 === map.d - 1)) {
+      for (let id = 0; id < built.count; id++) draw(id);
+      return;
     }
+    // Only blocks covering these texel centres can affect the update.
+    // The collision index excludes soft parts, which can still shade us.
+    const x = x0 + i0 * cell, z = z0 + j0 * cell;
+    const endX = x0 + (i1 + 1) * cell, endZ = z0 + (j1 + 1) * cell;
+    window.Place.nearGround(built, x, z, endX, endZ, draw);
+    window.Place.near(built, x, z, endX, endZ, draw);
+    for (const id of map.soft) draw(id);
   }
   function map(built) {
     const f = built.field; // [x0 y0 z0 x1 y1 z1] m
@@ -156,11 +168,15 @@ window.Sky = (() => {
     // columns a side: coarser columns, as many as a small place's
     const cell = Math.max(CELL, Math.max(f[3] - f[0], f[5] - f[2]) / MOST);
     const x0 = f[0], z0 = f[2], w = Math.max(1, Math.ceil((f[3] - f[0]) / cell)), d = Math.max(1, Math.ceil((f[5] - f[2]) / cell));
-    const m = { x0, z0, cell, w, d, top: new Float32Array(w * d), version: 1 };
+    const m = { x0, z0, cell, w, d, top: new Float32Array(w * d), version: 1, soft: [] };
+    if (built.plan?.soft?.length) {
+      const soft = new Set(built.plan.soft);
+      for (let id = built.groundCount; id < built.count; id++) if (soft.has(built.blocks[7 * id + 6])) m.soft.push(id);
+    }
     fill(m, built, 0, 0, w - 1, d - 1);
     return m;
   }
-  function touch(m, built, box) {
+  function touch(m, built, box, patches) {
     const i0 = Math.max(0, Math.floor((box[0] - m.x0) / m.cell) - 1), i1 = Math.min(m.w - 1, Math.floor((box[2] - m.x0) / m.cell) + 1);
     const j0 = Math.max(0, Math.floor((box[1] - m.z0) / m.cell) - 1), j1 = Math.min(m.d - 1, Math.floor((box[3] - m.z0) / m.cell) + 1);
     if (i0 > i1 || j0 > j1) return false;
@@ -168,7 +184,10 @@ window.Sky = (() => {
     for (let j = j0; j <= j1; j++) before.push(m.top.slice(j * m.w + i0, j * m.w + i1 + 1));
     fill(m, built, i0, j0, i1, j1);
     const changed = before.some((row, r) => row.some((v, i) => v !== m.top[(j0 + r) * m.w + i0 + i]));
-    if (changed) m.version++;
+    if (changed) {
+      m.version++;
+      if (patches) patches.push({ x: i0, y: j0, w: i1 - i0 + 1, h: j1 - j0 + 1 });
+    }
     return changed;
   }
   function topAt(m, x, z) {
