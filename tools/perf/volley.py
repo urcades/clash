@@ -28,18 +28,22 @@ def add_server_timings(row, log, shots, valid):
     for i in range(12):
         shot = shots[i] if valid else {}
         fire = fires.get(shot.get("round"), {})
-        for key in ("dispatch_us", "reply_us", "followup_us", "followup_cpu_us", "followup_runnable_us"):
+        for key in ("dispatch_us", "reply_us", "followup_us", "followup_cpu_us", "followup_runnable_us",
+                    "primary_cpu_us", "primary_runnable_us"):
             row[f"shot{i+1}_{key}"] = shot.get(key, "")
         for key in ("dispatch_us", "reply_us"):
             row[f"fire{i+1}_{key}"] = fire.get(key, "")
 
 
-def run(build, pair, binary, seed, scenario, close):
+def run(build, pair, binary, seed, scenario, close, cadence, nice):
     humans, bots, height = map(int, scenario.split(","))
     env = dict(os.environ, SERVER_BIN=str(binary.resolve()), SEED_BIN=str(seed.resolve()),
                FIXED_SEATS="1", HUMANS=str(humans), BOTS=str(bots), HEIGHT_MM=str(height),
                KIND="0", WINDOW_MS="6500" if bots else "5500", QUIET="0",
-               CLOSE_SEATS=str(int(close)))
+               CLOSE_SEATS=str(int(close)), CADENCE_MS=str(cadence))
+    env.pop("BOT_NICE", None)
+    if nice is not None:
+        env["BOT_NICE"] = str(nice if build == "after" else 0)
     trial = subprocess.run(["bash", "tools/perf/shellshock.sh"], env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     match = re.search(r"^Benchmark files in (.+)$", trial.stderr, re.M)
@@ -75,12 +79,18 @@ def run(build, pair, binary, seed, scenario, close):
                fragments=hits, completed_burst_hits=completed, rifle_blows=len(blows) - 1,
                first_bursts=" ".join(re.findall(r"(\d+) fragments struck in ", blows[1])) if len(blows) >= 3 else "",
                ack_count=len(result.get("fired", [])), shot_count=len(result.get("shot", [])),
+               bot_nice=env.get("BOT_NICE", ""), bot_bodies=result.get("botBodies", ""),
+               bot_pose_gaps=result.get("botPoseGapMs", {}).get("n", ""),
+               bot_pose_gap_p95_ms=result.get("botPoseGapMs", {}).get("p95", ""),
+               bot_pose_gap_max_ms=result.get("botPoseGapMs", {}).get("max", ""),
                pose_gap_p95_ms=result.get("poseGapMs", {}).get("p95", ""),
                first_change_ms=round(result["firstChangeMs"], 3) if "firstChangeMs" in result else "",
                bot_cpu_ms=round(sum(result["botMs"]), 2) if result else "",
-               range_mm=28287 if close else 102529,
+               range_mm=28287 if close else 102529, cadence_ms=cadence,
                server_cpu_ms=round(result["cpuPct"] * result["wallMs"] / 100) if result else "",
                runnable_ms=round(result["runQueue"]["totalMs"], 2) if result else "")
+    for key in ("initialFloorBytes", "initialArrows", "floorBytes", "floorCount", "ammoBytes", "ammoCount"):
+        row[key] = result.get(key, "")
     for key in ("setup", "contact", "damage", "tail", "armour"):
         row[f"{key}_us"] = sum(f[key] for f in fragments)
     add_server_timings(row, log, shots, valid)
@@ -99,7 +109,15 @@ if __name__ == "__main__":
     parser.add_argument("--close", action="store_true",
                         help="use adjacent Yard spawns, 28.3 m apart instead of 102.5 m")
     parser.add_argument("--pairs", type=int, default=4)
+    parser.add_argument("--cadence-ms", type=int, default=0,
+                        help="trigger interval in ms, allowing overlapping flights (0 keeps serial flight)")
+    parser.add_argument("--after-bot-nice", type=int, choices=range(1, 20),
+                        help="Linux scheduling experiment, bot workers nice 0 before, N after")
     args = parser.parse_args()
+    if args.after_bot_nice and any(int(case.split(",")[1]) == 0 for case in args.case or []):
+        parser.error("the bot scheduling probe needs bots")
+    if args.cadence_ms and args.cadence_ms < 83:
+        parser.error("the rifle requires at least 83 ms between triggers")
     for path in (args.before, args.after, args.seed):
         if not path.is_file() or not os.access(path, os.X_OK):
             parser.error(f"expected an executable at {path}")
@@ -108,7 +126,7 @@ if __name__ == "__main__":
     for pair in range(1, args.pairs + 1):
         for case in args.case or ["2,3,1050"]:
             for name, server in builds:
-                row = run(name, pair, server, args.seed, case, args.close)
+                row = run(name, pair, server, args.seed, case, args.close, args.cadence_ms, args.after_bot_nice)
                 if writer is None:
                     writer = csv.DictWriter(sys.stdout, fieldnames=list(row), lineterminator="\n")
                     writer.writeheader()
