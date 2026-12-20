@@ -382,7 +382,7 @@ float densLow(vec3 p, int oct) {
 }
 // the Tower's own bulk (m, land frame): what a ray stops at (its radius by height)
 float towerR(float y) {
-  if (y < 0.0 || y > 3940.0) return 0.0;
+  if (y < 0.0 || y > 9720.0) return 0.0; // (to the crown over the 100th floor)
   if (y < 40.0) return 232.0;
   if (y < 388.0) return 202.0;
   if (y < 1156.0) return 172.0;
@@ -405,7 +405,7 @@ float towerHit(vec3 ro, vec3 rd) {
   t = min(t, drumHit(ro, rd, 172.0, 388.0, 1156.0));
   t = min(t, drumHit(ro, rd, 142.0, 1156.0, uLift - 59.0));
   t = min(t, drumHit(ro, rd, uDrum, uLift - 59.0, uLift - 3.0));
-  t = min(t, drumHit(ro, rd, uDrum, uLift + 100.0, 3940.0));
+  t = min(t, drumHit(ro, rd, uDrum, uLift + 100.0, 9720.0));
   if (uBand > 0.0) t = min(t, drumHit(ro, rd, uBand, uLift - 3.0, uLift + 100.0));
   return t;
 }
@@ -539,7 +539,7 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
   //   torn open over the shaft (seen up through the floor's torn ceiling).
   //   Every face of it in storeys: a cornice at each floor, pilasters, a
   //   great arch to each bay (dark: what is in it), windows over them.
-  const TOP = 41 * FLOOR;
+  const TOP = 100 * FLOOR + 4; // (the design's 100 floors, 2026-12-20: was 41 floors')
   const TERRACE = 59; // m under the floor (the yard's ground: tools/yard-wheel.py ABYSS + 1 m)
   function hashN(a, b) { return hash(Math.floor(a * 97), Math.floor(b * 131), 17, 29); }
   function towerMesh(d, lift) {
@@ -657,7 +657,7 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     face(232, 0, 40, 48);
     for (let k = 0; k < 4; k++) for (let s2 = 0; s2 < 10; s2++) boxR((k * Math.PI) / 2, 232 + s2 * 3, 235 + s2 * 3, 24, 0, 40 - s2 * 4, shade(PAVE, 1 - s2 * 0.02), 0);
     // above: the drum on up, narrowing, floors inside it torn over the shaft
-    const UP = [[r, lift + d.above, 27 * FLOOR + 4, 16], [r - 12, 27 * FLOOR + 4, 34 * FLOOR + 4, 16], [r - 24, 34 * FLOOR + 4, TOP, 12]];
+    const UP = [[r, lift + d.above, 80 * FLOOR + 4, 16], [r - 10, 80 * FLOOR + 4, 90 * FLOOR + 4, 16], [r - 22, 90 * FLOOR + 4, TOP, 12]]; // (tools/tower-plan.py: the drum one width, 164 m, to the ringworks and the spire, narrower)
     UP.forEach(([rr, y0, y1, nb], i) => {
       face(rr, y0, y1, nb, true);
       if (i > 0) { const pr = UP[i - 1][0]; for (let k = 0; k < 64; k++) flat(rr, pr, (k * Math.PI) / 32, ((k + 1) * Math.PI) / 32, y0, shade(PAVE, 0.9), 0); }
@@ -668,7 +668,7 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
         const segs = 48;
         for (let k = 0; k < segs; k++) {
           const a0 = (k * Math.PI * 2) / segs, a1 = ((k + 1) * Math.PI * 2) / segs;
-          const hole = 16 + 20 * hashN(k >> 2, fl) + 6 * hashN(k, fl + 50);
+          const hole = Math.min(rr - 12, 16 + 20 * hashN(k >> 2, fl) + 6 * hashN(k, fl + 50));
           flat(hole, rr - 6, a0, a1, y, shade(STONE, 0.66), 1, true);
           flat(hole, rr - 6, a0, a1, y + 3, shade(STONE, 0.72), 1);
           band(hole, a0, a1, y, y + 3, shade(STONE, 0.6), 1, true);
@@ -676,7 +676,7 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
       }
     });
     // the crown over the top: the roof, three stages and a spire
-    const cr = UP[2][0];
+    const cr = UP[UP.length - 1][0];
     for (let k = 0; k < 48; k++) flat(0, cr, (k * Math.PI) / 24, ((k + 1) * Math.PI) / 24, TOP, shade(PAVE, 0.9), 0);
     [[cr * 0.7, 60], [cr * 0.48, 90], [cr * 0.3, 120]].reduce((y, [rr, hh]) => { face(rr, y, y + hh, 12); for (let k = 0; k < 24; k++) flat(0, rr, (k * Math.PI) / 12, ((k + 1) * Math.PI) / 12, y + hh, [150, 82, 50], 0); return y + hh; }, TOP);
     // the town: a moat round the plinth, then houses in rings out to its wall
@@ -765,9 +765,9 @@ void main() { vec2 q = gl_PointCoord * 2.0 - 1.0; float r = dot(q, q); if (r > 1
       out.push(Math.cos(a) * r, y, Math.sin(a) * r, i + 1);
     }
     // the Tower: its lit windows up the drums, fewer the higher
-    const DR = [[232, 0, 40], [202, 40, 388], [172, 388, 1156], [142, 1156, 1865], [82, 1865, 2596], [70, 2596, 3268], [58, 3268, 3900]];
-    for (let i = 0; i < 900; i++) {
-      const y = Math.pow(R(), 1.8) * 3900, d = DR.find((q) => y >= q[1] && y < q[2]) || DR[6], a = R() * Math.PI * 2;
+    const DR = [[232, 0, 40], [202, 40, 388], [172, 388, 1156], [142, 1156, 1865], [82, 1865, 2596], [82, 2596, 7684], [72, 7684, 8644], [60, 8644, 9604]]; // (on to the 100th floor, the drum's width: tools/tower-plan.py)
+    for (let i = 0; i < 1300; i++) {
+      const y = Math.pow(R(), 1.8) * 9604, d = DR.find((q) => y >= q[1] && y < q[2]) || DR[DR.length - 1], a = R() * Math.PI * 2;
       out.push(Math.cos(a) * (d[0] + 1.5), y, Math.sin(a) * (d[0] + 1.5), 5000 + i);
     }
     // the farmsteads out over the country: a few lit windows together

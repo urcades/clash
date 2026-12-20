@@ -1628,10 +1628,19 @@ mod tests {
         println!("the tower: {} blocks", b.blocks.len());
         let start = b.anchor("player").unwrap();
         assert_eq!(b.ground_at(start[0], start[2], 1000), Some(160), "Hall Square's paving");
-        assert_eq!(b.ground_at(2300, 51500, 10000), Some(8400), "through the portal's wicket");
+        assert_eq!(b.ground_at(2300, 99500, 10000), Some(8400), "through the portal's wicket");
         assert_eq!(b.ground_at(0, 10000, 10000), Some(8400), "floor 1, on the podium");
         assert_eq!(b.ground_at(0, 0, 101000), Some(8400), "under floor 2's deck's middle opening");
         assert_eq!(b.ground_at(-8000, -30000, 100300), Some(100000), "the floor jump spot on deck 2");
+        // (the 100 floors, 2026-12-20) the jump spots up the lean: floor 60
+        // in the open side, floor 99 in the spire,
+        // the roof in the boss's chamber
+        assert_eq!(b.ground_at(-8000 + 7000, -30000, 60 * 96_000 + 4000 + 300), Some(60 * 96_000 + 4000), "floor 60's jump spot");
+        assert_eq!(b.ground_at(-8000 + 35000, -30000, 99 * 96_000 + 4000 + 300), Some(99 * 96_000 + 4000), "floor 99's jump spot");
+        assert_eq!(b.ground_at(-8000 + 36000, -30000, 100 * 96_000 + 4000 + 300), Some(100 * 96_000 + 4000), "the roof, in the crown");
+        // (one width, 2026-12-20) floor 4's flare out over the first span, and floor 10 near its 76 m wall
+        assert_eq!(b.ground_at(0, -60000, 388_000 + 300), Some(388_000), "floor 4's ring over the corbels");
+        assert_eq!(b.ground_at(70000, 0, 10 * 96_000 + 4000 + 300), Some(10 * 96_000 + 4000), "floor 10 by its wall");
         // (the Tower's world) the Pit in the south quarter: the ring's floor, a terrace, the street at its rim
         let mid = b.anchor("pit-middle").unwrap();
         assert_eq!(b.ground_at(mid[0], mid[2], 0), Some(-8600), "the ring's floor in the Pit");

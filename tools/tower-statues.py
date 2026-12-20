@@ -36,7 +36,7 @@ exec(compile(_src[:_src.index("# ---- placing")], "yard-statues.py", "exec"), _n
 BODIES, POSES, Rm, erode, merge, h3 = _ns["BODIES"], _ns["POSES"], _ns["R"], _ns["erode"], _ns["merge"], _ns["h3"]
 VX = 20
 COLOSSUS = 5.2  # the Tower Road's kings and queens: times life size (city.js drew its figures 4.2 high on 3.8 m plinths)
-TZ = -130  # the Tower's axis in the diorama (z); the plan's z is the diorama's + 130 m
+TZ = -175  # the Tower's axis in the diorama (z; -130 before the Tower was widened, 2026-12-20); the plan's z is the diorama's + 175 m
 
 # ---- poses: part -> (rx, ry, rz) degrees about its pivot in its parent's frame
 # (x the body's left, y up, z forward; an arm raised forward is rx -; a left arm out is rz +)

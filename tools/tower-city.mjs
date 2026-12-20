@@ -5,7 +5,7 @@
 // diorama") builds the city at the Tower's foot as boxes: city.js, copied
 // to tools/root-city/city.js with game guards. This turns its boxes into
 // plan lines: metres to millimetres, the Tower's axis (the diorama's
-// (0, -130)) to the plan's middle, its 60-odd paints to the plan's 23
+// (0, -175)) to the plan's middle, its 60-odd paints to the plan's 23
 // materials (tools/tower-plan.py declares them), and the few things a
 // body needs that a picture doesn't:
 //   - the street ground made solid down to the canal's bed (-4.2 m), and
@@ -34,7 +34,9 @@ globalThis.window = globalThis;
 createRequire(import.meta.url)(path.join(here, "root-city", "city.js"));
 const City = globalThis.City;
 
-const TZ = -130; // the Tower's axis in the diorama (z)
+const TZ = -175; // the Tower's axis in the diorama (z; -130 until the Tower was widened to 164 m, 2026-12-20)
+const MOAT = 175; // the moat's apothem (city.js's MOAT)
+const PORTAL = 99.5; // the portal's face from the axis (city.js's PORTAL)
 const EDGE = 480; // the city's ground ends here (m from the axis, square)
 const BED = -4.2; // the canal's bed: the street ground is solid down to it
 const WATER_Y = City.WATER_Y;
@@ -120,13 +122,13 @@ function scan(pts, step, emit) {
 for (let k = 0; k < 8; k++) {
   const al = Math.PI / 2 + k * Math.PI / 4, ang = al + Math.PI / 2, cs = Math.cos(al), sn = Math.sin(al);
   const at = (a) => [cs * a, TZ + sn * a];
-  for (const [a0, a1] of [[CANAL, CANAL + 0.9], [-CANAL - 0.9, -CANAL]]) { const [x, z] = at(130 + (a0 + a1) / 2); obox(x, z, ang, (130 + a1) * TAN8 + 0.6, 0.45, BED, -0.2, "stone"); }
-  for (const [a0, a1] of [[CANAL - 0.12, CANAL + 1.0], [-CANAL - 1.0, -CANAL + 0.12]]) { const [x, z] = at(130 + (a0 + a1) / 2); obox(x, z, ang, (130 + a1) * TAN8 + 0.6, (a1 - a0) / 2, -0.2, 0.2, "trim"); }
+  for (const [a0, a1] of [[CANAL, CANAL + 0.9], [-CANAL - 0.9, -CANAL]]) { const [x, z] = at(MOAT + (a0 + a1) / 2); obox(x, z, ang, (MOAT + a1) * TAN8 + 0.6, 0.45, BED, -0.2, "stone"); }
+  for (const [a0, a1] of [[CANAL - 0.12, CANAL + 1.0], [-CANAL - 1.0, -CANAL + 0.12]]) { const [x, z] = at(MOAT + (a0 + a1) / 2); obox(x, z, ang, (MOAT + a1) * TAN8 + 0.6, (a1 - a0) / 2, -0.2, 0.2, "trim"); }
 }
 
 // the podium's middle inside the keep, under floor 1's gate court (the
 // diorama leaves its rows open there, out of sight under the stone stair)
-boxes.push({ x0: -8, y0: 0, z0: TZ - 0.5, x1: 8, y1: 8.4, z1: TZ + 30, mat: "stone" });
+boxes.push({ x0: -8, y0: 0, z0: TZ - 0.5, x1: 8, y1: 8.4, z1: TZ + 69, mat: "stone" });
 
 // ---- carves: volumes a body must pass through
 function carve(v, keep = () => false) {
@@ -173,8 +175,8 @@ carve(PIT);
 const GALLERY = { x0: -250, x1: -114, y0: 0, y1: 400, z0: -306 + TZ, z1: -194 + TZ };
 const inGallery = (x, z) => x > GALLERY.x0 && x < GALLERY.x1 && z > GALLERY.z0 && z < GALLERY.z1;
 carve(GALLERY);
-// the wicket door in the portal's bronze doors (zf = TZ + 51.5)
-{ const zf = TZ + 51.5, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
+// the wicket door in the portal's bronze doors (zf = TZ + PORTAL)
+{ const zf = TZ + PORTAL, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
 
 // ---- water: the canal round the Tower and the fountains' streams (soft)
 for (const w of B.water) {

@@ -17,7 +17,7 @@
 //   Tower.jumps(T, player, start) → whether a floor jump or Home moved it
 //     (start: { pos, yaw } of the place's start; the caller sets the yaw).
 //   Tower.readout(T, p) shows the floor, height and conditions (Vista.weather).
-//   Tower.floorAt(y) → the floor (0..40) at height y m; Tower.levelOf(f) →
+//   Tower.floorAt(y) → the floor (0..100) at height y m; Tower.levelOf(f) →
 //   floor f's level (m): floor 0 is the podium inside the portal (8.4 m),
 //   floor f >= 1 stands at f x 96 m + 4 m (tools/tower-plan.py).
 //   Tower.FOG, Tower.fogAt(hour, s, base, seed) → the fog (per mille) the
@@ -26,10 +26,12 @@
 //     night and in slow clearings that come and go; `s` the page's seconds,
 //     `seed` its draw of where in those swells it starts.
 window.Tower = (() => {
-  const FLOOR = 96, FLOORS = 40;
+  const FLOOR = 96, FLOORS = 100;
   const SLOW = 25, FAST = 250; // m/s
   const SPOT = [-8, -30]; // a floor's landing spot (x, z m): clear of its stair and the holes and middle openings in the decks
-  const COURT = [0, 30]; // floor 0's: the gate court inside the portal
+  // (tools/tower-plan.py's lean) from floor 40 the drum leans east, 36 m at the roof, in whole metres
+  const lean = (f) => (f <= 40 ? 0 : Math.round(36 * Math.min(1, (f - 40) / 60) ** 1.5));
+  const COURT = [0, 66]; // floor 0's: the gate court inside the portal (the Tower widened, 2026-12-20: the portal 99.5 m out)
   const PODIUM = 8.4, OFFSET = 4;
 
   function create() {
@@ -84,10 +86,10 @@ window.Tower = (() => {
     if (T.to) set(T.to);
     else if (T.home) set(start.pos);
     else {
-      const inside = Math.hypot(player.p[0], player.p[2]) < 48;
+      const inside = Math.hypot(player.p[0] - lean(floorAt(player.p[1])), player.p[2]) < 90; // (the drum: 164 m across, tools/tower-plan.py)
       const f = Math.max(0, Math.min(FLOORS, (inside ? floorAt(player.p[1]) : 0) + (inside ? T.jump : Math.max(0, T.jump - 1))));
       const at = f === 0 ? COURT : SPOT;
-      set([at[0], levelOf(f) + 0.05, at[1]]);
+      set([at[0] + lean(f), levelOf(f) + 0.05, at[1]]);
     }
     T.jump = 0;
     T.home = false;
@@ -98,7 +100,7 @@ window.Tower = (() => {
   function readout(T, p) {
     if (!T.el || !p) return;
     const y = p[1], f = floorAt(y), w = window.Vista ? Vista.weather(y) : null;
-    const inside = Math.hypot(p[0], p[2]) < 48;
+    const inside = Math.hypot(p[0] - lean(f), p[2]) < 90;
     const deck = window.Vista ? (y >= Vista.DECK[0] && y < Vista.DECK[1] ? " · in the cloud deck" : y >= Vista.DECK[1] ? " · above the deck" : "") : "";
     const where = inside ? `floor ${f} of ${FLOORS}` : `outside, level with floor ${f}`;
     const cond = w ? ` · ${w.tempC.toFixed(1)} °C · wind ${Math.round(w.windMs)} m/s · ${w.pressure.toFixed(0)} kPa` : "";
@@ -124,5 +126,5 @@ window.Tower = (() => {
     return Math.max(0, Math.min(1000, Math.round(pm)));
   }
 
-  return { create, attach, flying, fly, jumps, readout, floorAt, levelOf, fogAt, FOG, FLOOR, FLOORS };
+  return { create, attach, flying, fly, jumps, readout, floorAt, levelOf, lean, fogAt, FOG, FLOOR, FLOORS };
 })();

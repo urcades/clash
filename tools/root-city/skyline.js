@@ -56,11 +56,12 @@ const SKY_MARKS = [
   ["campanile", -14, 104, 5, 40], ["church", 42, 124, 9.5, 0], ["palace", -78, 120, 30, 0], ["church", -2, 214, 14, 0], ["campanile", 92, 168, 5.5, 46], ["church", -82, 196, 10, 0],
   ["campanile", -58, 262, 6, 50], ["church", 120, 250, 10, 0], ["campanile", 52, 300, 5.5, 44], ["church", -170, 150, 9, 0], ["campanile", 186, 120, 5.5, 44],
   // south-east and south-west, seen over the Tower Road's flanks
-  ["church", 190, -190, 10, 0], ["church", -190, -170, 10, 0], ["campanile", 160, -250, 5.5, 46], ["campanile", -170, -260, 5.5, 46],
+  // (the Tower widened, 2026-12-20: these four moved out past the wider moat)
+  ["church", 234, -190, 10, 0], ["church", -234, -170, 10, 0], ["campanile", 200, -268, 5.5, 46], ["campanile", -210, -272, 5.5, 46],
 ];
 // and more about the rings: every 60-odd m round each, a church, a campanile or a palace
-{ const R = rng(4242), TZ0 = -130, free = (x, z, r) => !(x + r > -72 && x - r < 72 && z + r > -33 && z - r < 84) && !(Math.abs(x + 36) < 16 + r && z > TZ0) && !(Math.abs(x) < 18 + r && z < 6 && z > TZ0)
-    && octHalf(158 + r, z - TZ0) < Math.abs(x) - 0.01 && Math.abs(x) < 470 - r && Math.abs(z - TZ0) < 470 - r && SKY_MARKS.every((m) => Math.hypot(m[1] - x, m[2] - z) > m[3] * 0.7 + r + 14);
+{ const R = rng(4242), TZ0 = TZ, free = (x, z, r) => !(x + r > -72 && x - r < 72 && z + r > -33 && z - r < 84) && !(Math.abs(x + 36) < 16 + r && z > TZ0) && !(Math.abs(x) < 18 + r && z < 6 && z > TZ0)
+    && octHalf(MOAT + 28 + r, z - TZ0) < Math.abs(x) - 0.01 && Math.abs(x) < 470 - r && Math.abs(z - TZ0) < 470 - r && SKY_MARKS.every((m) => Math.hypot(m[1] - x, m[2] - z) > m[3] * 0.7 + r + 14);
   for (const [rad, step] of [[175, 52], [235, 58], [300, 64], [370, 72], [440, 80]]) {
     const n = Math.floor(2 * Math.PI * rad / step);
     for (let k = 0; k < n; k++) {
@@ -162,7 +163,7 @@ function skyHouse(B, S, x, z, W, D, H, along) {
   if (skyReserved(x, z, x + W, z + D)) return;
   const rr = skyRng(x, z), cx = x + W / 2, cz = z + D / 2, dist = Math.hypot(cx - SKY_HUB[0], cz - SKY_HUB[1]);
   // the full facade only where it's seen whole: the first rows round the moat, the aqueduct's lane, the quarter's edges
-  const front = Math.hypot(cx, cz + 130) < 176 || Math.abs(cx + 36) < 26 || (Math.abs(cx) < 80 && cz > -40 && cz < 92);
+  const front = Math.hypot(cx, cz - TZ) < 176 + MOAT - 130 || Math.abs(cx + 36) < 26 || (Math.abs(cx) < 80 && cz > -40 && cz < 92);
   const lvl = dist < SKY_RICH && front ? 2 : dist < SKY_MID ? 1 : 0;
   const walls = ["far", "far", "wall", "wall2", "brick", "stone", "bands", "far", "wall2", "marble"];
   const wall = walls[Math.floor(rr() * walls.length)];

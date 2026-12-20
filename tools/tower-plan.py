@@ -7,8 +7,10 @@ tools/tower-city.mjs's file (game/models/tower-city.txt), built from the
 root city's diorama; the server runs the two files together. This file
 holds what that one doesn't: the plan's header and materials, the ground
 round the city, the city's edge wall, the Tower's shell, and the Broken
-tower's floors above floor 1 as the greybox had them (empty 96 m floors to
-floor 40, 3.84 km, the top of the cloud deck), each with a stair.
+tower's floors above floor 1 (empty 96 m floors to floor 40, 3.84 km, the
+top of the cloud deck, as the greybox had them; then, Ed 2026-12-20, on to
+the design's 100 floors, 9.6 km, in the coarse concept's bands), each with
+a stair, and a chain to climb where a tear took the stair.
 
 The first span (the diorama's floors 1 to 4, up to 388 m) is the city
 file's: its plinth, its open frame of twelve bays and its decks. Above it
@@ -32,7 +34,7 @@ TAU = 2 * math.pi
 M = 1000  # mm in a metre
 
 # ---- the tower ----
-FLOORS = 40          # floors 0..39 (the greybox's numbers; floor 0 is the diorama's floor 1); the roof is floor 40's slab
+FLOORS = 100         # floors 0..99 (the greybox's numbers; floor 0 is the diorama's floor 1); the roof is floor 100's slab
 FH = 96 * M          # a floor's height
 PODIUM = 8400        # floor 0's ground: the podium's top (the diorama's)
 OFFSET = 4 * M       # floors 1.. stand 4 m over f x 96 m (the diorama's deck of floor 2 is 100 m up)
@@ -40,8 +42,15 @@ SLAB = 2 * M         # a floor's slab, under its level
 G = 2 * M            # the drum's and slabs' grid
 
 SPAN_TOP = 4         # the first span (the city file's) ends at floor 4's level (388 m): the drum above
-R_OUT = 41 * M       # the drum's outer face
-R_IN = 37 * M        # its inner face
+# (Ed 2026-12-20: one width for the Tower and its fighting floors) the drum
+# as wide as the floors' shells (tools/tower_shell.py: 164 m across), from
+# floor 4 up, over the first span (the city's frame, as wide: tools/root-
+# city/city.js's TK) and its podium (the Tower's axis moved 45 m south in the
+# city, the moat 45 m out). K: the drum's width over the greybox's 41 m,
+# what its parts inside scale by.
+R_OUT = 82 * M       # the drum's outer face
+R_IN = 76 * M        # its inner face
+K = R_OUT / (41 * M)
 
 # the stair inside floors 1..39: round a square (half side SQ to the
 # flights' middles), one turn a floor, from the north-east corner west
@@ -51,10 +60,20 @@ RISE = 250           # a step's rise (mm), under Move's 0.3 m step
 STEPS = FH // RISE   # 384 a floor: four flights of 95 and four corner landings
 FLIGHT = STEPS // 4 - 1
 
-# Broken's events inside floors 0..39: the second tear (floors 30..38,
-# facing 3.8 rad, deepest at 34) and the rootwork's trunk (floors 19..37)
-TORN = dict(f0=30, f1=38, dir=3.8, depth=0.35)
+# Broken's events (the coarse concept's variant II): the second tear
+# (floors 30..38, facing 3.8 rad, deepest at 34), the rootwork's trunk
+# (floors 19..37), the open side (the big tear, floors 52..72, facing
+# 0.9 rad, past the middle at its deepest), the fall (the floors over 39 to
+# 49 caved in on the side facing 2.4 rad)
+TEARS = [dict(f0=30, f1=38, dir=3.8, depth=0.35), dict(f0=52, f1=72, dir=0.9, depth=-0.1)]
 TRUNK = dict(f0=19, f1=38, dir=3.8)
+CAVE = dict(f0=39, f1=49, dir=2.4)
+SPOT = (-8 * M, -30 * M)   # the page's landing spot on a floor (tools: game/client/tower.js), kept clear
+LEAN_FROM = 40       # the drum leans east from here...
+LEAN = 36 * M        # ...this far at the roof
+RING_FROM = 80       # the ringworks: the drum narrows (r_out), the stair goes round twice
+SPIRE_FROM = 90
+RIBBON = 200         # the ribbon's courses of 4 m over the roof's fourth floor down (800 m)
 
 # ---- round the city ----
 EDGE = 480 * M       # the city's square edge (tower-city.mjs's EDGE)
@@ -107,22 +126,28 @@ def stair(name, mat, x0, y0, z0, x1, z1, d, steps, rise, thick=500):
 
 def ring_runs(r0, r1, keep, grid=G):
     """The cells of the annulus r0..r1 (mm) on `grid`, kept by keep(x, z)
-    (their centres), merged into runs along z: [(x0, x1, z0, z1)]."""
+    (their centres), merged into runs: along z where |x| >= |z| (the
+    ring's east and west), along x where |z| > |x| (its north and south),
+    so a run lies along the ring's face; a disc (r0 0) along z only:
+    [(x0, x1, z0, z1)]."""
     runs = []
     n = int(math.ceil(r1 / grid))
-    for i in range(-n, n):
-        x0 = i * grid
-        cx = x0 + grid / 2
-        z = None
-        for j in range(-n, n + 1):
-            cz = j * grid + grid / 2
-            d = math.hypot(cx, cz)
-            on = j < n and r0 <= d < r1 and keep(cx, cz)
-            if on and z is None:
-                z = j * grid
-            if not on and z is not None:
-                runs.append((x0, x0 + grid, z, j * grid))
-                z = None
+    for along_z in ((True, False) if r0 > 0 else (True,)):
+        for i in range(-n, n):
+            u0 = i * grid
+            cu = u0 + grid / 2
+            v = None
+            for j in range(-n, n + 1):
+                cv = j * grid + grid / 2
+                cx, cz = (cu, cv) if along_z else (cv, cu)
+                d = math.hypot(cx, cz)
+                mine = r0 <= 0 or (abs(cx) >= abs(cz) if along_z else abs(cz) > abs(cx))
+                on = j < n and mine and r0 <= d < r1 and keep(cx, cz)
+                if on and v is None:
+                    v = j * grid
+                if not on and v is not None:
+                    runs.append((u0, u0 + grid, v, j * grid) if along_z else (v, j * grid, u0, u0 + grid))
+                    v = None
     return runs
 
 
@@ -135,7 +160,7 @@ def angle_in(a, a0, half):
 out.append("""# The Tower (docs/superpowers/specs/2026-12-17-tower-greybox.md; the root
 # city, slice 1, 2026-12-18): at its foot the root city (game/models/
 # tower-city.txt, written by tools/tower-city.mjs from the root city's
-# diorama), and the Broken tower's floors up to the top of the cloud deck.
+# diorama), and the Broken tower's 100 floors (9.6 km) and its crown.
 # This file is written by tools/tower-plan.py (run it again, don't edit by
 # hand): the header, the materials (both files'), the ground round the
 # city, its edge, and the Tower's shell and floors. The lines are the
@@ -149,7 +174,7 @@ out.append("""# The Tower (docs/superpowers/specs/2026-12-17-tower-greybox.md; t
 # canal to the gate passage, the Tower Road and the portal.
 
 plan 1""")
-out.append(f"field {-FIELD} -9000 {-FIELD} {FIELD} {FLOORS * FH + OFFSET + 60 * M} {FIELD}")
+out.append(f"field {-FIELD} -9000 {-FIELD} {FIELD} {level(FLOORS) - 4 * FH + RIBBON * 4 * M + 20 * M} {FIELD}")
 out.append("""
 # the root city's paints (the diorama's "antique" palette, 60-odd of them,
 # folded into these by tower-city.mjs's table) and the drum's
@@ -179,6 +204,13 @@ material flesh   timber grass    168 131 138  20 900
 # lamps' and fires' glass and coals, and the windows lit inside
 material lamp    stone  glow     226 170 92   4  8000
 material lit     stone  glow     84 80 66     4  2500
+# (the 100 floors, 2026-12-20) the upper bands' stone, the coarse concept's
+# tones: the galleries and the open side pale, the bent halls violet, the
+# ringworks and the spire dark
+material pale    stone  megalith 170 162 146  8  2500
+material bent    stone  megalith 118 100 128  8  2500
+material ring    stone  megalith 66 63 72     6  2500
+material spire   stone  megalith 48 46 54     6  2500
 
 # (the yard, worn, writ large: Ed 2026-12-18, the city thousands of years
 # old) the paint of age over the stone: streaks, pits, worn edges, moss
@@ -186,7 +218,8 @@ wear 60 100 90 60
 soft water
 """)
 for m in ["setts", "flags", "trim", "stone", "bands", "brick", "tower", "plaster", "marble", "roof", "copper",
-          "timber", "glass", "iron", "dark", "gold", "leaf", "cloth", "flesh", "lamp", "lit"]:
+          "timber", "glass", "iron", "dark", "gold", "leaf", "cloth", "flesh", "lamp", "lit",
+          "pale", "bent", "ring", "spire"]:
     out.append(f"matter {m} 3000 300 3000 1000 3 0")
 out.append("matter grass 0 0 0 100 0 3500")
 out.append("matter earth 0 0 0 100 0 3500")
@@ -291,58 +324,155 @@ for i in range(int(-(EDGE + 8 * M) // GR), int((EDGE + 8 * M) // GR)):
 
 
 # ------------------------------------------------------------------ the tower
+# (Ed, 2026-12-20: the design's 100 floors) Above floor 40 the Broken
+# tower's upper bands, from the coarse concept ("The Tower, coarse",
+# variant II): the fall (40s, floors caved into each other on one side),
+# the galleries (50s, tall arcades and a mezzanine), the open side (the
+# big tear, 52 to 72, half the drum ripped away, its masonry afloat), the
+# bent halls (70s, walls that swell and twist), the ringworks (80s,
+# narrower, dark, slits and balconies), the spire (90s, narrower still) and
+# the boss's chamber on the roof, an arcaded ribbon of wall climbing on
+# past it into the sky. From floor 40 it leans east (LEAN at the roof).
+
+def lean(f):
+    """How far east (mm) floor f's drum stands: none to floor 40, then
+    growing to LEAN at the roof (whole metres)."""
+    if f <= LEAN_FROM:
+        return 0
+    k = min(1.0, (f - LEAN_FROM) / (FLOORS - LEAN_FROM))
+    return int(round(LEAN * k ** 1.5 / M)) * M
+
+
+def r_out(f):
+    """The drum's outer face (mm) on floor f: 41 m to the bent halls, then
+    narrowing in the ringworks and the spire."""
+    if f < RING_FROM:
+        return R_OUT
+    if f < SPIRE_FROM:
+        return int(72 * M - (f - RING_FROM) * 800)
+    return int(60 * M - (f - SPIRE_FROM) * 1100)
+
+
+def r_in(f):
+    return r_out(f) - (R_OUT - R_IN)
+
+
+def sq(f):
+    """The half side of floor f's stair square (one size: the narrowest
+    drum, the spire's 50 m, still holds it)."""
+    return SQ
+
+
+def turns(f):
+    return 1
+
+
 def band_mats(f):
-    return ("tower", "stone")
+    b = f // 10
+    return {5: ("pale", "tower"), 6: ("pale", "tower"), 7: ("bent", "tower"), 8: ("ring", "spire"), 9: ("spire", "ring")}.get(b, ("tower", "stone"))
 
 
-def torn_cut(f):
-    """How far out from the middle (mm, along TORN's dir) floor f is torn
-    away, or None."""
-    t = TORN
+def torn_cut(t, f):
+    """How far out from the middle (mm, along the tear's dir) floor f is
+    torn away by tear t, or None."""
     if f < t["f0"] or f > t["f1"]:
         return None
     mid = (t["f0"] + t["f1"]) / 2
     span = (t["f1"] - t["f0"]) / 2 + 0.5
     k = max(0.0, 1 - abs(f - mid) / span)
-    return (t["depth"] + (1 - k) * 0.9) * 12 * 4 * M
+    return (t["depth"] + (1 - k) * 0.9) * 12 * 4 * M * K
 
 
 def torn_keep(f):
-    c = torn_cut(f)
-    if c is None:
+    """keep(x, z) (floor f's own frame) for what the tears leave."""
+    cuts = [(math.cos(t["dir"]), math.sin(t["dir"]), torn_cut(t, f)) for t in TEARS]
+    cuts = [c for c in cuts if c[2] is not None]
+    if not cuts:
         return lambda x, z: True
-    dx, dz = math.cos(TORN["dir"]), math.sin(TORN["dir"])
-    return lambda x, z: dx * x + dz * z <= c
+    return lambda x, z: all(dx * x + dz * z <= c for dx, dz, c in cuts)
+
+
+def caved(f, x, z):
+    """Whether (x, z) (floor f's frame) is on the side that caved in (the
+    fall: CAVE's floors), clear of the stair's arrival and the landing spot."""
+    c = CAVE
+    if f <= c["f0"] or f > c["f1"]:
+        return False
+    s = sq(f)
+    if math.hypot(x - s, z - s) < 9 * M or math.hypot(x - SPOT[0], z - SPOT[1]) < 8 * M:
+        return False
+    v = math.cos(c["dir"]) * x + math.sin(c["dir"]) * z + (h(int(x // 6000), int(z // 6000), f, 7) - 0.5) * 12 * M
+    return v > 2 * M
+
+
+def in_stair(f, x, z, margin=1 * M):
+    """Whether (x, z) (floor f's frame) is over floor f's stair (its square
+    ring of flights and landings), with a margin."""
+    s, hw = sq(f), STAIR_W // 2 + margin
+    if abs(x) > s + hw or abs(z) > s + hw:
+        return False
+    return abs(x) >= s - hw or abs(z) >= s - hw
 
 
 def openings(f):
     """The drum's openings on floor f (4 and up): [(y0, y1, n, half)]:
     between y0 and y1 above the floor's level, n openings round, `half` of
-    each slot's width (windows in the undercroft, arcades above)."""
+    each slot's width (windows in the undercroft, arcades above, slits in
+    the ringworks and the spire)."""
     b = f // 10
     if b == 0:
         return [(32 * M, 60 * M, 16, 0.12)]
-    n = {1: 16, 2: 16, 3: 20}[b]
+    if b >= 8:
+        return [(24 * M, 72 * M, 24 if b == 8 else 16, 0.12)]
+    n = {1: 16, 2: 16, 3: 20, 4: 20, 5: 24, 6: 24, 7: 24}[b]
     hw = 0.26
+    if b == 5:  # the galleries: taller arches
+        return [(8 * M, 56 * M, n, hw), (56 * M, 70 * M, n, hw * 0.85), (70 * M, 78 * M, n, hw * 0.6), (78 * M, 83 * M, n, hw * 0.32)]
     # an arch, stepped: full width low, narrowing to its crown at ~72 m
     return [(16 * M, 44 * M, n, hw), (44 * M, 58 * M, n, hw * 0.85), (58 * M, 66 * M, n, hw * 0.6), (66 * M, 71 * M, n, hw * 0.32)]
 
 
+def bent(f, y):
+    """(the bent halls) the swell (mm, outward) and twist (rad) of floor f's
+    wall at y over its level: a barrel's, none at the slabs."""
+    if not (70 <= f < 80):
+        return 0, 0.0
+    sw = 6400 * K * (0.6 + 0.4 * math.sin(f * 1.3)) * math.sin(math.pi * min(1.0, y / FH))
+    return int(sw), (f - 70 + y / FH) * 0.35
+
+
 def wall_layer(f, y0, y1, name, n=0, half=0.0):
     keep = torn_keep(f)
+    sw, tw = bent(f, (y0 + y1) / 2)
+    lit = f >= RING_FROM and n
+    ox = lean(f)
+
+    def slot(x, z):
+        if not n:
+            return None
+        a = math.atan2(z, x) + tw
+        u = (a / TAU * n) % 1
+        return int(a / TAU * n) if abs(u - 0.5) < half else None
 
     def k(x, z):
         if not keep(x, z):
             return False
-        a = math.atan2(z, x)
-        if n and abs(((a / TAU * n) % 1) - 0.5) < half:
+        if slot(x, z) is not None:
+            return False
+        if caved(f, x, z) and h(int(x // G), int(z // G), f, int(y0 // (3 * M)), 12) < 0.22:
             return False
         return True
 
     m1, m2 = band_mats(f)
     base = level(f)
-    for i, (x0, x1, z0, z1) in enumerate(ring_runs(R_IN, R_OUT, k)):
-        box(name, m1 if (i // 3) % 4 else m2, x0, base + y0, z0, x1, base + y1, z1)
+    for i, (x0, x1, z0, z1) in enumerate(ring_runs(r_in(f) + sw, r_out(f) + sw, k)):
+        box(name, m1 if (i // 3) % 4 else m2, x0 + ox, base + y0, z0, x1 + ox, base + y1, z1)
+    if lit:  # (the ringworks, the spire) a quarter of the slits lit wrong
+        def kl(x, z):
+            s = slot(x, z)
+            return s is not None and keep(x, z) and h(s, f, 9) < 0.25
+        for (x0, x1, z0, z1) in ring_runs(r_in(f) + sw + 1 * M, r_out(f) + sw - 1 * M, kl):
+            box(name, "lamp", x0 + ox, base + y0, z0, x1 + ox, base + y1, z1)
 
 
 out.append("\n# ---- the drum: floor by floor from floor 4 (388 m, the first span's top) to the roof ----")
@@ -350,43 +480,54 @@ for f in range(SPAN_TOP, FLOORS):
     opens = openings(f)
     spans = [(0, opens[0][0], 0, 0)] + [(o[0], o[1], o[2], o[3]) for o in opens] + [(opens[-1][1], level(f + 1) - level(f), 0, 0)]
     for (y0, y1, n, half) in spans:
-        wall_layer(f, y0, y1, f"wall-{f}", n, half)
-# the roof: floor 40's slab, with the stair's hole, and a parapet
+        if 70 <= f < 80:  # the bent halls: in 8 m courses, each swollen and turned its own
+            y = y0
+            while y < y1:
+                wall_layer(f, y, min(y1, y + 8 * M), f"wall-{f}", n, half)
+                y += 8 * M
+        else:
+            wall_layer(f, y0, y1, f"wall-{f}", n, half)
 roof_y = level(FLOORS)
 
 
 # ------------------------------------------------------------------ stairs and slabs
 def flights(f):
-    """Floor f's stair (f >= 1): its four flights and corner landings, as
-    (kind, x0, z0, x1, z1, dir, y0): from the north-east corner west, then
-    south, east and north, a quarter of the floor's height each."""
+    """Floor f's stair (f >= 1): its flights and corner landings, as
+    (kind, x0, z0, x1, z1, dir, y), in its own frame: from the north-east
+    corner west, then south, east and north, round the square once a
+    floor (twice from the last bent hall up, round a smaller one)."""
     hw = STAIR_W // 2
     base = level(f)
-    q = (FLIGHT + 1) * RISE  # a flight and its landing
-    corners = [(SQ, SQ), (-SQ, SQ), (-SQ, -SQ), (SQ, -SQ)]
+    s = sq(f)
+    nf = 4 * turns(f)
+    flight = STEPS // nf - 1
+    q = (flight + 1) * RISE  # a flight and its landing
+    corners = [(s, s), (-s, s), (-s, -s), (s, -s)]
     dirs = ["nx", "nz", "px", "pz"]
     parts = []
-    for i in range(4):
+    for j in range(nf):
+        i = j % 4
         cx, cz = corners[i]
-        y = base + i * q
+        y = base + j * q
         # the landing at the corner the flight starts from (the floor's own
         # level at the first: the slab is there, but not over the stair's hole)
-        parts.append(("landing", cx - hw, cz - hw, cx + hw, cz + hw, None, y))
+        parts.append(("landing", cx - hw, cz - hw, cx + hw, cz + hw, None, y, flight))
         nx, nz = corners[(i + 1) % 4]
         if dirs[i] in ("nx", "px"):
             x0, x1 = sorted((cx, nx))
-            parts.append(("flight", x0 + hw, cz - hw, x1 - hw, cz + hw, dirs[i], y))
+            parts.append(("flight", x0 + hw, cz - hw, x1 - hw, cz + hw, dirs[i], y, flight))
         else:
             z0, z1 = sorted((cz, nz))
-            parts.append(("flight", cx - hw, z0 + hw, cx + hw, z1 - hw, dirs[i], y))
+            parts.append(("flight", cx - hw, z0 + hw, cx + hw, z1 - hw, dirs[i], y, flight))
     return parts
 
 
-def stair_hole(x, z):
-    """Whether (x, z) is over the end of a floor's stair (its last flight,
-    north up the east side): the slab above it left open."""
+def stair_hole(f, x, z):
+    """Whether (x, z) (floor f's frame) is over the end of floor f's stair
+    (its last flight, north up the east side): the slab above it left open."""
     hw = STAIR_W // 2
-    return SQ - hw <= x <= SQ + hw and SQ - hw - 15 * M <= z <= SQ + hw
+    s = sq(f)
+    return s - hw <= x <= s + hw and s - hw - 15 * M <= z <= s + hw
 
 
 def trunk_at(f):
@@ -396,53 +537,105 @@ def trunk_at(f):
         return None
     k = min(1.0, (f - t["f0"]) / 8)
     dx, dz = math.cos(t["dir"]), math.sin(t["dir"])
-    off = -12 * M + 28 * M * k
-    half = (10 - 4 * k) * M
+    off = (-12 * M + 28 * M * k) * K
+    half = (10 - 4 * k) * M * K
     return (dx * off, dz * off, half)
 
 
-out.append("\n# ---- the slabs: floor 5 and up (floors 1 to 4 stand on the city file's decks), and the roof ----")
-for f in range(SPAN_TOP + 1, FLOORS):
-    keep = torn_keep(f)
-    tr = trunk_at(f)
-    ri = R_IN
+def stair_broken(f):
+    keep, keep2 = torn_keep(f), torn_keep(f + 1)
+    d = lean(f + 1) - lean(f)
+    for (kind, x0, z0, x1, z1, _, _, _) in flights(f):
+        mx, mz = (x0 + x1) / 2, (z0 + z1) / 2
+        if not all(keep(x, z) and keep2(x - d, z) for x, z in [(x0, z0), (x1, z1), (mx, mz)]):
+            return True
+    return False
 
-    def sk(x, z, keep=keep, tr=tr):
-        if not keep(x, z) or stair_hole(x, z):
+
+def climb_at(f):
+    """(where a tear took floor f's stair) a way up by a chain through a
+    hole in the slab above: its middle (floor f's frame), on the side the
+    tears left, clear of the stair; or None where the stair stands."""
+    if not stair_broken(f):
+        return None
+    t = [t for t in TEARS if t["f0"] <= f <= t["f1"] or t["f0"] <= f + 1 <= t["f1"]][0]
+    keep, keep2 = torn_keep(f), torn_keep(f + 1)
+    d = lean(f + 1) - lean(f)
+    rr = min(r_in(f), r_in(f + 1)) - 3 * M
+    for k in range(40):
+        a = t["dir"] + math.pi + (k + 1) // 2 * 0.06 * (1 if k % 2 else -1)
+        x, z = rr * math.cos(a), rr * math.sin(a)
+        if keep(x, z) and keep2(x - d, z) and not in_stair(f, x, z, 2 * M) and not in_stair(f + 1, x - d, z, 2 * M):
+            return (x, z)
+    return None
+
+
+CLIMBS = {f: climb_at(f) for f in range(1, FLOORS)}
+CLIMBS = {f: c for f, c in CLIMBS.items() if c}
+
+
+def climb_hole(f, x, z):
+    """Whether (x, z) (floor f's frame) is the hole of the climb from floor
+    f - 1 below."""
+    c = CLIMBS.get(f - 1)
+    if not c:
+        return False
+    d = lean(f) - lean(f - 1)
+    return abs(x + d - c[0]) < 1300 and abs(z - c[1]) < 1300
+
+
+out.append("\n# ---- the slabs: floor 5 and up (floors 1 to 4 stand on the city file's decks), and the roof ----")
+for f in range(SPAN_TOP + 1, FLOORS + 1):
+    keep = torn_keep(f) if f < FLOORS else (lambda x, z: True)
+    tr = trunk_at(f)
+    d = lean(f) - lean(f - 1)
+    # (a setback: the slab over the floor below's wall too, a terrace outside)
+    ri = max(r_in(f), r_out(f - 1) + abs(d)) if r_out(f - 1) > r_out(f) else r_in(f)
+
+    def sk(x, z, f=f, keep=keep, tr=tr, d=d):
+        if not keep(x, z) or stair_hole(f - 1, x + d, z) or climb_hole(f, x, z):
             return False
         if tr and abs(x - tr[0]) < tr[2] + 2 * M and abs(z - tr[1]) < tr[2] + 2 * M:
             return False
+        if caved(f, x, z):
+            return False
         return True
 
+    name = "roof" if f == FLOORS else f"slab-{f}"
     for (x0, x1, z0, z1) in ring_runs(0, ri, sk):
-        box(f"slab-{f}", "stone", x0, level(f) - SLAB, z0, x1, level(f), z1)
-for (x0, x1, z0, z1) in ring_runs(0, R_IN, lambda x, z: not stair_hole(x, z)):
-    box("roof", "stone", x0, roof_y - SLAB, z0, x1, roof_y, z1)
-for (x0, x1, z0, z1) in ring_runs(R_IN, R_OUT, lambda x, z: True):
-    box("parapet", "tower", x0, roof_y, z0, x1, roof_y + 1400, z1)
+        box(name, "stone", x0 + lean(f), level(f) - SLAB, z0, x1 + lean(f), level(f), z1)
 
-out.append("\n# ---- the stair inside each floor from floor 1: one turn a floor round a square ----")
+out.append("\n# ---- the stair inside each floor from floor 1: round a square, once a floor (twice from floor 79) ----")
 for f in range(1, FLOORS):
     keep = torn_keep(f)
     keep2 = torn_keep(f + 1)
-    for (kind, x0, z0, x1, z1, d, y) in flights(f):
+    ox, d = lean(f), lean(f + 1) - lean(f)
+    for (kind, x0, z0, x1, z1, dr, y, flight) in flights(f):
         mx, mz = (x0 + x1) / 2, (z0 + z1) / 2
-        if not all(keep(x, z) and keep2(x, z) for x, z in [(x0, z0), (x1, z1), (mx, mz)]):
-            continue  # torn away with the wall (a gap to cross by air)
+        if not all(keep(x, z) and keep2(x - d, z) for x, z in [(x0, z0), (x1, z1), (mx, mz)]):
+            continue  # torn away with the wall (the chain up, CLIMBS)
         if kind == "landing":
             if y > level(f):
-                box(f"stair-{f}", "flags", x0, y - 500, z0, x1, y, z1)
+                box(f"stair-{f}", "flags", x0 + ox, y - 500, z0, x1 + ox, y, z1)
         else:
-            stair(f"stair-{f}", "flags", x0, y, z0, x1, z1, d, FLIGHT, RISE)
+            stair(f"stair-{f}", "flags", x0 + ox, y, z0, x1 + ox, z1, dr, flight, RISE)
     # the last landing, at the next floor's level, where the slab is open
-    box(f"stair-{f}", "flags", SQ - STAIR_W // 2, level(f + 1) - 500, SQ - STAIR_W // 2, SQ + STAIR_W // 2, level(f + 1), SQ + STAIR_W // 2)
+    s = sq(f)
+    box(f"stair-{f}", "flags", s - STAIR_W // 2 + ox, level(f + 1) - 500, s - STAIR_W // 2, s + STAIR_W // 2 + ox, level(f + 1), s + STAIR_W // 2)
+
+out.append("\n# ---- the chains up where a tear took the stair: a climb through a hole in the slab above ----")
+for f, (cx, cz) in sorted(CLIMBS.items()):
+    x, y0, y1 = cx + lean(f), level(f), level(f + 1) + 1500
+    out.append(f"climb chain-{f} {int(x - 600)} {y0} {int(cz - 600)} {int(x + 600)} {y1} {int(cz + 600)}")
+    for sx in (-1, 1):
+        box(f"chain-{f}", "iron", x + sx * 1000 - 80, y0, cz - 80, x + sx * 1000 + 80, level(f + 1) - SLAB, cz + 80)
 
 out.append("\n# ---- the kingdom's pentice roofs round the drum (floors 7 to 19) ----")
 for f in range(7, 20):
     if f >= 10 and f % 2:
         continue
     for (lo, hi, r) in [(70 * M, 74 * M, 52 * M), (74 * M, 78 * M, 48 * M), (78 * M, 82 * M, 44 * M)]:
-        for (x0, x1, z0, z1) in ring_runs(R_OUT, r, torn_keep(f), grid=4 * M):
+        for (x0, x1, z0, z1) in ring_runs(R_OUT, r - 41 * M + R_OUT, torn_keep(f), grid=4 * M):
             box(f"pentice-{f}", "roof", x0, level(f) + lo, z0, x1, level(f) + hi, z1)
 
 out.append("\n# ---- the rootwork: an old tree grown up through floors 19 to 38 ----")
@@ -456,17 +649,18 @@ for i in range(40):
     a = h(i, 2) * TAU
     y = level(f) + (24 + h(i, 3) * 40) * M
     r0 = R_IN - 2 * M
-    ln = (14 + h(i, 4) * 26) * M
+    ln = (14 + h(i, 4) * 26) * M * K
     x0, z0 = r0 * math.cos(a), r0 * math.sin(a)
     x1, z1 = (r0 + ln) * math.cos(a), (r0 + ln) * math.sin(a)
     t = 2 * M
     box(f"branch-{i}", "timber", min(x0, x1) - t, y - t, min(z0, z1) - t, max(x0, x1) + t, y + t, max(z0, z1) + t)
-    cr = (6 + h(i, 5) * 9) * M
+    cr = (6 + h(i, 5) * 9) * M * K
     leaf = "leaf" if f < 28 else "flesh"
     box(f"crown-{i}", leaf, x1 - cr, y - cr * 0.6, z1 - cr, x1 + cr, y + cr * 0.9, z1 + cr)
     box(f"crown-{i}", leaf, x1 - cr * 0.6, y + cr * 0.9, z1 - cr * 0.6, x1 + cr * 0.6, y + cr * 1.4, z1 + cr * 0.6)
 
 out.append("\n# ---- floating masonry where floors 30 to 38 were torn away ----")
+TORN = TEARS[0]
 for i in range(26):
     f = TORN["f0"] + int(h(i, 11) * (TORN["f1"] - TORN["f0"] + 1))
     a = TORN["dir"] + (h(i, 12) - 0.5) * 1.6
@@ -476,12 +670,107 @@ for i in range(26):
     x, z = r * math.cos(a), r * math.sin(a)
     box(f"float-{i}", "tower", x - s, y - s * 0.4, z - s * 0.7, x + s, y + s * 0.4, z + s * 0.7)
 
+out.append("\n# ---- the fall: rubble heaped on floor 39 where the floors over it caved in ----")
+c = CAVE
+for i in range(-R_IN // (4 * M) - 1, R_IN // (4 * M) + 1):
+    for j in range(-R_IN // (4 * M) - 1, R_IN // (4 * M) + 1):
+        x0, z0 = i * 4 * M, j * 4 * M
+        x1, z1 = x0 + 4 * M, z0 + 4 * M
+        x, z = x0 + 2 * M, z0 + 2 * M
+        if math.hypot(x, z) > R_IN - 2 * M:
+            continue
+        v = math.cos(c["dir"]) * x + math.sin(c["dir"]) * z
+        if v < -6 * M or math.hypot(x - SQ, z - SQ) < 9 * M or in_stair(c["f0"], x, z):
+            continue
+        hh = (1 - math.hypot(x, z) / R_IN) * 40 * M + v * 0.5 + (h(i, j, 13) - 0.5) * 16 * M
+        hh = int(hh // (2 * M)) * 2 * M
+        if hh >= 2 * M:
+            box("rubble-39", "tower", x0, level(c["f0"]), z0, x1, level(c["f0"]) + hh, z1)
+
+out.append("\n# ---- the galleries' mezzanines (floors 50 to 59): a shelf round the inside, in six reaches ----")
+for f in range(50, 60):
+    keep = torn_keep(f)
+
+    def mk(x, z, f=f, keep=keep):
+        a = math.atan2(z, x)
+        return keep(x, z) and ((a / TAU * 6 + f * 0.37) % 1) < 0.55 and not in_stair(f, x, z)
+
+    for (x0, x1, z0, z1) in ring_runs(r_in(f) - 8 * M, r_in(f), mk):
+        box(f"mezzanine-{f}", "pale", x0 + lean(f), level(f) + 47 * M, z0, x1 + lean(f), level(f) + 48 * M, z1)
+
+out.append("\n# ---- the open side: masonry afloat where floors 52 to 72 were ripped away ----")
+T2 = TEARS[1]
+for i in range(80):
+    f = T2["f0"] + int(h(i, 21) * (T2["f1"] - T2["f0"] + 1))
+    a = T2["dir"] + (h(i, 22) - 0.5) * 2.2
+    r = r_out(f) * 0.4 + (10 + h(i, 23) * 110) * M
+    y = level(f) + (h(i, 24) - 0.3) * FH
+    s = (4 + h(i, 25) * 14) * M
+    x, z = r * math.cos(a) + lean(f), r * math.sin(a)
+    mat = band_mats(f)[0] if h(i, 26) < 0.6 else "stone"
+    box(f"float-open-{i}", mat, x - s, y - s * 0.4, z - s * 0.7, x + s, y + s * 0.4, z + s * 0.7)
+    if h(i, 27) < 0.3:  # a broken arch's pier standing on it
+        box(f"float-open-{i}", mat, x - 2 * M, y + s * 0.4, z - 2 * M, x + 2 * M, y + s * 0.4 + (10 + h(i, 28) * 20) * M, z + 2 * M)
+
+out.append("\n# ---- the ringworks and the spire (floors 80 to 99): balconies of the dark stuff round the drum ----")
+for f in range(RING_FROM, FLOORS):
+    keep = torn_keep(f)
+    for j, y in enumerate((12 * M, 44 * M, 76 * M)):
+        def bk(x, z, f=f, j=j, keep=keep):
+            return keep(x, z) and h(int((math.atan2(z, x) + math.pi) * 4), f, j, 5) < 0.8
+        for (x0, x1, z0, z1) in ring_runs(r_out(f), r_out(f) + 8 * M, bk):
+            box(f"balcony-{f}", band_mats(f)[1], x0 + lean(f), level(f) + y - 1 * M, z0, x1 + lean(f), level(f) + y, z1)
+
+out.append("\n# ---- the boss's chamber on the roof: a dome over the stair's head, lit wrong through its slots ----")
+ox = lean(FLOORS)
+RD = r_out(FLOORS - 1) + 1 * M
+k = 0
+while True:
+    y = k * 2 * M
+    if y >= RD * 1.3:
+        break
+    r1 = RD * math.sqrt(max(0.0, 1 - (y / (RD * 1.3)) ** 2))
+    r0 = max(0, r1 - 3 * M) if k < 1 or y + 2 * M < RD * 1.3 else 0
+
+    def dk(x, z, y=y):
+        u = (math.atan2(z, x) / TAU * 12) % 1
+        return not (2 * M < y < RD * 0.75 and abs(u - 0.5) < 0.2)
+
+    def dl(x, z, y=y):
+        a = math.atan2(z, x)
+        u = (a / TAU * 12) % 1
+        return 2 * M < y < RD * 0.75 and abs(u - 0.5) < 0.2 and h(int(a / TAU * 12), 71) < 0.3
+
+    for (x0, x1, z0, z1) in ring_runs(r0, r1, dk):
+        box("crown", "spire", x0 + ox, roof_y + y, z0, x1 + ox, roof_y + y + 2 * M, z1)
+    for (x0, x1, z0, z1) in ring_runs(r0 + 1 * M, r1 - 1 * M, dl):
+        box("crown", "lamp", x0 + ox, roof_y + y, z0, x1 + ox, roof_y + y + 2 * M, z1)
+    k += 1
+
+out.append("\n# ---- the ribbon: an arcaded band of wall climbing on past the roof into the sky ----")
+RIB = 4 * M
+base = roof_y - 4 * FH
+for j in range(RIBBON):
+    y = base + j * RIB
+    a0 = 1.9 + j * 0.004
+    rr = r_out(FLOORS - 1) + 4 * M + j * 40
+    lx = lean(min(FLOORS, max(0, (y - OFFSET) // FH)))
+    n = max(8, int(1.32 * rr / RIB))
+    for s in range(n):
+        u = (s / n * 7) % 1
+        if j > 20 and j % 40 > 6 and abs(u - 0.5) < 0.3:
+            continue  # its arcades
+        a = a0 + s / n * 1.32
+        x, z = rr * math.cos(a) + lx, rr * math.sin(a)
+        box(f"ribbon-{j // 40}", band_mats(60)[0], x - RIB / 2, y, z - RIB / 2, x + RIB / 2, y + RIB, z + RIB / 2)
+RIB_TOP = base + RIBBON * RIB
+
 out.append("""
 # ---- named places ----
 # you on Hall Square in front of the fountain, facing south over the canal to the
 # Tower; (the Tower's world, 2026-12-19) your opponent (body 2) at the far
 # gate of the Pit's ring, the 1v1 sunk into the south quarter (tools/tower-pit.py)""")
-out.append(f"anchor player 0 160 {130 * M + 22 * M} 0")
+out.append(f"anchor player 0 160 {175 * M + 22 * M} 0")  # (the moat 175 m out since the Tower was widened, 2026-12-20)
 out.append("anchor clone 3000 -8600 -267000 0")
 
 print("\n".join(out))

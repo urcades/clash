@@ -103,7 +103,7 @@ between(FS, '\n}\n', '''  const sector = (r0, r1, a0, a1, y0, y1, mat) => { if (
       return; }
     const n''')
 # only floor 1's insides: no tenements, spiral houses, scaffolds or bridges above it, no palace
-between(FS, '\n}\n', '''  for (let k = 0; k < 3; k++) for (let t = 1; t < 4; t++) {''', '''  for (let k = 0; k < (GAME ? 1 : 3); k++) for (let t = 1; t < 4; t++) {''')
+between(FS, '\n}\n', '''  for (let k = 0; k < 3; k++) for (let t = 1; t < 5; t++) {''', '''  for (let k = 0; k < (GAME ? 1 : 3); k++) for (let t = 1; t < 5; t++) {''')
 between(FS, '\n}\n', '''  for (let k = 0; k < 3; k++) { const hs = spiral[k];''', '''  for (let k = 0; k < (GAME ? 1 : 3); k++) { const hs = spiral[k];''')
 between(FS, '\n}\n', '''  for (const [a, k] of climbs) { const first''', '''  for (const [a, k] of climbs) { if (GAME) break; const first''')
 between(FS, '\n}\n', '''    const L = Math.sqrt(RI * RI - off * off) - 1;''', '''    if (GAME && k > 0) continue; const L = Math.sqrt(RI * RI - off * off) - 1;''')
