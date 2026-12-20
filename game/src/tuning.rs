@@ -1454,9 +1454,9 @@ pub fn effective_in(r: &ArenaRead<'_>) -> fold3::Result<Vec<(String, i64)>> {
     Ok(snapshot_in(r)?.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-// Scan the sparse override table once, borrowing the static knob names
-// through the caller's Fold3 read (including staged writes), overlaying by
-// declaration order. Body figures and obsolete overrides share this table.
+// Scan the sparse override table once and borrow static names in declaration
+// order. Body figures and obsolete overrides share this table. Fold3's
+// tx.read() sees the committed state at the start of a write transaction.
 pub(crate) fn snapshot_in(r: &ArenaRead<'_>) -> fold3::Result<Vec<(&'static str, i64)>> {
     let mut values: Vec<_> = KNOBS.iter().map(|k| (k.key, k.default)).collect();
     for row in r.tuning.iter() {
@@ -1881,6 +1881,9 @@ mod tests {
             tx.tuning.upsert("removed.key".into(), 99)?;
             tx.tuning.upsert("strike.cut_cost".into(), 1000)?;
             tx.tuning.upsert("shot.brain".into(), 0)?;
+            // The write handle sees staged changes. Its read snapshot does not.
+            assert_eq!(tx.tuning.get(&"strike.cut_cost".to_string())?, Some(1000));
+            assert_eq!(snapshot_value(&snapshot_in(&tx.read())?, "strike.cut_cost"), 250);
             check(&tx.read())?;
             tx.tuning.remove(&"strike.cut_cost".to_string())?;
             check(&tx.read())
