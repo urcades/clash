@@ -287,18 +287,20 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
 
 /// Persistence: the loose bodies after connecting, as changes. A `pieces`
 /// frame's lines keyed by their id (the first word).
-pub(crate) fn piece_lines(frame: &str) -> BTreeMap<String, String> {
+pub(crate) type PieceLines = BTreeMap<Arc<str>, Arc<str>>;
+
+pub(crate) fn piece_lines(frame: &str) -> PieceLines {
     frame
         .lines()
         .skip(1)
-        .filter_map(|l| Some((l.split(' ').next()?.to_string(), l.to_string())))
+        .filter_map(|l| Some((Arc::from(l.split(' ').next()?), Arc::from(l))))
         .collect()
 }
 
 /// The `pieces~` frame between two keyed sets of `pieces` lines: each line
 /// new or changed whole, then `-<id>` for each id gone; `None` when nothing
 /// differs. The browser applies it to the whole it holds.
-pub(crate) fn pieces_delta(last: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
+pub(crate) fn pieces_delta(last: &PieceLines, now: &PieceLines) -> Option<String> {
     let mut out = String::from("pieces~\n");
     let mut any = false;
     for (id, line) in now {
