@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 pub(super) struct Layers {
     body: BodyId,
+    pub(super) same_layout: bool,
     bones: Bones,
     items: Vec<ItemId>,
     heavy: HashSet<ItemId>,
@@ -37,6 +38,7 @@ impl Layers {
         }
         Some(Self {
             body,
+            same_layout: false,
             bones: *bones,
             items: items.to_vec(),
             heavy: heavy.clone(),
@@ -83,6 +85,7 @@ impl Layers {
         heavy: &HashSet<ItemId>,
         knobs: ArmourKnobs,
         tissue: &[Placed],
+        same_tissue: bool,
     ) -> Option<(Vec<Placed>, Vec<ArmourCell>)> {
         if body != self.body
             || items != self.items
@@ -96,6 +99,7 @@ impl Layers {
         }
         let (mut all, mut cells) = self.assembly.take()?;
         let start = all.len() - cells.len();
+        let previous = cells.len();
         while let Some(commit) = self.updates.try_recv().ok()? {
             // Most fragments mark or remove just a couple of cells. Update
             // in place by item and voxel index, compacting only on removal.
@@ -138,10 +142,17 @@ impl Layers {
             crate::pose::reposition(&mut all[start..], bones);
             self.bones = *bones;
         }
-        // The body can shrink (severing), grow (respawn) or change state
-        // without changing length. Always use the current tissue projection.
+        // A successful refresh only updates marks or removes cells.
+        // Inserts and changed addresses fall back to a new projection.
+        self.same_layout = previous == cells.len();
+        // Only skip the copy when the tissue subscription also proves
+        // that the entire input projection survived, including the pose.
         if start == tissue.len() {
-            all[..start].clone_from_slice(tissue);
+            if same_tissue {
+                debug_assert_eq!(&all[..start], tissue);
+            } else {
+                all[..start].clone_from_slice(tissue);
+            }
         } else {
             all.splice(..start, tissue.iter().cloned());
         }
@@ -199,8 +210,11 @@ mod tests {
                 };
                 let target = [(CLONE, tissue, rig::matrices(&pose), origin)];
                 let inventories = target_items(&r, &target)?;
-                let (want, expected) = place_armour(&r, &target, &inventories, None)?;
-                let (got, actual) = place_armour(&r, &target, &inventories, Some(slot))?;
+                let (want, expected) = place_armour(&r, &target, &inventories, None, false)?;
+                let same = slot.as_ref()
+                    .and_then(|layer| layer.assembly.as_ref())
+                    .is_some_and(|(all, cells)| all[..all.len() - cells.len()] == target[0].1);
+                let (got, actual) = place_armour(&r, &target, &inventories, Some(slot), same)?;
                 assert_eq!(actual.is_some(), expected.is_some());
                 assert_eq!(got, want);
                 if let Some(expected) = expected {
@@ -227,7 +241,9 @@ mod tests {
             (all.as_ptr(), cells.as_ptr())
         }
         let previous = buffers(&cache);
+        assert!(!cache.as_ref().unwrap().same_layout);
         compare(&mut cache, pose);
+        assert!(cache.as_ref().unwrap().same_layout);
         assert_eq!(buffers(&cache), previous);
         let id = |i: usize| {
             let c = &cache.as_ref().unwrap().assembly.as_ref().unwrap().1[i];
@@ -264,6 +280,7 @@ mod tests {
         });
         assert!(rejected.is_err());
         compare(&mut cache, pose);
+        assert!(!cache.as_ref().unwrap().same_layout);
         // A growing body must also move the armour suffix.
         db.write(|tx| tx.voxels.upsert(first.clone(), tissue.clone()))
             .unwrap();

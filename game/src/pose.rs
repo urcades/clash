@@ -253,6 +253,16 @@ pub fn place_with(
 pub(crate) struct FragmentPlacement<'db> {
     db: &'db fold3::schema::Db<crate::schema::Arena>,
     target: Option<FragmentTarget>,
+    // What survived from the last projection returned by this cache.
+    pub(crate) reuse: ProjectionReuse,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProjectionReuse {
+    /// Same ordered bone-local addresses, even if rows or pose changed.
+    pub(crate) layout: bool,
+    /// Same rows and world coordinates too.
+    pub(crate) tissue: bool,
 }
 
 struct FragmentTarget {
@@ -266,7 +276,7 @@ struct FragmentTarget {
 
 impl<'db> FragmentPlacement<'db> {
     pub(crate) fn new(db: &'db fold3::schema::Db<crate::schema::Arena>) -> Self {
-        Self { db, target: None }
+        Self { db, target: None, reuse: ProjectionReuse::default() }
     }
 
     /// Called only inside db.write, with the matrices of the clamped pose.
@@ -282,6 +292,7 @@ impl<'db> FragmentPlacement<'db> {
         pose: &Pose,
         bones: &[[f32; 16]; BONES],
     ) -> fold3::Result<Vec<Placed>> {
+        self.reuse = ProjectionReuse::default();
         if !std::ptr::eq(self.db, db) {
             self.target = None;
             return place_with(&tx.read(), body, bones);
@@ -289,12 +300,14 @@ impl<'db> FragmentPlacement<'db> {
         if let Some(target) = &mut self.target
             && target.body == body
             && let Some(mut voxels) = target.voxels.take()
-            && target.refresh(&mut voxels)
+            && let Some(mut reuse) = target.refresh(&mut voxels)
         {
             if target.pose != *pose {
+                reuse.tissue = false;
                 reposition(&mut voxels, bones);
                 target.pose = *pose;
             }
+            self.reuse = reuse;
             return Ok(voxels);
         }
         self.target = None;
@@ -322,13 +335,12 @@ impl<'db> FragmentPlacement<'db> {
 }
 
 impl FragmentTarget {
-    fn refresh(&mut self, voxels: &mut Vec<Placed>) -> bool {
-        loop {
-            let commit = match self.updates.try_recv() {
-                Ok(Some(commit)) => commit,
-                Ok(None) => return true,
-                Err(_) => return false,
-            };
+    fn refresh(&mut self, voxels: &mut Vec<Placed>) -> Option<ProjectionReuse> {
+        // Neither update path can add or reorder keys. A deletion changes
+        // the length. An insertion or failed subscription forces a rescan.
+        let len = voxels.len();
+        let mut unchanged = true;
+        while let Some(commit) = self.updates.try_recv().ok()? {
             // A fragment often marks or removes only one or two cells.
             // Avoid scanning the whole body for a short list of changes.
             // For bulk removals keep the single linear compaction below.
@@ -337,11 +349,10 @@ impl FragmentTarget {
                     if key.body != self.body || (key.part as usize) >= PARTS.len() {
                         continue;
                     }
-                    let Ok(i) = voxels.binary_search_by(|p| p.key.cmp(&key)) else {
-                        return false;
-                    };
+                    unchanged = false;
+                    let i = voxels.binary_search_by(|p| p.key.cmp(&key)).ok()?;
                     if change.before() != Some(&voxels[i].row) {
-                        return false;
+                        return None;
                     }
                     if let Some(row) = change.after() {
                         voxels[i].row = row.clone();
@@ -363,6 +374,7 @@ impl FragmentTarget {
             if changes.peek().is_none() {
                 continue;
             }
+            unchanged = false;
             let mut valid = true;
             voxels.retain_mut(|p| {
                 if !changes.peek().is_some_and(|(k, _)| *k == p.key) {
@@ -380,9 +392,10 @@ impl FragmentTarget {
                 }
             });
             if !valid || changes.next().is_some() {
-                return false;
+                return None;
             }
         }
+        Some(ProjectionReuse { layout: len == voxels.len(), tissue: unchanged })
     }
 }
 
@@ -418,6 +431,43 @@ mod tests {
         let db = schema::memory();
         bodies::ensure_spawned_without_shield(&db).unwrap();
         db.read(|r| place(r, PLAYER, pose)).unwrap()
+    }
+
+    #[test]
+    fn fragment_reuse_requires_an_unbroken_subscription() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        let pose = Pose::rest([0; 3], 0);
+        let mut cache = FragmentPlacement::new(&db);
+        let mut project = |pose: &Pose, recycle, layout, tissue| {
+            db.write(|tx| {
+                let bones = matrices(pose);
+                let cells = cache.place(&db, tx, PLAYER, pose, &bones)?;
+                assert_eq!(cache.reuse, ProjectionReuse { layout, tissue });
+                assert_eq!(cells, place_with(&tx.read(), PLAYER, &bones)?);
+                let p = cells[0].clone();
+                if recycle {
+                    cache.recycle(PLAYER, pose, cells);
+                }
+                Ok(p)
+            }).unwrap()
+        };
+        let mut first = project(&pose, true, false, false);
+        project(&pose, true, true, true);
+        first.row.mark ^= 1;
+        db.write(|tx| tx.voxels.upsert(first.key.clone(), first.row.clone())).unwrap();
+        project(&pose, true, true, false);
+        let moved = Pose::rest([1, 2, 3], 987);
+        project(&moved, true, true, false);
+        db.write(|tx| tx.voxels.remove(&first.key)).unwrap();
+        db.write(|tx| tx.voxels.upsert(first.key.clone(), first.row.clone())).unwrap();
+        // Same length after two writes is insufficient evidence of identity.
+        project(&moved, true, false, false);
+        project(&moved, false, true, true);
+        project(&moved, true, false, false);
+        db.write(|tx| tx.voxels.remove(&first.key)).unwrap();
+        project(&moved, true, false, false);
+        project(&moved, true, true, true);
     }
 
     #[test]

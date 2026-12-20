@@ -2375,9 +2375,11 @@ impl BoneGrid {
 
 /// One burst can bruise the same cells many times. The index depends
 /// only on their ordered bone-local addresses, never marks, materials
-/// or world transforms. Check every address, even after a nested blast.
+/// or world transforms. A refreshed projection can prove those addresses
+/// unchanged. Without that proof compare every address as before.
 #[derive(Default)]
 struct ContactGrid {
+    state: GridState,
     layout: Vec<u64>,
     grids: Vec<Option<BoneGrid>>,
     // Filled only on a shrink. As long as the same bounds survive,
@@ -2385,7 +2387,25 @@ struct ContactGrid {
     slots: Vec<(u32, u8)>,
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum GridState {
+    #[default]
+    Unknown,
+    Built,
+    Unchanged,
+}
+
 impl ContactGrid {
+    // A proof covers just the transition from the previous projection.
+    // If a strike skipped the grid (e.g. a parry), do not carry it forward.
+    fn begin_projection(&mut self, same_layout: bool) {
+        self.state = if same_layout && self.state == GridState::Built {
+            GridState::Unchanged
+        } else {
+            GridState::Unknown
+        };
+    }
+
     fn address(p: &Placed) -> u64 {
         (u64::from(p.bone) << 48)
             | (u64::from(p.key.x as u16) << 32)
@@ -2448,10 +2468,16 @@ impl ContactGrid {
     }
 
     fn get(&mut self, placed: &[Placed]) -> &[Option<BoneGrid>] {
-        if placed.len() == self.layout.len()
-            && placed.iter().map(Self::address).eq(self.layout.iter().copied())
-        {
-            return &self.grids;
+        let state = std::mem::replace(&mut self.state, GridState::Built);
+        if placed.len() == self.layout.len() {
+            let matches = || placed.iter().map(Self::address).eq(self.layout.iter().copied());
+            if state == GridState::Unchanged {
+                debug_assert!(matches());
+                return &self.grids;
+            }
+            if matches() {
+                return &self.grids;
+            }
         }
         if placed.len() < self.layout.len() && self.refill(placed) {
             return &self.grids;
@@ -3753,9 +3779,18 @@ fn apply_as(
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
         if let Some(t) = &mut timer { t.before_armour(); }
-        let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
+        let mut geometry = batch.as_deref_mut()
+            .filter(|_| placed_bodies.len() == 1 && posed.len() == 1)
+            .map(|b| b.target(req.targets[0].body));
+        let reuse = geometry.as_ref().map_or_else(Default::default, |g| g.placement.reuse);
         let inventories = target_items(&r, &placed_bodies)?;
-        let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
+        let (armoured, mut worn) = place_armour(
+            &r, &placed_bodies, &inventories, geometry.as_deref_mut().map(|g| &mut g.layers), reuse.tissue,
+        )?;
+        if let Some(g) = geometry {
+            g.grids[0].begin_projection(reuse.layout);
+            g.grids[1].begin_projection(worn.is_some() && g.layers.as_ref().is_some_and(|l| l.same_layout));
+        }
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
@@ -7041,6 +7076,7 @@ fn place_armour(
     placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
     inventories: &FxMap<BodyId, TargetItems>,
     mut cache: Option<&mut Option<fragment_armour::Layers>>,
+    same_tissue: bool,
 ) -> fold3::Result<(Vec<Option<Vec<Placed>>>, Option<Worn>)> {
     let knobs = ArmourKnobs::read(r)?;
     let mut out = Vec::new();
@@ -7059,7 +7095,7 @@ fn place_armour(
             && let Some(slot) = cache.as_deref_mut()
             && let Some(layers) = slot
         {
-            if let Some((all, mine)) = layers.refresh(r, *body, bones, items, heavy, knobs, placed) {
+            if let Some((all, mine)) = layers.refresh(r, *body, bones, items, heavy, knobs, placed, same_tissue) {
                 any = !mine.is_empty();
                 out.push(any.then_some(all));
                 cells.push(mine);
@@ -11915,8 +11951,15 @@ mod carve_tests {
         };
         check(&mut cached, &placed);
         placed[0].row.mark = 1;
+        cached.begin_projection(true);
+        assert!(cached.state == GridState::Unchanged);
         check(&mut cached, &placed);
+        // A projection that skipped the actual search cannot validate
+        // the grid for its successor, even if that pose was recycled.
         placed.swap(0, 1);
+        cached.begin_projection(false);
+        cached.begin_projection(true);
+        assert!(cached.state == GridState::Unknown);
         check(&mut cached, &placed);
         placed[0].key.x = -13;
         check(&mut cached, &placed);
