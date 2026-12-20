@@ -6,6 +6,9 @@ use fold3::schema::{Change, Subscription};
 use std::collections::HashSet;
 
 pub(super) struct Layers {
+    // Like the tissue projection, positions can disappear but cannot
+    // move or gain neighbours without a fresh capture.
+    pub(super) source: std::sync::Arc<()>,
     body: BodyId,
     bones: Bones,
     items: Vec<ItemId>,
@@ -36,6 +39,7 @@ impl Layers {
             return None;
         }
         Some(Self {
+            source: std::sync::Arc::new(()),
             body,
             bones: *bones,
             items: items.to_vec(),

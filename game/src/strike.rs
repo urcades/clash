@@ -789,7 +789,7 @@ fn resolve_halted(
     keen: Option<&dyn Fn(i32) -> i64>,
     worn: Option<&Worn>,
     arm: Option<&Arm>,
-    grids: Option<&mut [ContactGrid; 2]>,
+    mut grids: Option<&mut [ContactGrid; 2]>,
 ) -> (Outcome, bool) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
@@ -820,7 +820,7 @@ fn resolve_halted(
         return (outcome, false);
     }
 
-    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids, worn);
+    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids.as_deref_mut(), worn);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -1031,7 +1031,10 @@ fn resolve_halted(
             // off square where it first meets this body's armour; under
             // `skid_pm` it skids, marking the voxel, and goes no further)
             if first && let Some(sa) = w.shot {
-                let share = group_armour_share_pm(groups[g], i, travel);
+                let share = grids.as_deref()
+                    .filter(|_| groups.len() == 1)
+                    .and_then(|layers| grid_armour_share_pm(groups[g], w.start[g], layers, i, travel))
+                    .unwrap_or_else(|| group_armour_share_pm(groups[g], i, travel));
                 outcome.angles.push((g, share));
                 if share < sa.skid_pm {
                     outcome.armour.push((g, j, ArmourHit::Marked(cell.mark.saturating_add(1).min(crate::wear::MAX_MARK))));
@@ -1888,6 +1891,14 @@ fn scan_meetings<const PRUNE: bool>(
         let split = worn.and_then(|w| w.start.get(g).copied()).unwrap_or_else(|| {
             all_placed.iter().position(|p| p.row.tissue == Tissue::Armor).unwrap_or(all_placed.len())
         });
+        // Without worn metadata the split is inferred from a tissue
+        // value. A changed value could move the boundary in either
+        // direction even if no voxel key changed.
+        if worn.is_none() && split != all_placed.len()
+            && let Some(layers) = cached.as_deref_mut()
+        {
+            for layer in layers { layer.bind(None); }
+        }
         for (layer, offset, placed) in [(0, 0, &all_placed[..split]), (1, split, &all_placed[split..])] {
         if placed.is_empty() {
             continue;
@@ -2375,9 +2386,11 @@ impl BoneGrid {
 
 /// One burst can bruise the same cells many times. The index depends
 /// only on their ordered bone-local addresses, never marks, materials
-/// or world transforms. Check every address, even after a nested blast.
+/// or world transforms. A live projection can only lose addresses. Its
+/// identity and length together prove the entire layout is unchanged.
 #[derive(Default)]
 struct ContactGrid {
+    source: Option<std::sync::Arc<()>>,
     layout: Vec<u64>,
     grids: Vec<Option<BoneGrid>>,
     // Filled only on a shrink. As long as the same bounds survive,
@@ -2386,6 +2399,23 @@ struct ContactGrid {
 }
 
 impl ContactGrid {
+    // Bind before carving. A rescan, even one of the exact same length,
+    // starts a new sequence. Hold the previous identity until comparison
+    // so a recycled allocation cannot impersonate the old projection.
+    fn bind(&mut self, source: Option<&std::sync::Arc<()>>) {
+        if let (Some(old), Some(new)) = (&self.source, source)
+            && std::sync::Arc::ptr_eq(old, new)
+        {
+            return;
+        }
+        if self.source.is_some() || source.is_some() {
+            self.layout.clear();
+            self.slots.clear();
+            self.grids.clear();
+            self.source = source.cloned();
+        }
+    }
+
     fn address(p: &Placed) -> u64 {
         (u64::from(p.bone) << 48)
             | (u64::from(p.key.x as u16) << 32)
@@ -2448,10 +2478,12 @@ impl ContactGrid {
     }
 
     fn get(&mut self, placed: &[Placed]) -> &[Option<BoneGrid>] {
-        if placed.len() == self.layout.len()
-            && placed.iter().map(Self::address).eq(self.layout.iter().copied())
-        {
-            return &self.grids;
+        if placed.len() == self.layout.len() {
+            let matches = || placed.iter().map(Self::address).eq(self.layout.iter().copied());
+            if self.source.is_some() || matches() {
+                debug_assert!(matches());
+                return &self.grids;
+            }
         }
         if placed.len() < self.layout.len() && self.refill(placed) {
             return &self.grids;
@@ -3119,6 +3151,14 @@ struct FragmentGeometry<'db> {
     placement: pose::FragmentPlacement<'db>,
     layers: Option<fragment_armour::Layers>,
     grids: [ContactGrid; 2],
+}
+
+impl FragmentGeometry<'_> {
+    fn contact_grids(&mut self) -> &mut [ContactGrid; 2] {
+        self.grids[0].bind(self.placement.source());
+        self.grids[1].bind(self.layers.as_ref().map(|l| &l.source));
+        &mut self.grids
+    }
 }
 
 impl<'db> FragmentBatch<'db> {
@@ -3882,7 +3922,10 @@ fn apply_as(
                 keen,
                 worn.as_ref(),
                 arm.as_ref(),
-                batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).grids),
+                batch.as_deref_mut().and_then(|b| match posed.as_slice() {
+                    [(body, _)] if placed_bodies.len() == 1 => Some(b.target(*body).contact_grids()),
+                    _ => None,
+                }),
             )
         };
         // (the force model, slice 3: a live path that meets a held weapon
@@ -7161,6 +7204,58 @@ fn shatter(outcome: &mut Outcome, armoured: &[Option<Vec<Placed>>], w: &Worn, mm
             }
         }
     }
+}
+
+// A posed fighter and its gear use rig::bone_of(part, y). Test the
+// 125 neighbouring addresses directly in the two contact grids the
+// strike just used. The grid stores only the last occupant, which is
+// enough for presence. Fall back if a different part shares its bone.
+fn grid_armour_share_pm(
+    (placed, bones): Group<'_>,
+    split: usize,
+    layers: &[ContactGrid; 2],
+    i: usize,
+    travel: V3,
+) -> Option<i64> {
+    let p = &placed[i];
+    let part = p.key.part;
+    let mut out = [0.0; 3];
+    let mut seen = 0u128;
+    for (index, rows) in [(0, &placed[..split]), (1, &placed[split..])] {
+        // Empty layers are skipped by scan_meetings and may retain old grids.
+        if rows.is_empty() {
+            continue;
+        }
+        let layer = &layers[index];
+        if layer.source.is_none() || layer.layout.len() != rows.len() {
+            return None;
+        }
+        for dy in -2i16..=2 {
+            let y = p.key.y.wrapping_add(dy);
+            let bone = rig::bone_of(part, y);
+            let Some(grid) = layer.grids.get(bone)?.as_ref() else { continue };
+            for dx in -2i16..=2 {
+                let x = p.key.x.wrapping_add(dx);
+                for dz in -2i16..=2 {
+                    let z = p.key.z.wrapping_add(dz);
+                    let Some(slot) = grid.index([x, y, z].map(i32::from)) else { continue };
+                    let cell = grid.cells[slot];
+                    if cell == 0 { continue; }
+                    if rows[cell as usize - 1].key.part != part { return None; }
+                    let bit = 1u128 << ((dx + 2) * 25 + (dy + 2) * 5 + (dz + 2));
+                    if seen & bit == 0 {
+                        seen |= bit;
+                        out[0] -= f64::from(dx);
+                        out[1] -= f64::from(dy);
+                        out[2] -= f64::from(dz);
+                    }
+                }
+            }
+        }
+    }
+    let share = armour_incidence_pm(p, bones, out, travel);
+    debug_assert_eq!(share, group_armour_share_pm((placed, bones), i, travel));
+    Some(share)
 }
 
 // A shot asks for one surface normal per group, at its first armour
@@ -11900,6 +11995,69 @@ mod carve_tests {
             let pruned = meetings_in(&groups, &path, &weapon, THRUST_COS_DEFAULT, None);
             assert_eq!(full.0.is_empty(), height > top, "{axis:?}, {height}");
             assert_eq!(pruned.0, full.0, "{axis:?}, {height}");
+        }
+    }
+
+    #[test]
+    fn fragment_grid_binds_only_to_the_current_projection() {
+        let mut a = soft_block(VoxelState::Intact);
+        let mut cache = ContactGrid::default();
+        let check = |cache: &mut ContactGrid, cells: &[Placed]| {
+            let expected = BoneGrid::all(cells);
+            let shape = |g: &Option<BoneGrid>| g.as_ref().map(|b| (b.lo, b.dim, b.cells.clone()));
+            assert!(cache.get(cells).iter().map(shape).eq(expected.iter().map(shape)));
+        };
+        let first = std::sync::Arc::new(());
+        cache.bind(Some(&first));
+        check(&mut cache, &a);
+        a[0].row.mark = 3;
+        cache.bind(Some(&first));
+        check(&mut cache, &a);
+        a.remove(0);
+        check(&mut cache, &a);
+        // A respawn can have the same length but a different address order.
+        let next = std::sync::Arc::new(());
+        a.swap(0, 1);
+        cache.bind(Some(&next));
+        check(&mut cache, &a);
+        cache.bind(None);
+        a.swap(1, 2);
+        check(&mut cache, &a);
+    }
+
+    #[test]
+    fn fragment_grid_incidence_matches_overlap_and_crosses_the_knee() {
+        let bones = rig::matrices(&Pose::rest([500, 300, -2300], 1457));
+        let leg = crate::anatomy::LEFT_LEG;
+        let knee = (-100i16..100).find(|&y| rig::bone_of(leg, y) != rig::bone_of(leg, y + 1)).unwrap();
+        let cell = |x, y, z, tissue| Placed {
+            key: VoxelKey { body: PLAYER, part: leg, x, y, z },
+            row: VoxelRow { tissue, state: VoxelState::Intact, mark: 0 },
+            bone: rig::bone_of(leg, y) as u8,
+            world_mm: [0.0; 3],
+        };
+        let mut group = vec![
+            cell(-1, knee, 0, Tissue::Skin),
+            cell(1, knee + 2, 0, Tissue::Skin),
+            cell(0, knee + 1, 0, Tissue::Armor),
+            cell(-1, knee, 0, Tissue::Armor),
+            cell(-1, knee, 0, Tissue::Armor),
+            cell(1, knee + 1, 1, Tissue::Armor),
+        ];
+        let mut grids: [ContactGrid; 2] = Default::default();
+        for grid in &mut grids { grid.bind(Some(&std::sync::Arc::new(()))); }
+        for split in (0..=2).rev() {
+            if split > 0 { grids[0].get(&group[..split]); }
+            grids[1].get(&group[split..]);
+            for i in split..group.len() {
+                for way in [[0.0; 3], [1.0, 0.0, 0.0], [2.0, -1.0, 3.0], [-2.0, 1.0, -3.0]] {
+                    assert_eq!(
+                        grid_armour_share_pm((&group, &bones), split, &grids, i, way),
+                        Some(group_armour_share_pm((&group, &bones), i, way))
+                    );
+                }
+            }
+            group.remove(0);
         }
     }
 
