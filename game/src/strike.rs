@@ -4203,12 +4203,6 @@ fn apply_as(
         }
         let effects: FxMap<&VoxelKey, Effect> =
             outcome.effects.iter().map(|(k, e)| (k, *e)).collect();
-        // (cords) each struck body's numb parts before this blow: a blow
-        // that cuts the feeling nerve is still felt
-        let mut numb_before: FxMap<BodyId, u16> = FxMap::default();
-        for (body, _, _, _) in &placed_bodies {
-            numb_before.insert(*body, crate::cords::numb(&tx.read(), *body)?);
-        }
         // Most rounds touch a few cells. The later wound, harm and log
         // passes read those same keys. Seared rims also look up neighbours.
         let cell_count: usize = placed_bodies.iter().map(|(_, placed, ..)| placed.len()).sum();
@@ -4733,13 +4727,21 @@ fn apply_as(
         // (blood, slice 3) each struck body's pain, flinch and surge
         let pk3 = &rules.pain;
         for body in &struck_bodies {
+            // pain::take ignores the dead. Check after record_deaths so a
+            // killing blow also skips the nerve, break and rib queries.
+            if tx.deaths.get(body)?.is_some() {
+                continue;
+            }
+            // tx.read() is the start-of-strike snapshot. A blow cutting a
+            // feeling nerve is still felt, just as before the tissue edits.
+            let numb_before = crate::cords::numb(&tx.read(), *body)?;
             let mut b = crate::pain::Blow::default();
             for ((k, e), _) in outcome.effects.iter().zip(&outcome.contacts) {
                 if k.body != *body {
                     continue;
                 }
                 // (cords) a numb part feels nothing of a blow
-                if crate::cords::is_numb(numb_before.get(body).copied().unwrap_or(0), k.part) {
+                if crate::cords::is_numb(numb_before, k.part) {
                     continue;
                 }
                 let t = rows[k].tissue;
@@ -7354,7 +7356,7 @@ fn lives_before(
 ) -> fold3::Result<HashMap<BodyId, usize>> {
     let mut lives = HashMap::new();
     for &(body, ref placed, ..) in targets {
-        if crate::schema::is_loose(body) || caps::read(r, body)?.1 & (1 << caps::ALIVE) == 0 {
+        if crate::schema::is_loose(body) || r.caps.get(&(body, caps::ALIVE))? != Some(true) {
             continue;
         }
         const { assert!(HEAD == 0) };
@@ -22891,12 +22893,14 @@ mod apply_tests {
         let db = arena();
         sever(&db, NECK, between(NECK, HEAD), 1000, T0);
         let first = deaths(&db);
+        let pain = db.read(|r| r.pains.get(&CLONE)).unwrap();
         assert_eq!(first.len(), 1);
         let c = centre_of(&db, Tissue::Heart);
         let (_, path) = row_sweep(&db, &clone_pose(), TORSO, c[1].round() as i32);
         let s = apply(&db, &charged(heavy(path), 1000), T0 + 10_000, 1000).unwrap();
         assert!(s.removed > 0, "{s:?}");
         assert_eq!(deaths(&db), first);
+        assert_eq!(db.read(|r| r.pains.get(&CLONE)).unwrap(), pain);
     }
 
     #[test]
