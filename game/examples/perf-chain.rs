@@ -21,6 +21,11 @@
 //! CLASH_REPLAY_CHECKPOINT=default or =512 checkpoints the seed before
 //! timing, with the stock block size or a 512-byte target respectively.
 //! Leave it unset to keep the fresh save in the write-ahead log.
+//! CLASH_REPLAY_PUBLISH=bare or =hub records the primary commit and
+//! subsequent work. The hub mode queues changes for the arena feeds.
+//! It never starts the server or times subscriber-side work.
+#[path = "perf/observers.rs"]
+mod observers;
 #[path = "perf/timer.rs"]
 mod timer;
 
@@ -282,16 +287,50 @@ fn run(now: u64, case: Case, posed: bool, trial: usize) -> (u64, u64) {
     // Subscribe only for the larger workload. Leave the original
     // single-target timing and event IDs unchanged.
     let history = yard.then(|| db.read(|r| r.strikes.subscribe()));
+    // No concurrent writers in this example. The first commit after
+    // installing the hook belongs to the rifle strike. A new DB per run
+    // means the hook cannot observe setup or an earlier replay.
+    let publication = std::env::var_os("CLASH_REPLAY_PUBLISH").map(|mode| {
+        let drains = match mode.to_str() {
+            Some("bare") => Vec::new(),
+            Some("hub") => db.read(observers::subscribe),
+            _ => panic!("CLASH_REPLAY_PUBLISH must be bare or hub"),
+        };
+        let opening = std::sync::Arc::new(std::sync::OnceLock::new());
+        let mark = opening.clone();
+        db.raw().on_commit(move |snapshot| {
+            mark.get_or_init(|| (std::time::Instant::now(), snapshot.epoch()));
+        });
+        (drains, opening, db.snapshot().epoch())
+    });
     // Bound the optional Fold3 counter trace to the same work as the timer.
     let feeds = std::env::var_os("CLASH_REPLAY_FEEDS").is_some();
     if feeds {
         eprintln!("feeds: start");
     }
     let start = timer::Timer::start();
+    let began = start.start;
     strike::apply_shot(&db, ROUND, &req, &Winds::full(), now).unwrap();
     let us = start.finish();
     if feeds {
         eprintln!("feeds: end");
+    }
+    if let Some((drains, opening, before)) = publication {
+        let &(time, first) = opening.get().expect("primary strike committed");
+        assert_eq!(first, before + 1);
+        let primary = time.duration_since(began).as_micros();
+        let later = us - primary;
+        let commits = db.snapshot().epoch() - before;
+        let bytes = db.store().stats().subscription_bytes;
+        let receivers = drains.len();
+        let mut counts = observers::Counts::default();
+        for drain in drains {
+            drain(first, &mut counts);
+        }
+        println!(
+            "stats: publish primary={primary} later={later} commits={commits} receivers={receivers} bytes={bytes} deliveries={} changes={} opening={}",
+            counts.deliveries, counts.changes, counts.opening
+        );
     }
     if store.is_some() {
         let stats = db.store().stats();
