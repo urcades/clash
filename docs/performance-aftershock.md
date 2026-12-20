@@ -1,5 +1,7 @@
 # Hit registration when another shot is still being processed
 
+For the full branch, start with the [multiplayer performance review](performance-review.md). It separates the measured gains, rollout checks and remaining gap to 50 ms.
+
 **Queued hit validation is more accurate. The game still misses the 50 ms deadline.** The final build removed 376 false rejections and 56 false acceptances in 2,860 controlled claims against a moving target. The same four-grenade simulation took 182.2 → 157.7 ms after preparing both releases as they would be on a connected server.
 
 **Live results were mixed.** In eight matched two-grenade Shellshock pairs, both builds confirmed 82 of 96 rounds within 50 ms of the trigger. The p95 went from 73.7 to 69.3 ms, and median second confirmation went from 42.9 to 45.7 ms. With a nearby third player the median second confirmation fell from 228.2 to 179.9 ms across six pairs, still late every time. Only two pairs had four explosions on both sides. The slowest final confirmation in that layout took 263.7 ms.

@@ -2,7 +2,7 @@
 
 **Keep the current multiplayer server.** Five experiments preserved the recorded combat outcomes. The most promising change in fixed bystander replays was stopping a fragment search once a skid off armour is certain. It saved 9.9–11.2% in that fixture. In 32 local Shellshock matches it went the other way. The original server confirmed 155 of 192 triggers within 50 ms and the candidate confirmed 152. Pooled p95 rose from 144.3 to 173.8 ms. The changes stay on experimental branches.
 
-The earlier [491 ms follow-up](performance-burst-cpu.md#a-half-second-delay-round-by-round) motivated this test. Here the worst confirmation took 346.1 ms, including 304.0 ms waiting for the handler. The two runs involved different fights. The lower maximum cannot be credited to an optimization.
+The earlier [491 ms follow-up](performance-armour.md) motivated this test. Here the worst confirmation took 346.1 ms, including 304.0 ms waiting for the handler. The two runs involved different fights. The lower maximum cannot be credited to an optimization.
 
 ## Where the delay starts
 
