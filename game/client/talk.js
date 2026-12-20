@@ -126,6 +126,25 @@ window.Talk = (() => {
         law: { say: "The guild keeps the Pit, the Hall keeps the guild, and nobody keeps the Warren. The gate's chained by day. That's as legal as we get.", choices: [ BYE ] },
       },
     },
+    "keeper-gate-north": {
+      name: "A watchman at the North Gate",
+      start: "hi",
+      nodes: {
+        hi: { say: "North Gate. Road runs up into the downs from here, past the mills. Mind the carts.", choices: [
+          { say: "What's up there?", to: "up" },
+          { say: "Anything I should know?", to: "warn" },
+          BYE ] },
+        up: { say: "Farms, mostly. And the old meadow on the high down, a good long walk. Best view of the Tower there is, they say. Never saw the point of looking at it myself.", choices: [ BYE ] },
+        warn: { say: "Gate's open dawn to dark. After that you knock and you wait, and I don't hurry.", choices: [ BYE ] },
+      },
+    },
+    "keeper-gate-north-2": {
+      name: "A watchman, leaning on his spear",
+      start: "hi",
+      nodes: {
+        hi: { say: "In or out, keep moving.", choices: [ BYE ] },
+      },
+    },
     "keeper-gallery-guard": {
       name: "A crewman at the gate",
       start: "hi",
@@ -241,6 +260,11 @@ window.Talk = (() => {
       hungry: "You want in the lane bad, don't you. I can see it on you. Easy.",
       ruthless: "You, I'd bet on.",
       kind: "Soft eyes. You'll not last a night in the lane.",
+    },
+    "keeper-gate-north": {
+      shaken: "You look like you've seen something. Go on through, get some air.",
+      cruel: "Keep your hands where I can see them on the way out.",
+      kind: "Safe road, friend.",
     },
     "keeper-gallery-guard": {
       shaken: "You're shaking, stranger. Go home.",

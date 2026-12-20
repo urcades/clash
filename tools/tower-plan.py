@@ -198,18 +198,96 @@ ground 16000 -9000 96000 3000 23 grass earth 40000 300""")
 out.append(f"flat {-EDGE - 8 * M} {-EDGE - 8 * M} {EDGE + 8 * M} {EDGE + 8 * M} {BED} 40000")
 
 # ------------------------------------------------------------------ the city's edge
-out.append("\n# ---- the city's edge: a plain wall round its square, towers on it ----")
-EW, EH = 6 * M, 26 * M
-for (x0, z0, x1, z1) in [(-EDGE - EW, -EDGE - EW, EDGE + EW, -EDGE), (-EDGE - EW, EDGE, EDGE + EW, EDGE + EW),
-                         (-EDGE - EW, -EDGE, -EDGE, EDGE), (EDGE, -EDGE, EDGE + EW, EDGE)]:
+# (Ed 2026-12-20: "it should be round, to match the circular city. the
+# square wall + empty corners is nonsensical") the city's wall round, its
+# houses inside it (they stand out to ~470 m), towers along it, and gates
+# ringing it: four great gates, the North Gate where the street from Hall
+# Square meets the wall (the way out to the meadow), and posterns between.
+# Outside it the corners of the city's square of paving are grassed over,
+# but for the roads out of the great gates. (vista.js draws the same wall
+# far off: TOWN_R, GATES.)
+out.append("\n# ---- the city's edge: a round wall, towers on it, its gates ----")
+WR0, WR1, EH = 478 * M, 484 * M, 20 * M
+GATES = [  # (name, bearing (rad, from +x toward +z), opening (mm), arch height (mm), great)
+    ("north", math.atan2(478, -28), 8 * M, 11 * M, True),
+    ("east", 0.0, 8 * M, 11 * M, True),
+    ("south", -math.pi / 2, 8 * M, 11 * M, True),
+    ("sea", math.pi, 8 * M, 11 * M, True),
+    ("ne", math.pi / 4, 4 * M, 5 * M, False),
+    ("se", -math.pi / 4, 4 * M, 5 * M, False),
+    ("sw", -3 * math.pi / 4, 4 * M, 5 * M, False),
+    ("nw", 3 * math.pi / 4, 4 * M, 5 * M, False),
+]
+
+
+def gate_at(x, z, pad=0):
+    a = math.atan2(z, x)
+    for g in GATES:
+        if angle_in(a, g[1], (g[2] / 2 + pad) / WR0):
+            return g
+    return None
+
+
+# the wall: whole where no gate is, over the arch where one is
+for (x0, x1, z0, z1) in ring_runs(WR0, WR1, lambda x, z: gate_at(x, z) is None):
     box("edge-wall", "stone", x0, BED, z0, x1, EH, z1)
-for k in range(-5, 6):
-    for (x, z) in [(k * 96 * M, -EDGE - EW / 2), (k * 96 * M, EDGE + EW / 2), (-EDGE - EW / 2, k * 96 * M), (EDGE + EW / 2, k * 96 * M)]:
-        if abs(x) > EDGE + EW or abs(z) > EDGE + EW:
-            continue
-        box("edge-tower", "stone", x - 7 * M, BED, z - 7 * M, x + 7 * M, EH + 12 * M, z + 7 * M)
-        for s, q in enumerate([8, 5.5, 3, 1]):
-            box("edge-tower", "roof", x - q * M, EH + 12 * M + s * 2400, z - q * M, x + q * M, EH + 12 * M + (s + 1) * 2400, z + q * M)
+for g in GATES:
+    for (x0, x1, z0, z1) in ring_runs(WR0, WR1, lambda x, z, g=g: gate_at(x, z) is g):
+        box("edge-arch", "stone", x0, g[3], z0, x1, EH, z1)
+# the merlons along its outer edge, a step every 4 m round it
+NMER = int(TAU * WR1 / (4 * M))
+for k in range(NMER):
+    a = k * TAU / NMER
+    x, z = math.cos(a) * (WR1 - 0.8 * M), math.sin(a) * (WR1 - 0.8 * M)
+    box("edge-merlon", "stone", x - 0.9 * M, EH, z - 0.9 * M, x + 0.9 * M, EH + 1.8 * M, z + 0.9 * M)
+
+
+def tower(x, z, w, top, name="edge-tower"):
+    box(name, "stone", x - w / 2, BED, z - w / 2, x + w / 2, top, z + w / 2)
+    for s, q in enumerate([w / 2 + 1 * M, w / 2 - 1.5 * M, w / 2 - 4 * M, 1 * M]):
+        if q > 0:
+            box(name, "roof", x - q, top + s * 2400, z - q, x + q, top + (s + 1) * 2400, z + q)
+
+
+# towers along it, every 7.5 degrees, none in a gate's way
+for k in range(48):
+    a = (k + 0.5) * TAU / 48
+    x, z = math.cos(a) * (WR0 + 3 * M), math.sin(a) * (WR0 + 3 * M)
+    if gate_at(x, z, 14 * M) is None:
+        tower(x, z, 12 * M, EH + 8 * M)
+# the great gates' twin towers, the North Gate's guards' anchors, its braziers
+for (name, a, w, ah, great) in GATES:
+    if not great:
+        continue
+    tx, tz = -math.sin(a), math.cos(a)  # along the wall
+    rx, rz = math.cos(a), math.sin(a)  # out
+    for sd in (-1, 1):
+        cx, cz = rx * (WR0 + 3 * M) + tx * sd * (w / 2 + 6 * M), rz * (WR0 + 3 * M) + tz * sd * (w / 2 + 6 * M)
+        tower(cx, cz, 12 * M, EH + 14 * M, "gate-tower")
+        bx, bz = rx * (WR0 - 3 * M) + tx * sd * (w / 2 + 1.5 * M), rz * (WR0 - 3 * M) + tz * sd * (w / 2 + 1.5 * M)
+        out.append(f"anchor brazier-gate-{name}-{'ab'[sd > 0]} {int(bx)} 1200 {int(bz)} 0")
+        box("gate-brazier", "iron", bx - 0.5 * M, 0, bz - 0.5 * M, bx + 0.5 * M, 1.1 * M, bz + 0.5 * M)
+    yaw = int(round(math.atan2(rx, rz) * 1000))  # facing in (yaw 0 faces -z)
+    out.append(f"anchor gate-{name} {int(rx * (WR0 - 8 * M))} 0 {int(rz * (WR0 - 8 * M))} {yaw}")
+    out.append(f"anchor gate-{name}-out {int(rx * (WR1 + 24 * M))} 0 {int(rz * (WR1 + 24 * M))} {yaw}")
+    if name == "north":
+        for sd, who in ((-1, "keeper-gate-north"), (1, "keeper-gate-north-2")):
+            gx, gz = rx * (WR0 - 4 * M) + tx * sd * (w / 2 + 2.5 * M), rz * (WR0 - 4 * M) + tz * sd * (w / 2 + 2.5 * M)
+            out.append(f"anchor {who} {int(gx)} 0 {int(gz)} {int(round(math.atan2(tx * sd, tz * sd) * 1000))}")
+# the corners outside the wall grassed over (the roads out of the great gates kept)
+GR = 8 * M
+for i in range(int(-(EDGE + 8 * M) // GR), int((EDGE + 8 * M) // GR)):
+    x0 = i * GR
+    z = None
+    for j in range(int(-(EDGE + 8 * M) // GR), int((EDGE + 8 * M) // GR) + 1):
+        cx, cz = x0 + GR / 2, j * GR + GR / 2
+        road = any(angle_in(math.atan2(cz, cx), g[1], math.asin(min(1, (6 * M) / max(1, math.hypot(cx, cz))))) for g in GATES if g[4])
+        on = j < int((EDGE + 8 * M) // GR) and math.hypot(cx, cz) - GR * 0.71 > WR1 + 1 * M and not road
+        if on and z is None:
+            z = j * GR
+        if not on and z is not None:
+            box("edge-grass", "grass", x0, 0, z, x0 + GR, 150, j * GR)
+            z = None
 
 
 # ------------------------------------------------------------------ the tower

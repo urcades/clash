@@ -94,6 +94,15 @@ window.Vista = (() => {
   // under the place's ground (PATCH_IN m round it), kept low toward the
   // Tower (the view the place is for) and fading into the land's own by the
   // patch's edge; the big grids sunk out of sight under it
+  // (Ed 2026-12-20) the city round, out to TOWN_R (m), its wall round it;
+  // its gates by bearing (a: rad, from +x toward +z; w: the opening, m):
+  // the four great gates and four posterns between
+  const TOWN_R = 478;
+  const GATES = [
+    { name: "north", a: Math.atan2(478, -28), w: 8, great: true }, { name: "east", a: 0, w: 8, great: true },
+    { name: "south", a: -Math.PI / 2, w: 8, great: true }, { name: "sea", a: Math.PI, w: 8, great: true },
+    { name: "ne", a: Math.PI / 4, w: 4 }, { name: "se", a: -Math.PI / 4, w: 4 }, { name: "sw", a: (-3 * Math.PI) / 4, w: 4 }, { name: "nw", a: (3 * Math.PI) / 4, w: 4 },
+  ];
   const PATCH = 2000, PATCH_IN = 40, PATCH_ROLL = 220;
   // the meadow's down: its top RAISE m over the land there, square under
   // the place (its field, PATCH_IN m each way) and falling away from its
@@ -147,13 +156,15 @@ window.Vista = (() => {
   // to convey the sense of scale") the road's line: from the field's edge
   // on the Tower's side, winding, to the town's wall
   function roadLine(at) {
-    const tl = Math.hypot(at.x, at.z), ux = -at.x / tl, uz = -at.z / tl, vx = -uz, vz = ux;
-    const L = tl - 1185 - 40, pts = [];
+    // from the field's edge, winding, to the North Gate; its last stretch straight in from the north
+    const G = [-28 - 0.0586 * 130, TOWN_R + 130], dx = G[0] - at.x, dz = G[1] - at.z, tl = Math.hypot(dx, dz), ux = dx / tl, uz = dz / tl, vx = -uz, vz = ux;
+    const L = tl - 40, pts = [];
     for (let d = 0; d <= L; d += 8) {
-      const t = d / L, env = Math.sin(Math.PI * Math.min(1, t * 1.15));
+      const t = d / L, env = Math.sin(Math.PI * t);
       const off = (240 * Math.sin(t * Math.PI * 3.1 + 0.6) + 70 * Math.sin(t * Math.PI * 9.3 + 2.1)) * env * Math.min(1, d / 260);
       pts.push([at.x + ux * (40 + d) + vx * off, at.z + uz * (40 + d) + vz * off]);
     }
+    for (let d = 120; d >= 0; d -= 8) pts.push([-28 - 0.0586 * (6 + d), TOWN_R + 6 + d]); // (out of the gate, along its bearing)
     return pts;
   }
   // the farmsteads (their lights, their houses): out over the country and
@@ -162,9 +173,9 @@ window.Vista = (() => {
     const farms = [];
     let seed = 500;
     const R = () => hash(seed++, 11, 43, 9);
-    const ok = (x, z) => !heightAt(x / 4, z / 4).water && Math.hypot(x, z) > 1500 && (!at || Math.hypot(x - at.x, z - at.z) > 300);
+    const ok = (x, z) => !heightAt(x / 4, z / 4).water && Math.hypot(x, z) > TOWN_R + 150 && (!at || Math.hypot(x - at.x, z - at.z) > 300);
     for (let f = 0; f < 140; f++) {
-      const a = R() * Math.PI * 2, r = 1500 + R() * 9000, x = Math.cos(a) * r, z = Math.sin(a) * r;
+      const a = R() * Math.PI * 2, r = TOWN_R + 300 + R() * 9500, x = Math.cos(a) * r, z = Math.sin(a) * r;
       if (ok(x, z)) farms.push({ x, z, a: R() * Math.PI, n: 1 + Math.floor(R() * 4), mill: R() < 0.18 });
     }
     if (at) {
@@ -269,7 +280,7 @@ window.Vista = (() => {
           let c = colourAt(x, y, t.h, t.water);
           if (at && !t.water) {
             // (the meadow) the fields carried on out over the land round it, fading
-            const k = Math.min(1, Math.max(0, (FIELDS_R - Math.hypot(wx - at.x, wz - at.z)) / 2500)) * Math.min(1, Math.max(0, (Math.hypot(wx, wz) - 1500) / 800));
+            const k = Math.min(1, Math.max(0, (FIELDS_R - Math.hypot(wx - at.x, wz - at.z)) / 2500)) * Math.min(1, Math.max(0, (Math.hypot(wx, wz) - TOWN_R - 60) / 300));
             if (k > 0) { const m = meadowColour(wx, wz); c = c.map((v, q) => Math.round(v + (m[q] - v) * k)); }
           }
           col.push(c[0], c[1], c[2], t.water ? 255 : 0);
@@ -673,14 +684,16 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     const WALLS = [[205, 190, 160], [190, 160, 118], [214, 204, 184], [176, 150, 120], [198, 176, 140]];
     const ROOFS = [[150, 82, 50], [166, 96, 58], [132, 70, 44], [158, 90, 64], [120, 110, 104]];
     const avenue = (a) => { const m = ((a % (Math.PI / 6)) + Math.PI / 6) % (Math.PI / 6); return Math.min(m, Math.PI / 6 - m); };
-    for (let rr = 282; rr < 1160; rr += 19 + Math.floor((rr - 282) / 220) * 3) {
-      if (Math.abs(rr - 520) < 12 || Math.abs(rr - 820) < 12) continue; // (the ring streets)
+    // (Ed 2026-12-20: the city round, its wall round it: as the town in the
+    // place stands, out to TOWN_R)
+    for (let rr = 282; rr < TOWN_R - 12; rr += 19 + Math.floor((rr - 282) / 220) * 3) {
+      if (Math.abs(rr - 380) < 8) continue; // (the ring street)
       const step = (13 + (rr - 282) / 120) / rr;
       for (let a = hashN(rr, 1) * step; a < Math.PI * 2; a += step * (0.9 + 0.3 * hashN(rr, a))) {
         if (avenue(a) * rr < 9 + rr * 0.008) continue;
         const u = hashN(rr * 3.1, a * 11.3), v = hashN(a * 7.7, rr * 1.3);
         if (u < 0.12) { if (v > 0.6) boxR(a, rr - 5, rr + 5, 10, 0, 5 + 5 * v, [64, 92, 52], 0); continue; } // (a yard, a garden)
-        const w = 9 + 6 * v, dd = 10 + 5 * u, near = Math.max(0, 1 - (rr - 282) / 700), ht = 7 + 10 * u * (0.5 + near) + (u > 0.97 ? 26 : 0);
+        const w = 9 + 6 * v, dd = 10 + 5 * u, near = Math.max(0, 1 - (rr - 282) / 400), ht = 7 + 10 * u * (0.5 + near) + (u > 0.97 ? 26 : 0);
         const c = WALLS[Math.floor(v * 5)], rf = ROOFS[Math.floor(u * 5)];
         boxR(a, rr - dd / 2, rr + dd / 2, w, 0, ht, shade(c, 0.9 + 0.15 * u), 0);
         boxR(a, rr - dd / 2 + 0.6, rr + dd / 2 - 0.6, w - 1.2, ht, ht + 1.6, rf, 0);
@@ -691,16 +704,27 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     }
     // domes on the quarters' great halls, the aqueduct out east, the town wall
     for (let k = 0; k < 9; k++) {
-      const a = (k + 0.37) * (Math.PI * 2 / 9), rr = 360 + 500 * hashN(k, 77);
+      const a = (k + 0.37) * (Math.PI * 2 / 9), rr = 320 + 120 * hashN(k, 77);
       [[16, 0, 18], [13, 18, 26], [10, 26, 31], [6, 31, 34], [2, 34, 39]].forEach(([w, y0, y1], j) => boxR(a, rr - w, rr + w, 2 * w, y0, y1, j ? [92, 132, 112] : [214, 204, 184], 0));
     }
-    for (let x = 270; x < 1150; x += 14) boxR(0.02, x, x + 3, 5, 0, 36, shade(STONE, 0.95), 0), boxR(0.02, x - 11, x + 3, 5, 30, 37, shade(STONE, 0.9), 0);
-    for (let k = 0; k < 160; k++) {
-      const a0 = (k * Math.PI * 2) / 160, a1 = ((k + 1) * Math.PI * 2) / 160;
-      band(1170, a0, a1, 0, 16, shade(STONE, 0.9), 0);
-      band(1166, a0, a1, 0, 16, shade(STONE, 0.75), 0, true);
-      flat(1166, 1170, a0, a1, 16, CORNICE, 0);
-      if (k % 8 === 0) boxR(a0, 1162, 1176, 14, 0, 26, shade(STONE, 0.92), 0);
+    // the aqueduct: out of the Tower north (x -36), over the wall and away into the country
+    for (let z = 270; z < 2400; z += 14) { const a = Math.atan2(z, -36), r = Math.hypot(z, 36); boxR(a, r, r + 3, 5, 0, 36, shade(STONE, 0.95), 0); boxR(a, r - 11, r + 3, 5, 30, 37, shade(STONE, 0.9), 0); }
+    // the wall, round, its towers, and its gates (GATES: the four great
+    // gates' twin towers; the posterns a plain arch)
+    const NW = 192;
+    for (let k = 0; k < NW; k++) {
+      const a0 = (k * Math.PI * 2) / NW, a1 = ((k + 1) * Math.PI * 2) / NW, am = (a0 + a1) / 2;
+      const g = GATES.find((q) => Math.abs(Math.atan2(Math.sin(am - q.a), Math.cos(am - q.a))) * TOWN_R < q.w / 2 + 4);
+      if (g) { band(TOWN_R + 4, a0, a1, 9, 16, shade(STONE, 0.85), 0); flat(TOWN_R - 1, TOWN_R + 4, a0, a1, 16, CORNICE, 0); continue; } // (over the arch)
+      band(TOWN_R + 4, a0, a1, 0, 16, shade(STONE, 0.9), 0);
+      band(TOWN_R - 1, a0, a1, 0, 16, shade(STONE, 0.75), 0, true);
+      flat(TOWN_R - 1, TOWN_R + 4, a0, a1, 16, CORNICE, 0);
+      if (k % 6 === 3) boxR(am, TOWN_R - 4, TOWN_R + 7, 11, 0, 22, shade(STONE, 0.92), 0), boxR(am, TOWN_R - 4.5, TOWN_R + 7.5, 12, 22, 24, [150, 82, 50], 0);
+    }
+    for (const g of GATES) for (const sd of g.great ? [-1, 1] : []) {
+      const a = g.a + (sd * (g.w / 2 + 6)) / TOWN_R;
+      boxR(a, TOWN_R - 6, TOWN_R + 9, 12, 0, 30, shade(STONE, 0.95), 0);
+      boxR(a, TOWN_R - 6.5, TOWN_R + 9.5, 13, 30, 33, [150, 82, 50], 0);
     }
     return { pos: new Float32Array(pos), nrm: new Float32Array(nrm), col: new Uint8Array(col), ix: new Uint32Array(ix) };
   }
@@ -736,8 +760,8 @@ void main() { vec2 q = gl_PointCoord * 2.0 - 1.0; float r = dot(q, q); if (r > 1
     let seed = 1;
     const R = () => hash(seed++, 7, 41, 9);
     // the town: thickest toward the hub and the quays, thinning to the wall
-    for (let i = 0; i < 5000; i++) {
-      const a = R() * Math.PI * 2, r = 285 + Math.pow(R(), 1.4) * 870, y = 3 + R() * R() * 22;
+    for (let i = 0; i < 2600; i++) {
+      const a = R() * Math.PI * 2, r = 285 + Math.pow(R(), 1.2) * (TOWN_R - 295), y = 3 + R() * R() * 22;
       out.push(Math.cos(a) * r, y, Math.sin(a) * r, i + 1);
     }
     // the Tower: its lit windows up the drums, fewer the higher
