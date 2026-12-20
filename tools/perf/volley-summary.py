@@ -61,7 +61,37 @@ def metrics(rows):
             middle("shot1_pieces"), middle("shot1_reused"), middle("shot1_place_us")]
 
 
-def summarize(file, paired, compare_affinity=False):
+BUDGET_COLUMNS = ["budget_samples", "budget_ms", "serial_cpu_ms", "over_budget",
+                  "serial_cpu_minus_budget_ms", "min_cut_pct"]
+
+
+def second_shot_budget(rows):
+    """Optimistic CPU budget from shot one's submission to shot two's deadline.
+
+    Count only the two primary handlers and the first shot's follow-up.
+    Even with zero runnable wait, queue overhead and transit, any excess
+    must come off this serial path. Compute differences per volley before
+    taking medians. Older logs can omit counters.
+    """
+    cpu_keys = ("shot1_primary_cpu_us", "shot1_followup_cpu_us", "shot2_primary_cpu_us")
+    needed = (*cpu_keys, "second_trigger_gap_ms", "confirmation_1_ms", "shot_1_ms")
+    samples = []
+    for row in rows:
+        if not all(row.get(k) for k in needed):
+            continue
+        flight = float(row["confirmation_1_ms"]) - float(row["shot_1_ms"])
+        budget = float(row["second_trigger_gap_ms"]) + 50 - flight
+        cpu = sum(float(row[k]) for k in cpu_keys) / 1000
+        if cpu > 0 and budget > 0:
+            samples.append((budget, cpu, cpu - budget, 100 * max(0, cpu - budget) / cpu))
+    if not samples:
+        return [0, "-", "-", "-", "-", "-"]
+    budget, cpu, excess, cut = zip(*samples)
+    return [len(samples), round(median(budget), 1), round(median(cpu), 1),
+            sum(x > 0 for x in excess), round(median(excess), 1), round(median(cut), 1)]
+
+
+def summarize(file, paired, compare_affinity=False, budget=False):
     groups = defaultdict(list)
     affinities = {}
     seen = set()
@@ -98,7 +128,8 @@ def summarize(file, paired, compare_affinity=False):
                      "primary1_cpu_ms", "primary1_runnable_ms", "bot_nice", "bot_pose_gaps",
                      "bot_pose_gap_p95_ms", "bot_pose_gap_max_ms", "pooled_fire_ack_p95_ms",
                      "fire_acks_within_50ms", "pooled_fire_handler_median_us", "trigger_gap_p50_ms",
-                     "confirmation1_within_50ms", "armour1_pieces", "armour1_reused", "armour1_place_ms"])
+                     "confirmation1_within_50ms", "armour1_pieces", "armour1_reused", "armour1_place_ms",
+                     *(BUDGET_COLUMNS if budget else [])])
     for key, trials in sorted(groups.items()):
         for label in ["all", "four", "double", "single", "none", "other"]:
             selected = [r for r in trials if workload(r) != "invalid" and
@@ -114,7 +145,8 @@ def summarize(file, paired, compare_affinity=False):
                 valid = sum(workload(r) != "invalid" for r in attempted)
                 used = [r for r in selected if r["build"] == build]
                 writer.writerow([affinities.get(build, key[0]), *key[1:], build,
-                                 len(attempted), valid, label, *metrics(used)])
+                                 len(attempted), valid, label, *metrics(used),
+                                 *(second_shot_budget(used) if budget else [])])
 
 
 if __name__ == "__main__":
@@ -124,5 +156,7 @@ if __name__ == "__main__":
                         help="only include pairs where both builds qualify for that row")
     parser.add_argument("--compare-affinity", action="store_true",
                         help="match pairs across CPU lists in one --after-server-cpu experiment")
+    parser.add_argument("--budget", action="store_true",
+                        help="append optimistic CPU budget for a 50 ms second confirmation")
     args = parser.parse_args()
-    summarize(args.file, args.paired, args.compare_affinity)
+    summarize(args.file, args.paired, args.compare_affinity, args.budget)
