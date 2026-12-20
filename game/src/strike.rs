@@ -1665,8 +1665,34 @@ fn meetings_with_grids(
     weapon: &Weapon,
     thrust_cos: i64,
     arm: Option<&Arm>,
+    cached: Option<&mut [ContactGrid; 2]>,
+    worn: Option<&Worn>,
+) -> (Vec<Met>, Vec<Instant>) {
+    // Decide once per strike. Ordinary thin projectiles keep the simple
+    // box scan with no overlap bookkeeping in their inner loop.
+    let size = f64::from(VOXEL_MM);
+    let grow = weapon.zones.iter().map(zone_grow).fold(size / 2.0, f64::max);
+    if grow >= 4.0 * size {
+        scan_meetings::<true>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+    } else {
+        scan_meetings::<false>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+    }
+}
+
+fn zone_grow(z: &crate::schema::Zone) -> f64 {
+    f64::from(VOXEL_MM) / 2.0 + f64::from(z.half_thickness_mm.max(0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_meetings<const PRUNE: bool>(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+    thrust_cos: i64,
+    arm: Option<&Arm>,
     mut cached: Option<&mut [ContactGrid; 2]>,
     worn: Option<&Worn>,
+    grow: f64,
 ) -> (Vec<Met>, Vec<Instant>) {
     let length = f64::from(weapon.length_mm);
     // (solid bodies, slice 3: whatever meets first) zones behind the base,
@@ -1732,13 +1758,6 @@ fn meetings_with_grids(
     }
 
     let size = f64::from(VOXEL_MM);
-    let zone_grow = |z: &crate::schema::Zone| size / 2.0 + f64::from(z.half_thickness_mm.max(0));
-    // candidates are searched with the thickest zone's growth
-    let grow = weapon
-        .zones
-        .iter()
-        .map(zone_grow)
-        .fold(size / 2.0, f64::max);
     let thrust = thrust_cos as f64 / 1000.0;
     // a point that travels less than a quarter voxel around an instant has
     // no direction worth trusting (near the pivot of a swing)
@@ -1906,6 +1925,11 @@ fn meetings_with_grids(
                     let at = |t: f64| [0, 1, 2].map(|i| la[i] + (lb[i] - la[i]) * t);
                     let len = distance2(la, lb, lb).sqrt() * (t1 - t0);
                     let pieces = ((len / size).ceil() as usize).max(1);
+                    // Pieces only bound the search. The exact test below uses
+                    // the whole segment (la, lb), so a cell in the preceding
+                    // piece has the same answer, even a miss. Never carry the
+                    // box to a new instant, bone, layer or pass.
+                    let mut previous = None;
                     for k in 0..pieces {
                         let p = at(t0 + (t1 - t0) * k as f64 / pieces as f64);
                         let q = at(t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64);
@@ -1913,54 +1937,49 @@ fn meetings_with_grids(
                         let range = |i: usize| {
                             let from = ((p[i].min(q[i]) - grow) / size).ceil() as i32;
                             let to = ((p[i].max(q[i]) + grow) / size).floor() as i32;
-                            from.max(grid.lo[i])..=to.min(grid.lo[i] + grid.dim[i] as i32 - 1)
+                            (from.max(grid.lo[i]), to.min(grid.lo[i] + grid.dim[i] as i32 - 1))
                         };
-                        let [xs, ys, zs] = [0, 1, 2].map(range);
-                        if zs.is_empty() {
-                            continue;
-                        }
-                        let z0 = *zs.start();
-                        let nz = (*zs.end() - z0 + 1) as usize;
-                        for x in xs {
-                            for y in ys.clone() {
-                                // The three ranges have already been clipped to this grid.
-                                let row = grid.index([x, y, z0]).expect("clipped to bone");
-                                for (z, &cell) in zs.clone().zip(&grid.cells[row..row + nz]) {
-                                    if cell == 0 {
+                        let cells = [0, 1, 2].map(range);
+                        let prior = if PRUNE { previous.replace(cells) } else { None };
+                        exposed_rows(cells, prior, |x, y, z0, z1| {
+                            let nz = (z1 - z0 + 1) as usize;
+                            // The three ranges have already been clipped to this grid.
+                            let row = grid.index([x, y, z0]).expect("clipped to bone");
+                            for (z, &cell) in (z0..=z1).zip(&grid.cells[row..row + nz]) {
+                                if cell == 0 {
+                                    continue;
+                                }
+                                let i = cell as usize - 1 + offset;
+                                let slot = if bits {
+                                    if seen[i / 64] & (1 << (i % 64)) != 0 {
                                         continue;
                                     }
-                                    let i = cell as usize - 1 + offset;
-                                    let slot = if bits {
-                                        if seen[i / 64] & (1 << (i % 64)) != 0 {
-                                            continue;
-                                        }
-                                        usize::MAX
-                                    } else {
-                                        let slot = first[i];
-                                        if slot != usize::MAX && met[slot].0 <= instant {
-                                            continue;
-                                        }
-                                        slot
-                                    };
-                                    let c = [x, y, z].map(|c| f64::from(c) * size);
-                                    if let Some((zone, contact, dent, along, thrusting)) =
-                                        meet(segments, on_arm, instant, &bones[bone], la, lb, c)
-                                    {
-                                        let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
-                                        if slot == usize::MAX {
-                                            if bits {
-                                                seen[i / 64] |= 1 << (i % 64);
-                                            } else {
-                                                first[i] = met.len();
-                                            }
-                                            met.push(hit);
+                                    usize::MAX
+                                } else {
+                                    let slot = first[i];
+                                    if slot != usize::MAX && met[slot].0 <= instant {
+                                        continue;
+                                    }
+                                    slot
+                                };
+                                let c = [x, y, z].map(|c| f64::from(c) * size);
+                                if let Some((zone, contact, dent, along, thrusting)) =
+                                    meet(segments, on_arm, instant, &bones[bone], la, lb, c)
+                                {
+                                    let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
+                                    if slot == usize::MAX {
+                                        if bits {
+                                            seen[i / 64] |= 1 << (i % 64);
                                         } else {
-                                            met[slot] = hit;
+                                            first[i] = met.len();
                                         }
+                                        met.push(hit);
+                                    } else {
+                                        met[slot] = hit;
                                     }
                                 }
                             }
-                        }
+                        });
                     }
                 }
             }
@@ -2255,6 +2274,48 @@ pub fn flat_at(path: &[Sample], weapon: &Weapon, edge: [i32; 3], flat_deg: i32, 
 }
 
 type V3 = [f64; 3];
+
+/// Walk a piece's clipped cell box in x/y/z order, omitting its overlap
+/// with the previous box. Bounds are inclusive. Wide pressure slabs can
+/// overlap for every row of a bone, often for many pieces in a row.
+#[inline(always)]
+fn exposed_rows(
+    cells: [(i32, i32); 3],
+    previous: Option<[(i32, i32); 3]>,
+    mut visit: impl FnMut(i32, i32, i32, i32),
+) {
+    let [(x0, x1), (y0, y1), (z0, z1)] = cells;
+    if z0 > z1 {
+        return;
+    }
+    let previous = previous.filter(|p| p[2].0 <= p[2].1);
+    let full_yz = previous.is_some_and(|[_, (a, b), (c, d)]| {
+        a <= y0 && b >= y1 && c <= z0 && d >= z1
+    });
+    if full_yz && previous.is_some_and(|p| p[0].0 <= x0 && p[0].1 >= x1) {
+        return;
+    }
+    for x in x0..=x1 {
+        let overlap = previous.filter(|p| p[0].0 <= x && x <= p[0].1);
+        if full_yz && overlap.is_some() {
+            continue;
+        }
+        for y in y0..=y1 {
+            if let Some([_, (a, b), (lo, hi)]) = overlap
+                && a <= y && y <= b
+            {
+                if z0 < lo {
+                    visit(x, y, z0, z1.min(lo - 1));
+                }
+                if z1 > hi {
+                    visit(x, y, z0.max(hi + 1), z1);
+                }
+            } else {
+                visit(x, y, z0, z1);
+            }
+        }
+    }
+}
 
 /// One bone's voxels on a dense grid of their part-local cells.
 struct BoneGrid {
@@ -11764,6 +11825,82 @@ mod carve_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn thick_slab_rows_are_the_ordered_box_difference() {
+        // Include clipped and empty ranges, touching faces, a previous
+        // row strictly inside the new one and both directions of motion.
+        let boxes = [
+            [(-2, 2), (-1, 1), (-3, 3)],
+            [(-3, 1), (0, 2), (-4, -1)],
+            [(2, 3), (-1, 2), (3, 4)],
+            [(0, 0), (0, 0), (0, 0)],
+            [(-2, 2), (-1, 1), (-1, 1)],
+            [(-2, 2), (-1, 1), (5, 7)],
+            [(1, 0), (-1, 1), (-3, 3)],
+            [(-2, 2), (1, 0), (-3, 3)],
+            [(-2, 2), (-1, 1), (1, 0)],
+        ];
+        for cells @ [(x0, x1), (y0, y1), (z0, z1)] in boxes {
+            for previous in [None].into_iter().chain(boxes.map(Some)) {
+                let mut expected = Vec::new();
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        for z in z0..=z1 {
+                            let inside = previous.is_some_and(|p| {
+                                p.into_iter().zip([x, y, z]).all(|((a, b), c)| a <= c && c <= b)
+                            });
+                            if !inside {
+                                expected.push([x, y, z]);
+                            }
+                        }
+                    }
+                }
+                let mut got = Vec::new();
+                exposed_rows(cells, previous, |x, y, a, b| {
+                    assert!(a <= b);
+                    got.extend((a..=b).map(|z| [x, y, z]));
+                });
+                assert_eq!(got, expected, "{cells:?} minus {previous:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn thick_slab_matches_full_scan_across_angles_and_clipped_faces() {
+        let bones = flat();
+        let mut placed = limb(true);
+        placed.sort_by_key(|p| p.row.tissue == Tissue::Armor);
+        let groups = [(placed.as_slice(), &bones)];
+        let weapon = crate::fall::ground(600, 400);
+        let grow = zone_grow(&weapon.zones[0]);
+        // The top layer is at y=390 mm. Check contact exactly at the
+        // grown face and a miss just beyond, in addition to centre hits.
+        let top = f32::from(ROWS - 1) * 20.0 + 10.0 + grow as f32;
+        for (axis, height) in [
+            ([300.0, 0.0, 0.0], MID_MM),
+            ([0.0, 0.0, -300.0], MID_MM),
+            ([0.0, 300.0, 0.0], MID_MM),
+            ([-180.0, 0.0, 240.0], MID_MM),
+            ([100.0, -200.0, -200.0], MID_MM),
+            ([0.0, 0.0, 300.0], top),
+            ([0.0, 0.0, 300.0], top + 0.25),
+        ] {
+            let path = [-200.0, 200.0, -200.0].map(|x| {
+                let mid = [x, height, 0.0];
+                Sample {
+                    base: [0, 1, 2].map(|i| mid[i] - axis[i]),
+                    tip: [0, 1, 2].map(|i| mid[i] + axis[i]),
+                }
+            });
+            let full = scan_meetings::<false>(
+                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, None, None, grow,
+            );
+            let pruned = meetings_in(&groups, &path, &weapon, THRUST_COS_DEFAULT, None);
+            assert_eq!(full.0.is_empty(), height > top, "{axis:?}, {height}");
+            assert_eq!(pruned.0, full.0, "{axis:?}, {height}");
+        }
     }
 
     #[test]
