@@ -5803,6 +5803,23 @@ fn behind_plate(
     }
 }
 
+/// Only these contacts can drive bone inward. A torso bruise can press
+/// on an already broken rib, but a bruise cannot break the skull inward.
+fn driven_contacts(effects: &[(VoxelKey, Effect)], body: BodyId) -> (bool, bool) {
+    let (mut torso, mut head) = (false, false);
+    for (key, effect) in effects {
+        if key.body != body {
+            continue;
+        }
+        torso |= key.part == TORSO;
+        head |= key.part == HEAD && !matches!(effect, Effect::Bruised(_));
+        if torso && head {
+            break;
+        }
+    }
+    (torso, head)
+}
+
 /// (Fix-ups, call 5) Bone this blow drives inward, crushed as a blunt
 /// blow crushes (dented away from the bone: crushed, not gone, so a brain
 /// so crushed counts as a blunt blow's, `schema`'s `BRAIN_SOUND_PM`):
@@ -5829,17 +5846,29 @@ fn driven_in(
     if rib_lung == 0 && skull_brain == 0 {
         return Ok(0);
     }
-    let (crack, crush) = breaks::skull_pm(values);
     let cheb = |a: [i16; 3], b: [i16; 3]| (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).abs()).max().unwrap_or(0);
     let mut extra: Vec<(VoxelKey, u8)> = Vec::new();
     for (body, placed, _, _) in placed_bodies {
         if crate::schema::is_loose(*body) {
             continue;
         }
-        let mine: Vec<(VoxelKey, Effect)> = outcome.effects.iter().filter(|(k, _)| k.body == *body).cloned().collect();
-        if mine.is_empty() {
+        let (torso, head) = driven_contacts(&outcome.effects, *body);
+        let check_skull = head && skull_brain > 0;
+        // Only ribs broken before this hit can be driven into the lung.
+        // Check this before loading the body's shape and its spawn cage.
+        let mut broken = Vec::new();
+        if torso && rib_lung > 0 && crate::creature::row_of(r, *body)?.breathes {
+            for row in r.breaks.range((*body, TORSO, 0)..=(*body, TORSO, u8::MAX)) {
+                let ((_, _, segment), b) = row?;
+                if b.level >= breaks::FULLY {
+                    broken.push(segment);
+                }
+            }
+        }
+        if !check_skull && broken.is_empty() {
             continue;
         }
+        let mine = outcome.effects.iter().filter(|(k, _)| k.body == *body);
         let cage = breaks::cage_for(&crate::growth::formed(r, *body)?);
         let touched: HashSet<VoxelKey> = outcome.effects.iter().map(|(k, _)| k.clone()).chain(extra.iter().map(|(k, _)| k.clone())).collect();
         // the intact voxels of `tissue` in `part` nearest `from` (within
@@ -5866,14 +5895,11 @@ fn driven_in(
             near.into_iter().take(n).map(|(_, k, code)| (k, code)).collect()
         };
         let mut mine_extra: HashMap<VoxelKey, u8> = HashMap::new();
-        if rib_lung > 0 && crate::creature::row_of(r, *body)?.breathes {
+        if !broken.is_empty() {
             let mut met: Vec<[i16; 3]> = Vec::new();
-            for row in r.breaks.range((*body, TORSO, 0)..=(*body, TORSO, u8::MAX)) {
-                let ((_, _, segment), b) = row?;
+            for segment in broken {
                 let Some(rib) = cage.ribs.iter().find(|x| x.segment == segment) else { continue };
-                if b.level >= breaks::FULLY
-                    && mine.iter().any(|(k, _)| k.part == TORSO && rib.cells.iter().any(|c| cheb(*c, [k.x, k.y, k.z]) <= 2))
-                {
+                if mine.clone().any(|(k, _)| k.part == TORSO && rib.cells.iter().any(|c| cheb(*c, [k.x, k.y, k.z]) <= 2)) {
                     met.extend(&rib.cells);
                 }
             }
@@ -5881,15 +5907,15 @@ fn driven_in(
                 mine_extra.insert(k, code);
             }
         }
-        if skull_brain > 0 && !cage.skull.is_empty() {
+        if check_skull && !cage.skull.is_empty() {
             let skull: HashSet<[i16; 3]> = cage.skull.iter().copied().collect();
-            let hit: Vec<[i16; 3]> = mine
-                .iter()
+            let hit: Vec<[i16; 3]> = mine.clone()
                 .filter(|(k, e)| k.part == HEAD && !matches!(e, Effect::Bruised(_)) && skull.contains(&[k.x, k.y, k.z]))
                 .map(|(k, _)| [k.x, k.y, k.z])
                 .collect();
             if !hit.is_empty() {
-                let effects: HashMap<&VoxelKey, Effect> = mine.iter().map(|(k, e)| (k, *e)).collect();
+                let (crack, crush) = breaks::skull_pm(values);
+                let effects: HashMap<&VoxelKey, Effect> = mine.map(|(k, e)| (k, *e)).collect();
                 let head: Vec<([i16; 3], VoxelRow)> = placed
                     .iter()
                     .filter(|p| p.key.part == HEAD)
@@ -8517,6 +8543,22 @@ mod tests {
         let db = schema::memory();
         bodies::spawn(&db, PLAYER, "player").unwrap();
         db.read(|r| body_cells(r, PLAYER)).unwrap()
+    }
+
+    #[test]
+    fn driven_contacts_distinguish_torso_and_head_bruises_per_body() {
+        let hit = |body, part, effect| (VoxelKey { body, part, x: 0, y: 0, z: 0 }, effect);
+        let mut effects = vec![
+            hit(PLAYER, HIPS, Effect::Removed),
+            hit(PLAYER, HEAD, Effect::Bruised(2)),
+            hit(CLONE, HEAD, Effect::Dented(1)),
+        ];
+        assert_eq!(driven_contacts(&effects, PLAYER), (false, false));
+        assert_eq!(driven_contacts(&effects, CLONE), (false, true));
+        effects.push(hit(PLAYER, TORSO, Effect::Bruised(1)));
+        assert_eq!(driven_contacts(&effects, PLAYER), (true, false));
+        effects.push(hit(PLAYER, HEAD, Effect::Removed));
+        assert_eq!(driven_contacts(&effects, PLAYER), (true, true));
     }
 
     #[test]
