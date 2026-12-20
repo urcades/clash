@@ -440,6 +440,8 @@ pub struct ArmourCell {
     pub item: ItemId,
     pub index: u16,
     pub material: ItemMaterial,
+    /// Index in items::MATERIALS from the same row as the impact properties.
+    pub material_id: u8,
     pub pushed: bool,
     pub mark: u8,
     /// How thick its piece is against a blow, per mille of one layer's:
@@ -817,7 +819,7 @@ fn resolve_halted(
         return (outcome, false);
     }
 
-    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids);
+    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids, worn);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -909,19 +911,9 @@ fn resolve_halted(
         }
     }
     let mut layers: Vec<Option<Layer>> = (0..groups.len()).map(|_| None).collect();
-    // per group, its intact eye voxels by (part, cell): which eye
-    let eyes: Vec<HashMap<(PartIx, i16, i16, i16), u8>> = groups
-        .iter()
-        .map(|(placed, _)| {
-            placed
-                .iter()
-                .filter(|p| p.row.state == VoxelState::Intact)
-                .filter_map(|p| {
-                    eye_of(p.row.tissue).map(|e| ((p.key.part, p.key.x, p.key.y, p.key.z), e))
-                })
-                .collect()
-        })
-        .collect();
+    // Only a blow bruising skin can swell adjacent eyes shut. Avoid a
+    // whole-body scan for every fragment stopped by armour.
+    let mut eyes: Vec<Option<FxMap<(PartIx, i16, i16, i16), u8>>> = vec![None; groups.len()];
     // (deeper cuts, slice 2) per met voxel, whether a voxel of its body's
     // flesh (not bone, not worn armour) is met after it: an edge goes
     // around a bone it cannot shear only while there is flesh left to cut
@@ -1205,9 +1197,16 @@ fn resolve_halted(
             // branches below
             let mut shuts: Vec<(u8, u8)> = Vec::new();
             if p.row.tissue == Tissue::Skin && level > 0 {
+                let nearby = eyes[g].get_or_insert_with(|| {
+                    groups[g].0.iter()
+                        .filter(|v| v.row.state == VoxelState::Intact)
+                        .filter_map(|v| eye_of(v.row.tissue)
+                            .map(|e| ((v.key.part, v.key.x, v.key.y, v.key.z), e)))
+                        .collect()
+                });
                 let k = &p.key;
                 for (dx, dy, dz) in FACE_STEPS {
-                    if let Some(&e) = eyes[g].get(&(k.part, k.x + dx, k.y + dy, k.z + dz))
+                    if let Some(&e) = nearby.get(&(k.part, k.x + dx, k.y + dy, k.z + dz))
                         && !shuts.iter().any(|(had, _)| *had == e)
                     {
                         shuts.push((e, level));
@@ -1656,7 +1655,7 @@ fn meetings_in(
     thrust_cos: i64,
     arm: Option<&Arm>,
 ) -> (Vec<Met>, Vec<Instant>) {
-    meetings_with_grids(groups, path, weapon, thrust_cos, arm, None)
+    meetings_with_grids(groups, path, weapon, thrust_cos, arm, None, None)
 }
 
 fn meetings_with_grids(
@@ -1666,6 +1665,7 @@ fn meetings_with_grids(
     thrust_cos: i64,
     arm: Option<&Arm>,
     mut cached: Option<&mut [ContactGrid; 2]>,
+    worn: Option<&Worn>,
 ) -> (Vec<Met>, Vec<Instant>) {
     let length = f64::from(weapon.length_mm);
     // (solid bodies, slice 3: whatever meets first) zones behind the base,
@@ -1863,7 +1863,9 @@ fn meetings_with_grids(
         // (items as matter, slice 3a-2: a body's worn armour, after its own
         // voxels, is searched on a grid of its own: cloth and mail lie on
         // the very cells of skin, and neither hides the other)
-        let split = all_placed.iter().position(|p| p.row.tissue == Tissue::Armor).unwrap_or(all_placed.len());
+        let split = worn.and_then(|w| w.start.get(g).copied()).unwrap_or_else(|| {
+            all_placed.iter().position(|p| p.row.tissue == Tissue::Armor).unwrap_or(all_placed.len())
+        });
         for (layer, offset, placed) in [(0, 0, &all_placed[..split]), (1, split, &all_placed[split..])] {
         if placed.is_empty() {
             continue;
@@ -2305,20 +2307,53 @@ struct ContactGrid {
 }
 
 impl ContactGrid {
-    fn get(&mut self, placed: &[Placed]) -> &[Option<BoneGrid>] {
-        let address = |p: &Placed| {
-            (u64::from(p.bone) << 48)
-                | (u64::from(p.key.x as u16) << 32)
-                | (u64::from(p.key.y as u16) << 16)
-                | u64::from(p.key.z as u16)
-        };
-        if placed.len() != self.layout.len()
-            || !placed.iter().map(address).eq(self.layout.iter().copied())
-        {
-            self.grids = BoneGrid::all(placed);
-            self.layout.clear();
-            self.layout.extend(placed.iter().map(address));
+    fn address(p: &Placed) -> u64 {
+        (u64::from(p.bone) << 48)
+            | (u64::from(p.key.x as u16) << 32)
+            | (u64::from(p.key.y as u16) << 16)
+            | u64::from(p.key.z as u16)
+    }
+
+    // A hole in the middle of a limb shifts subsequent indices but
+    // usually leaves the bounds intact. Fill the old storage in order
+    // (the last occupant of a cell wins), checking the six faces as we
+    // go. Keep the exact same clipping bounds as BoneGrid::all. If a
+    // face or a bone disappears, get() discards this partial result.
+    fn refill(&mut self, placed: &[Placed]) -> bool {
+        let mut faces = [0u8; rig::BONES];
+        for grid in self.grids.iter_mut().flatten() {
+            grid.cells.fill(0);
         }
+        self.layout.clear();
+        for (i, p) in placed.iter().enumerate() {
+            let b = usize::from(p.bone);
+            let Some(grid) = &mut self.grids[b] else { return false };
+            let c = [p.key.x, p.key.y, p.key.z].map(i32::from);
+            let Some(at) = grid.index(c) else { return false };
+            let mut mask = 0u8;
+            for axis in 0..3 {
+                let d = (c[axis] - grid.lo[axis]) as usize;
+                mask |= (u8::from(d == 0) | (u8::from(d + 1 == grid.dim[axis]) << 1)) << (2 * axis);
+            }
+            faces[b] |= mask;
+            grid.cells[at] = i as u32 + 1;
+            self.layout.push(Self::address(p));
+        }
+        self.grids.iter().zip(faces).all(|(grid, mask)| grid.is_none() || mask == 0b11_11_11)
+    }
+
+    fn get(&mut self, placed: &[Placed]) -> &[Option<BoneGrid>] {
+        if placed.len() == self.layout.len()
+            && placed.iter().map(Self::address).eq(self.layout.iter().copied())
+        {
+            return &self.grids;
+        }
+        if placed.len() < self.layout.len() && self.refill(placed) {
+            return &self.grids;
+        }
+        self.grids = BoneGrid::all(placed);
+        self.layout.clear();
+        self.layout.extend(placed.iter().map(Self::address));
         &self.grids
     }
 }
@@ -4734,14 +4769,18 @@ fn apply_as(
             }
             // tx.read() is the start-of-strike snapshot. A blow cutting a
             // feeling nerve is still felt, just as before the tissue edits.
-            let numb_before = crate::cords::numb(&tx.read(), *body)?;
+            let mut numb_before = None;
             let mut b = crate::pain::Blow::default();
             for ((k, e), _) in outcome.effects.iter().zip(&outcome.contacts) {
                 if k.body != *body {
                     continue;
                 }
                 // (cords) a numb part feels nothing of a blow
-                if crate::cords::is_numb(numb_before, k.part) {
+                let numb = match numb_before {
+                    Some(mask) => mask,
+                    None => *numb_before.insert(crate::cords::numb(&tx.read(), *body)?),
+                };
+                if crate::cords::is_numb(numb, k.part) {
                     continue;
                 }
                 let t = rows[k].tissue;
@@ -6897,7 +6936,8 @@ fn place_armour(
                     world_mm,
                 });
                 mine.push(ArmourCell {
-                    item, index, material: material.clone(), pushed: v.state == crate::items::PUSHED, mark: v.mark,
+                    item, index, material: material.clone(), material_id: v.material,
+                    pushed: v.state == crate::items::PUSHED, mark: v.mark,
                     thick_pm, thick_dent_pm, plate: *plate, soft: *soft, brittle: material.shatter_pm > 0,
                 });
                 any = true;
@@ -11632,6 +11672,54 @@ mod carve_tests {
         check(&mut cached, &placed);
         placed.remove(1);
         check(&mut cached, &placed);
+    }
+
+    #[test]
+    fn fragment_grid_refill_preserves_contacts_and_bounds() {
+        let arms = Arms::new();
+        let bones = flat();
+        let path = through_the_middle();
+        let mut placed = limb(true);
+        placed.sort_by_key(|p| p.row.tissue == Tissue::Armor);
+        let mut grids: [ContactGrid; 2] = Default::default();
+        let check = |grids: &mut [ContactGrid; 2], cells: &[Placed]| {
+            let groups = [(cells, &bones)];
+            let cold = meetings_in(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None);
+            let warm = meetings_with_grids(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None, Some(grids), None);
+            assert!(!cold.0.is_empty());
+            assert_eq!(warm.0, cold.0);
+            let split = cells.partition_point(|p| p.row.tissue != Tissue::Armor);
+            for (cache, layer) in grids.iter().zip([&cells[..split], &cells[split..]]) {
+                let shape = |g: &Option<BoneGrid>| g.as_ref().map(|b| (b.lo, b.dim, b.cells.clone()));
+                assert!(cache.grids.iter().map(shape).eq(BoneGrid::all(layer).iter().map(shape)));
+            }
+        };
+        // Duplicate armour occupants must keep the same winner as a
+        // fresh scan when an earlier cell vanishes from each layer.
+        let overlapping = placed
+            .iter()
+            .find(|p| p.row.tissue == Tissue::Armor && p.key.y == MID && p.key.z == 0)
+            .unwrap()
+            .clone();
+        placed.push(overlapping);
+        check(&mut grids, &placed);
+        let buffers = |g: &[ContactGrid; 2]| g.each_ref().map(|layer| {
+            layer.grids[usize::from(LOWER_LEFT_ARM)].as_ref().unwrap().cells.as_ptr()
+        });
+        let before = buffers(&grids);
+        placed.retain(|p| !(p.key.y == MID && p.key.x > 0 && p.key.z == 0));
+        check(&mut grids, &placed);
+        assert_eq!(buffers(&grids), before);
+        // Shrinking a face, losing a bone and growing new tissue must all
+        // restore exact bounds even after partially filling the old grid.
+        placed.retain(|p| p.key.y > 0);
+        check(&mut grids, &placed);
+        let mut extra = placed[0].clone();
+        extra.bone = (extra.bone + 1) % rig::BONES as u8;
+        placed.insert(0, extra);
+        check(&mut grids, &placed);
+        placed.remove(0);
+        check(&mut grids, &placed);
     }
 
     /// Creatures, slice 1b: the same sword on the same limb cuts less deep

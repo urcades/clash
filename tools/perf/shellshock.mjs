@@ -215,10 +215,13 @@ try {
     }
   }
   const roster = shooter.roster;
-  assert.equal(roster.filter(name => /^Bot \d+$/.test(name)).length, expected - humans);
+  // volley.py retains the first assertion line even when setup fails before
+  // there is a JSON result. Distinguish a missing bot from missing ammunition.
+  const present = roster.filter(name => /^Bot \d+$/.test(name)).length;
+  assert.equal(present, expected - humans, `expected ${expected - humans} bots, found ${present}`);
   const rounds = [...shooter.arrows].filter(([, a]) => a.kind === "quiver" && a.bow === +shooter.gun && a.slot < 30)
     .sort((a, b) => a[1].slot - b[1].slot).slice(0, 12);
-  assert.equal(rounds.length, 12);
+  assert.equal(rounds.length, 12, `expected 12 rounds for rifle ${shooter.gun}, found ${rounds.length}`);
   assert.equal(Number(weather.split(" ")[0]),kind,weather);
   const nice = process.env.BOT_NICE;
   const hosts = nice === undefined ? null : botPriority(+nice, true);
