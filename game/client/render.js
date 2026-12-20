@@ -158,7 +158,7 @@ window.Render = (() => {
   const FLAKES_MOST = 6000, FLAKE_BOX = 10, FLAKE_TALL = 6, FLAKE_FALL = 1.1, SNOW_UPLOADS = 3;
   const LIT_DAY = 0.77; // the plain things' light (drops, water, smoke) at a clear midday: drawn as before then
   // (weather and light, slice L3) light through the air (Air's: frame.air)
-  const AIR_DIV = [2, 4]; // the in-scattering's pass is drawn at 1 / this of the screen's width and height: the first up to AIR_BIG pixels, else the second
+  const AIR_DIV = [2, 4]; // the in-scattering's pass is drawn at 1 / this of the screen's width and height: the first up to AIR_BIG native pixels, else the second
   const AIR_BIG = 1.1e6; // screen pixels
   const AIR_STEPS = 24; // its steps along each ray
   const AIR_MARCH = 60; // m: the most it steps through (beyond it the even air alone, lit unshadowed)
@@ -2688,7 +2688,7 @@ void main() {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
     for (const c of a.chunks.concat(a.falling, a.moving)) dropChunk(gl, c);
-    a.lod = lod && window.Lod ? { ...lod, queue: new Set() } : null;
+    a.lod = lod && window.Lod ? { ...lod, queue: new Set(), cellGroups: new Map(), drawId: 0 } : null;
     a.chunks = pieces(a, meshes).map((m) => uploadPiece(gl, a, m));
     a.falling = [];
     a.moving = [];
@@ -2704,16 +2704,20 @@ void main() {
     return t;
   }
   function dropChunk(gl, c) {
-    gl.deleteBuffer(c.buf); gl.deleteBuffer(c.ibuf); gl.deleteVertexArray(c.vao);
+    gl.deleteBuffer(c.buf);
+    if (c.ibuf) gl.deleteBuffer(c.ibuf); // shared quad indices live with the arena
+    gl.deleteVertexArray(c.vao);
     for (const l of c.lods || []) if (l && l.vao) dropChunk(gl, l);
   }
   // (far chunks) the meshes cut into cubes when the place is drawn simply far off
-  const pieces = (a, meshes) => (a.lod ? window.Lod.split(meshes, a.lod.size) : meshes);
+  // A worker batch already contains packed cubes. Live edits and the
+  // synchronous fallback still arrive as whole columns.
+  const pieces = (a, meshes) => (a.lod && !meshes[0]?.box ? window.Lod.split(meshes, a.lod.size) : meshes);
   function uploadPiece(gl, a, m) {
-    const c = uploadChunk(gl, m);
+    const c = uploadChunk(gl, m, a);
     if (a.lod && m.box) {
       c.box = m.box;
-      c.ground = window.Lod.ground(m, a.lod.groundCount);
+      c.ground = m.data ? m.ground : window.Lod.ground(m, a.lod.groundCount);
       c.lods = LOD_CELLS.map(() => null);
       c.level = 0;
     }
@@ -2724,7 +2728,10 @@ void main() {
     if (r.failed) return;
     const gl = r.gl, a = r.arena;
     if (a.lod) {
-      // (far chunks: a key is several cubes, all made again)
+      // New coarse meshes can reflect edits anywhere in the cube or its
+      // margin. Give them fresh groups. Existing meshes keep their old
+      // group references. Ordinary worker appends don't change the world.
+      a.lod.cellGroups.clear();
       const keys = new Set(meshes.map((m) => m.key));
       for (const c of a.chunks) if (keys.has(c.key)) { dropChunk(gl, c); a.lod.queue.delete(c); }
       a.chunks = a.chunks.filter((c) => !keys.has(c.key));
@@ -2744,10 +2751,18 @@ void main() {
   function addChunks(r, meshes) {
     if (r.failed || !meshes.length) return;
     const gl = r.gl, a = r.arena;
-    if (a.lod) { updateChunks(r, meshes); return; } // (far chunks: a key is several cubes, all replaced)
+    if (a.lod) {
+      if (!meshes[0].box) { updateChunks(r, meshes); return; }
+      // Each worker cube is delivered once. A single key can straddle
+      // frames, so keep its earlier cubes. A local edit still replaces the
+      // entire key via updateChunks and invalidates pending pieces in main.
+      for (const m of meshes) a.chunks.push(uploadPiece(gl, a, m));
+      a.version++;
+      return;
+    }
     const at = new Map(a.chunks.map((c, i) => [c.key, i]));
     for (const m of meshes) {
-      const c = uploadChunk(gl, m), i = at.get(m.key);
+      const c = uploadChunk(gl, m, a), i = at.get(m.key);
       if (i !== undefined) { dropChunk(gl, a.chunks[i]); a.chunks[i] = c; } else { at.set(m.key, a.chunks.length); a.chunks.push(c); }
     }
     a.version++; // (L1: the shadows drawn again)
@@ -2765,6 +2780,7 @@ void main() {
     const a = r.arena, L = a.lod;
     if (!L) return list;
     L.queue.clear(); // (only what this frame wants)
+    const drawId = ++L.drawId;
     let n = 0;
     for (const c of list) {
       if (!c.lods) { list[n++] = c; continue; }
@@ -2772,7 +2788,7 @@ void main() {
       const px = pxPerM / Math.max(1, Math.hypot(dx, dy, dz)); // pixels a metre there
       if (Math.max(c.hi[0] - c.lo[0], c.hi[1] - c.lo[1], c.hi[2] - c.lo[2]) * px < LOD_HIDE) continue;
       let level = 0;
-      for (let i = 0; i < LOD_CELLS.length; i++) if ((LOD_CELLS[i] / 1000) * px * (i < c.level ? LOD_BACK : 1) < LOD_PX) level = i + 1;
+      for (let i = 0; i < LOD_CELLS.length; i++) if ((LOD_CELLS[i] / 1000) * px < LOD_PX * (i < c.level ? LOD_BACK : 1)) level = i + 1;
       c.level = level;
       // the finest level made at or under the one wanted
       let use = c;
@@ -2780,6 +2796,16 @@ void main() {
         const l = c.lods[i - 1];
         if (l) { use = l; break; }
         if (i === level) L.queue.add(c);
+      }
+      // A coarse mesh begins with this piece's ground, followed by the
+      // same cells for every piece sharing the box, level and edit state.
+      // Keep the first visible copy. Another piece may lead next frame.
+      if (use.cellGroup) {
+        if (use.cellGroup.drawId === drawId) {
+          if (use.groundDraw) list[n++] = use.groundDraw;
+          continue;
+        }
+        use.cellGroup.drawId = drawId;
       }
       if (use.count) list[n++] = use;
     }
@@ -2795,9 +2821,19 @@ void main() {
       L.queue.delete(c);
       for (let i = c.level; i > 0; i--) {
         if (c.lods[i - 1]) continue;
-        const m = L.coarse(c.box, c.ground, LOD_CELLS[i - 1]);
+        const cell = LOD_CELLS[i - 1], m = L.coarse(c.box, c.ground, cell);
         const l = uploadChunk(r.gl, m);
         l.key = c.key;
+        // Group on upload so selection needs no per-frame keys. Key the
+        // actual mesh, since the requested level may still be building.
+        const ground = c.ground ? 6 * c.ground.faces : 0;
+        if (m.box === c.box && l.count > ground) {
+          const key = cell + ":" + c.box.join(",");
+          let group = L.cellGroups.get(key);
+          if (!group) L.cellGroups.set(key, (group = { drawId: 0 }));
+          l.cellGroup = group;
+          if (ground) l.groundDraw = { vao: l.vao, count: ground };
+        }
         c.lods[i - 1] = l;
         break; // (the finer ones, if wanted, next time)
       }
@@ -2894,9 +2930,12 @@ void main() {
   // (4 bytes), (bodies, slice 3) its block (u32))
   // (load in the background: a chunk the place's worker packed, Place.pack,
   // comes with its `data` and bounds; one from Place.mesh is packed here)
-  function uploadChunk(gl, m) {
+  function uploadChunk(gl, m, arena = null) {
     const { data, lo, hi } = m.data ? m : window.Place.pack(m);
-    const vao = gl.createVertexArray(), buf = gl.createBuffer(), ibuf = gl.createBuffer();
+    // Only negotiated worker quads share the index buffer. Keep explicit
+    // index data (older workers, edits and other meshes) exactly as supplied.
+    const shared = arena && m.index === null;
+    const vao = gl.createVertexArray(), buf = gl.createBuffer(), ibuf = shared ? null : gl.createBuffer();
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
@@ -2908,11 +2947,22 @@ void main() {
     gl.vertexAttribIPointer(2, 4, gl.UNSIGNED_BYTE, 28, 20);
     gl.enableVertexAttribArray(3);
     gl.vertexAttribIPointer(3, 1, gl.UNSIGNED_INT, 28, 24);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
+    if (shared) {
+      // Grow the same WebGLBuffer so previously bound VAOs remain valid.
+      const q = arena.quads || (arena.quads = { buffer: gl.createBuffer(), capacity: 0 });
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, q.buffer);
+      if (q.capacity < m.faces) {
+        const capacity = 2 ** Math.ceil(Math.log2(Math.max(1024, m.faces)));
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, window.Place.quadIndices(capacity), gl.STATIC_DRAW);
+        q.capacity = capacity;
+      }
+    } else {
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibuf);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, m.index, gl.STATIC_DRAW);
+    }
     gl.bindVertexArray(null);
     // (L2: its bounds, m, for the flames' shadows)
-    return { key: m.key, vao, buf, ibuf, count: m.index.length, lo, hi };
+    return { key: m.key, vao, buf, ibuf, count: shared ? 6 * m.faces : m.index.length, lo, hi };
   }
   // (the yard, worn) which patterns take the wear: stone's (flags, cobbles,
   // ashlar, rock); statues and their hollows are carved (no worn edges or
@@ -3064,13 +3114,18 @@ void main() {
   function fit(r, budget) {
     const native = window.devicePixelRatio || 1;
     const dpr = budget ? Math.min(native, budget === 1 ? 1.25 : 1) : native;
-    const w = Math.max(1, Math.round(r.canvas.clientWidth * dpr));
-    const h = Math.max(1, Math.round(r.canvas.clientHeight * dpr));
+    const width = r.canvas.clientWidth, height = r.canvas.clientHeight;
+    const w = Math.max(1, Math.round(width * dpr));
+    const h = Math.max(1, Math.round(height * dpr));
     if (r.canvas.width !== w || r.canvas.height !== h) {
       r.canvas.width = w;
       r.canvas.height = h;
     }
     r.gl.viewport(0, 0, w, h);
+    // Keep the native air divisor through budget changes. A lower DPR
+    // crossing AIR_BIG can otherwise increase the ray count.
+    const nativePixels = Math.round(width * native) * Math.round(height * native);
+    return nativePixels <= AIR_BIG ? AIR_DIV[0] : AIR_DIV[1];
   }
 
   // Sets program p's murk uniforms for `blind` (Sight.frame, or null: none),
@@ -3101,15 +3156,28 @@ void main() {
   const IDENTITY2 = new Float32Array(32).fill(0).map((_, i) => (i % 16) % 5 === 0 ? 1 : 0);
   const LIFTED = new Float32Array(IDENTITY);
 
-  // (weather and light, slice L1) The sky map (Sky.map's: { x0, z0, cell,
-  // w, d, top }) uploaded, whole; null: none (every point sees the sky).
-  function setSkyMap(r, map) {
+  // Sky.touch supplies one rectangle per version. Replace the whole texture
+  // on a new map, a missed update, or a burst with too many separate uploads.
+  function setSkyMap(r, map, patches) {
     if (r.failed) return;
     const gl = r.gl;
-    if (!map) { r.sky.box = [0, 0, 0, 0]; return; }
+    if (!map) { r.sky.box = [0, 0, 0, 0]; r.sky.source = null; return; }
     gl.bindTexture(gl.TEXTURE_2D, r.sky.map);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, map.w, map.d, 0, gl.RED, gl.FLOAT, map.top);
+    if (patches && patches.length <= 32 && r.sky.source === map.top && r.sky.version + patches.length === map.version) {
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, map.w);
+      try {
+        for (const { x, y, w, h } of patches) {
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RED, gl.FLOAT, map.top, y * map.w + x);
+        }
+      } finally {
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      }
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, map.w, map.d, 0, gl.RED, gl.FLOAT, map.top);
+    }
+    r.sky.source = map.top;
+    r.sky.version = map.version;
     r.sky.box = [map.x0, map.z0, 1 / (map.w * map.cell), 1 / (map.d * map.cell)];
   }
 
@@ -3424,8 +3492,10 @@ void main() {
         view(i);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.uniformMatrix4fv(place.viewProj, false, s.vp, 16 * i, 16);
-        // (far chunks) only those in the cascade's box (its light's view)
-        drawChunks(a.lod ? visibleChunks(a.chunks, viewPlanes(s.vp.subarray(16 * i, 16 * i + 16)), s.cast || (s.cast = [])) : a.chunks, false);
+        // Off-camera geometry can cast into view. Test against the light's
+        // actual clip volume on every map, including those without LOD.
+        const planes = viewPlanes(s.vp.subarray(16 * i, 16 * i + 16));
+        drawChunks(visibleChunks(a.chunks, planes, s.cast || (s.cast = [])), false);
       }
       if (stills.length) {
         const v = s.voxel;
@@ -3577,8 +3647,8 @@ void main() {
   // (L2) The flames' shadows: for each slot given out this frame, the place
   // and the bodies that have stood still a while (FLAME_SETTLE frames: the
   // racks' weapons, a body lying dead) drawn into the kept atlas when the
-  // slot is new or what stands still near it changed; that slot's row copied
-  // to the live atlas; then the bodies that move (not the one the flame
+  // slot is new or what stands still near it changed. Refresh the live row
+  // when needed, then draw the bodies that move (except the one the flame
   // burns on), the falling pieces and the mechanisms' parts drawn in, each
   // face only what can be in it.
   const FLAME_SETTLE = 20; // frames a body keeps its pose before its shadow is kept
@@ -3671,7 +3741,10 @@ void main() {
           gl.useProgram(place.prog);
           gl.uniformMatrix4fv(place.model, false, IDENTITY);
           gl.uniformMatrix4fv(place.viewProj, false, CUBE_VP);
-          for (const ch of chunks) {
+          // The spherical reach test is shared. Each face sees a different
+          // subset, including chunks crossing a seam on both faces.
+          const face = visibleChunks(chunks, viewPlanes(CUBE_VP), cube.cast || (cube.cast = []));
+          for (const ch of face) {
             gl.bindVertexArray(ch.vao);
             gl.drawElements(gl.TRIANGLES, ch.count, gl.UNSIGNED_INT, 0);
           }
@@ -3681,10 +3754,17 @@ void main() {
       }
     }
     gl.disable(gl.SCISSOR_TEST);
-    // each slot's row copied to the live one
+    // A live row stays identical to the kept one until a moving caster
+    // writes it. Restore that row even if the caster just left or the slot
+    // spent frames inactive. A reassigned or rebuilt slot always copies.
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, cube.still.fb);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, cube.live.fb);
-    for (const { slot } of cast) gl.blitFramebuffer(0, slot * T, 6 * T, (slot + 1) * T, 0, slot * T, 6 * T, (slot + 1) * T, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    for (const { slot, redo } of cast) {
+      const row = cube.slots[slot];
+      if (!redo && !row.dirty) continue;
+      gl.blitFramebuffer(0, slot * T, 6 * T, (slot + 1) * T, 0, slot * T, 6 * T, (slot + 1) * T, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      row.dirty = false;
+    }
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, cube.live.fb);
     gl.enable(gl.SCISSOR_TEST);
@@ -3699,6 +3779,7 @@ void main() {
       const { p, reach } = c.light;
       const moving = parts.filter((ch) => { const bx = at(ch); return !bx || nearChunk(bx, p, reach); });
       if (!c.moving.length && !moving.length) continue;
+      cube.slots[c.slot].dirty = true;
       for (let f = 0; f < 6; f++) {
         const here = c.moving.filter((e) => inFace(f, e.o));
         if (!here.length && !moving.length) continue;
@@ -3726,10 +3807,10 @@ void main() {
   // screen is: colour and depth), their depth and colour resolved into
   // textures, and the pass's own (1 / AIR_DIV a side; half floats where
   // they can be drawn to). Null if they cannot be made (then no air).
-  function airTargets(r, w, h) {
+  function airTargets(r, w, h, div) {
     const a = r.air, gl = r.gl;
     if (a.failed) return null;
-    if (a.t && a.size[0] === w && a.size[1] === h) return a.t;
+    if (a.t && a.size[0] === w && a.size[1] === h && a.t.div === div) return a.t;
     if (a.t) {
       for (const x of a.t.free) (x.fb ? gl.deleteFramebuffer : x.rb ? gl.deleteRenderbuffer : gl.deleteTexture).call(gl, x.fb || x.rb || x.tex);
       a.t = null;
@@ -3762,7 +3843,6 @@ void main() {
       free.push({ fb });
       return { fb, ok: gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE };
     };
-    const div = w * h <= AIR_BIG ? AIR_DIV[0] : AIR_DIV[1];
     const lw = Math.max(1, Math.ceil(w / div)), lh = Math.max(1, Math.ceil(h / div));
     const depth = tex(gl.DEPTH_COMPONENT24, w, h, gl.NEAREST), color = tex(gl.RGBA8, w, h, gl.NEAREST);
     const scatter = tex(a.half ? gl.RGBA16F : gl.RGBA8, lw, lh, gl.NEAREST);
@@ -3908,7 +3988,7 @@ void main() {
     // (L2) the flames lighting this frame, and their shadows
     const flames = chooseFlames(r, frame.flameLights, [eye[12], eye[13], eye[14]], frame.budget);
     flameShadowPass(r, frame);
-    fit(r, frame.budget);
+    const airDiv = fit(r, frame.budget);
     // (L3) the air: when there is anything in it, what is solid is drawn
     // off screen, the air's pass laid over it, then the see-through
     // things, then all of it onto the screen; with nothing in it, as before
@@ -3917,7 +3997,7 @@ void main() {
     const filterOn = !!(paint.filter && r.air && r.air.paint);
     // (the tower greybox) its far view's clouds read the scene's depth: off screen too
     const vista = frame.vista && window.Vista ? frame.vista : null;
-    const offT = airOn || filterOn || vista ? airTargets(r, gl.drawingBufferWidth, gl.drawingBufferHeight) : null;
+    const offT = airOn || filterOn || vista ? airTargets(r, gl.drawingBufferWidth, gl.drawingBufferHeight, airDiv) : null;
     const airT = airOn ? offT : null;
     if (offT) gl.bindFramebuffer(gl.FRAMEBUFFER, offT.scene.fb);
     // the sky: murked by the lesser eye (all of it only when both are blind)
@@ -4023,7 +4103,7 @@ void main() {
       shown.push({ b, body, own: !inBatch, lit: lit && lit.count > 0 ? lit : null });
     }
     // Share the camera list between depth and colour. Off-camera chunks
-    // can cast shadows, so light passes still read the full arena.
+    // can cast shadows, so light passes build their own lists.
     const visible = lodChunks(r, visibleChunks(r.arena.chunks, planes, r.arena.visible), [eye[12], eye[13], eye[14]], (frame.proj[5] * gl.drawingBufferHeight) / 2);
     const S = r.shadow, depthFirst = !!(S && S.place.prog && S.voxel.prog) && !r.depthOff;
     if (depthFirst) {
@@ -4581,5 +4661,5 @@ void main() {
   // the shader sources (the tests read them)
   const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
-  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, fit, lodChunks, shadowPass, flameShadowPass, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
 })();

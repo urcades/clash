@@ -369,6 +369,51 @@ test("a_drop_lands_on_the_first_voxel_of_a_body_it_meets", () => {
   assert.equal(hit([1, 1.2, 1], [1, 1.1, 1], -1), null);
 });
 
+test("crowded drop paths match testing each body in order, including across columns and frames", () => {
+  const m = 0.025, cache = new Map();
+  const skin = { ...block(2, [-0.01, 1, -1.01], 1, m), stamp: 1 };
+  const shell = { ...block(21, skin.centre.slice(), 1, m), of: 2 };
+  const bodies = [shell, skin, ...Array.from({ length: 18 }, (_, i) =>
+    block(100 + i, [i % 6 - 3, 0.5, Math.floor(i / 6) - 1], 3, m))];
+  const water = (x) => x > 7 ? 0.3 : null;
+  function frame() {
+    const actual = Blood.hitter(bodies, m, cache, water);
+    const empty = Blood.hitter([], m, null, water);
+    // Each one-body query uses the direct sphere scan. Strictly earlier
+    // landings win, leaving the environment first and ties in list order.
+    const single = bodies.map(b => Blood.hitter([b], m, null, water));
+    return (p0, p1, skip = -1) => {
+      let best = empty(p0, p1, skip);
+      for (const hit of single) {
+        const h = hit(p0, p1, skip);
+        if (h && (!best || h.t < best.t)) best = h;
+      }
+      const got = actual(p0, p1, skip);
+      assert.deepEqual(got, best);
+      return got;
+    };
+  }
+  const check = frame();
+  assert.equal(check([0.24, 1, -0.76], [-0.01, 1, -1.01]).body, shell.id);
+  assert.equal(check(skin.centre, skin.centre, shell.id).body, skin.id);
+  assert.equal(check(skin.centre, skin.centre, skin.id), null); // skip both layers
+  assert.equal(check([-10, 0.5, 0], [10, 0.5, 0]).body, 106);
+  assert.equal(check([6, 1, 0], [6, -1, 0]).kind, "floor");
+  assert.equal(check([8, 1, 0], [8, -1, 0]).kind, "water");
+  assert.equal(check([5, 1, 0], [5, 1, 0]), null);
+  for (const b of bodies) {
+    const [x, y, z] = b.centre;
+    check([x - 0.25, y, z + 0.25], [x, y, z]);
+    check([x, 5, z], [x, -5, z]);
+  }
+  skin.world.set([5, 1, 2]);
+  skin.centre = [5, 1, 2];
+  skin.stamp++;
+  const moved = frame();
+  assert.equal(moved([5, 2, 2], [5, -1, 2]).body, skin.id);
+  assert.equal(moved(shell.centre, shell.centre, shell.id), null);
+});
+
 test("a_wound_is_placed_by_its_bone", () => {
   // bone: turned 90° about y (x → −z), at (1, 2, 3)
   const bones = new Float32Array(16 * 2);
