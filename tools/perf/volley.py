@@ -21,6 +21,19 @@ def stats(log, name):
             yield {k: int(v) for k, v in re.findall(r"([a-z_]+)=(\d+)", line)}
 
 
+def add_server_timings(row, log, shots, valid):
+    # Ordered shot replies identify rounds only for a complete volley.
+    # Join triggers by round ID in case another player's input intervened.
+    fires = {e["round"]: e for e in stats(log, "fire") if e["body"] == 1}
+    for i in range(12):
+        shot = shots[i] if valid else {}
+        fire = fires.get(shot.get("round"), {})
+        for key in ("dispatch_us", "reply_us", "followup_us", "followup_cpu_us", "followup_runnable_us"):
+            row[f"shot{i+1}_{key}"] = shot.get(key, "")
+        for key in ("dispatch_us", "reply_us"):
+            row[f"fire{i+1}_{key}"] = fire.get(key, "")
+
+
 def run(build, pair, binary, seed, scenario, close):
     humans, bots, height = map(int, scenario.split(","))
     env = dict(os.environ, SERVER_BIN=str(binary.resolve()), SEED_BIN=str(seed.resolve()),
@@ -70,9 +83,7 @@ def run(build, pair, binary, seed, scenario, close):
                runnable_ms=round(result["runQueue"]["totalMs"], 2) if result else "")
     for key in ("setup", "contact", "damage", "tail", "armour"):
         row[f"{key}_us"] = sum(f[key] for f in fragments)
-    for i in range(2):
-        for key in ("dispatch_us", "reply_us", "followup_us", "followup_cpu_us", "followup_runnable_us"):
-            row[f"shot{i+1}_{key}"] = shots[i].get(key, "") if valid else ""
+    add_server_timings(row, log, shots, valid)
     for key in ("fired", "shot", "confirmation"):
         for i in range(12):
             samples = result.get(key, [])
