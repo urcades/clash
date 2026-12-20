@@ -231,6 +231,69 @@ test("per_part_mode_still_fills_normals_and_ao", () => {
   assert.equal(r.ao.length, r.count);
 });
 
+// Direct 5×5×5 reference in body coordinates. Normalise before testing
+// which side of the tangent plane a sample lies on. At grazing angles
+// the sign can differ from a dot product with the integer normal.
+function directShade(x, y, z, solid) {
+  const neighbours = [];
+  let nx = 0, ny = 0, nz = 0;
+  for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 2; dy++) for (let dz = -2; dz <= 2; dz++) {
+    if (!dx && !dy && !dz) continue;
+    const filled = solid(x + dx, y + dy, z + dz);
+    neighbours.push([dx, dy, dz, filled]);
+    if (filled) { nx -= dx; ny -= dy; nz -= dz; }
+  }
+  const length = Math.hypot(nx, ny, nz);
+  if (length) { nx /= length; ny /= length; nz /= length; }
+  let empty = 0, total = 0;
+  for (const [dx, dy, dz, filled] of neighbours) {
+    if (length && dx * nx + dy * ny + dz * nz <= 0) continue;
+    total++;
+    if (!filled) empty++;
+  }
+  return [...Int8Array.from([nx, ny, nz], n => Math.round(127 * n)), Math.round(255 * (0.3 + 0.7 * (empty / total)))];
+}
+
+test("exposed normals and AO match a direct cube on irregular surfaces, joint caps and grazing samples", () => {
+  const origins = [[0, 0, 0], [2, -1, 3]];
+  const set = Voxels.create();
+  // An irregular two-part surface with an intact joint through its middle.
+  let seed = 37;
+  fill(set, origins, [-4, 5, -4, 5, -4, 5], x => x < 0 ? 0 : 1);
+  for (const { part, x, y, z } of set.voxels.values()) {
+    const [a, b, c] = origins[part];
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    if (Math.max(Math.abs(x + a), Math.abs(y + b), Math.abs(z + c)) > 2 && seed >>> 31) {
+      Voxels.remove(set, part, x, y, z);
+    }
+  }
+  // Two isolated patches. The first centre has a zero normal despite
+  // occupied neighbours. The second has direction (1,4,5), with (1,1,-1)
+  // very slightly outward after division by the length.
+  for (const dx of [-1, 0, 1]) Voxels.put(set, 0, -10 + dx, -3, -2, MUSCLE, 0);
+  for (const [dx, dy, dz] of [[0, 0, 0], [1, 1, -1], [-2, -2, -2], [-1, -2, -1], [1, -1, -1]]) {
+    Voxels.put(set, 0, dx - 10, dy + 5, dz - 2, MUSCLE, 0);
+  }
+  const cells = new Map();
+  for (const { part, x, y, z } of set.voxels.values()) {
+    const [a, b, c] = origins[part];
+    cells.set([x + a, y + b, z + c].join(), part);
+  }
+  const r = Voxels.exposed(set, origins);
+  assert.ok(r.caps > 0);
+  assert.ok(find(r, 0, -10, -3, -2) >= 0 && find(r, 0, -10, 5, -2) >= 0);
+  for (let i = 0; i < r.count; i++) {
+    const part = r.parts[i], cap = isCap(r, i);
+    const [x, y, z] = origins[part].map((o, k) => o + r.positions[3 * i + k]);
+    const expected = directShade(x, y, z, (a, b, c) => {
+      const other = cells.get([a, b, c].join());
+      return cap ? other === part : other !== undefined;
+    });
+    assert.deepEqual([...r.normals.subarray(3 * i, 3 * i + 3), r.ao[i]], expected,
+      `part ${part} at ${x},${y},${z} cap=${cap}`);
+  }
+});
+
 // A capsule-and-sphere figure split into six parts, at `mm` per voxel. All
 // pivots are multiples of 60 mm, so they lie on both the 15 and 20 mm grids.
 function figure(mm) {
