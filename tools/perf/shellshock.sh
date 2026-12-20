@@ -18,6 +18,12 @@ server=() client=()
 if [[ -n ${SERVER_CPU:-} ]]; then server=(taskset -c "$SERVER_CPU"); fi
 if [[ -n ${CLIENT_CPU:-} ]]; then client=(taskset -c "$CLIENT_CPU"); fi
 (cd "$work" && "$seed_bin" "$KIND" "$BOTS" >seed.log)
+if [[ ${CLASH_SEED_CHECKPOINT:-0} == 1 ]]; then
+    grep -Eq '^checkpoint epoch=[0-9]+ tables=1$' "$work/seed.log" || {
+        echo "Seed did not confirm a single checkpoint table" >&2
+        exit 1
+    }
+fi
 (cd "$work" && exec "${server[@]}" env CLASH_STATS=1 "$server_bin" >server.log 2>&1) &
 export SERVER_PID=$!
 trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT

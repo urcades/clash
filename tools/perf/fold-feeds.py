@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 
+import checkpoint
 import sweep
 import volley
 
@@ -47,6 +48,16 @@ def varied(root, name):
     flag = "--sweep" if name == "nearby" else "--posed-sweep"
     return [((name, *signature), blows, times)
             for signature, blows, times in sweep.run(root / "perf-chain", flag)]
+
+
+def disk(root, name):
+    records = []
+    for mode in ("wal", "default"):
+        key, log, metrics = checkpoint.run(root / "perf-chain", name, mode)
+        if records and (key, log) != (records[0][0][1:], records[0][1]):
+            raise ValueError(f"{name} changed after a checkpoint")
+        records.append(((mode, *key), log, metrics[:3]))
+    return records
 
 
 def writes(root, _):
@@ -104,6 +115,7 @@ if __name__ == "__main__":
         "fixed": (fixed, ["primary", "fragments", "chain", "nearby", "crossfire"],
                   ["case", "hits", "shattered", "order", "state"]),
         "varied": (varied, ["nearby", "moving"], ["case", "seed", "bursts", "hits", "order", "state"]),
+        "disk": (disk, checkpoint.HITS, ["store", "case", "hits", "order", "state"]),
         "writes": (writes, ["writes"], ["changed_tables", "tables_with_children"]),
     }
     parser = argparse.ArgumentParser(description=__doc__)

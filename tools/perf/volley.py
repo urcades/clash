@@ -53,7 +53,7 @@ def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=No
     trial = subprocess.run(["bash", "tools/perf/shellshock.sh"], env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     match = re.search(r"^Benchmark files in (.+)$", trial.stderr, re.M)
-    if not match:
+    if not match or not (Path(match[1]) / "server.log").is_file():
         raise RuntimeError(trial.stderr)
     work = Path(match[1])
     print(build, pair, scenario, work, file=sys.stderr, flush=True)
@@ -110,6 +110,8 @@ def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=No
         for i in range(12):
             samples = result.get(key, [])
             row[f"{key}_{i+1}_ms"] = round(samples[i], 3) if i < len(samples) else ""
+    if env.get("CLASH_SEED_CHECKPOINT") == "1":
+        row["seed_checkpoint"] = 1
     if nearby:
         row["nearby"] = 1
         # Both other clients are stationary and never attack. Use the end

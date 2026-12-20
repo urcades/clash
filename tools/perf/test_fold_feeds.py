@@ -115,3 +115,34 @@ class LiveTest(unittest.TestCase):
             double = [r for r in records if r["workload"] == "double"]
             self.assertEqual([r["build"] for r in double], list(labels))
             self.assertEqual([int(r["used"]) for r in double], [used] * len(labels))
+
+    def test_disk_replay_requires_matching_ordered_logs_and_keeps_times(self):
+        from unittest.mock import patch
+
+        disk = runpy.run_path(str(Path(__file__).with_name("fold-feeds.py")))["disk"]
+        key = ("nearby", "285", "order", "state")
+        result = (key, ["hit one", "hit two"], ("101", "102", "4", "1", "4096"))
+        with patch.object(disk.__globals__["checkpoint"], "run") as play:
+            play.return_value = result
+            records = disk(Path("root"), "nearby")
+            self.assertEqual([r[0] for r in records], [("wal", *key), ("default", *key)])
+            self.assertEqual([r[2] for r in records], [result[2][:3]] * 2)
+            play.side_effect = [result, (key, result[1][::-1], result[2])]
+            with self.assertRaisesRegex(ValueError, "changed after a checkpoint"):
+                disk(Path("root"), "nearby")
+
+    def test_live_pairs_do_not_mix_checkpointed_and_fresh_saves(self):
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        summarize = runpy.run_path(str(Path(__file__).with_name("volley-summary.py")))["summarize"]
+        src = io.StringIO("server_cpus,humans,bots,height,warmup_ms,valid,pair,build,fragments,"
+                          "completed_burst_hits,first_bursts,nearby,seed_checkpoint\n"
+                          "0,3,0,1040,1800,1,1,before,120,120,60 60,1,0\n"
+                          "0,3,0,1040,1800,1,1,after,120,120,60 60,1,1\n")
+        out = io.StringIO()
+        with patch.dict(summarize.__globals__, metrics=lambda rows: [len(rows)]), redirect_stdout(out):
+            summarize(src, True)
+        records = list(csv.DictReader(io.StringIO(out.getvalue())))
+        self.assertEqual({r["seed_checkpoint"] for r in records}, {"0", "1"})
+        self.assertTrue(all(r["used"] == "0" for r in records))
