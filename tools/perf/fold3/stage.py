@@ -20,6 +20,7 @@ REV = "81cc0704ad7f4d69d1255e05b4145428697577b7"
 SOURCE = f"git+{URL}?rev={REV}#{REV}"
 PATCHES = {
     "control": (),
+    "sorted-edits": ("sorted-edits",),
     "count": ("count",),
     "skip-empty": ("skip-empty",),
     "skip-unused": ("skip-empty", "skip-unused"),
@@ -51,8 +52,14 @@ def stage(dest, variant):
         subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(HERE / f"{name}.patch")],
                        cwd=engine, check=True)
     project.mkdir()
-    for name in ("game", "crates"):
-        (project / name).symlink_to(ROOT / name, target_is_directory=True)
+    (project / "crates").symlink_to(ROOT / "crates", target_is_directory=True)
+    if variant == "sorted-edits":
+        # Only this scratch build calls the experimental Fold3 API.
+        shutil.copytree(ROOT / "game", project / "game", ignore=shutil.ignore_patterns("target"))
+        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i", str(HERE / "sorted-tissue.patch")],
+                       cwd=project, check=True)
+    else:
+        (project / "game").symlink_to(ROOT / "game", target_is_directory=True)
     patch = f'\n[patch."{URL}"]\nfold3 = {{ path = "../engine" }}\n'
     (project / "Cargo.toml").write_text((ROOT / "Cargo.toml").read_text() + patch)
     (project / "Cargo.lock").write_text(lock)
