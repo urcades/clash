@@ -9,6 +9,7 @@ use crate::fxhash::{FxMap, FxSet};
 use fold3::schema::Db;
 
 mod fragment_armour;
+mod fragment_debris;
 mod fragment_rules;
 
 use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
@@ -3047,6 +3048,7 @@ pub(crate) struct FragmentBatch<'db> {
     db: &'db Db<Arena>,
     placement: pose::FragmentPlacement<'db>,
     layers: Option<fragment_armour::Layers>,
+    debris: Option<fragment_debris::Count>,
     rules: Option<fragment_rules::Rules>,
     grids: [ContactGrid; 2],
     cost: crate::benchstat::StrikeCost,
@@ -3054,7 +3056,7 @@ pub(crate) struct FragmentBatch<'db> {
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, placement: pose::FragmentPlacement::new(db), layers: None, rules: None, grids: Default::default(), cost: Default::default() }
+        Self { db, placement: pose::FragmentPlacement::new(db), layers: None, debris: None, rules: None, grids: Default::default(), cost: Default::default() }
     }
 
     pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<(), String> {
@@ -4897,7 +4899,9 @@ fn apply_as(
             .collect();
         // (persistence: items made here never count)
         let made = pieces.len();
-        let evicted = limit_pieces(tx, sever_knobs.max_pieces, &spared, made)?;
+        let evicted = limit_pieces_with_count(
+            tx, sever_knobs.max_pieces, &spared, made, batch.as_deref_mut().map(|b| &mut b.debris),
+        )?;
         pieces.retain(|(id, _)| !evicted.contains(id));
         for id in &evicted {
             ledger.forget(*id);
@@ -8448,6 +8452,25 @@ pub(crate) fn limit_pieces(
     spared: &[BodyId],
     made: usize,
 ) -> fold3::Result<Vec<BodyId>> {
+    limit_pieces_with_count(tx, max, spared, made, None)
+}
+
+fn limit_pieces_with_count(
+    tx: &mut ArenaWrite<'_>,
+    max: usize,
+    spared: &[BodyId],
+    made: usize,
+    mut cache: Option<&mut Option<fragment_debris::Count>>,
+) -> fold3::Result<Vec<BodyId>> {
+    if let Some(slot) = cache.as_deref_mut()
+        && let Some(count) = slot
+    {
+        match count.refresh() {
+            Some(n) if n + made <= max => return Ok(Vec::new()),
+            Some(_) => {} // Resolve overflow with the current spared ids and resting order.
+            None => *slot = None,
+        }
+    }
     let r = tx.read();
     let mut total = made;
     // (moving, born, id): resting first
@@ -8457,13 +8480,16 @@ pub(crate) fn limit_pieces(
         // (persistence: a corpse or a dropped item is never taken; only
         // debris counts against the limit)
         // (loot: nor a severed part someone carries)
-        if p.kind != Kind::Piece || crate::gear::is_parked(&p) {
+        if !fragment_debris::counts(&p) {
             continue;
         }
         total += 1;
         if !spared.contains(&id) {
             candidates.push((!p.rested, p.born_ms, id));
         }
+    }
+    if let Some(slot) = cache {
+        slot.get_or_insert_with(|| fragment_debris::Count::new(&r, total - made));
     }
     if total <= max {
         return Ok(Vec::new());
