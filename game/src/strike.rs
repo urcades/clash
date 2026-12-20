@@ -4257,7 +4257,10 @@ fn apply_as(
                 round_stopped = true;
             }
             if let Some(w) = &worn {
-                behind_plate(&mut outcome, &placed_bodies, &armoured, w, mass_g, speed);
+                // The fragment's single target still has the tissue grid
+                // used by this carve. The armour grid can hide overlaps.
+                let tissue = batch.as_deref_mut().map(|b| &b.target(req.targets[0].body).grids[0]);
+                behind_plate(&mut outcome, &placed_bodies, &armoured, tissue, mass_g, speed);
                 // (shellshock: brittle armour it met shatters round there)
                 let mm = crate::tuning::value_in(&r, "armour.shatter_mm")? as f64 / 1000.0;
                 shatter(&mut outcome, &armoured, w, mm);
@@ -6012,7 +6015,7 @@ fn behind_plate(
     outcome: &mut Outcome,
     placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
     armoured: &[Option<Vec<Placed>>],
-    _worn: &Worn,
+    tissue: Option<&ContactGrid>,
     mass_g: i64,
     speed_mm_s: i64,
 ) {
@@ -6020,7 +6023,7 @@ fn behind_plate(
         return;
     }
     let &(g, j, _) = &outcome.armour[0];
-    let Some((_, placed, ..)) = placed_bodies.get(g) else { return };
+    let Some((_, placed, bones, _)) = placed_bodies.get(g) else { return };
     let Some(Some(all)) = armoured.get(g) else { return };
     let Some(cell) = all.get(placed.len() + j) else { return };
     let units = mass_g * speed_mm_s / 1000 * crate::force::units_per_kns() / 1_000_000;
@@ -6028,21 +6031,83 @@ fn behind_plate(
     let count = usize::try_from((units / 15).clamp(2, 9)).unwrap_or(2);
     let at = cell.world_mm;
     let touched: HashSet<&VoxelKey> = outcome.effects.iter().map(|(k, _)| k).collect();
-    let limit = 12 * i64::from(crate::voxels::VOXEL_MM).pow(2);
-    let mut near: Vec<(i64, VoxelKey)> = placed
-        .iter()
-        .filter(|p| p.row.state == VoxelState::Intact)
-        .filter_map(|p| {
-            let d = [0, 1, 2].map(|i| i64::from((p.world_mm[i] - at[i]) as i32));
-            let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            (d2 <= limit && !touched.contains(&p.key)).then(|| (d2, p.key.clone()))
-        })
-        .collect();
-    nearest(&mut near, count);
-    for (_, key) in near {
+    for (_, key) in plate_neighbours(placed, bones, tissue, at, &touched, count) {
         outcome.effects.push((key, Effect::Bruised(level)));
         outcome.contacts.push(Contact::Blunt);
     }
+}
+
+/// Check the distance to the bone's world box, using the same f32
+/// transform, subtraction and truncation to whole mm as a tissue hit.
+/// Each world coordinate is monotone in each local coordinate, so its
+/// two extrema are at the corners selected by the signs of that row.
+fn plate_in_reach(grid: &BoneGrid, m: &[f32; 16], at: [f32; 3], limit: i64) -> bool {
+    let mut d2 = 0;
+    for r in 0..3 {
+        let corner = |high: bool| {
+            let [x, y, z] = [0, 1, 2].map(|c| {
+                let last = (m[4 * c + r] >= 0.0) == high;
+                let cell = if last { grid.lo[c] + grid.dim[c] as i32 - 1 } else { grid.lo[c] };
+                cell as i16
+            });
+            pose::cell_world(m, x, y, z)[r]
+        };
+        let nearest = at[r].clamp(corner(false), corner(true));
+        let d = i64::from((nearest - at[r]) as i32);
+        d2 += d * d;
+        if d2 > limit {
+            return false;
+        }
+    }
+    true
+}
+
+fn plate_neighbours(
+    placed: &[Placed],
+    bones: &Bones,
+    tissue: Option<&ContactGrid>,
+    at: [f32; 3],
+    touched: &HashSet<&VoxelKey>,
+    count: usize,
+) -> Vec<(i64, VoxelKey)> {
+    let limit = 12 * i64::from(VOXEL_MM).pow(2);
+    let mut near = Vec::new();
+    let mut consider = |p: &Placed| {
+        if p.row.state != VoxelState::Intact {
+            return;
+        }
+        let d = [0, 1, 2].map(|i| i64::from((p.world_mm[i] - at[i]) as i32));
+        let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if d2 <= limit && !touched.contains(&p.key) {
+            near.push((d2, p.key.clone()));
+        }
+    };
+    // Empty layers skip contact search and may have an old grid. For
+    // nonempty tissue the carve indexed every key exactly once. Different
+    // parts have different bones, including the separate shins. Any bone
+    // can be near the plate, even when the plate is on another limb.
+    if let Some(layer) = tissue
+        && !placed.is_empty()
+        && layer.layout.len() == placed.len()
+        && layer.grids.len() == rig::BONES
+    {
+        for (grid, m) in layer.grids.iter().zip(bones) {
+            if let Some(grid) = grid
+                && plate_in_reach(grid, m, at, limit)
+            {
+                for &cell in &grid.cells {
+                    if cell != 0 {
+                        consider(&placed[cell as usize - 1]);
+                    }
+                }
+            }
+        }
+    } else {
+        placed.iter().for_each(consider);
+    }
+    // The voxel key breaks ties independently of bone visitation order.
+    nearest(&mut near, count);
+    near
 }
 
 /// Only these contacts can drive bone inward. A torso bruise can press
@@ -9007,6 +9072,79 @@ mod tests {
             assert_eq!(world, surviving.iter().map(|c| positions[&c.key]).collect::<Vec<_>>());
             let got: Cells = surviving.into_iter().map(|c| (c.key, c.row, c.at)).collect();
             assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn behind_plate_keeps_neighbouring_limbs_and_truncated_distance_ties() {
+        let mut m = [0.0; 16];
+        (m[0], m[5], m[10], m[15]) = (1.0, 1.0, 1.0, 1.0);
+        let bones = [m; rig::BONES];
+        // Three parts at the same world point. Even a tie at the radius
+        // must keep the nearest keys, independent of grid iteration order.
+        let placed = [HEAD, TORSO, LEFT_HAND].map(|part| Placed {
+            key: VoxelKey { body: PLAYER, part, x: 0, y: 0, z: 0 },
+            row: VoxelRow { tissue: Tissue::Skin, state: VoxelState::Intact, mark: 0 },
+            bone: rig::bone_of(part, 0) as u8,
+            world_mm: [0.0; 3],
+        });
+        let mut grid = ContactGrid::default();
+        grid.get(&placed);
+        let touched = HashSet::new();
+        for (at, distance) in [
+            ([69.875, 0.0, 0.0], Some(4761)),
+            ([0.0, -69.875, 0.0], Some(4761)),
+            ([-40.75, 40.25, 40.5], Some(4800)),
+            ([-41.0, 40.0, 40.0], None),
+            ([0.0, 0.0, 70.0], None),
+            ([-70.0, 0.0, 0.0], None),
+        ] {
+            let head = grid.grids[HEAD as usize].as_ref().unwrap();
+            assert_eq!(plate_in_reach(head, &m, at, 4800), distance.is_some());
+            let expected = plate_neighbours(&placed, &bones, None, at, &touched, 2);
+            assert_eq!(expected.first().map(|p| p.0), distance);
+            assert_eq!(expected.len(), if distance.is_some() { 2 } else { 0 });
+            let got = plate_neighbours(&placed, &bones, Some(&grid), at, &touched, 2);
+            assert_eq!(got, expected, "{at:?}");
+        }
+        // An empty layer does not refresh the grid. A missing or mismatched
+        // cache must fall back to the current tissue.
+        assert!(plate_neighbours(&[], &bones, Some(&grid), [0.; 3], &touched, 2).is_empty());
+        for cache in [&grid, &ContactGrid::default()] {
+            let got = plate_neighbours(&placed[1..], &bones, Some(cache), [0.; 3], &touched, 2);
+            assert_eq!(got.len(), 2);
+            assert!(got.iter().all(|(_, k)| k != &placed[0].key));
+        }
+    }
+
+    #[test]
+    fn behind_plate_matches_full_scan_after_rotation_and_tissue_loss() {
+        let db = schema::memory();
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        let mut pose = Pose::rest([72000, 1500, -620], 1700);
+        let mut placed = db.read(|r| pose::place(r, PLAYER, &pose)).unwrap();
+        let mut grid = ContactGrid::default();
+        for turn in [0, 1, 2] {
+            if turn == 2 {
+                placed.retain(|p| p.key.x % 5 != 0);
+            }
+            pose.angles_cdeg[0] = turn * 1000;
+            pose.yaw_mrad -= 800;
+            let bones = rig::matrices(&pose);
+            pose::reposition(&mut placed, &bones);
+            for p in placed.iter_mut().step_by(11) {
+                p.row.state = VoxelState::Crushed;
+            }
+            grid.get(&placed);
+            let touched = placed.iter().step_by(13).map(|p| &p.key).collect();
+            for (i, p) in placed.iter().step_by(131).enumerate() {
+                let offset = [[0.; 3], [69.875, 0., 0.], [-40.5, 40.25, -40.75]][i % 3];
+                let at = [0, 1, 2].map(|r| p.world_mm[r] + offset[r]);
+                let count = [2, 5, 9][i % 3];
+                let full = plate_neighbours(&placed, &bones, None, at, &touched, count);
+                let got = plate_neighbours(&placed, &bones, Some(&grid), at, &touched, count);
+                assert_eq!(got, full, "turn {turn}, cell {:?}", p.key);
+            }
         }
     }
 
