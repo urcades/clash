@@ -1088,6 +1088,11 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
     }
     // (deathmatch fix-ups 2: each line with when it came in, `came`; its
     // limits and the match's checks judge it then)
+    // Compare complete frame arrivals within this connection on the
+    // monotonic clock, separately from the game's millisecond timestamps.
+    let trace_origin = (crate::benchstat::on()
+        && std::env::var("CLASH_TRACE_ROUNDS").is_ok_and(|s| s == "1"))
+        .then(Instant::now);
     let lines = read_apart(sock);
     // (faster networking: in the match, a backlog's stale poses dropped)
     let host = seat.as_ref().is_some_and(|s| s.host);
@@ -1325,6 +1330,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
             Ok(ClientMsg::FighterOff(b) | ClientMsg::Corpse(b, _)) => vec![*b],
             _ => Vec::new(),
         };
+        let mut trigger = None;
         let result = match parsed {
             // (stats and builds, slice 2: the choice of a body and the `
             // menu's figures; each answered only to this page)
@@ -2108,7 +2114,15 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 let start = crate::benchstat::on().then(std::time::Instant::now);
                 // (faster networking: judged by when its line came, so a
                 // backlog here doesn't bunch two shots into one cycle)
-                crate::gun::fire(&db, &f, at_ms)
+                let fired = if let (Some(origin), Some(start)) = (trace_origin, start) {
+                    let mut due = None;
+                    let result = crate::gun::fire_observed(&db, &f, at_ms, Some(&mut due));
+                    trigger = Some((body, f.round, came.duration_since(origin), start, due, result.is_ok()));
+                    result
+                } else {
+                    crate::gun::fire(&db, &f, at_ms)
+                };
+                fired
                     .map(|speed| {
                         out.text(&format!("fired\n{} {speed}", f.round));
                         if let Some(start) = start {
@@ -2375,6 +2389,14 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
             (Err(e), Some(label)) => error(&out, &format!("{label}: {e}")),
             (Err(e), None) => error(&out, &e),
             (Ok(()), _) => {}
+        }
+        if let Some((body, round, arrival, start, due, accepted)) = trigger {
+            // Both the fired and error paths have attempted to enqueue
+            // their answer. handler_us includes any tracer broadcast.
+            let handler_us = start.elapsed().as_micros();
+            let due = due.map_or_else(|| "-".to_owned(), |ms| ms.to_string());
+            println!("stats: trigger body={body} round={round} received_us={} at_ms={at_ms} due_ms={due} dispatch_us={} handler_us={handler_us} accepted={}",
+                arrival.as_micros(), start.saturating_duration_since(came).as_micros(), u8::from(accepted));
         }
     }
     // (performance pass, slice 3) out of the store's feeds
