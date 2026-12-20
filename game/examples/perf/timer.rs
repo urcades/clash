@@ -14,7 +14,7 @@ fn schedule() -> (u64, u64) {
 
 pub(super) struct Timer {
     schedule: Option<(u64, u64)>,
-    start: Instant,
+    pub(super) start: Instant,
 }
 
 impl Timer {

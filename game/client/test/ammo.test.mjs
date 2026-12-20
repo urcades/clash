@@ -24,6 +24,18 @@ test("a rejected round cannot erase the rest of a burst or another player's trac
   assert.deepEqual([...flying.keys()], [1, 3, 4]);
 });
 
+test("only a local flinch explains a cancelled shot, even after predicted contact", () => {
+  const flying = new Map([[71, { round: true }], [72, { round: true }]]);
+  const error = Net.decode("error\nfire: body 3: round 71: flinched");
+  assert.equal(Gun.refused(flying, error.message, 3), "Flinched before firing");
+  assert.deepEqual([...flying.keys()], [72]);
+  assert.equal(Gun.refused(flying, error.message, 3), "Flinched before firing");
+  assert.equal(Gun.refused(flying, error.message, 2), undefined);
+  assert.equal(Gun.refused(flying, "fire: body 3: round 72: the gun fires again in 1 ms", 3), undefined);
+  assert.equal(flying.size, 0);
+  assert.equal(Gun.refused(flying, "shot: arrow 71 is not in flight from body 3", 3), undefined);
+});
+
 test("interpolation ignores one late packet but adapts to repeated jitter", () => {
   const tr = Dm.track();
   for (let i = 0; i < 15; i++) Dm.push(tr, 33 * i, { pos: [0, 0, 0], yaw: 0 }, 33 * i);

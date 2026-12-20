@@ -238,7 +238,7 @@ test("key_e_is_a_held_key_and_releaseAll_clears_it", () => {
   const i = Input.create();
   Input.keyDown(i, "KeyE", 0, false, false);
   assert.ok(i.held.has("KeyE"));
-  assert.deepEqual(Input.sample(i), { yaw: 0, fwd: 0, side: 0, jump: false, boost: null, walk: true }, "it moves nothing");
+  assert.deepEqual(Input.sample(i), { yaw: 0, pitch: 0, fwd: 0, side: 0, jump: false, boost: null, walk: true }, "it moves nothing");
   assert.equal(Input.takeAttack(i), null);
   assert.equal(Input.takeReload(i), false);
   assert.equal(i.third, false);

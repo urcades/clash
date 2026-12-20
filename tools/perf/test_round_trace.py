@@ -1,6 +1,11 @@
+from contextlib import redirect_stderr
+import io
+import json
+from pathlib import Path
+import tempfile
 import unittest
 
-from round_trace import timeline
+from round_trace import from_logs, timeline
 
 
 def attempt(item, t, **extras):
@@ -13,6 +18,38 @@ def event(item, receipt, due, accepted=1, body=1):
 
 
 class RoundTraceTests(unittest.TestCase):
+    def test_combining_cases_includes_rejections_and_restarts_round_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            match = root / "first match"
+            match.mkdir()
+            trace = [attempt(3, 0), attempt(4, 90000, fire_error="early")]
+            (match / "result.json").write_text(json.dumps(dict(roundTrace=trace)))
+            (match / "server.log").write_text(event(3, 0, 0) + event(4, 90000, 95000, accepted=0))
+            log = root / "trial.log"
+            log.write_text(f"before 1 2,3,1040 {match}\nafter 1 2,0,1040 {match}\n")
+            duel = (log, "2,0,1040", "duel")
+            bots = (log, "2,3,1040", "bots")
+            rows = list(from_logs([duel, bots]))
+            self.assertEqual([(r["layout"], r["number"]) for r in rows],
+                             [("duel", 1), ("duel", 2), ("bots", 1), ("bots", 2)])
+            self.assertEqual(rows[1]["accepted"], 0)
+            self.assertEqual(rows[2]["build"], "before")
+            with self.assertRaisesRegex(ValueError, "duplicate volley"):
+                list(from_logs([duel, duel]))
+            with self.assertRaisesRegex(ValueError, "no matches"):
+                list(from_logs([(log, "3,0,1040", "nearby")]))
+            result = match / "result.json"
+            result.write_text("")
+            with self.assertRaises(ValueError):
+                list(from_logs([duel]))
+            with redirect_stderr(io.StringIO()) as warnings:
+                self.assertEqual(list(from_logs([duel], skip_empty=True)), [])
+                self.assertIn("Empty client result", warnings.getvalue())
+            result.write_text("{")
+            with self.assertRaises(ValueError):
+                list(from_logs([duel], skip_empty=True))
+
     def test_refusal_between_successes_stays_in_place(self):
         result = dict(roundTrace=[
             attempt(41, 0, fired_us=61000, shot_us=70000),
