@@ -45,6 +45,30 @@ class RoundTraceTests(unittest.TestCase):
         self.assertIsNone(last["early_ms"])
         self.assertEqual(last["send_end_gap_us"], 90000)
 
+    def test_committed_contacts_survive_gaps_and_unrelated_shooters(self):
+        result = dict(roundTrace=[
+            attempt(3, 0, contact_us=34000, shot_us=38000),
+            attempt(2, 90000, fire_error="early"),
+            attempt(1, 180000, contact_us=214000, shot_us=420000),
+        ])
+        last_shot = "stats: shot body=1 round=1 dispatch_us=200000 reply_us=5000"
+        log = "\n".join([
+            "stats: shot body=2 round=2 dispatch_us=111 reply_us=321",
+            "stats: shot body=1 round=3 dispatch_us=9 reply_us=3210 followup_us=375000",
+            last_shot,
+        ])
+        first, refused, last = timeline(result, log)
+        self.assertEqual(first["impact_followup_us"], 375000)
+        self.assertEqual(first["contact_latency_us"], 4000)
+        self.assertIsNone(refused["impact_dispatch_us"])
+        self.assertIsNone(refused["contact_latency_us"])
+        self.assertEqual(last["impact_dispatch_us"], 200000)
+        self.assertEqual(last["impact_reply_us"], 5000)
+        self.assertEqual(last["contact_latency_us"], 206000)
+        self.assertIsNone(last["impact_primary_cpu_us"])
+        with self.assertRaisesRegex(ValueError, "ambiguous server event"):
+            list(timeline(result, log + "\n" + last_shot))
+
     def test_untraced_and_ambiguous_inputs(self):
         with self.assertRaisesRegex(ValueError, "no client rounds"):
             list(timeline({}, ""))
