@@ -179,76 +179,88 @@ pub fn frame(r: &ArenaRead<'_>, now_ms: u64) -> fold3::Result<String> {
 /// its armour (each voxel's weight, `armour.*_g`, at its material's
 /// density: plate is steel). None for a body with no voxels.
 pub fn density(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<i64>> {
+    Ok(mass_and_room(r, body)?.map(|(mass_g, room_mm3)| mass_g * 1_000_000 / room_mm3.max(1)))
+}
+
+// The float feed runs on intact changes, including hits on dry land. Compute
+// fall::mass_g alongside volume so a single snapshot needs only one pass over
+// each fighter's tissue, weapons and armour. As in fall::mass_g, round body
+// and armour separately to grams, and each armour cell's volume to mm³.
+fn mass_and_room(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<(i64, i64)>> {
+    use crate::items::MATERIALS;
     use crate::schema::{PartIx, Place, VoxelKey};
     let at = |part: PartIx, c: i16| VoxelKey { body, part, x: c, y: c, z: c };
-    let mut n = 0i64;
+    let kind = crate::creature::of(r, body)?;
+    let (mut n, mut body_mg) = (0i64, 0i64);
     for row in r.voxels.range(at(0, i16::MIN)..=at(PartIx::MAX, i16::MAX)) {
-        if row?.1.tissue != Tissue::Armor {
+        let tissue = row?.1.tissue;
+        body_mg += crate::build::kind_voxel_mg(kind, tissue);
+        if tissue != Tissue::Armor {
             n += 1;
         }
     }
     if n == 0 {
         return Ok(None);
     }
+    let mut mass_g = body_mg / 1000;
+    let mut armour_mg = 0i64;
     let v = i64::from(crate::voxels::VOXEL_MM);
     let air_ml = tuning::value_in(r, "water.air_ml")? / 1000;
     let mut room_mm3 = n * v * v * v + air_ml.max(0) * 1000 * crate::session::lungs_pm(r, body)? / 1000;
     let knob = |k: &str| tuning::value_in(r, k);
     let (plate, mail, cloth) = (knob("armour.plate_g")?, knob("armour.mail_g")?, knob("armour.cloth_g")?);
-    let density_of = |name: &str| -> fold3::Result<i64> { Ok(r.item_materials.get(&name.to_string())?.map_or(7800, |m| i64::from(m.density)).max(1)) };
-    let (steel, mail_d, cloth_d) = (density_of("steel")?, density_of("mail")?, density_of("cloth")?);
     let (ceramic, aramid) = (knob("armour.ceramic_g")?, knob("armour.aramid_g")?);
-    let (ceramic_d, aramid_d) = (density_of("ceramic")?, density_of("aramid")?);
-    // (inventory, slice 4: and what is in the pack it wears)
     let pack = crate::gear::worn_pack(r, body)?;
-    // (performance pass, slice 4: the items on it and in its pack, not
-    // every item)
     let mut mine = crate::items::held(r, crate::schema::Holder::Body(body))?;
     if let Some(p) = pack {
         mine.extend(crate::items::held(r, crate::schema::Holder::Item(p))?);
     }
     for (id, item) in mine {
-        let in_pack = matches!(item.at, Place::InPack { pack: p, .. } if Some(p) == pack);
-        match item.at {
-            _ if in_pack => {
-                if let Some(w) = r.weapons.get(&item.weapon)? {
-                    for p in &w.parts {
-                        room_mm3 += (i64::from(p.to_mm) - i64::from(p.from_mm)).max(0) * i64::from(p.width_mm) * i64::from(p.thickness_mm);
+        if let Place::Armour { body: b, .. } = item.at
+            && b == body
+        {
+            let share = crate::outfits::voxel_mg(&item.weapon);
+            // A material's contribution is constant within each piece.
+            // The extra slot gives unknown materials the steel fallback.
+            let mut contributions = [None; MATERIALS.len() + 1];
+            for row in r.item_voxels.range((id, 0)..=(id, u16::MAX)) {
+                let index = usize::from(row?.1.material).min(MATERIALS.len());
+                let (mg, mm3) = match contributions[index] {
+                    Some(pair) => pair,
+                    None => {
+                        let name = MATERIALS.get(index).copied().unwrap_or("steel");
+                        let (mg, material) = match (share, name) {
+                            (Some(mg), _) => (mg, name),
+                            (_, "mail") => (mail, name),
+                            (_, "cloth") => (cloth, name),
+                            (_, "ceramic") => (ceramic, name),
+                            (_, "aramid") => (aramid, name),
+                            _ => (plate, "steel"),
+                        };
+                        let d = r.item_materials.get(&material.to_string())?.map_or(7800, |m| i64::from(m.density)).max(1);
+                        let pair = (mg, mg * 1000 / d);
+                        contributions[index] = Some(pair);
+                        pair
                     }
-                }
+                };
+                armour_mg += mg;
+                room_mm3 += mm3;
             }
-            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } | Place::Pocket { body: b, .. } if b == body => {
-                if let Some(w) = r.weapons.get(&item.weapon)? {
-                    for p in &w.parts {
-                        room_mm3 += (i64::from(p.to_mm) - i64::from(p.from_mm)).max(0) * i64::from(p.width_mm) * i64::from(p.thickness_mm);
-                    }
-                }
+            continue;
+        }
+        let carried = match item.at {
+            Place::Held { body: b, .. } | Place::Worn { body: b } | Place::Stowed { body: b } | Place::Carried { body: b, .. } | Place::Hung { body: b, .. } | Place::Pocket { body: b, .. } => b == body,
+            Place::InPack { pack: p, .. } => Some(p) == pack,
+            _ => false,
+        };
+        if carried && let Some(w) = r.weapons.get(&item.weapon)? {
+            mass_g += crate::arms::weight_in(r, &w)?;
+            for p in &w.parts {
+                room_mm3 += (i64::from(p.to_mm) - i64::from(p.from_mm)).max(0) * i64::from(p.width_mm) * i64::from(p.thickness_mm);
             }
-            Place::Armour { body: b, .. } if b == body => {
-                // (outfits as items: an outfit voxel's share of its mass in its material's density)
-                let share = crate::outfits::voxel_mg(&item.weapon);
-                for vx in crate::items::voxels_of(r, id)? {
-                    if let Some(mg) = share {
-                        let d = density_of(crate::items::MATERIALS.get(vx.material as usize).copied().unwrap_or("steel"))?;
-                        room_mm3 += mg * 1000 / d;
-                        continue;
-                    }
-                    // mg × 1000 / (kg/m³) = mm³
-                    room_mm3 += match crate::items::MATERIALS.get(vx.material as usize) {
-                        Some(&"mail") => mail * 1000 / mail_d,
-                        Some(&"cloth") => cloth * 1000 / cloth_d,
-                        Some(&"ceramic") => ceramic * 1000 / ceramic_d,
-                        Some(&"aramid") => aramid * 1000 / aramid_d,
-                        _ => plate * 1000 / steel,
-                    };
-                }
-            }
-            _ => {}
         }
     }
-    let mass_g = crate::fall::mass_g(r, body)?;
-    // g / mm³ × 1e6 = kg/m³
-    Ok(Some(mass_g * 1_000_000 / room_mm3.max(1)))
+    Ok(Some((mass_g + armour_mg / 1000, room_mm3)))
 }
 
 /// The `float` frame: `<body> <density kg/m³>` for the player and the
@@ -485,6 +497,38 @@ mod tests {
         let f = db.read(|r| frame(r, 1_000_000)).unwrap();
         assert!(f.starts_with("water\nsluice 0\n"), "{f}");
         assert!(f.contains(&format!("\n{race} -300 -300\n")), "{f}");
+    }
+
+    #[test]
+    fn float_mass_matches_landing_and_a_shattered_plate_loses_its_volume() {
+        let db = arena();
+        let room = || db.read(|r| {
+            let (mass, volume) = mass_and_room(r, CLONE).unwrap().unwrap();
+            assert_eq!(mass, crate::fall::mass_g(r, CLONE).unwrap());
+            volume
+        });
+        let bare = room();
+        crate::armour::choose(&db, CLONE, crate::armour::POWER).unwrap();
+        let full = room();
+        let (key, mm3) = db.read(|r| {
+            let worn = crate::items::held(r, schema::Holder::Body(CLONE)).unwrap();
+            let key = worn.into_iter().find_map(|(id, row)| {
+                if !matches!(row.at, schema::Place::Armour { .. }) {
+                    return None;
+                }
+                r.item_voxels.range((id, 0)..=(id, u16::MAX)).find_map(|entry| {
+                    let (key, cell) = entry.unwrap();
+                    (crate::items::MATERIALS[cell.material as usize] == "ceramic").then_some(key)
+                })
+            }).unwrap();
+            let mg = tuning::value_in(r, "armour.ceramic_g").unwrap();
+            let d = r.item_materials.get(&"ceramic".to_string()).unwrap().unwrap().density;
+            (key, mg * 1000 / i64::from(d))
+        });
+        db.write(|tx| tx.item_voxels.remove(&key)).unwrap();
+        assert_eq!(room(), full - mm3);
+        crate::armour::choose(&db, CLONE, crate::armour::NONE).unwrap();
+        assert_eq!(room(), bare);
     }
 
     #[test]
