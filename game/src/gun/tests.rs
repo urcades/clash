@@ -415,6 +415,53 @@ fn a_pistol_round_goes_through_every_suit_heavy_plate_too() {
     }
 }
 
+#[test]
+fn single_round_fire_checks_the_held_gun_and_loaded_slot() {
+    let db = arena();
+    let gun = FIRST;
+    let mag = usize::from(row(PISTOL).unwrap().mag);
+    db.write(|tx| {
+        bodies::move_item(tx, 1, Place::Rack(0))?;
+        bodies::move_item(tx, gun, Place::Held { body: PLAYER, hand: RIGHT })
+    })
+    .unwrap();
+    let ours = db.read(|r| rounds(r, gun)).unwrap();
+    let other = db.read(|r| rounds(r, gun + 1)).unwrap()[0].1;
+    let shoot = |round, t| {
+        fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0; 3], charged: false }, t)
+    };
+    // Another pistol's loaded slot, our first spare and a missing round.
+    for round in [other, ours[mag].1, crate::hurl::FIRST - 1] {
+        assert_eq!(shoot(round, T0), Err(format!("round {round} is not loaded")));
+        assert!(db.read(|r| r.loosed.get(&round)).unwrap().is_none());
+    }
+    let last = ours[mag - 1].1;
+    assert_eq!(shoot(last, T0), Ok(360_000));
+    assert_eq!(shoot(last, T0 + 500), Err(format!("round {last} is not loaded")));
+}
+
+#[test]
+fn shotgun_starts_its_cycle_only_after_the_last_pellet() {
+    let db = arena();
+    let gun = db.write(|tx| {
+        bodies::move_item(tx, 1, Place::Rack(0))?;
+        let gun = arm(tx, PLAYER, SHOTGUN, RIGHT)?;
+        bodies::move_item(tx, gun, Place::Held { body: PLAYER, hand: RIGHT })?;
+        Ok(gun)
+    }).unwrap();
+    let g = row(SHOTGUN).unwrap();
+    let rounds = db.read(|r| rounds(r, gun)).unwrap();
+    let shoot = |i: usize, t| {
+        fire(&db, &Fire { body: PLAYER, round: rounds[i].1, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0; 3], charged: false }, t)
+    };
+    let pellets = usize::from(g.pellets);
+    for i in 0..pellets {
+        assert_eq!(shoot(i, T0), Ok(g.speed_mm_s));
+    }
+    assert!(shoot(pellets, T0).unwrap_err().contains("fires again"));
+    assert_eq!(shoot(pellets, T0 + g.cycle_ms as u64), Ok(g.speed_mm_s));
+}
+
 /// Section 6.6: the pistol fires its loaded rounds one at a time at its
 /// cycle, from a hand that holds it; a reload takes `gun.reload_ms` and
 /// fills the magazine from the spares; `R` puts it all back.
