@@ -192,6 +192,8 @@ pub struct World {
     pub last: f64,
     pub frame_ms: f64,
     pub think_log: Option<Vec<String>>,
+    /// Native helper retirement. Replays have no stop signal.
+    pub stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The place's map (Nav, grown whole), its search's scratch, the sky
     /// map; the grid's weather, the rain and the wind (rainFrame, gale);
     /// each body's poise told (tellPoise's poiseSent).
