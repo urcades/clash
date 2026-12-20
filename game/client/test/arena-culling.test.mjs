@@ -49,7 +49,7 @@ test("perspective clipping keeps boxes crossing near and far, including boxes co
 });
 
 test("LOD stays stable between the entry and return thresholds at each scale", () => {
-  const r = { arena: { lod: { queue: new Set() } } };
+  const r = { arena: { lod: { queue: new Set(), drawId: 0 } } };
   for (const scale of [1, 4]) {
     const c = { ...box([0, 0, 0], [64, 64, 64]), level: 0, lods: [{ count: 3 }, { count: 3 }] };
     const level = d => {
