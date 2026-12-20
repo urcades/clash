@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare three builds in balanced order. See docs/performance-fold-feeds.md."""
+"""Compare three or four builds in balanced order. See docs/performance-fold-feeds.md."""
 
 import argparse
 import csv
@@ -71,7 +71,13 @@ def writes(root, _):
 
 
 def compare(roots, run, case, repeats, writer):
-    orders = tuple(itertools.permutations(roots))
+    if len(roots) == 4:
+        # A Williams design balances position and the preceding build
+        # in four trials. A full permutation cycle would require 24.
+        labels = list(roots)
+        orders = [tuple(labels[(i + shift) % 4] for i in (0, 1, 3, 2)) for shift in range(4)]
+    else:
+        orders = tuple(itertools.permutations(roots))
     reference = None
     for trial in range(repeats + 1):
         order = orders[(trial - 1) % len(orders)]
@@ -84,7 +90,7 @@ def compare(roots, run, case, repeats, writer):
                 if sample[:2] != (key, log):
                     raise ValueError(f"{case} trial {trial}, {build} changed output for {key}")
             samples[build] = rows
-        if trial:  # first triplet warms and checks all three
+        if trial:  # warm and check every build once
             for i, (key, _, _) in enumerate(reference):
                 writer.writerow([trial, "/".join(order), *key,
                                  *(value for b in roots for value in samples[b][i][2])])
@@ -124,13 +130,24 @@ if __name__ == "__main__":
     parser.add_argument("roots", type=Path, nargs=3, metavar="DIRECTORY")
     parser.add_argument("--builds", nargs=3, default=BUILDS, metavar="LABEL",
                         help="three distinct CSV labels in directory order")
-    parser.add_argument("--repeats", type=int, default=6)
+    parser.add_argument("--fourth", nargs=2, metavar=("LABEL", "DIRECTORY"),
+                        help="add a fourth build to replays using four balanced orders")
+    parser.add_argument("--repeats", type=int)
     args = parser.parse_args()
-    if len(set(args.builds)) != 3 or not all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", b) for b in args.builds):
-        parser.error("--builds requires three distinct labels starting with a letter")
-    if args.repeats < 1 or args.repeats % 6:
-        parser.error("--repeats must be a positive multiple of six")
-    roots = {b: path.resolve() for b, path in zip(args.builds, args.roots, strict=True)}
+    labels = list(args.builds)
+    if args.fourth:
+        if args.mode == "live":
+            parser.error("--fourth is only supported for offline comparisons")
+        labels.append(args.fourth[0])
+        args.roots.append(Path(args.fourth[1]))
+    if len(set(labels)) != len(labels) or not all(re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", b) for b in labels):
+        parser.error("--builds and --fourth require distinct CSV labels in directory order")
+    cycle = 4 if args.fourth else 6
+    if args.repeats is None:
+        args.repeats = cycle
+    if args.repeats < 1 or args.repeats % cycle:
+        parser.error(f"--repeats must be a positive multiple of {cycle}")
+    roots = {b: path.resolve() for b, path in zip(labels, args.roots, strict=True)}
     if args.mode == "live":
         if not args.seed or not all(os.access(p, os.X_OK) and p.is_file()
                                     for p in [args.seed, *(root / "duel" for root in roots.values())]):
