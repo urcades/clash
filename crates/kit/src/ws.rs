@@ -11,7 +11,7 @@
 //! does; a fragmented message is put back together, with control frames
 //! allowed between its pieces.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -588,8 +588,16 @@ pub enum Message {
 /// An open socket: frames read here, on the connection's thread, and
 /// sent through its [`Outbox`].
 pub struct Socket {
-    reader: Reader<TcpStream>,
+    reader: Reader<BufReader<TcpStream>>,
     out: Outbox,
+}
+
+// Keep read-ahead across recv calls. One socket read can supply the
+// header, mask, payload and any adjacent frames already available.
+// BufReader doesn't wait for the buffer to fill.
+fn client_reader<R: Read>(stream: R, deflate: bool) -> Reader<BufReader<R>> {
+    let input = BufReader::new(stream);
+    if deflate { Reader::deflating(input) } else { Reader::new(input) }
 }
 
 impl Socket {
@@ -610,7 +618,7 @@ impl Socket {
             });
             let _ = writer.shutdown(Shutdown::Both);
         });
-        let reader = if offer.deflate { Reader::deflating(stream) } else { Reader::new(stream) };
+        let reader = client_reader(stream, offer.deflate);
         Ok(Socket { reader, out: Outbox(Tx::Live(tx), offer.deflate) })
     }
 
@@ -701,6 +709,79 @@ mod tests {
         assert!(Reader::new(&encode(&Frame::Text("x".into()))[..]).next().is_err());
         assert!(Reader::new(&raw(0, b"x", k, true)[..]).next().is_err());
         assert!(Reader::new(&encode_with(&Frame::Binary(vec![0; MAX_MESSAGE + 1]), k, true)[..]).next().is_err());
+    }
+
+    #[test]
+    fn buffered_input_keeps_adjacent_frames_in_order_across_short_reads() {
+        let k = Some([7, 2, 6, 5]);
+        let text = "a compressed message ".repeat(80);
+        let wire = [
+            encode_with(&Frame::Text("first".into()), k, true),
+            raw_with(1, &squeeze(text.as_bytes()), k, true, true),
+            encode_with(&Frame::Ping(vec![3]), k, true),
+            encode_with(&Frame::Binary(vec![9; 300]), k, true),
+            encode_with(&Frame::Close(Some(1000)), k, true),
+        ].concat();
+        for chunk in [1, 3, 7, wire.len()] {
+            let mut r = client_reader(Input { bytes: &wire, chunk, calls: 0 }, true);
+            assert_eq!(r.next().unwrap(), Frame::Text("first".into()));
+            assert_eq!(r.next().unwrap(), Frame::Text(text.clone()));
+            assert_eq!(r.next().unwrap(), Frame::Ping(vec![3]));
+            assert_eq!(r.next().unwrap(), Frame::Binary(vec![9; 300]));
+            assert_eq!(r.next().unwrap(), Frame::Close(Some(1000)));
+        }
+    }
+
+    // Count actual calls to the underlying Read without depending on
+    // how loopback TCP schedules writes or splits packets.
+    struct Input<'a> {
+        bytes: &'a [u8],
+        chunk: usize,
+        calls: usize,
+    }
+
+    impl Read for Input<'_> {
+        fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            let n = self.chunk.min(dst.len());
+            self.bytes.read(&mut dst[..n])
+        }
+    }
+
+    #[test]
+    fn buffered_input_read_counts() {
+        // A 42-word pose, trigger and nine-sample rifle hit like
+        // tools/perf/shellshock.mjs, each in its own masked frame.
+        let angles = " 125 -50 260 0 0 30 -120".repeat(5);
+        let mut shot = String::from("shot 4242 1 rifle-round shot point 0 0 1 9");
+        for i in -4..=4 {
+            let z = 3000 + i * 100;
+            shot.push_str(&format!(" 1000 1250 {} 1000 1250 {z}", z - 15));
+        }
+        shot.push_str(&format!(" 1 2 A 1000 0 3000 0 0 0 0{angles}"));
+        let frames = [
+            Frame::Text(format!("dm-at 1000 0 -2000 3142 0 0 0{angles}")),
+            Frame::Text("fire 1 4242 1000 1250 -2000 0 0 1000 0 0 0".into()),
+            Frame::Text(shot),
+        ];
+        let count = |messages: &[Frame]| {
+            let wire: Vec<_> = messages.iter().enumerate()
+                .flat_map(|(i, f)| encode_with(f, Some([1, 2, 3, i as u8]), true))
+                .collect();
+            let input = || Input { bytes: &wire, chunk: wire.len(), calls: 0 };
+            let mut raw = Reader::new(input());
+            let mut buffered = client_reader(input(), false);
+            for expected in messages {
+                assert_eq!(&raw.next().unwrap(), expected);
+                assert_eq!(&buffered.next().unwrap(), expected);
+            }
+            (raw.inner.calls, buffered.inner.get_ref().calls)
+        };
+        let separate = frames.each_ref().map(|f| count(std::slice::from_ref(f)));
+        let adjacent = count(&frames);
+        println!("underlying reads (raw, buffered) per frame {separate:?}, adjacent {adjacent:?}");
+        assert_eq!(separate, [(4, 1), (3, 1), (4, 1)]);
+        assert_eq!(adjacent, (11, 1));
     }
 
     #[test]
