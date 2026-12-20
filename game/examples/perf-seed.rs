@@ -16,8 +16,11 @@ fn main() {
             .unwrap_or_else(|_| "2".into())
             .parse::<usize>()
             .unwrap();
+        // Moving from anchor 5 to the adjacent bay at 2 turns the line
+        // of fire by 589 mrad. Rotate both fighters to keep the same aspect.
+        let close = std::env::var("CLOSE_SEATS").as_deref() == Ok("1");
         let seats = [
-            ("first", 5),
+            ("first", if close { 2 } else { 5 }),
             ("second", 1),
             ("third", 3),
             ("fourth", 7),
@@ -27,7 +30,14 @@ fn main() {
         assert!((2..=seats.len()).contains(&count) && count + bots as usize <= seats.len());
         for &(who, number) in &seats[..count] {
             let (body, mut stance) = m.join(who, who, "slight", 0, 5).unwrap();
-            let [x, y, z, yaw] = place::get().anchor(&format!("gun-spawn-{number}")).unwrap();
+            let [x, y, z, mut yaw] = place::get().anchor(&format!("gun-spawn-{number}")).unwrap();
+            if close {
+                match number {
+                    2 => yaw = place::get().anchor("gun-spawn-5").unwrap()[3] + 589,
+                    1 => yaw += 589,
+                    _ => {}
+                }
+            }
             stance.pos_mm = [x, y, z];
             stance.yaw_mrad = yaw;
             m.db()

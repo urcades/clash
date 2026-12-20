@@ -15,6 +15,8 @@ def workload(row):
         return "invalid"
     if row["fragments"] == row["completed_burst_hits"] == "120" and row["first_bursts"] == "60 60":
         return "double"
+    if row["fragments"] == row["completed_burst_hits"] == "60" and row["first_bursts"] == "60":
+        return "single"
     if row["fragments"] == row["completed_burst_hits"] == "0":
         return "none"
     return "other"
@@ -25,31 +27,41 @@ def metrics(rows):
         samples = [float(r[key]) for r in rows if r.get(key)]
         return round(median(samples) / (1000 if key.endswith("_us") else 1), 1) if samples else "-"
 
+    def p95(samples):
+        return round(samples[math.ceil(.95 * len(samples)) - 1], 1) if samples else "-"
+
     contacts = sorted(float(r[f"shot_{i}_ms"]) for r in rows for i in range(1, 13))
+    confirmations = sorted(float(r[f"confirmation_{i}_ms"]) for r in rows for i in range(1, 13))
     return [len(rows), middle("shot_1_ms"), middle("first_change_ms"),
             middle("shot_2_ms"), middle("confirmation_2_ms"), middle("shot1_followup_us"),
             middle("shot2_dispatch_us"), middle("shot2_reply_us"),
-            round(contacts[math.ceil(.95 * len(contacts)) - 1], 1) if contacts else "-",
+            p95(contacts),
             sum(t <= 50 for t in contacts), len(contacts),
             sum(float(r["shot_2_ms"]) <= 50 for r in rows),
             middle("shot1_followup_cpu_us"), middle("shot1_followup_runnable_us"),
-            middle("tail_us"), middle("fired_2_ms"), middle("bot_cpu_ms")]
+            middle("tail_us"), middle("fired_2_ms"), middle("bot_cpu_ms"),
+            middle("confirmation_1_ms"), sum(float(r["confirmation_2_ms"]) <= 50 for r in rows),
+            middle("server_cpu_ms"), middle("runnable_ms"),
+            p95(confirmations), sum(t <= 50 for t in confirmations)]
 
 
 def summarize(file, paired):
     groups = defaultdict(list)
     for row in csv.DictReader(file):
         key = tuple(row[k] for k in ("server_cpus", "humans", "bots", "height", "warmup_ms"))
+        key += (row.get("range_mm", "102529"),)
         groups[key].append(row)
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "build",
+    writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "range_mm", "build",
                      "attempts", "valid", "workload", "used", "contact1_ms", "change_ms",
                      "contact2_ms", "confirmation2_ms", "followup1_ms", "dispatch2_ms",
                      "reply2_ms", "pooled_contact_p95_ms", "within_50ms", "contacts",
                      "contact2_within_50ms", "followup1_cpu_ms", "followup1_runnable_ms",
-                     "fragment_tails_ms", "fire_ack2_ms", "bot_cpu_ms"])
+                     "fragment_tails_ms", "fire_ack2_ms", "bot_cpu_ms", "confirmation1_ms",
+                     "confirmation2_within_50ms", "server_cpu_ms", "runnable_ms",
+                     "pooled_confirmation_p95_ms", "confirmations_within_50ms"])
     for key, trials in sorted(groups.items()):
-        for label in ["all", "double", "none", "other"]:
+        for label in ["all", "double", "single", "none", "other"]:
             selected = [r for r in trials if workload(r) != "invalid" and
                         (label == "all" or workload(r) == label)]
             if paired:

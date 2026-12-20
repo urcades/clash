@@ -1,5 +1,7 @@
 # The next shot after a grenade chain
 
+[Two-CPU follow-up and close-range tests](performance-two-core.md) cover the next set of server changes and measure shorter flights.
+
 **The second contact after a double grenade detonation fell from 89.7 to 50.1 ms on two CPUs with three bots.** It fell from 291.8 to 100.4 ms on one CPU. These are local measurements starting after bullet flight. On two CPUs the median from trigger through authoritative confirmation was 171.2 ms, including about 121 ms of flight.
 
 The 50 ms goal remains open. The last two-CPU comparison had five qualifying candidate follow-ups at **50.109, 96.118, 10.614, 9.430 and 63.624 ms**. Two beat the budget. Over all 60 contact replies in those volleys, 57 met it, giving a pooled p95 of 48.0 ms. Restricting the comparison to the four pairs that qualified on both builds gives 85.2 → 56.9 ms on the second contact. Small counts matter here.
