@@ -125,7 +125,7 @@ pub fn same(a: &Val, b: &Val) -> bool {
     }
 }
 
-/// (undefined, to lend: the core runs on one thread)
+/// This immutable sentinel is always Undef and never contains an Rc.
 struct Undef(Val);
 unsafe impl Sync for Undef {}
 static UNDEF_V: Undef = Undef(Val::Undef);
@@ -137,8 +137,9 @@ fn UNDEF_REF() -> &'static Val {
 
 /// A string by its number in the string table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sym(pub u32);
+pub struct Sym(pub u32, #[cfg(not(target_arch = "wasm32"))] &'static str);
 
+#[derive(Default)]
 struct Table {
     strs: Vec<&'static str>,
     ids: std::collections::HashMap<&'static str, u32>,
@@ -146,27 +147,70 @@ struct Table {
     told: usize,
 }
 
-static mut TABLE: Option<Table> = None;
-
-#[allow(static_mut_refs)]
-fn table() -> &'static mut Table {
-    unsafe { TABLE.get_or_insert_with(|| Table { strs: Vec::new(), ids: std::collections::HashMap::new(), told: 0 }) }
-}
-
-impl Sym {
-    pub fn of(s: &str) -> Sym {
-        let t = table();
-        if let Some(&id) = t.ids.get(s) {
-            return Sym(id);
+impl Table {
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(&id) = self.ids.get(s) {
+            return id;
         }
         let k: &'static str = Box::leak(s.to_string().into_boxed_str());
-        let id = t.strs.len() as u32;
-        t.strs.push(k);
-        t.ids.insert(k, id);
-        Sym(id)
+        let id = self.strs.len() as u32;
+        self.strs.push(k);
+        self.ids.insert(k, id);
+        id
     }
+}
+
+// Each browser has its own single-threaded Wasm instance.
+#[cfg(target_arch = "wasm32")]
+#[allow(static_mut_refs)]
+fn table() -> &'static mut Table {
+    static mut TABLE: Option<Table> = None;
+    unsafe { TABLE.get_or_insert_with(Table::default) }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Sym {
+    pub fn of(s: &str) -> Sym {
+        Sym(table().intern(s))
+    }
+
     pub fn as_str(self) -> &'static str {
         table().strs[self.0 as usize]
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn table() -> std::sync::MutexGuard<'static, Table> {
+    use std::sync::{LazyLock, Mutex};
+    static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(|| Mutex::new(Table::default()));
+    TABLE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Native matches can run concurrently. IDs must mean the same thing
+// across threads. Cache only the symbols this thread has used. Keep
+// the string in the symbol so record reads need no indirection.
+#[cfg(not(target_arch = "wasm32"))]
+impl Sym {
+    pub fn of(s: &str) -> Sym {
+        thread_local! {
+            static IDS: std::cell::RefCell<std::collections::HashMap<&'static str, Sym>> = Default::default();
+        }
+        IDS.with_borrow_mut(|ids| {
+            if let Some(&sym) = ids.get(s) {
+                return sym;
+            }
+            let sym = {
+                let mut all = table();
+                let id = all.intern(s);
+                Sym(id, all.strs[id as usize])
+            };
+            ids.insert(sym.1, sym);
+            sym
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.1
     }
 }
 
@@ -377,13 +421,16 @@ pub fn read(t: &[f64], i: &mut usize) -> Val {
             *i += 1;
             let units: Vec<u16> = t[*i..*i + n].iter().map(|&u| u as u16).collect();
             *i += n;
-            let tb = table();
             let s = String::from_utf16_lossy(&units);
             let k: &'static str = Box::leak(s.into_boxed_str());
-            let id = tb.strs.len() as u32;
-            tb.strs.push(k);
-            tb.ids.entry(k).or_insert(id);
-            tb.told = tb.strs.len();
+            // Release the native lock before reading another definition.
+            {
+                let tb = &mut *table();
+                let id = tb.strs.len() as u32;
+                tb.strs.push(k);
+                tb.ids.entry(k).or_insert(id);
+                tb.told = tb.strs.len();
+            }
             read(t, i)
         }
     }
@@ -393,7 +440,11 @@ pub fn read(t: &[f64], i: &mut usize) -> Val {
 fn read_sym(t: &[f64], i: &mut usize) -> Sym {
     let id = t[*i] as u32;
     *i += 1;
-    Sym(id)
+    Sym(
+        id,
+        #[cfg(not(target_arch = "wasm32"))]
+        table().strs[id as usize],
+    )
 }
 
 /// Writes `v` onto tape `t` (new strings first sent with their units).
@@ -407,7 +458,7 @@ pub fn write(t: &mut Vec<f64>, v: &Val) {
             t.push(*n);
         }
         Val::Str(s) => {
-            tell(t, *s);
+            tell(t, s.0);
             t.push(5.0);
             t.push(s.0 as f64);
         }
@@ -420,7 +471,7 @@ pub fn write(t: &mut Vec<f64>, v: &Val) {
         }
         Val::Obj(kv) => {
             for (k, _) in kv {
-                tell(t, *k);
+                tell(t, k.0);
             }
             t.push(7.0);
             t.push(kv.len() as f64);
@@ -447,14 +498,14 @@ pub fn write(t: &mut Vec<f64>, v: &Val) {
 pub fn tell_all(t: &mut Vec<f64>) {
     let n = table().strs.len();
     if n > 0 {
-        tell(t, Sym(n as u32 - 1));
+        tell(t, n as u32 - 1);
     }
 }
 
 /// Sends the page every string up to `s` it does not know yet.
-fn tell(t: &mut Vec<f64>, s: Sym) {
-    let tb = table();
-    while tb.told <= s.0 as usize {
+fn tell(t: &mut Vec<f64>, s: u32) {
+    let tb = &mut *table();
+    while tb.told <= s as usize {
         let st = tb.strs[tb.told];
         t.push(10.0);
         let at = t.len();
@@ -472,6 +523,38 @@ fn tell(t: &mut Vec<f64>, s: Sym) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_hosts_share_symbol_ids_across_concurrent_table_growth() {
+        let start = std::sync::Barrier::new(4);
+        let all = std::thread::scope(|scope| {
+            let hosts: Vec<_> = (0..4).map(|host| {
+                let barrier = &start;
+                scope.spawn(move || {
+                    barrier.wait();
+                    let mut own = Vec::new();
+                    for i in 0..256 {
+                        let key = format!("host-{host}-{i}");
+                        let sym = Sym::of(&key);
+                        own.push((sym, Sym::of(&format!("shared-{i}"))));
+                        assert_eq!(sym.as_str(), key);
+                    }
+                    own
+                })
+            }).collect();
+            hosts.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
+        });
+        // IDs and lookups still agree after all four host caches are gone.
+        for (host, symbols) in all.iter().enumerate() {
+            for (i, &(own, shared)) in symbols.iter().enumerate() {
+                assert_eq!(own.as_str(), format!("host-{host}-{i}"));
+                assert_eq!(shared, all[0][i].1);
+                assert_eq!(Sym::of(own.as_str()), own);
+                assert_eq!(table().strs[own.0 as usize], own.as_str());
+            }
+        }
+    }
+
     #[test]
     fn a_record_crosses_and_back() {
         let mut v = Val::obj();
@@ -482,7 +565,10 @@ mod tests {
         v.set("x", Val::Undef);
         // (read back as the page would send it: its strings already told)
         let mut t = Vec::new();
-        table().told = table().strs.len();
+        {
+            let tb = &mut *table();
+            tb.told = tb.strs.len();
+        }
         write(&mut t, &v);
         let mut i = 0;
         assert_eq!(read(&t, &mut i), v);
