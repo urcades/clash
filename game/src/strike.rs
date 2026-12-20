@@ -8950,6 +8950,80 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_armour_ranges_match_individual_piece_scans() {
+        let db = schema::memory();
+        db.write(|tx| {
+            tx.item_materials.upsert("steel".into(), crate::arms::seed_item_material("steel").unwrap())?;
+            // Piece 2 has no cells, 4 is another fighter's, and 6 has
+            // no material definition. Several plates overlap exactly.
+            for (item, index) in [
+                (0, 0), (0, u16::MAX), (1, 8), (3, 9), (4, 0), (5, 1), (6, 0),
+                (ItemId::MAX - 1, 2), (ItemId::MAX, u16::MAX),
+            ] {
+                tx.item_voxels.upsert((item, index), schema::ItemVoxel {
+                    x: 2, y: 3, z: 4, part: TORSO,
+                    material: if item == 6 { u8::MAX } else { 0 },
+                    purpose: 0, zone: 0, state: crate::items::PUSHED, mark: 1,
+                    rgb: [0; 3], matter: Vec::new(),
+                })?;
+            }
+            Ok(())
+        }).unwrap();
+        let tissue = Placed {
+            key: VoxelKey { body: PLAYER, part: HEAD, x: 0, y: 0, z: 0 },
+            row: VoxelRow { tissue: Tissue::Skin, state: VoxelState::Intact, mark: 0 },
+            bone: 0, world_mm: [0.0; 3],
+        };
+        db.read(|r| {
+            for body in [vec![], vec![tissue]] {
+                let origin = Origin { frozen: Vec::new(), at: STILL, anchor: Anchor::Part(TORSO) };
+                let bones = rig::matrices(&Pose::rest([14, 500, 19], 581));
+                let target = [(PLAYER, body, bones, origin)];
+                let project = |items: &[ItemId]| {
+                    let mut inventories = FxMap::default();
+                    inventories.insert(PLAYER, TargetItems {
+                        armour: items.to_vec(), heavy: HashSet::from([0, 3, ItemId::MAX]),
+                        ..Default::default()
+                    });
+                    place_armour(r, &target, &inventories, None).unwrap()
+                };
+                for ids in [
+                    &[0, 1, 2, 3, 5, 6, ItemId::MAX - 1, ItemId::MAX][..],
+                    &[ItemId::MAX, 0, 1, 1, 3][..], // a wrap, repeat or gap starts a new scan
+                    &[2, 6][..],
+                    &[][..],
+                ] {
+                    let mut expected = target[0].1.clone();
+                    let mut cells = Vec::new();
+                    for &id in ids {
+                        let (one, worn) = project(&[id]);
+                        if let Some(w) = worn {
+                            expected.extend_from_slice(&one[0].as_ref().unwrap()[w.start[0]..]);
+                            cells.extend_from_slice(&w.cells[0]);
+                        }
+                    }
+                    let (all, worn) = project(ids);
+                    if ids.first() == Some(&0) {
+                        let keys: Vec<_> = cells.iter().map(|c| (c.item, c.index)).collect();
+                        assert_eq!(keys, [
+                            (0, 0), (0, u16::MAX), (1, 8), (3, 9), (5, 1),
+                            (ItemId::MAX - 1, 2), (ItemId::MAX, u16::MAX),
+                        ]);
+                    }
+                    if cells.is_empty() {
+                        assert!(worn.is_none() && all[0].is_none());
+                    } else {
+                        let worn = worn.unwrap();
+                        assert_eq!(worn.start, [target[0].1.len()]);
+                        assert_eq!(worn.cells[0], cells);
+                        assert_eq!(all[0].as_ref().unwrap(), &expected);
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
     fn local_armour_angles_match_full_occupancy_with_overlapping_layers() {
         let bones = rig::matrices(&Pose::rest([0; 3], 739));
         let voxel = |part, x, y, z, tissue| Placed {
