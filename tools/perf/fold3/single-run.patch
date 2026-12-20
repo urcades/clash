@@ -1,0 +1,153 @@
+--- a/src/store/txn.rs
++++ b/src/store/txn.rs
+@@ -399,6 +399,17 @@
+     }
+ }
+
++impl<K, M: Merge> KeyspaceHandle<K, M> {
++    // For a single settled run the output length is exact. Multiple
++    // runs may cancel, so keep growing on demand in the merge case.
++    fn output_capacity(&self) -> usize {
++        match self.runs.as_slice() {
++            [run] => run.entries.len(),
++            _ => 0,
++        }
++    }
++}
++
+ /// The net changes the tx behind `handle` makes to its keyspace, in key
+ /// order. The handle must be settled, as it is once the tx is finishing.
+ pub(crate) fn net_changes<K, M>(handle: &dyn ErasedUnderlay) -> Vec<(K, Change<M>)>
+@@ -411,7 +422,7 @@
+         .as_any()
+         .downcast_ref::<KeyspaceHandle<K, M>>()
+         .expect("keyspace id reused with a different type");
+-    let mut out = Vec::new();
++    let mut out = Vec::with_capacity(handle.output_capacity());
+     composed(
+         handle
+             .runs
+@@ -430,9 +441,17 @@
+ /// across runs: `f` gets every key in order with what the tx does to it,
+ /// `None` where its changes cancelled out. The runs must be settled.
+ fn composed<Q: Ord, M: Merge, I: Iterator<Item = (Q, Change<M>)>>(
+-    runs: impl Iterator<Item = I>,
++    mut runs: impl ExactSizeIterator<Item = I>,
+     mut f: impl FnMut(Q, Option<Change<M>>),
+ ) {
++    // A settled run contains one net change per key, already ordered.
++    // Nothing to merge for a keyspace written in just one graph run.
++    if runs.len() == 1 {
++        for (key, change) in runs.next().expect("one run") {
++            f(key, Some(change));
++        }
++        return;
++    }
+     let mut its: Vec<_> = runs.map(Iterator::peekable).collect();
+     loop {
+         // the oldest run holding the least key
+@@ -524,6 +543,9 @@
+         let Some(last) = self.runs.last_mut() else {
+             return 0;
+         };
++        if last.sorted == last.entries.len() {
++            return 0;
++        }
+         let before = runs_bytes(std::slice::from_ref(last));
+         last.settle();
+         runs_bytes(std::slice::from_ref(last)) as isize - before as isize
+@@ -539,7 +561,7 @@
+         // the tree is then built from in one pass: its nodes come out
+         // full, where inserting in order would leave each half empty
+         let mut bytes = 0;
+-        let mut rows: Vec<(K, Option<M::Value>)> = Vec::new();
++        let mut rows: Vec<(K, Option<M::Value>)> = Vec::with_capacity(self.output_capacity());
+         composed(
+             self.runs.into_iter().map(|r| r.entries.into_iter()),
+             |k, change| {
+@@ -974,6 +996,85 @@
+     use crate::store::{DurabilityPolicy, StoreBuilder};
+
+     const KS: KeyspaceId<u8, i64> = KeyspaceId::new(1);
++
++    #[test]
++    fn single_run_and_merged_runs_publish_the_same_ordered_changes() {
++        for split in [false, true] {
++            let store = StoreBuilder::new(DurabilityPolicy::NONE)
++                .keyspace(KS)
++                .build()
++                .unwrap();
++            let mut tx = store.begin().unwrap();
++            tx.keyspace(KS).set(1, Some(10)).unwrap();
++            tx.keyspace(KS).set(3, Some(30)).unwrap();
++            store.finish(tx).unwrap();
++
++            let (before, updates) = store.subscribe(KS);
++            let mut tx = store.begin().unwrap();
++            let mut ks = tx.keyspace(KS);
++            ks.absorb(1, Change::Replace(10, 11)).unwrap();
++            ks.absorb(4, Change::Insert(40)).unwrap();
++            if split {
++                tx.end_run();
++            }
++            let mut ks = tx.keyspace(KS);
++            ks.absorb(3, Change::Delete(30)).unwrap();
++            ks.absorb(2, Change::Insert(20)).unwrap();
++            ks.absorb(1, Change::Replace(11, 12)).unwrap();
++            ks.absorb(4, Change::Delete(40)).unwrap();
++            tx.end_run();
++            let epoch = store.finish(tx).unwrap().unwrap();
++
++            let delta = updates.try_recv().unwrap().unwrap();
++            assert_eq!(delta.epoch, epoch);
++            assert!(matches!(
++                delta.changes.as_slice(),
++                [
++                    (1, Change::Replace(10, 12)),
++                    (2, Change::Insert(20)),
++                    (3, Change::Delete(30))
++                ]
++            ));
++            assert!(updates.try_recv().unwrap().is_none());
++            let after = store.snapshot();
++            for (key, old, new) in [
++                (1, Some(10), Some(12)),
++                (2, None, Some(20)),
++                (3, Some(30), None),
++                (4, None, None),
++            ] {
++                assert_eq!(before.get(KS, &key).unwrap().as_deref(), old.as_ref());
++                assert_eq!(after.get(KS, &key).unwrap().as_deref(), new.as_ref());
++            }
++        }
++    }
++
++    #[test]
++    fn end_run_preserves_settled_bytes_and_refunds_unsorted_cancellations() {
++        let store = StoreBuilder::new(DurabilityPolicy::NONE)
++            .keyspace(KS)
++            .build()
++            .unwrap();
++        let mut tx = store.begin().unwrap();
++        tx.keyspace(KS).absorb(1, Change::Insert(10)).unwrap();
++        let one = tx.memory_used();
++        assert!(one > 0);
++        tx.end_run();
++        assert_eq!(tx.memory_used(), one);
++        tx.end_run();
++        assert_eq!(tx.memory_used(), one);
++
++        let mut ks = tx.keyspace(KS);
++        ks.absorb(3, Change::Insert(30)).unwrap();
++        ks.absorb(2, Change::Insert(20)).unwrap();
++        ks.absorb(3, Change::Delete(30)).unwrap();
++        assert_eq!(tx.memory_used(), 4 * one);
++        tx.end_run();
++        assert_eq!(tx.memory_used(), 2 * one);
++        assert_eq!(store.stats().tx_bytes, 2 * one);
++        store.finish(tx).unwrap();
++        assert_eq!(store.stats().tx_bytes, 0);
++    }
+
+     #[test]
+     fn reads_fall_through_to_snapshot_and_overlay_shadows() {

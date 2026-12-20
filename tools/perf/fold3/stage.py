@@ -20,6 +20,7 @@ REV = "81cc0704ad7f4d69d1255e05b4145428697577b7"
 SOURCE = f"git+{URL}?rev={REV}#{REV}"
 PATCHES = {
     "control": (),
+    "single-run": ("single-run",),
     "count": ("count",),
     "skip-empty": ("skip-empty",),
     "skip-unused": ("skip-empty", "skip-unused"),
