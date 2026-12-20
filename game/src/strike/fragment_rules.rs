@@ -1,10 +1,10 @@
-//! Only the global rules can be shared between adjacent fragments. A strike
+//! State shared only by adjacent committed strikes in one batch. A strike
 //! may write body.* growth entries in tuning, but never the knob overrides
 //! selected by snapshot_in, materials or kind_materials. Keep reading every
 //! body's build, kind, equipment and injuries from its current transaction.
 
 use super::{Knobs, SeverKnobs, WindKnobs, knobs_from, max_wounds};
-use crate::schema::{ArenaRead, ArenaWrite, Material, Tissue};
+use crate::schema::{ArenaRead, ArenaWrite, BodyId, Material, Tissue, VoxelKey, VoxelRow};
 use crate::{blood, breaks, organs, pain, parry, tuning};
 use std::collections::HashMap;
 
@@ -19,6 +19,7 @@ pub(super) struct Rules {
     pub(super) partly: i64,
     pub(super) max_wounds: usize,
     pub(super) tables: Option<Tables>,
+    pub(super) signals: Signals,
 }
 
 impl Rules {
@@ -43,11 +44,55 @@ impl Rules {
                 max_wounds: max_wounds(&values),
                 values,
                 tables: None,
+                signals: Signals::default(),
             });
         }
         let rules = slot.as_mut().expect("loaded for this strike");
         rules.epoch = epoch;
         Ok(rules)
+    }
+}
+
+struct Signal {
+    body: BodyId,
+    through: Tissue,
+    cells: Vec<(VoxelKey, VoxelRow, [i32; 3])>,
+}
+
+#[derive(Default)]
+pub(super) struct Signals(Vec<Signal>);
+
+impl Signals {
+    // A strike writes a fighter's signal only here. Keep the exact ordered
+    // inputs to signal_through, including the representative of each part
+    // and the order at overlapping joints. On a match all 16 rows have
+    // already committed. Rules drops this list on an epoch gap or rejection.
+    pub(super) fn refresh(
+        &mut self,
+        tx: &mut ArenaWrite<'_>,
+        body: BodyId,
+        through: Tissue,
+        cells: Vec<(VoxelKey, VoxelRow, [i32; 3])>,
+    ) -> fold3::Result<()> {
+        let last = self.0.iter_mut().find(|entry| entry.body == body);
+        if last
+            .as_ref()
+            .is_some_and(|entry| entry.through == through && entry.cells == cells)
+        {
+            return Ok(());
+        }
+        super::write_signal(tx, body, super::signal_through(&cells, through))?;
+        let updated = Signal {
+            body,
+            through,
+            cells,
+        };
+        if let Some(previous) = last {
+            *previous = updated;
+        } else {
+            self.0.push(updated);
+        }
+        Ok(())
     }
 }
 

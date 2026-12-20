@@ -4698,7 +4698,11 @@ fn apply_as(
                 }
             }
             if let Some(through) = through {
-                write_signal(tx, *body, signal_through(&kept_tissue.signal, through))?;
+                if batch.is_some() {
+                    rules.signals.refresh(tx, *body, through, kept_tissue.signal)?;
+                } else {
+                    write_signal(tx, *body, signal_through(&kept_tissue.signal, through))?;
+                }
             }
             // broken bones, before `release` reads what the hands can do:
             // every part the strike touched or that had a break; a loose
