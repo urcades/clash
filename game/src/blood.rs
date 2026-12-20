@@ -136,11 +136,11 @@ pub struct Knobs {
 
 impl Knobs {
     /// From the effective tuning values (`tuning::effective_in`).
-    pub fn from(values: &[(String, i64)]) -> Knobs {
+    pub fn from(values: &[(impl AsRef<str>, i64)]) -> Knobs {
         let v = |key: &str| {
             values
                 .iter()
-                .find(|(k, _)| k == key)
+                .find(|(k, _)| k.as_ref() == key)
                 .map_or(0, |(_, v)| *v)
                 .max(0)
         };
@@ -181,7 +181,7 @@ impl Knobs {
 
     /// As `r` holds them.
     pub fn read(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
-        Ok(Knobs::from(&crate::tuning::effective_in(r)?))
+        Ok(Knobs::from(&crate::tuning::snapshot_in(r)?))
     }
 
     /// Microlitres a second one opened voxel of `t` lets out: skin, fat,
@@ -519,9 +519,10 @@ pub fn let_go(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64) -> fold3::Resu
 /// browser's `pulse` line.
 pub fn pulse(db: &fold3::schema::Db<crate::schema::Arena>, bodies: &[BodyId], now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
-        let k = Knobs::read(&tx.read())?;
-        let ok = crate::organs::Knobs::read(&tx.read())?;
-        let wake_ms = (crate::tuning::value_in(&tx.read(), "down.wake_ms")? / 1000).max(0) as u64;
+        let values = crate::tuning::snapshot_in(&tx.read())?;
+        let k = Knobs::from(&values);
+        let ok = crate::organs::Knobs::from(&values);
+        let wake_ms = (crate::tuning::snapshot_value(&values, "down.wake_ms") / 1000).max(0) as u64;
         for &body in bodies {
             settle(tx, body, now_ms, &k)?;
             // (slice 4: and its breath)
