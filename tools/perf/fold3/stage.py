@@ -23,6 +23,8 @@ PATCHES = {
     "count": ("count",),
     "skip-empty": ("skip-empty",),
     "skip-unused": ("skip-empty", "skip-unused"),
+    "checkpoint-seek": ("checkpoint-seek",),
+    "seek-audit": ("checkpoint-seek", "seek-audit"),
 }
 
 

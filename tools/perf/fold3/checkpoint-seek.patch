@@ -1,0 +1,272 @@
+--- a/src/store/table.rs
++++ b/src/store/table.rs
+@@ -252,6 +252,66 @@
+     let (key, at) = field(at)?;
+     let (value, next) = field(at)?;
+     Ok(Some((key, value, next)))
++}
++
++/// Sparse in-memory offsets into one verified block. The table format
++/// and uncached compaction scan stay unchanged. Every eighth key is a
++/// starting point for a short linear search, with no key or value copies.
++pub(crate) struct Block {
++    data: Box<[u8]>,
++    anchors: Box<[Range<u32>]>,
++}
++
++impl std::ops::Deref for Block {
++    type Target = [u8];
++
++    fn deref(&self) -> &[u8] {
++        &self.data
++    }
++}
++
++impl Block {
++    fn new(data: Vec<u8>, cached: bool) -> Self {
++        let mut anchors = Vec::new();
++        if cached && data.len() >= 256 {
++            let mut at = 0;
++            let mut count = 0;
++            while at < data.len() {
++                let Ok(Some((key, _, next))) = entry_at(&data, at) else {
++                    // Fall back to the original scan. A malformed entry
++                    // should fail at the same offset when reached.
++                    anchors.clear();
++                    break;
++                };
++                if count % 8 == 0 && at != 0 {
++                    // BlockHandle::len includes the CRC and fits in u32.
++                    anchors.push(key.start as u32..key.end as u32);
++                }
++                count += 1;
++                at = next;
++            }
++        }
++        Self {
++            data: data.into_boxed_slice(),
++            anchors: anchors.into_boxed_slice(),
++        }
++    }
++
++    fn charged(&self) -> usize {
++        self.data.len() + std::mem::size_of_val(&*self.anchors)
++    }
++
++    /// Last sampled key at or before the probe, or the first entry.
++    fn start_for(&self, probe: &[u8]) -> usize {
++        let n = self.anchors.partition_point(|k| {
++            &self.data[k.start as usize..k.end as usize] <= probe
++        });
++        if n == 0 {
++            0
++        } else {
++            self.anchors[n - 1].start as usize - 4
++        }
++    }
+ }
+
+ impl Table {
+@@ -430,7 +490,7 @@
+         ks: u64,
+         key: &[u8],
+         cache: &BlockCache,
+-    ) -> Result<Option<(Arc<[u8]>, Range<usize>)>> {
++    ) -> Result<Option<(Arc<Block>, Range<usize>)>> {
+         let Some(blocks) = self.index.get(&ks) else {
+             return Ok(None);
+         };
+@@ -441,13 +501,13 @@
+             return Ok(None);
+         };
+         let block = self.block(handle, Some(cache))?;
+-        let mut at = 0;
++        let mut at = block.start_for(key);
+         while let Some((k, v, next)) =
+             entry_at(&block, at).map_err(|o| self.bad_entry(handle, o))?
+         {
+             match block[k].cmp(key) {
+                 std::cmp::Ordering::Less => at = next,
+-                std::cmp::Ordering::Equal => return Ok(Some((block.clone(), v))),
++                std::cmp::Ordering::Equal => return Ok(Some((block, v))),
+                 std::cmp::Ordering::Greater => break,
+             }
+         }
+@@ -459,7 +519,7 @@
+     }
+
+     /// A block's entries, from the cache if one is given, else from disk.
+-    fn block(&self, handle: &BlockHandle, cache: Option<&BlockCache>) -> Result<Arc<[u8]>> {
++    fn block(&self, handle: &BlockHandle, cache: Option<&BlockCache>) -> Result<Arc<Block>> {
+         let read = || {
+             let mut buf = vec![0u8; handle.len as usize];
+             self.file
+@@ -470,7 +530,7 @@
+                 return Err(self.corrupt(handle.offset, "block checksum mismatch"));
+             }
+             buf.truncate(buf.len() - 4);
+-            Ok(buf.into())
++            Ok(Arc::new(Block::new(buf, cache.is_some())))
+         };
+         match cache {
+             Some(cache) => cache.get_or_load((self.number, handle.offset), read),
+@@ -503,7 +563,7 @@
+     cache: Option<&'a BlockCache>,
+     /// The loaded block's index; `blocks.len()` once exhausted.
+     bi: usize,
+-    block: Option<Arc<[u8]>>,
++    block: Option<Arc<Block>>,
+     /// The current entry: key range, value range, next entry's offset.
+     cur: Option<(Range<usize>, Range<usize>, usize)>,
+     started: bool,
+@@ -559,6 +619,16 @@
+             .max(self.bi);
+         if target != self.bi {
+             self.load(target)?;
++        }
++        // Jump only from the first entry of a freshly loaded block.
++        // Adjacent forward lookups can continue with a plain advance.
++        if let (Some(block), Some((key, _, _))) = (&self.block, &self.cur)
++            && key.start == 4
++        {
++            let start = block.start_for(probe);
++            if start != 0 {
++                self.read_from(start)?;
++            }
+         }
+         while self.current().is_some_and(|(k, _)| k < probe) {
+             self.advance()?;
+@@ -683,7 +753,7 @@
+     used: usize,
+     tick: u64,
+     /// (table number, block offset) -> (block, last use)
+-    blocks: HashMap<(u64, u64), (Arc<[u8]>, u64)>,
++    blocks: HashMap<(u64, u64), (Arc<Block>, u64)>,
+     /// last use -> block key, oldest first
+     lru: BTreeMap<u64, (u64, u64)>,
+     /// Blocks read from disk, for tests.
+@@ -707,8 +777,8 @@
+     fn get_or_load(
+         &self,
+         key: (u64, u64),
+-        load: impl FnOnce() -> Result<Arc<[u8]>>,
+-    ) -> Result<Arc<[u8]>> {
++        load: impl FnOnce() -> Result<Arc<Block>>,
++    ) -> Result<Arc<Block>> {
+         {
+             let mut inner = self.lock();
+             let inner = &mut *inner;
+@@ -731,9 +801,9 @@
+         inner.tick += 1;
+         if let Some((old, used)) = inner.blocks.remove(&key) {
+             inner.lru.remove(&used);
+-            inner.used -= old.len();
+-        }
+-        inner.used += block.len();
++            inner.used -= old.charged();
++        }
++        inner.used += block.charged();
+         inner.blocks.insert(key, (block.clone(), inner.tick));
+         inner.lru.insert(inner.tick, key);
+         while inner.used > self.capacity {
+@@ -741,7 +811,7 @@
+                 break;
+             };
+             let (evicted, _) = inner.blocks.remove(&oldest).expect("lru tracks blocks");
+-            inner.used -= evicted.len();
++            inner.used -= evicted.charged();
+         }
+         Ok(block)
+     }
+@@ -754,7 +824,7 @@
+             .blocks
+             .iter()
+             .filter(|((n, _), _)| *n == number)
+-            .map(|(k, (b, used))| (*k, b.len(), *used))
++            .map(|(k, (b, used))| (*k, b.charged(), *used))
+             .collect();
+         for (key, len, used) in dead {
+             inner.blocks.remove(&key);
+@@ -763,7 +833,7 @@
+         }
+     }
+
+-    /// Bytes of blocks currently cached.
++    /// Bytes of cached blocks and their sparse directories.
+     pub fn used(&self) -> usize {
+         self.lock().used
+     }
+@@ -800,6 +870,73 @@
+         b.begin_keyspace(5).unwrap();
+         b.push(&key(7), TOMBSTONE).unwrap();
+         b.finish(42).unwrap();
++    }
++
++    #[test]
++    fn cached_lower_bounds_match_raw_scan_at_and_between_sampled_keys() {
++        let path = tmp("sampled");
++        let mut builder = TableBuilder::create(&path, 512).unwrap();
++        builder.begin_keyspace(1).unwrap();
++        for i in 0..149 {
++            let mut k = key(i * 2).to_vec();
++            k.resize(4 + i as usize % 9, 7);
++            if i % 3 == 0 {
++                builder.push(&k, TOMBSTONE).unwrap();
++            } else {
++                builder.push(&k, &[1, i as u8]).unwrap();
++            }
++        }
++        builder.finish(7).unwrap();
++        let table = Table::open(&path, 2).unwrap();
++        let cache = BlockCache::new(1 << 20);
++        let block = table.block(&table.index[&1][0], Some(&cache)).unwrap();
++        assert!(!block.anchors.is_empty());
++        assert!(block.charged() > block.len());
++        assert_eq!(cache.used(), block.charged());
++        let bare = table.block(&table.index[&1][0], None).unwrap();
++        assert!(bare.anchors.is_empty());
++        let tiny = BlockCache::new(block.len());
++        table.get(1, &key(0), &tiny).unwrap();
++        assert_eq!(tiny.used(), 0, "charge the index too");
++        for i in 0..=301 {
++            let mut probe = key(i).to_vec();
++            if i % 2 == 0 {
++                probe.resize(4 + (i / 2) as usize % 9, 7);
++            }
++            let mut raw = table.cursor(1, None);
++            let mut fast = table.cursor(1, Some(&cache));
++            for target in [&probe[..], &key(0), &key(i + 5), &key(900)] {
++                raw.seek(target).unwrap();
++                fast.seek(target).unwrap();
++                assert_eq!(fast.current(), raw.current());
++            }
++            let got = table.get(1, &probe, &cache).unwrap().map(|(b, v)| b[v].to_vec());
++            let expected = (i % 2 == 0 && i / 2 < 149).then(|| {
++                if i / 2 % 3 == 0 { TOMBSTONE.to_vec() } else { vec![1, (i / 2) as u8] }
++            });
++            assert_eq!(got, expected);
++        }
++        cache.forget(2);
++        assert_eq!(cache.used(), 0);
++        std::fs::remove_file(&path).unwrap();
++    }
++
++    #[test]
++    fn broken_entry_falls_back_to_the_original_error_position() {
++        let mut bytes = Vec::new();
++        for i in 0..32 {
++            bytes.extend(4u32.to_le_bytes());
++            bytes.extend(key(i));
++            bytes.extend(1u32.to_le_bytes());
++            bytes.push(0);
++        }
++        let bad = bytes.len();
++        bytes.push(255);
++        let block = Block::new(bytes, true);
++        assert!(block.anchors.is_empty());
++        assert_eq!(block.start_for(&key(31)), 0);
++        assert!(entry_at(&block, 0).unwrap().is_some());
++        assert_eq!(entry_at(&block, bad), Err(bad));
+     }
+
+     #[test]
