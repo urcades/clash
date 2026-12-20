@@ -29,10 +29,9 @@ window.Tower = (() => {
   const FLOOR = 96, FLOORS = 100;
   const SLOW = 25, FAST = 250; // m/s
   const SPOT = [-8, -30]; // a floor's landing spot (x, z m): clear of its stair and the holes and middle openings in the decks
-  const SPOT_NARROW = [-5, -5]; // (the 100 floors, 2026-12-20) from floor 79 up: inside the narrow drum's smaller stair square
   // (tools/tower-plan.py's lean) from floor 40 the drum leans east, 36 m at the roof, in whole metres
   const lean = (f) => (f <= 40 ? 0 : Math.round(36 * Math.min(1, (f - 40) / 60) ** 1.5));
-  const COURT = [0, 30]; // floor 0's: the gate court inside the portal
+  const COURT = [0, 66]; // floor 0's: the gate court inside the portal (the Tower widened, 2026-12-20: the portal 99.5 m out)
   const PODIUM = 8.4, OFFSET = 4;
 
   function create() {
@@ -87,9 +86,9 @@ window.Tower = (() => {
     if (T.to) set(T.to);
     else if (T.home) set(start.pos);
     else {
-      const inside = Math.hypot(player.p[0] - lean(floorAt(player.p[1])), player.p[2]) < 48;
+      const inside = Math.hypot(player.p[0] - lean(floorAt(player.p[1])), player.p[2]) < 90; // (the drum: 164 m across, tools/tower-plan.py)
       const f = Math.max(0, Math.min(FLOORS, (inside ? floorAt(player.p[1]) : 0) + (inside ? T.jump : Math.max(0, T.jump - 1))));
-      const at = f === 0 ? COURT : f >= 79 ? SPOT_NARROW : SPOT;
+      const at = f === 0 ? COURT : SPOT;
       set([at[0] + lean(f), levelOf(f) + 0.05, at[1]]);
     }
     T.jump = 0;
@@ -101,7 +100,7 @@ window.Tower = (() => {
   function readout(T, p) {
     if (!T.el || !p) return;
     const y = p[1], f = floorAt(y), w = window.Vista ? Vista.weather(y) : null;
-    const inside = Math.hypot(p[0] - lean(f), p[2]) < 48;
+    const inside = Math.hypot(p[0] - lean(f), p[2]) < 90;
     const deck = window.Vista ? (y >= Vista.DECK[0] && y < Vista.DECK[1] ? " · in the cloud deck" : y >= Vista.DECK[1] ? " · above the deck" : "") : "";
     const where = inside ? `floor ${f} of ${FLOORS}` : `outside, level with floor ${f}`;
     const cond = w ? ` · ${w.tempC.toFixed(1)} °C · wind ${Math.round(w.windMs)} m/s · ${w.pressure.toFixed(0)} kPa` : "";

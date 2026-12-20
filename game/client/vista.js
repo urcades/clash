@@ -657,7 +657,7 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     face(232, 0, 40, 48);
     for (let k = 0; k < 4; k++) for (let s2 = 0; s2 < 10; s2++) boxR((k * Math.PI) / 2, 232 + s2 * 3, 235 + s2 * 3, 24, 0, 40 - s2 * 4, shade(PAVE, 1 - s2 * 0.02), 0);
     // above: the drum on up, narrowing, floors inside it torn over the shaft
-    const UP = [[r, lift + d.above, 27 * FLOOR + 4, 16], [r - 12, 27 * FLOOR + 4, 34 * FLOOR + 4, 16], [r - 24, 34 * FLOOR + 4, 80 * FLOOR + 4, 12], [r - 30, 80 * FLOOR + 4, 90 * FLOOR + 4, 12], [r - 36, 90 * FLOOR + 4, TOP, 12]]; // (the ringworks and the spire narrower)
+    const UP = [[r, lift + d.above, 80 * FLOOR + 4, 16], [r - 10, 80 * FLOOR + 4, 90 * FLOOR + 4, 16], [r - 22, 90 * FLOOR + 4, TOP, 12]]; // (tools/tower-plan.py: the drum one width, 164 m, to the ringworks and the spire, narrower)
     UP.forEach(([rr, y0, y1, nb], i) => {
       face(rr, y0, y1, nb, true);
       if (i > 0) { const pr = UP[i - 1][0]; for (let k = 0; k < 64; k++) flat(rr, pr, (k * Math.PI) / 32, ((k + 1) * Math.PI) / 32, y0, shade(PAVE, 0.9), 0); }
@@ -765,7 +765,7 @@ void main() { vec2 q = gl_PointCoord * 2.0 - 1.0; float r = dot(q, q); if (r > 1
       out.push(Math.cos(a) * r, y, Math.sin(a) * r, i + 1);
     }
     // the Tower: its lit windows up the drums, fewer the higher
-    const DR = [[232, 0, 40], [202, 40, 388], [172, 388, 1156], [142, 1156, 1865], [82, 1865, 2596], [70, 2596, 3268], [58, 3268, 7684], [52, 7684, 8644], [46, 8644, 9604]]; // (on to the 100th floor)
+    const DR = [[232, 0, 40], [202, 40, 388], [172, 388, 1156], [142, 1156, 1865], [82, 1865, 2596], [82, 2596, 7684], [72, 7684, 8644], [60, 8644, 9604]]; // (on to the 100th floor, the drum's width: tools/tower-plan.py)
     for (let i = 0; i < 1300; i++) {
       const y = Math.pow(R(), 1.8) * 9604, d = DR.find((q) => y >= q[1] && y < q[2]) || DR[DR.length - 1], a = R() * Math.PI * 2;
       out.push(Math.cos(a) * (d[0] + 1.5), y, Math.sin(a) * (d[0] + 1.5), 5000 + i);

@@ -577,7 +577,11 @@ function dome(B, cx, y, cz, R, S, far) {
 const WATER_Y = -1.7, CANAL = 8; // the canal runs along x, |z| < CANAL
 
 function towerize(o, R) { o.towerHouse = true; o.floors = [4.4, 3.6, 3.4, 3.4, 3.4, 3.4, 3.4, 3.4].slice(0, 6 + Math.floor(R() * 3)); o.roof = R() < 0.6 ? "crenel" : "hip"; o.eave = 0.4; o.noTimber = true; o.jetty = 0; o.twin = false; o.noShutters = R() < 0.5; o.vane = R() < 0.3; o.wallMat = "stone"; o.upperMat = "stone"; }
-const TZ = -130, TAN8 = Math.tan(Math.PI / 8);
+// (Ed 2026-12-20: the Tower as wide as its fighting floors, 164 m) the Tower's axis 45 m further south and the moat's
+// apothem 45 m more, so its north side stays on the hub's canal; TZ_OLD: where the axis was (what the Tower Road, from
+// the canal, still counts from); TK: how much wider the Tower's foot is (its radii, not its heights or what stands in it)
+const TZ = -175, TZ_OLD = -130, MOAT = 175, TK = 2, TAN8 = Math.tan(Math.PI / 8);
+const PORTAL = 48 * TK + 3.5; // the portal's face, from the axis (the plinth's face + 3.5)
 // half-width in x of a regular octagon (flat sides facing x and z) of apothem a, at dz from its centre; -1 outside
 function octHalf(a, dz) { dz = Math.abs(dz); if (dz > a) return -1; return Math.min(a, a * Math.SQRT2 - dz); }
 // an oriented box as triangles: centre (cx, cz), along-angle ang, half length hl, half width hw, y0..y1
@@ -607,7 +611,7 @@ function build(styleName, opts = {}) {
   const B = new Builder();
   GAME = !!opts.game;
   const R = rng(opts.seed || 7);
-  const RING = !!S.ring, XL = (z) => RING ? (130 + z) * TAN8 : 260, AQX = RING ? -36 : -43.5;
+  const RING = !!S.ring, XL = (z) => RING ? (MOAT + z) * TAN8 : 260, AQX = RING ? -36 : -43.5;
 
   const pickRoof = () => { const r = R(), p = S.roof; return r < p.front ? "front" : r < p.front + p.side ? "side" : "hip"; };
   const wallPick = () => (R() < 0.5 ? "wall" : "wall2");
@@ -627,18 +631,18 @@ function build(styleName, opts = {}) {
   // ---- ground, roads, pavements, the canal (or the moat: an octagon round the Tower)
   if (RING) {
     B.box(-460, -0.2, CANAL + 0.9, 460, 0, 470, "setts");
-    for (let z = TZ - 470; z < CANAL + 0.9; z += 0.5) { const dz = z + 0.25 - TZ, ho = octHalf(130 + CANAL + 0.9, dz), hi = octHalf(130 - CANAL - 0.9, dz);
+    for (let z = TZ - 470; z < CANAL + 0.9; z += 0.5) { const dz = z + 0.25 - TZ, ho = octHalf(MOAT + CANAL + 0.9, dz), hi = octHalf(MOAT - CANAL - 0.9, dz);
       if (ho < 0) B.box(-460, -0.2, z, 460, 0, z + 0.5, "setts"); else { B.box(-460, -0.2, z, -ho, 0, z + 0.5, "setts"); B.box(ho, -0.2, z, 460, 0, z + 0.5, "setts"); }
       if (hi > 0) B.box(-hi, -0.2, z, hi, 0, z + 0.5, "flags"); }
     for (let k = 0; k < 8; k++) { const al = Math.PI / 2 + k * Math.PI / 4, ang = al + Math.PI / 2, cs = Math.cos(al), sn = Math.sin(al);
       const at = (a) => [cs * a, TZ + sn * a];
-      { const [x, z] = at(130); obox(B, x, z, ang, 138 * TAN8 + 1, CANAL, -4.2, -3.9, "dark"); }
-      for (const [a0, a1] of [[CANAL, CANAL + 0.9], [-CANAL - 0.9, -CANAL]]) { const [x, z] = at(130 + (a0 + a1) / 2); obox(B, x, z, ang, (130 + a1) * TAN8 + 0.6, 0.45, -4, -0.2, "quay"); }
-      for (const [a0, a1] of [[CANAL - 0.12, CANAL + 1.0], [-CANAL - 1.0, -CANAL + 0.12]]) { const [x, z] = at(130 + (a0 + a1) / 2); obox(B, x, z, ang, (130 + a1) * TAN8 + 0.6, (a1 - a0) / 2, -0.2, 0.2, "kerb"); }
+      { const [x, z] = at(MOAT); obox(B, x, z, ang, (MOAT + 8) * TAN8 + 1, CANAL, -4.2, -3.9, "dark"); }
+      for (const [a0, a1] of [[CANAL, CANAL + 0.9], [-CANAL - 0.9, -CANAL]]) { const [x, z] = at(MOAT + (a0 + a1) / 2); obox(B, x, z, ang, (MOAT + a1) * TAN8 + 0.6, 0.45, -4, -0.2, "quay"); }
+      for (const [a0, a1] of [[CANAL - 0.12, CANAL + 1.0], [-CANAL - 1.0, -CANAL + 0.12]]) { const [x, z] = at(MOAT + (a0 + a1) / 2); obox(B, x, z, ang, (MOAT + a1) * TAN8 + 0.6, (a1 - a0) / 2, -0.2, 0.2, "kerb"); }
       const rho = (a) => a / Math.cos(Math.PI / 8), v = (a, s) => [Math.cos(al + s * Math.PI / 8) * rho(a), TZ + Math.sin(al + s * Math.PI / 8) * rho(a)];
-      B.water.push({ quad: [v(130 - CANAL, -1), v(130 - CANAL, 1), v(130 + CANAL, 1), v(130 + CANAL, -1)], y: WATER_Y, canal: 1 });
+      B.water.push({ quad: [v(MOAT - CANAL, -1), v(MOAT - CANAL, 1), v(MOAT + CANAL, 1), v(MOAT + CANAL, -1)], y: WATER_Y, canal: 1 });
       // bastions on the moat's corners
-      for (const a of [130 + CANAL + 4.5, 130 - CANAL - 4.5]) { const [x, z] = v(a, 1); B.box(x - 4, -2.5, z - 4, x + 4, 16, z + 4, "stone"); for (let u = -4; u < 4; u += 1.2) for (const [dx0, dz0, dx1, dz1] of [[u, -4, u + 0.7, -3.6], [u, 3.6, u + 0.7, 4], [-4, u, -3.6, u + 0.7], [3.6, u, 4, u + 0.7]]) B.box(x + dx0, 16, z + dz0, x + dx1, 17.2, z + dz1, "stone"); }
+      for (const a of [MOAT + CANAL + 4.5, MOAT - CANAL - 4.5]) { const [x, z] = v(a, 1); B.box(x - 4, -2.5, z - 4, x + 4, 16, z + 4, "stone"); for (let u = -4; u < 4; u += 1.2) for (const [dx0, dz0, dx1, dz1] of [[u, -4, u + 0.7, -3.6], [u, 3.6, u + 0.7, 4], [-4, u, -3.6, u + 0.7], [3.6, u, 4, u + 0.7]]) B.box(x + dx0, 16, z + dz0, x + dx1, 17.2, z + dz1, "stone"); }
     }
   } else {
   B.box(-260, -0.2, CANAL + 0.6, 260, 0, 120, "setts");
@@ -1063,11 +1067,12 @@ const SKY_MARKS = [
   ["campanile", -14, 104, 5, 40], ["church", 42, 124, 9.5, 0], ["palace", -78, 120, 30, 0], ["church", -2, 214, 14, 0], ["campanile", 92, 168, 5.5, 46], ["church", -82, 196, 10, 0],
   ["campanile", -58, 262, 6, 50], ["church", 120, 250, 10, 0], ["campanile", 52, 300, 5.5, 44], ["church", -170, 150, 9, 0], ["campanile", 186, 120, 5.5, 44],
   // south-east and south-west, seen over the Tower Road's flanks
-  ["church", 190, -190, 10, 0], ["church", -190, -170, 10, 0], ["campanile", 160, -250, 5.5, 46], ["campanile", -170, -260, 5.5, 46],
+  // (the Tower widened, 2026-12-20: these four moved out past the wider moat)
+  ["church", 234, -190, 10, 0], ["church", -234, -170, 10, 0], ["campanile", 200, -268, 5.5, 46], ["campanile", -210, -272, 5.5, 46],
 ];
 // and more about the rings: every 60-odd m round each, a church, a campanile or a palace
-{ const R = rng(4242), TZ0 = -130, free = (x, z, r) => !(x + r > -72 && x - r < 72 && z + r > -33 && z - r < 84) && !(Math.abs(x + 36) < 16 + r && z > TZ0) && !(Math.abs(x) < 18 + r && z < 6 && z > TZ0)
-    && octHalf(158 + r, z - TZ0) < Math.abs(x) - 0.01 && Math.abs(x) < 470 - r && Math.abs(z - TZ0) < 470 - r && SKY_MARKS.every((m) => Math.hypot(m[1] - x, m[2] - z) > m[3] * 0.7 + r + 14);
+{ const R = rng(4242), TZ0 = TZ, free = (x, z, r) => !(x + r > -72 && x - r < 72 && z + r > -33 && z - r < 84) && !(Math.abs(x + 36) < 16 + r && z > TZ0) && !(Math.abs(x) < 18 + r && z < 6 && z > TZ0)
+    && octHalf(MOAT + 28 + r, z - TZ0) < Math.abs(x) - 0.01 && Math.abs(x) < 470 - r && Math.abs(z - TZ0) < 470 - r && SKY_MARKS.every((m) => Math.hypot(m[1] - x, m[2] - z) > m[3] * 0.7 + r + 14);
   for (const [rad, step] of [[175, 52], [235, 58], [300, 64], [370, 72], [440, 80]]) {
     const n = Math.floor(2 * Math.PI * rad / step);
     for (let k = 0; k < n; k++) {
@@ -1169,7 +1174,7 @@ function skyHouse(B, S, x, z, W, D, H, along) {
   if (skyReserved(x, z, x + W, z + D)) return;
   const rr = skyRng(x, z), cx = x + W / 2, cz = z + D / 2, dist = Math.hypot(cx - SKY_HUB[0], cz - SKY_HUB[1]);
   // the full facade only where it's seen whole: the first rows round the moat, the aqueduct's lane, the quarter's edges
-  const front = Math.hypot(cx, cz + 130) < 176 || Math.abs(cx + 36) < 26 || (Math.abs(cx) < 80 && cz > -40 && cz < 92);
+  const front = Math.hypot(cx, cz - TZ) < 176 + MOAT - 130 || Math.abs(cx + 36) < 26 || (Math.abs(cx) < 80 && cz > -40 && cz < 92);
   const lvl = dist < SKY_RICH && front ? 2 : dist < SKY_MID ? 1 : 0;
   const walls = ["far", "far", "wall", "wall2", "brick", "stone", "bands", "far", "wall2", "marble"];
   const wall = walls[Math.floor(rr() * walls.length)];
@@ -1298,13 +1303,13 @@ function ringCity(B, R, S, aqx) {
     const st = GAME ? 2.4 : 0.9, sr = st * 0.3; for (let s = 0; s < (GAME ? 1 : 40); s++) { if (along ? d - c < st : b - a < st) break; B.box(a, y, c, b, y + sr + 0.09, d, "farroof", R()); if (along) { c += st; d -= st; } else { a += st; b -= st; } y += sr; }
   };
   const clear = (x, z, w) => (x > -66 && x < 66 && z > -27 && z < 78) || (Math.abs(x - aqx) < 8 + w && z > TZ) || (Math.abs(x) < 14 && z < 0 && z > TZ);
-  for (let r = 150; r < 470; r += 15) {
+  for (let r = MOAT + 20; r < 470; r += 15) {
     const n = Math.floor(2 * Math.PI * r / 10.5);
     for (let k = 0; k < n; k++) { const a = (k + (r % 2) * 0.5) / n * Math.PI * 2; if (Math.abs(Math.sin(a * 6)) < 0.05) continue; const x = Math.cos(a) * r, z = TZ + Math.sin(a) * r; const W = 7 + R() * 4, D = 9 + R() * 4;
-      if (octHalf(150, z - TZ) > Math.abs(x)) continue; if (clear(x, z, W)) continue; if (R() < 0.08) continue; put(x - W / 2, z - D / 2, W, D, 9 + R() * 8 + (r > 300 ? 3 : 0), R() < 0.5);
+      if (octHalf(MOAT + 20, z - TZ) > Math.abs(x)) continue; if (clear(x, z, W)) continue; if (R() < 0.08) continue; put(x - W / 2, z - D / 2, W, D, 9 + R() * 8 + (r > 300 ? 3 : 0), R() < 0.5);
       if (R() < 0.012) dome(B, x, 14, z, 4 + R() * 3, S, true); }
   }
-  for (let r = 100; r < 112; r += 11) { const n = Math.floor(2 * Math.PI * r / 10); for (let k = 0; k < n; k++) { const a = k / n * Math.PI * 2, x = Math.cos(a) * r, z = TZ + Math.sin(a) * r; if (clear(x, z, 6) || octHalf(110, z - TZ) < Math.abs(x) + 4) continue; put(x - 4, z - 4.5, 8, 9, 11 + R() * 5, R() < 0.5); } }
+  for (let r = MOAT - 30; r < MOAT - 18; r += 11) { const n = Math.floor(2 * Math.PI * r / 10); for (let k = 0; k < n; k++) { const a = k / n * Math.PI * 2, x = Math.cos(a) * r, z = TZ + Math.sin(a) * r; if (clear(x, z, 6) || octHalf(MOAT - 20, z - TZ) < Math.abs(x) + 4) continue; put(x - 4, z - 4.5, 8, 9, 11 + R() * 5, R() < 0.5); } }
 }
 // The Tower's foot as the city's own crown: a keep in three setbacks of the city's stone and brick, its spiral ramp
 // carried on a ring of tower piers, a curtain wall with towers round the podium, and twin gate towers on the road.
@@ -1315,7 +1320,7 @@ function keepTower(B, R, S, H) {
     B.tris.push({ p: [[p0[0], y0, p0[1]], [p1[0], y0, p1[1]], [p1[0], y1, p1[1]], [p0[0], y1, p0[1]]], n: [[Math.cos(a0), 0, Math.sin(a0)], [Math.cos(a1), 0, Math.sin(a1)], [Math.cos(a1), 0, Math.sin(a1)], [Math.cos(a0), 0, Math.sin(a0)]], mat: MAT[mat] }); } };
   const pent = (r0, r1, y0, y1, mat) => { if (y0 >= H) return; for (let i = 0; i < N; i++) { const a0 = ang(i), a1 = ang(i + 1), q = [at(a0, r1), at(a1, r1), at(a1, r0), at(a0, r0)], ny = (r1 - r0) / Math.hypot(r1 - r0, y1 - y0), nr = (y1 - y0) / Math.hypot(r1 - r0, y1 - y0);
     const am = (a0 + a1) / 2; B.tris.push({ p: [[q[0][0], y0, q[0][1]], [q[1][0], y0, q[1][1]], [q[2][0], y1, q[2][1]], [q[3][0], y1, q[3][1]]], n: [Math.cos(am) * nr, ny, Math.sin(am) * nr], mat: MAT[mat] }); } };
-  const tiers = [[48, 0, 100, "keep"], [45, 100, 196, "keep2"], [42.5, 196, 292, "keep"], [40, 292, 3840, "tower"]];
+  const tiers = [[48 * TK, 0, 100, "keep"], [45 * TK, 100, 196, "keep2"], [42.5 * TK, 196, 292, "keep"], [40 * TK, 292, 3840, "tower"]];
   tiers.forEach(([r, y0, y1, m], t) => {
     // the first span (floors 1-4) is an open frame of piers and arches (firstSpan): walls only on the plinth and above it
     if (t === 0) wall(r, y0, 40, m); else if (t === 3) wall(r, 388, y1, m);
@@ -1332,16 +1337,16 @@ function keepTower(B, R, S, H) {
         const sx = ca > sa ? 0.9 : w / 2 + 0.4, sz = ca > sa ? w / 2 + 0.4 : 0.9; B.box(x - sx, y - 0.6, z - sz, x + sx, y, z + sz, "trim"); } }
   });
   // the first tier's blind arcade: great piers between the windows
-  for (let i = 0; i < 24; i++) { const a = i / 24 * Math.PI * 2; if (Math.abs(a - Math.PI / 2) < 0.3) continue; const [x, z] = at(a, 48.6); B.box(x - 1.6, 8.4, z - 1.6, x + 1.6, 36, z + 1.6, "keep"); B.box(x - 2, 36, z - 2, x + 2, 37.2, z + 2, "trim"); }
+  for (let i = 0; i < 24 * TK; i++) { const a = i / (24 * TK) * Math.PI * 2; if (Math.abs(a - Math.PI / 2) < 0.3 / TK) continue; const [x, z] = at(a, 48 * TK + 0.6); B.box(x - 1.6, 8.4, z - 1.6, x + 1.6, 36, z + 1.6, "keep"); B.box(x - 2, 36, z - 2, x + 2, 37.2, z + 2, "trim"); }
   // the spiral ramp, three turns from the podium, carried on tower piers for its first turn
-  const a0 = Math.PI * 1.5, Y0 = 30, PITCH = 224, RR = 57;
+  const a0 = Math.PI * 1.5, Y0 = 30, PITCH = 224, RR = 48 * TK + 9;
   const rampY = (a) => Y0 + (((a - a0) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) / (2 * Math.PI) * PITCH;
-  for (let k = 0; k < 3 * 96; k++) { const a = a0 + k / 96 * Math.PI * 2, y = Y0 + k / 288 * 3 * PITCH; if (y > H) break; const [x, z] = at(a, RR);
+  for (let k = 0; k < 3 * 96 * TK; k++) { const a = a0 + k / (96 * TK) * Math.PI * 2, y = Y0 + k / (288 * TK) * 3 * PITCH; if (y > H) break; const [x, z] = at(a, RR);
     B.box(x - 4.4, y - 2.4, z - 4.4, x + 4.4, y, z + 4.4, "keep"); if (k % 2 === 0) { const [px, pz] = at(a, RR + 4.1); B.box(px - 0.5, y, pz - 0.5, px + 0.5, y + 1.3, pz + 0.5, "keep"); } }
-  const AQA = Math.atan2(31.7, -36);
-  for (let k = 0; k < 14; k++) { const a = a0 + (k + 0.5) / 14 * Math.PI * 2, an = ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
-    if (Math.abs(an - Math.PI / 2) < 0.42 || Math.abs(an - AQA) < 0.2) continue;
-    const y = Y0 + (k + 0.5) / 14 * PITCH - 2.4; if (y < 12) continue; const [x, z] = at(a, RR), h = 5.2;
+  const AQA = Math.atan2(Math.sqrt((48 * TK) ** 2 - 36 * 36), -36);
+  for (let k = 0; k < 14 * TK; k++) { const a = a0 + (k + 0.5) / (14 * TK) * Math.PI * 2, an = ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    if (Math.abs(an - Math.PI / 2) < 0.42 / TK || Math.abs(an - AQA) < 0.2 / TK) continue;
+    const y = Y0 + (k + 0.5) / (14 * TK) * PITCH - 2.4; if (y < 12) continue; const [x, z] = at(a, RR), h = 5.2;
     B.box(x - h, 0, z - h, x + h, Math.min(H, 22), z + h, "keep");
     if (y > 22) B.box(x - h + 0.3, 22, z - h + 0.3, x + h - 0.3, Math.min(H, y - 2.6), z + h - 0.3, R() < 0.5 ? "keep2" : "keepB");
     for (const yy of [22, y - 2.6]) if (yy < H) B.box(x - h - 0.2, yy, z - h - 0.2, x + h + 0.2, Math.min(H, yy + 0.7), z + h + 0.2, "trim");
@@ -1349,7 +1354,7 @@ function keepTower(B, R, S, H) {
     for (let yy = 30; yy < y - 8; yy += 11) for (const [dx, dz, hx, hz] of [[h, 0, 0.12, 0.7], [-h, 0, 0.12, 0.7], [0, h, 0.7, 0.12], [0, -h, 0.7, 0.12]]) if (yy + 4 < H) { B.box(x + dx - hx, yy, z + dz - hz, x + dx + hx, yy + 3.2, z + dz + hz, "dark"); B.box(x + dx - hx * 0.6, yy + 3.2, z + dz - hz * 0.6, x + dx + hx * 0.6, yy + 3.7, z + dz + hz * 0.6, "dark"); }
   }
   // the curtain wall round the podium, with roofed towers, and a gate on the road between twin towers
-  const CW = 72, GATE = Math.asin(16 / CW);
+  const CW = 72 + MOAT - 130, GATE = Math.asin(16 / CW);
   for (let i = 0; i < 180; i++) { const a = (i + 0.5) / 180 * Math.PI * 2; if (Math.abs(a - Math.PI / 2) < GATE) continue; const [x, z] = at(a, CW); if (Math.abs(x - (-36)) < 3 && z > TZ) continue;
     B.box(x - 1.6, 0, z - 1.6, x + 1.6, 15, z + 1.6, "keep"); if (i % 2 === 0) { const [ox, oz] = at(a, CW + 1.2); B.box(ox - 0.5, 15, oz - 0.5, ox + 0.5, 16.6, oz + 0.5, "keep"); } }
   const towerAt = (x, z, h, w, roof) => {
@@ -1501,24 +1506,24 @@ function grandLights(B) {
     B.lights.push([fx, y + 1.3, fz, 4]);
   };
   // the Tower Road: a fire bowl each side between the colossi and obelisks, inside the kerbs' line
-  for (const zg of [106, 102, 97, 92, 87, 82, 77.5]) for (const sx of [-1, 1]) bowl(sx * 7.0, 0, TZ + zg, 1); // (x 7: clear of the colossi's pedestals, 8 out)
+  for (const zg of [106, 102, 97, 92, 87, 82, 77.5]) for (const sx of [-1, 1]) bowl(sx * 7.0, 0, TZ_OLD + zg, 1); // (x 7: clear of the colossi's pedestals, 8 out)
   // the stair's foot: two great ones
-  for (const sx of [-1, 1]) bowl(sx * 11.6, 0, TZ + 77.5, 1.6);
+  for (const sx of [-1, 1]) bowl(sx * 11.6, 0, TZ_OLD + 77.5, 1.6);
   // the gate towers' beacons (their belvederes, 62.8 m up) and fire baskets along the gate's top
-  { const gz = TZ + Math.sqrt(72 * 72 - 20 * 20);
+  { const gz = TZ + Math.sqrt((72 + MOAT - 130) ** 2 - 20 * 20); // (the curtain wall's gate: keepTower's CW)
     for (const sx of [-1, 1]) bowl(sx * 20, 62.8, gz, 1.0); // (under the belvedere's roof, 67 m)
     for (const x of [-12, -4, 4, 12]) bowl(x, 53, gz, 0.8); }
   // the portal: cressets up both jambs' faces, lamps along the lintel's cornice
-  { const zf = TZ + 51.5, top = 8.4, face = zf + 2.6;
+  { const zf = TZ + PORTAL, top = 8.4, face = zf + 2.6;
     for (const sx of [-1, 1]) for (const y of [top + 4.5, top + 13, top + 21.5]) cresset(sx * 10.5, y, face, 1);
     for (let x = -14; x <= 14.01; x += 4) { B.box(x - 0.3, top + 29 + 7.3, zf + 3.2, x + 0.3, top + 29 + 8.1, zf + 3.8, "lamp"); B.lights.push([x, top + 29 + 7.8, zf + 4.0]); } }
   // the gate court inside (floor 0, 8.4 m): cressets down the passage walls, fire bowls by the well
   { const y = 8.4;
-    for (const sx of [-1, 1]) for (const zg of [41.5, 47.5]) cresset(sx * 7.5, y + 4, TZ + zg, [-sx, 0]);
-    for (const [x, zg] of [[-4.5, 26], [4.5, 26], [-4.5, 18]]) bowl(x, y, TZ + zg, 0.9); // (not at [4.5, 18]: a house's wall)
+    for (const sx of [-1, 1]) for (const zg of [2.5, 8.5, 14.5, 20.5]) cresset(sx * 7.5, y + 4, TZ + 39 * TK + zg, [-sx, 0]); // (down the passage through the plinth)
+    for (const [x, zg] of [[-4.5, 26], [4.5, 26], [-4.5, 18]]) bowl(x, y, TZ + 39 * TK - 39 + zg, 0.9); // (not at [4.5, 18]: a house's wall)
     // and tall fire stands down the court's length, their fires high over the street
     for (const [x, zg] of [[-3.8, 10], [3.8, 10], [-3.5, 34], [3.5, 34]]) {
-      const z = TZ + zg; B.box(x - 0.6, y, z - 0.6, x + 0.6, y + 0.8, z + 0.6, "stone"); B.box(x - 0.16, y + 0.8, z - 0.16, x + 0.16, y + 5.4, z + 0.16, "iron");
+      const z = TZ + 39 * TK - 39 + zg; B.box(x - 0.6, y, z - 0.6, x + 0.6, y + 0.8, z + 0.6, "stone"); B.box(x - 0.16, y + 0.8, z - 0.16, x + 0.16, y + 5.4, z + 0.16, "iron");
       B.box(x - 0.7, y + 5.4, z - 0.7, x + 0.7, y + 5.8, z + 0.7, "iron"); B.box(x - 0.55, y + 5.8, z - 0.55, x + 0.55, y + 5.9, z + 0.55, "lamp"); B.lights.push([x, y + 6.4, z, 4]); } }
 }
 // (Clash) The canal gate, for the game only (tools/root-city/vendor.py
@@ -1733,9 +1738,9 @@ function furnish0(B, R, S) {
 function h1j(a, b) { const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return v - Math.floor(v); }
 function firstSpan(B, R, S) {
   B.spanLabels = [];
-  const cz = TZ, RI = 39, YK = [8.4, 100, 196, 292, 388], RO = [0, 16, 20, 0, 9];
+  const cz = TZ, RI = 39 * TK, YK = [8.4, 100, 196, 292, 388], RO = [0, 16, 20, 0, 9];
   const at = (a, r) => [Math.cos(a) * r, cz + Math.sin(a) * r];
-  const TR = [48, 45, 42.5, 40], FM = ["keep", "keep2", "keep", "keep"];
+  const TR = [48 * TK, 45 * TK, 42.5 * TK, 40 * TK], FM = ["keep", "keep2", "keep", "keep"];
   const P3 = (a, r, y) => [Math.cos(a) * r, y, cz + Math.sin(a) * r];
   // a solid annular sector, r0..r1, a0..a1, y0..y1 (closed, so the cutaway can fill it)
   const sector = (r0, r1, a0, a1, y0, y1, mat) => { if (a1 - a0 < 1e-4 || y1 - y0 < 1e-3) return;
@@ -1758,13 +1763,13 @@ function firstSpan(B, R, S) {
       if (GAME) { B.box(x - th * 0.7, y - len * 0.8, z - th * 0.7, x + th * 0.7, y, z + th * 0.7, "leaf", R()); R(); R(); } else { B.box(x - th, y - len * 0.45, z - th, x + th, y, z + th, "leaf", R()); B.box(x - th * 0.6, y - len * 0.8, z - th * 0.6, x + th * 0.6, y - len * 0.45, z + th * 0.6, "leaf", R()); B.box(x - 0.15, y - len, z - 0.15, x + 0.15, y - len * 0.8, z + 0.15, "leaf", R()); }
       if (R() < 0.3 && !GAME) { const fy = y - R() * len * 0.6; B.box(x - th - 0.05, fy, z - th - 0.05, x + th + 0.05, fy + 0.4, z + th + 0.05, R() < 0.5 ? "flower" : "flower2", R()); } } };
   // the frame: twelve bays of colossal piers; per floor a great arch, a gallery, then paired arches under the deck
-  const NB = 12, BAY = Math.PI * 2 / NB, OFF = Math.PI / 2 - BAY / 2;
+  const NB = 12 * TK, BAY = Math.PI * 2 / NB, OFF = Math.PI / 2 - BAY / 2;
   const arch = (r0, r1, c, hw, ys, ytop, mat) => { const rise = hw * r0, n = 10;
     for (let j = 0; j < n; j++) { const ya = ys + rise * j / n, yb = ys + rise * (j + 1) / n, tt = (j + 0.5) / n, w = hw * Math.sqrt(1 - tt * tt); sector(r0, r1, c - hw, c - w, ya, yb, mat); sector(r0, r1, c + w, c + hw, ya, yb, mat); }
     sector(r0, r1, c - hw, c + hw, ys + rise, ytop, mat); return ys + rise; };
   for (let k = 0; k < 4; k++) {
     const y0 = k === 0 ? 40 : YK[k], y1 = YK[k + 1] - 5, ro = TR[k], m = FM[k], ph = 3.1 / RI, hwA = BAY / 2 - ph;
-    if (k === 0) { sector(RI, 48, OFF + BAY / 2 + 0.215, OFF + BAY / 2 + Math.PI * 2 - 0.215, 0, 40, "keep"); sector(RI, 48, OFF + BAY / 2 - 0.215, OFF + BAY / 2 + 0.215, 37.4, 40, "keep"); }
+    if (k === 0) { const gw = 0.215 / TK; sector(RI, TR[0], OFF + BAY / 2 + gw, OFF + BAY / 2 + Math.PI * 2 - gw, 0, 40, "keep"); sector(RI, TR[0], OFF + BAY / 2 - gw, OFF + BAY / 2 + gw, 37.4, 40, "keep"); }
     for (let j = 0; j < NB; j++) { const p = OFF + j * BAY, c = p + BAY / 2;
       sector(RI, ro, p - ph, p + ph, y0, y1, m);
       sector(ro, ro + 2.6, p - ph * 0.62, p + ph * 0.62, y0, y1 - 3, m); sector(ro, ro + 3.4, p - ph * 0.75, p + ph * 0.75, y1 - 3, y1, "trim");
@@ -1856,8 +1861,8 @@ function firstSpan(B, R, S) {
     return { top, x, z, w, fx, sgn };
   };
   const HT = [[62, 46, 32, 18], [60, 44, 30, 16], [58, 42, 26, 0], [0, 0, 0, 0]];
-  for (let k = 0; k < (GAME ? 1 : 3); k++) for (let t = 1; t < 4; t++) {
-    const rc = RI - 4.6 - t * 8.6; if (rc < RO[k] + 4) continue; const hBase = HT[k][t]; if (!hBase) continue;
+  for (let k = 0; k < (GAME ? 1 : 3); k++) for (let t = 1; t < 5; t++) {
+    const rc = RI - 4.6 - t * 8.6; if (rc < RO[k] + 4) continue; const hBase = HT[k][Math.min(t, 3)]; if (!hBase) continue;
     const n = Math.floor(2 * Math.PI * rc / 9.2);
     for (let i = 0; i < n; i++) { const a = (i + (t % 2) * 0.5) / n * Math.PI * 2;
       if (k === 0 && Math.abs(a - Math.PI / 2) < 0.42) continue; // the gate court inside the portal
@@ -1889,10 +1894,10 @@ function firstSpan(B, R, S) {
     if (gap) for (let i = 0; i < 10; i++) { const rx = along === 0 ? (gap[0] + gap[1]) / 2 + (R() - 0.5) * 8 : off + (R() - 0.5) * 6, rz = along === 0 ? cz + off + (R() - 0.5) * 6 : cz + (gap[0] + gap[1]) / 2 + (R() - 0.5) * 8, s = 0.6 + R(); B.box(rx - s, YK[k], rz - s, rx + s, YK[k] + s, rz + s, "stone"); }
   }
   // the gate court inside the portal: a passage through the wall, a well, the first lamps
-  B.box(-7.5, 8.4, cz + RI - 0.5, 7.5, 8.45, cz + 52, "flags"); B.box(-8.2, 8.4 + 29, cz + RI - 0.5, 8.2, 8.4 + 31, cz + 50, "stone");
-  for (const sx of [-1, 1]) B.box(sx * 7.5, 8.4, cz + RI - 0.5, sx * 8.2, 8.4 + 29, cz + 50, "stone");
-  { const wz = cz + 22; disc(B, 0, wz, 2.6, 8.4, 9.4, "stone"); disc(B, 0, wz, 2.0, 9.35, 9.45, "dark"); for (const sx of [-1, 1]) B.box(sx * 2 - 0.15, 9.4, wz - 0.15, sx * 2 + 0.15, 12, wz + 0.15, "timber"); B.box(-2.2, 12, wz - 0.15, 2.2, 12.3, wz + 0.15, "timber");
-    for (const [lx, lz] of [[-6, cz + 30], [6, cz + 30], [-6, cz + 14], [6, cz + 14]]) { B.box(lx - 0.1, 8.4, lz - 0.1, lx + 0.1, 12, lz + 0.1, "iron"); B.box(lx - 0.25, 12, lz - 0.25, lx + 0.25, 12.6, lz + 0.25, "lamp"); B.lights.push([lx, 12.3, lz]); } }
+  B.box(-7.5, 8.4, cz + RI - 0.5, 7.5, 8.45, cz + PORTAL + 0.5, "flags"); B.box(-8.2, 8.4 + 29, cz + RI - 0.5, 8.2, 8.4 + 31, cz + PORTAL - 1.5, "stone");
+  for (const sx of [-1, 1]) B.box(sx * 7.5, 8.4, cz + RI - 0.5, sx * 8.2, 8.4 + 29, cz + PORTAL - 1.5, "stone");
+  { const wz = cz + RI - 17; disc(B, 0, wz, 2.6, 8.4, 9.4, "stone"); disc(B, 0, wz, 2.0, 9.35, 9.45, "dark"); for (const sx of [-1, 1]) B.box(sx * 2 - 0.15, 9.4, wz - 0.15, sx * 2 + 0.15, 12, wz + 0.15, "timber"); B.box(-2.2, 12, wz - 0.15, 2.2, 12.3, wz + 0.15, "timber");
+    for (const [lx, lz] of [[-6, cz + RI - 9], [6, cz + RI - 9], [-6, cz + RI - 25], [6, cz + RI - 25]]) { B.box(lx - 0.1, 8.4, lz - 0.1, lx + 0.1, 12, lz + 0.1, "iron"); B.box(lx - 0.25, 12, lz - 0.25, lx + 0.25, 12.6, lz + 0.25, "lamp"); B.lights.push([lx, 12.3, lz]); } }
   // the fourth floor: the royal palace on a raised platform, a throne hall, four high towers joined by bridges
   if (!GAME) { const y = YK[3], py = y + 6;
     for (let s = 0; s < 6; s++) disc(B, 0, cz, 24 - s * 0.8, y + s, y + s + 1, "stone");
@@ -1939,13 +1944,13 @@ function firstSpan(B, R, S) {
 // The Tower's precinct: a stepped podium, a stair, a portal of monoliths, the Tower Road with colossi and obelisks.
 function precinct(B, R, S) {
   const cut = (z) => z > TZ; cut.w = 8;
-  for (let s = 0; s < 7; s++) disc(B, 0, TZ, 62 - s, s * 1.2, (s + 1) * 1.2, "stone", cut);
-  const top = 8.4, zTop = TZ + 56;
-  B.box(-8, 0, TZ + 30, 8, top, zTop, "stone");
+  for (let s = 0; s < 7; s++) disc(B, 0, TZ, 48 * TK + 14 - s, s * 1.2, (s + 1) * 1.2, "stone", cut);
+  const top = 8.4, zTop = TZ + 48 * TK + 8;
+  B.box(-8, 0, TZ + 39 * TK - 9, 8, top, zTop, "stone");
   for (let k = 0; k < 42; k++) B.box(-8, 0, zTop + k * 0.45, 8, top - k * 0.2, zTop + (k + 1) * 0.45, "stone");
   for (const sx of [-1, 1]) for (let k = 0; k < 42; k += 6) { const z = zTop + k * 0.45; B.box(sx * 8, 0, z, sx * 9.6, top - k * 0.2 + 1.0, z + 2.7, "stone"); }
   // the portal: two jamb monoliths, a lintel stone, bronze doors with studs, a wicket door at human size
-  const zf = TZ + 51.5, DW = 8, DH = 29;
+  const zf = TZ + PORTAL, DW = 8, DH = 29;
   for (const sx of [-1, 1]) { B.box(sx * DW, top, zf - 3.5, sx * (DW + 5), top + DH, zf + 2.6, "stone"); B.box(sx * (DW + 5.6), top, zf - 3.5, sx * (DW + 0.0), top + 1.2, zf + 3.2, "stone"); }
   B.box(-DW - 7.5, top + DH, zf - 3.8, DW + 7.5, top + DH + 6.5, zf + 3.0, "stone");
   B.box(-DW - 8.2, top + DH + 6.5, zf - 4.0, DW + 8.2, top + DH + 7.3, zf + 3.4, "trim");

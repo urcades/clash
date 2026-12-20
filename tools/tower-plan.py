@@ -42,8 +42,15 @@ SLAB = 2 * M         # a floor's slab, under its level
 G = 2 * M            # the drum's and slabs' grid
 
 SPAN_TOP = 4         # the first span (the city file's) ends at floor 4's level (388 m): the drum above
-R_OUT = 41 * M       # the drum's outer face
-R_IN = 37 * M        # its inner face
+# (Ed 2026-12-20: one width for the Tower and its fighting floors) the drum
+# as wide as the floors' shells (tools/tower_shell.py: 164 m across), from
+# floor 4 up, over the first span (the city's frame, as wide: tools/root-
+# city/city.js's TK) and its podium (the Tower's axis moved 45 m south in the
+# city, the moat 45 m out). K: the drum's width over the greybox's 41 m,
+# what its parts inside scale by.
+R_OUT = 82 * M       # the drum's outer face
+R_IN = 76 * M        # its inner face
+K = R_OUT / (41 * M)
 
 # the stair inside floors 1..39: round a square (half side SQ to the
 # flights' middles), one turn a floor, from the north-east corner west
@@ -66,7 +73,6 @@ LEAN_FROM = 40       # the drum leans east from here...
 LEAN = 36 * M        # ...this far at the roof
 RING_FROM = 80       # the ringworks: the drum narrows (r_out), the stair goes round twice
 SPIRE_FROM = 90
-SQ2 = 11400          # the narrow drum's stair square (two turns a floor: flights 18.8 m, 47 treads of 400 mm)
 RIBBON = 200         # the ribbon's courses of 4 m over the roof's fourth floor down (800 m)
 
 # ---- round the city ----
@@ -120,22 +126,28 @@ def stair(name, mat, x0, y0, z0, x1, z1, d, steps, rise, thick=500):
 
 def ring_runs(r0, r1, keep, grid=G):
     """The cells of the annulus r0..r1 (mm) on `grid`, kept by keep(x, z)
-    (their centres), merged into runs along z: [(x0, x1, z0, z1)]."""
+    (their centres), merged into runs: along z where |x| >= |z| (the
+    ring's east and west), along x where |z| > |x| (its north and south),
+    so a run lies along the ring's face; a disc (r0 0) along z only:
+    [(x0, x1, z0, z1)]."""
     runs = []
     n = int(math.ceil(r1 / grid))
-    for i in range(-n, n):
-        x0 = i * grid
-        cx = x0 + grid / 2
-        z = None
-        for j in range(-n, n + 1):
-            cz = j * grid + grid / 2
-            d = math.hypot(cx, cz)
-            on = j < n and r0 <= d < r1 and keep(cx, cz)
-            if on and z is None:
-                z = j * grid
-            if not on and z is not None:
-                runs.append((x0, x0 + grid, z, j * grid))
-                z = None
+    for along_z in ((True, False) if r0 > 0 else (True,)):
+        for i in range(-n, n):
+            u0 = i * grid
+            cu = u0 + grid / 2
+            v = None
+            for j in range(-n, n + 1):
+                cv = j * grid + grid / 2
+                cx, cz = (cu, cv) if along_z else (cv, cu)
+                d = math.hypot(cx, cz)
+                mine = r0 <= 0 or (abs(cx) >= abs(cz) if along_z else abs(cz) > abs(cx))
+                on = j < n and mine and r0 <= d < r1 and keep(cx, cz)
+                if on and v is None:
+                    v = j * grid
+                if not on and v is not None:
+                    runs.append((u0, u0 + grid, v, j * grid) if along_z else (v, j * grid, u0, u0 + grid))
+                    v = None
     return runs
 
 
@@ -337,8 +349,8 @@ def r_out(f):
     if f < RING_FROM:
         return R_OUT
     if f < SPIRE_FROM:
-        return int(36 * M - (f - RING_FROM) * 400)
-    return int(30 * M - (f - SPIRE_FROM) * 550)
+        return int(72 * M - (f - RING_FROM) * 800)
+    return int(60 * M - (f - SPIRE_FROM) * 1100)
 
 
 def r_in(f):
@@ -346,13 +358,13 @@ def r_in(f):
 
 
 def sq(f):
-    """The half side of floor f's stair square: two turns a floor round a
-    smaller square from the last bent hall up (the narrow drum)."""
-    return SQ if f < RING_FROM - 1 else SQ2
+    """The half side of floor f's stair square (one size: the narrowest
+    drum, the spire's 50 m, still holds it)."""
+    return SQ
 
 
 def turns(f):
-    return 1 if f < RING_FROM - 1 else 2
+    return 1
 
 
 def band_mats(f):
@@ -368,7 +380,7 @@ def torn_cut(t, f):
     mid = (t["f0"] + t["f1"]) / 2
     span = (t["f1"] - t["f0"]) / 2 + 0.5
     k = max(0.0, 1 - abs(f - mid) / span)
-    return (t["depth"] + (1 - k) * 0.9) * 12 * 4 * M
+    return (t["depth"] + (1 - k) * 0.9) * 12 * 4 * M * K
 
 
 def torn_keep(f):
@@ -425,7 +437,7 @@ def bent(f, y):
     wall at y over its level: a barrel's, none at the slabs."""
     if not (70 <= f < 80):
         return 0, 0.0
-    sw = 6400 * (0.6 + 0.4 * math.sin(f * 1.3)) * math.sin(math.pi * min(1.0, y / FH))
+    sw = 6400 * K * (0.6 + 0.4 * math.sin(f * 1.3)) * math.sin(math.pi * min(1.0, y / FH))
     return int(sw), (f - 70 + y / FH) * 0.35
 
 
@@ -525,8 +537,8 @@ def trunk_at(f):
         return None
     k = min(1.0, (f - t["f0"]) / 8)
     dx, dz = math.cos(t["dir"]), math.sin(t["dir"])
-    off = -12 * M + 28 * M * k
-    half = (10 - 4 * k) * M
+    off = (-12 * M + 28 * M * k) * K
+    half = (10 - 4 * k) * M * K
     return (dx * off, dz * off, half)
 
 
@@ -623,7 +635,7 @@ for f in range(7, 20):
     if f >= 10 and f % 2:
         continue
     for (lo, hi, r) in [(70 * M, 74 * M, 52 * M), (74 * M, 78 * M, 48 * M), (78 * M, 82 * M, 44 * M)]:
-        for (x0, x1, z0, z1) in ring_runs(R_OUT, r, torn_keep(f), grid=4 * M):
+        for (x0, x1, z0, z1) in ring_runs(R_OUT, r - 41 * M + R_OUT, torn_keep(f), grid=4 * M):
             box(f"pentice-{f}", "roof", x0, level(f) + lo, z0, x1, level(f) + hi, z1)
 
 out.append("\n# ---- the rootwork: an old tree grown up through floors 19 to 38 ----")
@@ -637,12 +649,12 @@ for i in range(40):
     a = h(i, 2) * TAU
     y = level(f) + (24 + h(i, 3) * 40) * M
     r0 = R_IN - 2 * M
-    ln = (14 + h(i, 4) * 26) * M
+    ln = (14 + h(i, 4) * 26) * M * K
     x0, z0 = r0 * math.cos(a), r0 * math.sin(a)
     x1, z1 = (r0 + ln) * math.cos(a), (r0 + ln) * math.sin(a)
     t = 2 * M
     box(f"branch-{i}", "timber", min(x0, x1) - t, y - t, min(z0, z1) - t, max(x0, x1) + t, y + t, max(z0, z1) + t)
-    cr = (6 + h(i, 5) * 9) * M
+    cr = (6 + h(i, 5) * 9) * M * K
     leaf = "leaf" if f < 28 else "flesh"
     box(f"crown-{i}", leaf, x1 - cr, y - cr * 0.6, z1 - cr, x1 + cr, y + cr * 0.9, z1 + cr)
     box(f"crown-{i}", leaf, x1 - cr * 0.6, y + cr * 0.9, z1 - cr * 0.6, x1 + cr * 0.6, y + cr * 1.4, z1 + cr * 0.6)
@@ -758,7 +770,7 @@ out.append("""
 # you on Hall Square in front of the fountain, facing south over the canal to the
 # Tower; (the Tower's world, 2026-12-19) your opponent (body 2) at the far
 # gate of the Pit's ring, the 1v1 sunk into the south quarter (tools/tower-pit.py)""")
-out.append(f"anchor player 0 160 {130 * M + 22 * M} 0")
+out.append(f"anchor player 0 160 {175 * M + 22 * M} 0")  # (the moat 175 m out since the Tower was widened, 2026-12-20)
 out.append("anchor clone 3000 -8600 -267000 0")
 
 print("\n".join(out))
