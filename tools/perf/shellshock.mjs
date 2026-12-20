@@ -36,6 +36,17 @@ function botPriority(nice, apply = false) {
   }
   return hosts.join(",");
 }
+// Optional shared cgroup v2 counter. It includes other tasks in this
+// environment, so do not attribute the whole interval to this match.
+function throttleCount() {
+  try {
+    const text = readFileSync("/sys/fs/cgroup/cpu.stat", "utf8");
+    const count = /^nr_throttled (\d+)$/m.exec(text);
+    if (count) return +count[1];
+  } catch (e) {
+    if (e.code !== "ENOENT" && e.code !== "EACCES") throw e;
+  }
+}
 let weather;
 globalThis.window = globalThis;
 await import("../../game/client/dm.js");
@@ -211,7 +222,8 @@ try {
   assert.equal(Number(weather.split(" ")[0]),kind,weather);
   const nice = process.env.BOT_NICE;
   const hosts = nice === undefined ? null : botPriority(+nice, true);
-  const u=usage();
+  const throttled = throttleCount();
+  const u = usage();
   start = now();
   const pending = [];
   for (const [i, [round]] of (process.env.QUIET === "1" ? [] : rounds).entries()) {
@@ -226,6 +238,9 @@ try {
   await sleep(Math.max(0, windowMs - (now() - start)));
   const v = usage(), elapsed = v.at - u.at;
   if (hosts !== null) assert.equal(botPriority(+nice), hosts);
+  const after = throttleCount();
+  const triggersAt = [...triggerTimes.values()];
+  const gaps = triggersAt.slice(1).map((t, i) => t - triggersAt[i]);
   const botMs = Object.keys(v.bot).map(t => v.bot[t] - (u.bot[t] || 0));
   // Linux counts time runnable but waiting for a CPU, separately for
   // each task. Only compare threads present at both observation points.
@@ -234,6 +249,8 @@ try {
   const cpuPct = (v.cpu - u.cpu) * 100000 / (+process.env.HZ * elapsed);
   console.log(JSON.stringify({
     humans, bots, kind, weather, cpuPct, botMs, wallMs: elapsed, height: +process.env.HEIGHT_MM,
+    triggerGapMs: summary(gaps), secondTriggerGapMs: gaps[0],
+    throttleCount: after === undefined || throttled === undefined ? undefined : after - throttled,
     runQueue: { totalMs: queueMs.reduce((a, b) => a + b, 0), ...summary(queueMs) },
     startPoses: initial.map(p => [p.id, ...p.pose.slice(0, 4)]),
     botPoseGapMs: summary(botGaps), botBodies: lastBotPose.size,
