@@ -636,6 +636,9 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             })
             .collect();
         let n = hits.len();
+        if n == 0 {
+            continue;
+        }
         let cap = if hits.first().is_some_and(|(_, t)| *t < POINT_BLANK_MM) { FRAG_HITS_CLOSE } else { FRAG_HITS };
         // (each fragment an item in flight, all made in one write and
         // the spent ones taken in one more: a burst's commits are its
@@ -708,9 +711,7 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             }
             Ok(())
         });
-        if n > 0 {
-            println!("grenade: body {body} met by {n} fragments");
-        }
+        println!("grenade: body {body} met by {n} fragments");
     }
     struck
 }

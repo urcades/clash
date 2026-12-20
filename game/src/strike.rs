@@ -440,6 +440,8 @@ pub struct ArmourCell {
     pub item: ItemId,
     pub index: u16,
     pub material: ItemMaterial,
+    /// Index in items::MATERIALS from the same row as the impact properties.
+    pub material_id: u8,
     pub pushed: bool,
     pub mark: u8,
     /// How thick its piece is against a blow, per mille of one layer's:
@@ -817,7 +819,7 @@ fn resolve_halted(
         return (outcome, false);
     }
 
-    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids);
+    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids, worn);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -909,19 +911,9 @@ fn resolve_halted(
         }
     }
     let mut layers: Vec<Option<Layer>> = (0..groups.len()).map(|_| None).collect();
-    // per group, its intact eye voxels by (part, cell): which eye
-    let eyes: Vec<HashMap<(PartIx, i16, i16, i16), u8>> = groups
-        .iter()
-        .map(|(placed, _)| {
-            placed
-                .iter()
-                .filter(|p| p.row.state == VoxelState::Intact)
-                .filter_map(|p| {
-                    eye_of(p.row.tissue).map(|e| ((p.key.part, p.key.x, p.key.y, p.key.z), e))
-                })
-                .collect()
-        })
-        .collect();
+    // Only a blow bruising skin can swell adjacent eyes shut. Avoid a
+    // whole-body scan for every fragment stopped by armour.
+    let mut eyes: Vec<Option<FxMap<(PartIx, i16, i16, i16), u8>>> = vec![None; groups.len()];
     // (deeper cuts, slice 2) per met voxel, whether a voxel of its body's
     // flesh (not bone, not worn armour) is met after it: an edge goes
     // around a bone it cannot shear only while there is flesh left to cut
@@ -1205,9 +1197,16 @@ fn resolve_halted(
             // branches below
             let mut shuts: Vec<(u8, u8)> = Vec::new();
             if p.row.tissue == Tissue::Skin && level > 0 {
+                let nearby = eyes[g].get_or_insert_with(|| {
+                    groups[g].0.iter()
+                        .filter(|v| v.row.state == VoxelState::Intact)
+                        .filter_map(|v| eye_of(v.row.tissue)
+                            .map(|e| ((v.key.part, v.key.x, v.key.y, v.key.z), e)))
+                        .collect()
+                });
                 let k = &p.key;
                 for (dx, dy, dz) in FACE_STEPS {
-                    if let Some(&e) = eyes[g].get(&(k.part, k.x + dx, k.y + dy, k.z + dz))
+                    if let Some(&e) = nearby.get(&(k.part, k.x + dx, k.y + dy, k.z + dz))
                         && !shuts.iter().any(|(had, _)| *had == e)
                     {
                         shuts.push((e, level));
@@ -1656,7 +1655,7 @@ fn meetings_in(
     thrust_cos: i64,
     arm: Option<&Arm>,
 ) -> (Vec<Met>, Vec<Instant>) {
-    meetings_with_grids(groups, path, weapon, thrust_cos, arm, None)
+    meetings_with_grids(groups, path, weapon, thrust_cos, arm, None, None)
 }
 
 fn meetings_with_grids(
@@ -1666,6 +1665,7 @@ fn meetings_with_grids(
     thrust_cos: i64,
     arm: Option<&Arm>,
     mut cached: Option<&mut [ContactGrid; 2]>,
+    worn: Option<&Worn>,
 ) -> (Vec<Met>, Vec<Instant>) {
     let length = f64::from(weapon.length_mm);
     // (solid bodies, slice 3: whatever meets first) zones behind the base,
@@ -1863,7 +1863,9 @@ fn meetings_with_grids(
         // (items as matter, slice 3a-2: a body's worn armour, after its own
         // voxels, is searched on a grid of its own: cloth and mail lie on
         // the very cells of skin, and neither hides the other)
-        let split = all_placed.iter().position(|p| p.row.tissue == Tissue::Armor).unwrap_or(all_placed.len());
+        let split = worn.and_then(|w| w.start.get(g).copied()).unwrap_or_else(|| {
+            all_placed.iter().position(|p| p.row.tissue == Tissue::Armor).unwrap_or(all_placed.len())
+        });
         for (layer, offset, placed) in [(0, 0, &all_placed[..split]), (1, split, &all_placed[split..])] {
         if placed.is_empty() {
             continue;
@@ -4767,14 +4769,18 @@ fn apply_as(
             }
             // tx.read() is the start-of-strike snapshot. A blow cutting a
             // feeling nerve is still felt, just as before the tissue edits.
-            let numb_before = crate::cords::numb(&tx.read(), *body)?;
+            let mut numb_before = None;
             let mut b = crate::pain::Blow::default();
             for ((k, e), _) in outcome.effects.iter().zip(&outcome.contacts) {
                 if k.body != *body {
                     continue;
                 }
                 // (cords) a numb part feels nothing of a blow
-                if crate::cords::is_numb(numb_before, k.part) {
+                let numb = match numb_before {
+                    Some(mask) => mask,
+                    None => *numb_before.insert(crate::cords::numb(&tx.read(), *body)?),
+                };
+                if crate::cords::is_numb(numb, k.part) {
                     continue;
                 }
                 let t = rows[k].tissue;
@@ -6930,7 +6936,8 @@ fn place_armour(
                     world_mm,
                 });
                 mine.push(ArmourCell {
-                    item, index, material: material.clone(), pushed: v.state == crate::items::PUSHED, mark: v.mark,
+                    item, index, material: material.clone(), material_id: v.material,
+                    pushed: v.state == crate::items::PUSHED, mark: v.mark,
                     thick_pm, thick_dent_pm, plate: *plate, soft: *soft, brittle: material.shatter_pm > 0,
                 });
                 any = true;
@@ -11678,7 +11685,7 @@ mod carve_tests {
         let check = |grids: &mut [ContactGrid; 2], cells: &[Placed]| {
             let groups = [(cells, &bones)];
             let cold = meetings_in(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None);
-            let warm = meetings_with_grids(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None, Some(grids));
+            let warm = meetings_with_grids(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None, Some(grids), None);
             assert!(!cold.0.is_empty());
             assert_eq!(warm.0, cold.0);
             let split = cells.partition_point(|p| p.row.tissue != Tissue::Armor);
