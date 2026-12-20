@@ -569,7 +569,9 @@ mod tests {
         assert!(parse_pose(&ints[..40]).is_err(), "the untilted layout");
         assert!(parse_pose(&[ints.clone(), vec![0]].concat()).is_err());
         let mut far = ints.clone();
-        far[2] = -6_000_000;
+        far[2] = -(MAX_POS_MM as i64);
+        assert!(parse_pose(&far).is_ok());
+        far[2] -= 1;
         assert!(parse_pose(&far).is_err());
         let mut huge = ints.clone();
         huge[7] = i64::from(i32::MAX) + 1;
@@ -664,7 +666,9 @@ mod tests {
         assert_eq!(Pose::from_ints(&old[..39]), None);
         assert_eq!(Pose::from_ints(&[]), None);
         let mut far = p.ints();
-        far[0] = 6_000_000;
+        far[0] = MAX_POS_MM as i32;
+        assert!(Pose::from_ints(&far).is_some());
+        far[0] += 1;
         assert_eq!(Pose::from_ints(&far), None);
     }
 
