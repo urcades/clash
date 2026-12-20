@@ -22,6 +22,13 @@
 // Faces drawn simply carry block number b.count (as the grates do): no
 // block, no paint.
 window.Lod = (() => {
+  // Both the worker and the page must use the same partition. Small places
+  // keep their original chunks. In the Tower each column becomes 64 m cubes.
+  function cubeSize(b) {
+    const f = b.field;
+    return Math.max(f[3] - f[0], f[5] - f[2]) > 256 ? 64000 : 0;
+  }
+
   // which cube a coordinate (mm) is in
   const cubeOf = (v, size) => Math.floor(v / size);
 
@@ -282,5 +289,5 @@ window.Lod = (() => {
     return g;
   }
 
-  return { split, index, coarse, ground };
+  return { cubeSize, split, index, coarse, ground };
 })();

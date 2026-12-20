@@ -323,10 +323,10 @@ pub fn grid_worker_js() -> Response {
 }
 
 /// Load in the background: the place's worker (`GET /place-worker.js`):
-/// the place's code and the worker's own (`place-worker.js`; the page
+/// the place's code, its LOD splitter and the worker's own (`place-worker.js`; the page
 /// makes it for a new place, `loadPlace` in main.js), which builds the
 /// place and draws its chunks off the page's thread.
-const PLACE_WORKER_FILES: [&str; 2] = [include_str!("../client/place.js"), include_str!("../client/place-worker.js")];
+const PLACE_WORKER_FILES: [&str; 3] = [include_str!("../client/place.js"), include_str!("../client/lod.js"), include_str!("../client/place-worker.js")];
 
 /// `GET /place-worker.js`.
 pub fn place_worker_js() -> Response {

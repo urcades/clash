@@ -1235,6 +1235,24 @@ window.Place = (() => {
     return { key: m.key, data, index: m.index, faces: m.faces, lo, hi };
   }
 
+  // One frame of worker results, including the first. Keep both upload
+  // bytes and the number of buffer allocations bounded. A single oversized
+  // mesh (e.g. lod=0) must still make progress. Discard obsolete pieces of
+  // a column redrawn locally, even if earlier pieces already reached WebGL.
+  function takeChunks(came, local, maxFaces, maxChunks) {
+    const up = [];
+    let faces = 0, i = 0;
+    for (; i < came.length; i++) {
+      const c = came[i];
+      if (local.has(c.key)) continue;
+      if (up.length && (up.length >= maxChunks || faces + c.faces > maxFaces)) break;
+      up.push(c);
+      faces += c.faces;
+    }
+    came.splice(0, i);
+    return up;
+  }
+
   // ---- the old room ----
   const FLAT_TEXT = [
     "plan 0",
@@ -1267,6 +1285,6 @@ window.Place = (() => {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, later, flat, current, use, listen, mesh, CHUNK,
     near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, climbAt, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
-    apply, chunkKey, chunkMm, touching, redraw, pack,
+    apply, chunkKey, chunkMm, touching, redraw, pack, takeChunks,
   };
 })();
