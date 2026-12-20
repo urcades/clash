@@ -6814,6 +6814,14 @@ fn target_items(
     Ok(by_body)
 }
 
+/// Shared by cells of the same material during one projection. Keep missing
+/// rows too, so the grenade cache can detect a material added between hits.
+struct ArmourMaterial {
+    value: Option<ItemMaterial>,
+    plate: bool,
+    soft: bool,
+}
+
 /// Items as matter, slice 3a-2: for each placed body, its voxels followed
 /// by the armour it wears placed with its bones (`None` when it wears none,
 /// so its group is its voxels alone), and what each armour voxel is.
@@ -6828,7 +6836,9 @@ fn place_armour(
     let mut out = Vec::new();
     let (mut start, mut cells) = (Vec::new(), Vec::new());
     let mut any = false;
-    let mut mats: HashMap<u8, Option<ItemMaterial>> = HashMap::new();
+    // Unknown IDs all resolve to the same empty material name.
+    const UNKNOWN: usize = crate::items::MATERIALS.len();
+    let mut mats: [Option<ArmourMaterial>; UNKNOWN + 1] = [const { None }; UNKNOWN + 1];
     for (body, placed, bones, _) in placed_bodies {
         start.push(placed.len());
         let mut mine = Vec::new();
@@ -6848,13 +6858,23 @@ fn place_armour(
             *slot = None;
         }
         for &item in items {
+            let (thick_pm, thick_dent_pm) = if heavy.contains(&item) {
+                (knobs.heavy_pm, knobs.heavy_dent_pm)
+            } else {
+                (1000, 1000)
+            };
             for row in r.item_voxels.range((item, 0)..=(item, u16::MAX)) {
                 let ((_, index), v) = row?;
-                if !mats.contains_key(&v.material) {
-                    let name = crate::items::MATERIALS.get(usize::from(v.material)).copied().unwrap_or("");
-                    mats.insert(v.material, r.item_materials.get(&name.to_string())?);
+                let i = usize::from(v.material).min(UNKNOWN);
+                if mats[i].is_none() {
+                    let name = crate::items::MATERIALS.get(i).copied().unwrap_or("");
+                    mats[i] = Some(ArmourMaterial {
+                        value: r.item_materials.get(&name.to_string())?,
+                        plate: matches!(name, "steel" | "iron" | "ceramic"),
+                        soft: matches!(name, "cloth" | "leather" | "padding" | "aramid"),
+                    });
                 }
-                let Some(Some(material)) = mats.get(&v.material).cloned() else { continue };
+                let Some(ArmourMaterial { value: Some(material), plate, soft }) = &mats[i] else { continue };
                 let bone = rig::bone_of(v.part, v.y);
                 let m = &bones[bone];
                 let s = VOXEL_MM as f32;
@@ -6871,13 +6891,10 @@ fn place_armour(
                     bone: bone as u8,
                     world_mm,
                 });
-                let (thick_pm, thick_dent_pm) = if heavy.contains(&item) { (knobs.heavy_pm, knobs.heavy_dent_pm) } else { (1000, 1000) };
-                // (creatures, slice 4: the works plate's iron is plate too)
-                // (shellshock: and power armour's ceramic; its aramid is soft)
-                let plate = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"steel") | Some(&"iron") | Some(&"ceramic"));
-                let soft = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"cloth") | Some(&"leather") | Some(&"padding") | Some(&"aramid"));
-                let brittle = material.shatter_pm > 0;
-                mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate, soft, brittle });
+                mine.push(ArmourCell {
+                    item, index, material: material.clone(), pushed: v.state == crate::items::PUSHED, mark: v.mark,
+                    thick_pm, thick_dent_pm, plate: *plate, soft: *soft, brittle: material.shatter_pm > 0,
+                });
                 any = true;
             }
         }
