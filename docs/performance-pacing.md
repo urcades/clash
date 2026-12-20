@@ -1,5 +1,7 @@
 # How quickly does the next rifle hit register?
 
+The [next comparison](performance-fragment.md) measures repeated terrain damage, four overlapping grenade blasts and the remaining dispatch delays across 38 new Shellshock attempts.
+
 **225 of 228 contacts came back within 50 ms on the final server**, up from 203 of 216 on the reference. The 95th percentile fell from 59.8 to 34.2 ms. This pools all complete volleys from the final two-CPU comparison at a requested 90 ms trigger interval. The final release completed 19 of 19 attempts. The reference completed 18 of 19. A flinch interrupted the other volley.
 
 The closest comparison is the 14 pairs in which both sides produced the same two-grenade workload. Across those pairs, the median second contact fell from **44.5 to 24.9 ms**, and 166/168 contacts met 50 ms, up from 161/168. The previously reported 491 ms follow-up came from a different workload and build. These tables use fresh reference runs.
