@@ -1,5 +1,7 @@
 # Can the next round land within 50 ms?
 
+The [next comparison](performance-pacing.md) tests overlapping rifle flights, compact inventories and bot scheduling.
+
 **The second hit came back within 50 ms of contact in all 14 qualifying two-CPU volleys on the revised build in the second code comparison.** At 28.3 m with no bots it also came back within 50 ms of the trigger in all six volleys. This is a local Shellshock stress test. A later burst of stalls in one of those six matches means a consistent 50 ms response remains open.
 
 ## Two CPUs, both grenades
