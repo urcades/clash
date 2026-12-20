@@ -91,11 +91,29 @@ def second_shot_budget(rows):
             sum(x > 0 for x in excess), round(median(excess), 1), round(median(cut), 1)]
 
 
-def summarize(file, paired, compare_affinity=False, budget=False, builds=("before", "after")):
+def matching_openings(rows, builds):
+    """Select complete groups with identical ordered opening blow logs and grenade patterns."""
+    pairs = defaultdict(dict)
+    for r in rows:
+        pair = pairs[r["pair"]]
+        if r["build"] in pair:
+            raise ValueError(f"duplicate opening in pair {r['pair']}")
+        pair[r["build"]] = (r["pattern"], r["pattern_items"], r["opening_blow_count"],
+                            r["opening_blow_hash"], r["first_bursts"])
+    return {n for n, group in pairs.items() if group.keys() == set(builds)
+            and len(set(group.values())) == 1 and group[builds[0]][3]}
+
+
+def summarize(file, paired, compare_affinity=False, budget=False, builds=("before", "after"),
+              same_opening=False):
     groups = defaultdict(list)
     affinities = {}
     seen = set()
     reader = csv.DictReader(file)
+    if same_opening:
+        required = {"pattern", "pattern_items", "opening_blow_count", "opening_blow_hash"}
+        if not required.issubset(reader.fieldnames or ()):
+            raise ValueError("matching opening logs requires --pattern-start data")
     layout = [k for k in ("nearby", "seed_checkpoint") if k in (reader.fieldnames or [])]
     if len(builds) < 2 or len(set(builds)) != len(builds):
         raise ValueError("select at least two distinct build labels")
@@ -144,7 +162,10 @@ def summarize(file, paired, compare_affinity=False, budget=False, builds=("befor
         for label in ["all", "four", "double", "single", "none", "other"]:
             selected = [r for r in trials if workload(r) != "invalid" and
                         (label == "all" or workload(r) == label)]
-            if paired:
+            if same_opening:
+                common = matching_openings(selected, builds)
+                selected = [r for r in selected if r["pair"] in common]
+            elif paired:
                 common = set.intersection(*(
                     {r["pair"] for r in selected if r["build"] == b} for b in builds
                 ))
@@ -165,6 +186,8 @@ if __name__ == "__main__":
     parser.add_argument("file", type=argparse.FileType("r"))
     parser.add_argument("--paired", action="store_true",
                         help="only include trials where all selected builds qualify for that row")
+    parser.add_argument("--same-opening", action="store_true",
+                        help="require all builds and equal controlled patterns and opening blow logs")
     parser.add_argument("--compare-affinity", action="store_true",
                         help="match pairs across CPU lists in one --after-server-cpu experiment")
     parser.add_argument("--budget", action="store_true",
@@ -172,4 +195,4 @@ if __name__ == "__main__":
     parser.add_argument("--builds", nargs="+", default=("before", "after"),
                         help="build labels in the desired order (default: before after)")
     args = parser.parse_args()
-    summarize(args.file, args.paired, args.compare_affinity, args.budget, args.builds)
+    summarize(args.file, args.paired, args.compare_affinity, args.budget, args.builds, args.same_opening)

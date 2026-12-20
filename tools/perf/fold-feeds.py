@@ -105,17 +105,19 @@ def compare(roots, run, case, repeats, writer):
                                  *(value for b in roots for value in samples[b][i][2])])
 
 
-def live(roots, seed, repeats, stream):
+def live(roots, seed, repeats, stream, pattern_start=None, nearby_only=False):
     orders = tuple(itertools.permutations(roots))
     writer = None
+    cases = ("3,0,1040",) if nearby_only else ("2,0,1040", "2,3,1040", "3,0,1040")
     for trial in range(repeats):
-        for index, case in enumerate(("2,0,1040", "2,3,1040", "3,0,1040")):
+        options = {} if pattern_start is None else {"pattern": pattern_start + trial}
+        for index, case in enumerate(cases):
             # Rotate the scenario's first build as well as the order within
             # its triplet. All six permutations run once per six trials.
             order = orders[(trial + 2 * index) % len(orders)]
             for name in order:
                 row = volley.run(name, trial + 1, roots[name] / "duel", seed, case, True,
-                                 90, None, nearby=case.startswith("3,"))
+                                 90, None, nearby=case.startswith("3,"), **options)
                 row.setdefault("nearby", 0)
                 row["execution_order"] = "/".join(order)
                 if writer is None:
@@ -146,7 +148,13 @@ if __name__ == "__main__":
     parser.add_argument("--fourth", nargs=2, metavar=("LABEL", "DIRECTORY"),
                         help="add a fourth build to replays using four balanced orders")
     parser.add_argument("--repeats", type=int)
+    parser.add_argument("--pattern-start", type=int, metavar="N",
+                        help="live only, use the same hand grenade pattern in each triplet")
+    parser.add_argument("--nearby-only", action="store_true",
+                        help="live only, run just the three-player layout")
     args = parser.parse_args()
+    if args.mode != "live" and (args.nearby_only or args.pattern_start is not None):
+        parser.error("--pattern-start and --nearby-only require live mode")
     labels = list(args.builds)
     if args.fourth:
         if args.mode == "live":
@@ -165,7 +173,9 @@ if __name__ == "__main__":
         if not args.seed or not all(os.access(p, os.X_OK) and p.is_file()
                                     for p in [args.seed, *(root / "duel" for root in roots.values())]):
             parser.error("live requires --seed and three directories containing duel executables")
-        live(roots, args.seed, args.repeats, sys.stdout)
+        if args.pattern_start is not None and not 0 <= args.pattern_start <= 2**64 - args.repeats:
+            parser.error("every pattern must fit in u64")
+        live(roots, args.seed, args.repeats, sys.stdout, args.pattern_start, args.nearby_only)
         sys.exit(0)
     writer = csv.writer(sys.stdout, lineterminator="\n")
     program, cases, fields = programs[args.mode]

@@ -84,6 +84,31 @@ class FeedsTest(unittest.TestCase):
             compare(dict(reference="a", empty="a", unused="b"), run, "chain", 6, csv.writer(io.StringIO()))
 
 class LiveTest(unittest.TestCase):
+    def test_live_pattern_is_shared_inside_each_triplet(self):
+        from unittest.mock import patch
+        import volley
+        live = runpy.run_path(str(Path(__file__).with_name("fold-feeds.py")))["live"]
+        roots = {s: Path(s) for s in ("a", "b", "c")}
+        out = io.StringIO()
+        with patch.object(volley, "run", return_value={"valid": 1}) as run:
+            live(roots, Path("seed"), 6, out, pattern_start=40, nearby_only=True)
+        calls = run.call_args_list
+        self.assertEqual([call.kwargs["pattern"] for call in calls], [40+i//3 for i in range(18)])
+        self.assertTrue(all(call.kwargs["nearby"] and call.args[4] == "3,0,1040" for call in calls))
+
+    def test_matching_openings_checks_each_build_and_all_observed_outputs(self):
+        match = runpy.run_path(str(Path(__file__).with_name("volley-summary.py")))["matching_openings"]
+        names = ("a", "b", "c")
+        rows = [dict(build=b, pair="1", pattern="77", opening_blow_hash="hash",
+                     opening_blow_count="9", pattern_items="7 9", first_bursts="4 4") for b in names]
+        self.assertEqual(match(rows, names), {"1"})
+        self.assertEqual(match(rows[:-1], names), set())
+        self.assertEqual(match([dict(r, opening_blow_hash="") for r in rows], names), set())
+        for key in ("pattern", "opening_blow_hash", "opening_blow_count", "pattern_items", "first_bursts"):
+            self.assertEqual(match([*rows[:-1], dict(rows[-1], **{key: "different"})], names), set())
+        with self.assertRaises(ValueError):
+            match([*rows, rows[0]], names)
+
     def test_triplets_include_each_order_and_survive_failed_attempts(self):
         from unittest.mock import patch
         import volley
