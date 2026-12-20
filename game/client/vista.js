@@ -186,11 +186,13 @@ precision highp float;
 in vec3 vCol; in vec3 vWorld; flat in float vWater;
 uniform vec3 uEye, uSun, uKey, uSky, uHor, uZen;
 uniform float uGain, uHaze; // (the meadow: the land near, lit as the place's own ground is, and hazed)
+uniform float uSnow, uWet; // (the meadow: the weather where you stand carried out over the far land, coarsely)
 out vec4 o;
 void main() {
   vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
   if (n.y < 0.0) n = -n;
-  vec3 c = vCol;
+  vec3 c = vCol * (1.0 - 0.3 * uWet);
+  if (vWater < 0.5) c = mix(c, vec3(0.62, 0.64, 0.69) * (0.9 + 0.1 * vCol.g / max(vCol.r, 0.01)), uSnow * (0.5 + 0.4 * smoothstep(0.75, 0.95, n.y)));
   vec3 lit = c * (uKey * max(dot(n, uSun), 0.0) * 0.9 + uSky * 0.55) * uGain;
   vec3 v = vWorld - uEye; float d = length(v);
   if (vWater > 0.5) {
@@ -581,6 +583,60 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
     return { pos: new Float32Array(pos), nrm: new Float32Array(nrm), col: new Uint8Array(col), ix: new Uint32Array(ix) };
   }
 
+  // (the meadow, Ed 2026-12-20: "something that reads well as lighting at a
+  // distance, maybe individual pixels drawn as though they are lights") the
+  // town's windows and lamps, the Tower's lit windows up its drums, and the
+  // farmsteads out over the country: points a pixel or two across, lit by
+  // night, each its own warmth and flicker, hid by the land in front of them
+  const LIGHT_VS = `#version 300 es
+in vec4 aPos;
+uniform mat4 uVP; uniform vec3 uEye; uniform float uTime, uNight, uHaze;
+out vec3 vC; out float vA;
+float h1(float x) { return fract(sin(x * 91.17) * 43758.5453); }
+void main() {
+  vec3 p = aPos.xyz; float k = aPos.w; // (its seed)
+  gl_Position = uVP * vec4(p, 1.0);
+  float d = length(p - uEye);
+  gl_PointSize = clamp(4000.0 / d, 1.5, 3.0);
+  float lit = step(h1(k * 3.1), 0.35 + 0.65 * uNight); // (the town lights up as the dusk comes)
+  float fl = 0.85 + 0.15 * sin(uTime * (1.5 + 3.0 * h1(k)) + k * 7.0);
+  vC = mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.84, 0.55), h1(k * 1.7)) * (1.2 + 1.4 * h1(k * 5.3)) * fl;
+  float fo = 1.0 - exp(-d * 0.0000125 * 3.0 * uHaze * 0.3);
+  vA = uNight * lit * (1.0 - fo);
+}`;
+  const LIGHT_FS = `#version 300 es
+precision highp float;
+in vec3 vC; in float vA;
+out vec4 o;
+void main() { vec2 q = gl_PointCoord * 2.0 - 1.0; float r = dot(q, q); if (r > 1.0 || vA < 0.01) discard; o = vec4(vC * vA * (1.0 - 0.5 * r), 1.0); }`;
+  function lightsMesh(at) {
+    const out = [];
+    let seed = 1;
+    const R = () => hash(seed++, 7, 41, 9);
+    // the town: thickest toward the hub and the quays, thinning to the wall
+    for (let i = 0; i < 5000; i++) {
+      const a = R() * Math.PI * 2, r = 285 + Math.pow(R(), 1.4) * 870, y = 3 + R() * R() * 22;
+      out.push(Math.cos(a) * r, y, Math.sin(a) * r, i + 1);
+    }
+    // the Tower: its lit windows up the drums, fewer the higher
+    const DR = [[232, 0, 40], [202, 40, 388], [172, 388, 1156], [142, 1156, 1865], [82, 1865, 2596], [70, 2596, 3268], [58, 3268, 3900]];
+    for (let i = 0; i < 900; i++) {
+      const y = Math.pow(R(), 1.8) * 3900, d = DR.find((q) => y >= q[1] && y < q[2]) || DR[6], a = R() * Math.PI * 2;
+      out.push(Math.cos(a) * (d[0] + 1.5), y, Math.sin(a) * (d[0] + 1.5), 5000 + i);
+    }
+    // the farmsteads out over the country: a few lit windows together
+    for (let f = 0; f < 140; f++) {
+      const a = R() * Math.PI * 2, r = 1500 + R() * 9000, fx = Math.cos(a) * r, fz = Math.sin(a) * r;
+      if (at && Math.hypot(fx - at.x, fz - at.z) < 300) continue;
+      const t = heightAt(fx / 4, fz / 4);
+      if (t.water) continue;
+      let gy = t.h * 4;
+      if (at && Math.abs(fx - at.x) < PATCH && Math.abs(fz - at.z) < PATCH) gy += rollAt(at, fx, fz).lift;
+      const n = 1 + Math.floor(R() * 4);
+      for (let j = 0; j < n; j++) out.push(fx + (R() - 0.5) * 30, gy + 2 + R() * 4, fz + (R() - 0.5) * 30, 9000 + f * 8 + j);
+    }
+    return new Float32Array(out);
+  }
   const TOWER_VS = `#version 300 es
 in vec3 aPos; in vec3 aNrm; in vec4 aCol;
 uniform mat4 uVP;
@@ -639,6 +695,19 @@ void main() {
         V.towerCount = t.ix.length;
         gl.bindVertexArray(null);
       }
+      if (V.at) {
+        V.lights = compile(gl, LIGHT_VS, LIGHT_FS, ["aPos"]);
+        const lp = lightsMesh(V.at);
+        V.lightVao = gl.createVertexArray();
+        gl.bindVertexArray(V.lightVao);
+        const b = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, b);
+        gl.bufferData(gl.ARRAY_BUFFER, lp, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+        V.lightCount = lp.length / 4;
+        gl.bindVertexArray(null);
+      }
       V.vao = gl.createVertexArray();
       gl.bindVertexArray(V.vao);
       const pb = gl.createBuffer();
@@ -693,7 +762,10 @@ void main() {
     gl.uniformMatrix4fv(u.uVP, false, vp);
     gl.uniform3fv(u.uEye, eyeL);
     gl.uniform1f(u.uGain, V.at ? LAND_GAIN : 1);
-    gl.uniform1f(u.uHaze, V.at ? 3.5 : 1);
+    const murk = V.at ? Math.min(1, V.murk || 0) : 0;
+    gl.uniform1f(u.uHaze, V.at ? 3.5 * (1 + 4 * murk) : 1);
+    gl.uniform1f(u.uSnow, V.at ? Math.min(1, V.snowLie || 0) : 0);
+    gl.uniform1f(u.uWet, V.at ? Math.min(1, V.wet || 0) : 0);
     gl.uniform3fv(u.uSun, L.sun);
     gl.uniform3fv(u.uKey, L.key);
     gl.uniform3fv(u.uSky, L.sky);
@@ -715,9 +787,28 @@ void main() {
       gl.uniform3fv(t.uSky, L.sky);
       gl.uniform3fv(t.uHor, L.hor);
       gl.uniform3fv(t.uZen, L.zen);
-      gl.uniform1f(t.uHaze, V.at ? 1.6 : 1);
+      gl.uniform1f(t.uHaze, V.at ? 1.6 * (1 + 4 * murk) : 1);
       gl.bindVertexArray(V.towerVao);
       gl.drawElements(gl.TRIANGLES, V.towerCount, gl.UNSIGNED_INT, 0);
+    }
+    if (V.lightVao) {
+      const night = Math.min(1, Math.max(0, (0.12 - L.sun[1]) / 0.14));
+      if (night > 0.01) {
+        const q = V.lights.u;
+        gl.useProgram(V.lights.prog);
+        gl.uniformMatrix4fv(q.uVP, false, vp);
+        gl.uniform3fv(q.uEye, eyeL);
+        gl.uniform1f(q.uTime, performance.now() / 1000);
+        gl.uniform1f(q.uNight, night * night * (3 - 2 * night));
+        gl.uniform1f(q.uHaze, 3.5 * (1 + 4 * murk));
+        gl.depthMask(false);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE);
+        gl.bindVertexArray(V.lightVao);
+        gl.drawArrays(gl.POINTS, 0, V.lightCount);
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+      }
     }
     gl.bindVertexArray(null);
     gl.clear(gl.DEPTH_BUFFER_BIT);

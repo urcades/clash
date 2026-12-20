@@ -15654,6 +15654,16 @@ const duelMain = (DM) => {
     fogFrame(now, eye); // (weather, slice 5: before the rain, which takes its damp)
     const rainDrawn = rainFrame(now, eye); // (weather, slice 2)
     const snowDrawn = snowFrame(now, eye); // (weather, slice 3)
+    if (vista && vista.at) {
+      // (the meadow, Ed 2026-12-20: "a coarse way to simply fade the backdrop
+      // scene into a snowy (and whatever else) scene") the far land takes the
+      // weather where you stand: snow lying on it as it lies here (full at
+      // 3 cm), wet and darker in the rain, the air thicker with falling rain,
+      // snow and fog
+      vista.snowLie = Math.min(1, (grid ? Grid.fallenOf(grid) : 0) / 3000);
+      vista.wet = Math.min(1, rain.ground || 0);
+      vista.murk = Math.min(1, (rain.share || 0) * 0.5 + (snow.share || 0) * 0.6 + (grid ? Grid.fogOf(grid) / 1000 : 0));
+    }
     coldFrame(now); // (weather, slice 6: warmth, breath, shivers)
     const daylight = daylightFrame(now);
     // (perf 1) headless, of what the drawing asks for only what more than
