@@ -91,13 +91,21 @@ def second_shot_budget(rows):
             sum(x > 0 for x in excess), round(median(excess), 1), round(median(cut), 1)]
 
 
-def summarize(file, paired, compare_affinity=False, budget=False):
+def summarize(file, paired, compare_affinity=False, budget=False, builds=("before", "after")):
     groups = defaultdict(list)
     affinities = {}
     seen = set()
     reader = csv.DictReader(file)
     layout = ["nearby"] if "nearby" in (reader.fieldnames or []) else []
+    if len(builds) < 2 or len(set(builds)) != len(builds):
+        raise ValueError("select at least two distinct build labels")
+    if compare_affinity and len(builds) != 2:
+        raise ValueError("an affinity comparison requires exactly two builds")
+    available = set()
     for row in reader:
+        available.add(row["build"])
+        if row["build"] not in builds:
+            continue
         key = tuple(row[k] for k in ("server_cpus", "humans", "bots", "height", "warmup_ms"))
         key += (row.get("range_mm", "102529"), row.get("cadence_ms", "0"))
         key += tuple(row[k] or "0" for k in layout)
@@ -113,7 +121,9 @@ def summarize(file, paired, compare_affinity=False, budget=False):
                 raise ValueError(f"duplicate affinity trial {identity}")
             seen.add(identity)
         groups[key].append(row)
-    if compare_affinity and (set(affinities) != {"before", "after"} or len(set(affinities.values())) != 2):
+    if available and not groups:
+        raise ValueError(f"no matching builds, available labels are {sorted(available)}")
+    if compare_affinity and (set(affinities) != set(builds) or len(set(affinities.values())) != 2):
         raise ValueError("expected two different CPU lists, one per build")
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "range_mm", "cadence_ms", *layout, "build",
@@ -135,12 +145,13 @@ def summarize(file, paired, compare_affinity=False, budget=False):
             selected = [r for r in trials if workload(r) != "invalid" and
                         (label == "all" or workload(r) == label)]
             if paired:
-                before = {r["pair"] for r in selected if r["build"] == "before"}
-                after = {r["pair"] for r in selected if r["build"] == "after"}
-                selected = [r for r in selected if r["pair"] in before and r["pair"] in after]
+                common = set.intersection(*(
+                    {r["pair"] for r in selected if r["build"] == b} for b in builds
+                ))
+                selected = [r for r in selected if r["pair"] in common]
             if not selected and label != "all":
                 continue
-            for build in ("before", "after"):
+            for build in builds:
                 attempted = [r for r in trials if r["build"] == build]
                 valid = sum(workload(r) != "invalid" for r in attempted)
                 used = [r for r in selected if r["build"] == build]
@@ -153,10 +164,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=argparse.FileType("r"))
     parser.add_argument("--paired", action="store_true",
-                        help="only include pairs where both builds qualify for that row")
+                        help="only include trials where all selected builds qualify for that row")
     parser.add_argument("--compare-affinity", action="store_true",
                         help="match pairs across CPU lists in one --after-server-cpu experiment")
     parser.add_argument("--budget", action="store_true",
                         help="append optimistic CPU budget for a 50 ms second confirmation")
+    parser.add_argument("--builds", nargs="+", default=("before", "after"),
+                        help="build labels in the desired order (default: before after)")
     args = parser.parse_args()
-    summarize(args.file, args.paired, args.compare_affinity, args.budget)
+    summarize(args.file, args.paired, args.compare_affinity, args.budget, args.builds)

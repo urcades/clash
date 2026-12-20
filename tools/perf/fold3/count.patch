@@ -1,0 +1,43 @@
+--- a/src/store/txn.rs
++++ b/src/store/txn.rs
+@@ -371,6 +371,10 @@
+         let overlay = state.check().map(|()| overlay);
+         (epoch, overlay, snapshot, writer)
+     }
++    pub(crate) fn feed_handles(&self) -> usize {
++        self.overlay.len()
++    }
++
+     pub fn epoch(&self) -> u64 {
+         self.epoch
+     }
+--- a/src/dataflow/graph.rs
++++ b/src/dataflow/graph.rs
+@@ -725,6 +725,8 @@
+     ///   subscribe to, or mark them always dirty, or a `touch` method that
+     ///   takes no inputs but can output.
+     pub fn run(&mut self, tx: &mut WriteTx) {
++        let start = tx.feed_handles();
++        let mut nonempty = 0;
+         for &t in &self.tables {
+             if let Kind::Source {
+                 staging,
+@@ -733,9 +735,18 @@
+             {
+                 feed.pull(tx, staging.as_any_mut());
+                 if !staging.is_empty() {
++                    nonempty += 1;
+                     self.pending.insert(t);
+                 }
+             }
++        }
++        if tx.failure().is_none() {
++            eprintln!(
++                "feeds: total={} opened={} staged={}",
++                self.tables.len(),
++                tx.feed_handles() - start,
++                nonempty,
++            );
+         }
+         // pop_first always yields the smallest pending id. Every child id is
+         // larger than its parents', so a node runs only after every dirty
