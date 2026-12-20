@@ -64,6 +64,12 @@ pub fn read_in(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<(u16, u8)> {
     bits(&tx.part_works, &tx.caps, body)
 }
 
+/// A live view read runs Fold3's graph. Skip the extra part_works read
+/// when a strike only needs the capability bits.
+pub(crate) fn held_in(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<u8> {
+    held_bits(&tx.caps, body)
+}
+
 fn bits(
     part_works: &MapRead<'_, (BodyId, PartIx), bool>,
     caps: &MapRead<'_, (BodyId, u8), bool>,
@@ -76,6 +82,10 @@ fn bits(
             parts |= 1 << part;
         }
     }
+    Ok((parts, held_bits(caps, body)?))
+}
+
+fn held_bits(caps: &MapRead<'_, (BodyId, u8), bool>, body: BodyId) -> fold3::Result<u8> {
     let mut held = 0u8;
     for row in caps.range((body, 0)..(body, CAPS as u8)) {
         let ((_, cap), holds) = row?;
@@ -83,7 +93,7 @@ fn bits(
             held |= 1 << cap;
         }
     }
-    Ok((parts, held))
+    Ok(held)
 }
 
 #[cfg(test)]
@@ -660,7 +670,10 @@ mod tests {
                 for (k, _) in &gone {
                     tx.voxels.remove(k)?;
                 }
-                Ok((read(&tx.read(), PLAYER)?, read_in(tx, PLAYER)?))
+                let held = held_in(tx, PLAYER)?;
+                let during = read_in(tx, PLAYER)?;
+                assert_eq!(held, during.1);
+                Ok((read(&tx.read(), PLAYER)?, during))
             })
             .unwrap();
         assert_eq!(before, (ALL_PARTS, ALL_CAPS));
