@@ -78,6 +78,7 @@ pub fn worn(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId)>>
 /// Grenades from the same committed inventory used to place the armour.
 /// Look up the fuse only when a primed grenade matters.
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) struct Belt {
     worn: Vec<(u8, ItemId)>,
     primed: Option<ItemId>,

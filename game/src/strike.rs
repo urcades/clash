@@ -10,6 +10,7 @@ use fold3::schema::Db;
 
 mod fragment_armour;
 mod fragment_debris;
+mod fragment_inventory;
 mod fragment_rules;
 
 use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
@@ -3111,6 +3112,7 @@ pub(crate) struct FragmentBatch<'db> {
     db: &'db Db<Arena>,
     targets: Vec<(BodyId, Box<FragmentGeometry<'db>>)>,
     debris: Option<fragment_debris::Count>,
+    inventory: Option<fragment_inventory::Cache>,
     rules: Option<fragment_rules::Rules>,
     cost: crate::benchstat::StrikeCost,
 }
@@ -3123,7 +3125,7 @@ struct FragmentGeometry<'db> {
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default() }
+        Self { db, targets: Vec::new(), debris: None, inventory: None, rules: None, cost: Default::default() }
     }
 
     pub(crate) fn db(&self) -> &'db Db<Arena> {
@@ -3297,6 +3299,7 @@ fn apply_as(
     // An aborted write does not spend its epoch. Return the rules to this
     // batch only after Fold3 confirms the strike event committed.
     let mut cache = batch.as_deref_mut().and_then(|b| b.rules.take());
+    let mut inventory = batch.as_deref_mut().and_then(|b| b.inventory.take());
     let done = db.write(|tx| {
         if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
@@ -3754,8 +3757,14 @@ fn apply_as(
         // are its voxels alone, exactly as before)
         if let Some(t) = &mut timer { t.before_armour(); }
         let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
-        let inventories = target_items(&r, &placed_bodies)?;
-        let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
+        let fresh;
+        let inventories = if layers.is_some() && let [(body, ..)] = placed_bodies.as_slice() {
+            fragment_inventory::Cache::for_strike(&mut inventory, &r, *body)?
+        } else {
+            fresh = target_items(&r, &placed_bodies)?;
+            &fresh
+        };
+        let (armoured, mut worn) = place_armour(&r, &placed_bodies, inventories, layers)?;
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
@@ -3805,7 +3814,7 @@ fn apply_as(
         let met = if fall.is_some() || own_head {
             None
         } else {
-            first_weapon_met(tx, req, &posed, &weapon, batch.is_some().then_some(&inventories))?
+            first_weapon_met(tx, req, &posed, &weapon, batch.is_some().then_some(inventories))?
         };
         // (the flail, slice 4: the wrap. A link of the chain that meets a
         // held weapon or a shield before the head does wraps it: the head
@@ -5358,6 +5367,7 @@ fn apply_as(
         let cost = timer.map(crate::benchstat::StrikeTimer::committed);
         if let Some(batch) = batch.as_deref_mut() {
             batch.rules = cache;
+            batch.inventory = inventory;
         }
         if let Some(reply) = reply {
             reply(struck);
@@ -6974,9 +6984,10 @@ fn parried_opening(
 }
 
 /// These lookups all use the committed state at the start of this strike.
-/// Keep one inventory per body until the write returns. Live item checks
-/// still use the transaction, and a nested explosion starts a fresh read.
+/// A grenade batch can retain them until a committed item row changes.
+/// Hand, fuse and other live item checks remain transaction-local.
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 struct TargetItems {
     stowed: bool,
     armour: Vec<ItemId>,
@@ -6995,33 +7006,37 @@ fn target_items(
         if by_body.contains_key(body) {
             continue;
         }
-        let held = crate::items::held(r, crate::schema::Holder::Body(*body))?;
-        let mut mine = TargetItems {
-            grenades: crate::grenade::Belt::from_items(*body, &held),
-            ..TargetItems::default()
-        };
-        // Armour and lodged items stay in item ID order. Belt rolls are
-        // visited in slot order, breaking ties by ID as in bandage::belt_of.
-        for (id, row) in held {
-            match row.at {
-                Place::Stowed { body: b } if b == *body => mine.stowed = true,
-                Place::Armour { body: b, .. } if b == *body => {
-                    mine.armour.push(id);
-                    if row.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
-                        mine.heavy.insert(id);
-                    }
-                }
-                Place::Belt { body: b, slot } if b == *body && row.weapon == crate::bandage::ROLL => {
-                    mine.rolls.push((slot, id));
-                }
-                Place::Lodged { body: b, .. } if b == *body => mine.lodged.push((id, row)),
-                _ => {}
-            }
-        }
-        mine.rolls.sort_unstable();
-        by_body.insert(*body, mine);
+        by_body.insert(*body, read_inventory(r, *body)?);
     }
     Ok(by_body)
+}
+
+fn read_inventory(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<TargetItems> {
+    let held = crate::items::held(r, crate::schema::Holder::Body(body))?;
+    let mut mine = TargetItems {
+        grenades: crate::grenade::Belt::from_items(body, &held),
+        ..TargetItems::default()
+    };
+    // Armour and lodged items stay in item ID order. Belt rolls are
+    // visited in slot order, breaking ties by ID as in bandage::belt_of.
+    for (id, row) in held {
+        match row.at {
+            Place::Stowed { body: b } if b == body => mine.stowed = true,
+            Place::Armour { body: b, .. } if b == body => {
+                mine.armour.push(id);
+                if row.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
+                    mine.heavy.insert(id);
+                }
+            }
+            Place::Belt { body: b, slot } if b == body && row.weapon == crate::bandage::ROLL => {
+                mine.rolls.push((slot, id));
+            }
+            Place::Lodged { body: b, .. } if b == body => mine.lodged.push((id, row)),
+            _ => {}
+        }
+    }
+    mine.rolls.sort_unstable();
+    Ok(mine)
 }
 
 /// Shared by cells of the same material during one projection. Keep missing
@@ -7346,7 +7361,7 @@ fn first_weapon_met(
 ) -> fold3::Result<Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)>> {
     // Only for one fragment target, using this strike's inventory. Blood
     // and breath settlement can drop held items, but nothing before this
-    // meeting can stow one. A new fragment always takes a fresh inventory.
+    // meeting can stow one. The inventory reflects all committed changes.
     // Keep live reads for the hands and for any possible stowed item.
     let unstowed = match req.targets.as_slice() {
         [t] if fragment_items.and_then(|m| m.get(&t.body)).is_some_and(|i| !i.stowed) => Some(t.body),
