@@ -116,6 +116,133 @@ window.Vista = (() => {
   // dark lines, over a slow wash that yellows whole slopes
   const FIELDS_R = 9000;
   const FIELD_KINDS = [[84, 122, 50], [100, 136, 58], [124, 146, 64], [150, 152, 74], [176, 162, 88], [70, 104, 44], [128, 108, 70]];
+  // the patch's ground at (wx, wz) (m): flat at the place's own height under
+  // it, falling off the down to the land's (and the hills on it) beyond
+  function patchAt(at, wx, wz) {
+    const t = heightAt(wx / 4, wz / 4);
+    const ground = t.water ? -1.6 : t.h * 4, R = rollAt(at, wx, wz);
+    const ax = Math.abs(wx - at.x), az = Math.abs(wz - at.z), r = Math.hypot(ax, az), sq = Math.min(1, Math.max(0, (r - 40) / 400));
+    const rr = Math.max(ax, az) + (r - Math.max(ax, az)) * sq * sq * (3 - 2 * sq), w = Math.min(1, Math.max(0, (rr - PATCH_IN) / (DOME - PATCH_IN)));
+    return { gy: at.y - 0.2 + (ground + R.lift - at.y + 0.2) * (1 - (1 - w) * (1 - w)), rr };
+  }
+  const PATCH_N = 301, INNER_N = 241;
+  // the drawn land's height at (wx, wz) (m), as its triangles have it: the
+  // patch's round the meadow, else the finer grid's
+  function landY(at, wx, wz) {
+    const tri = (x0, step, n, h, x, z) => {
+      const fi = (x - x0) / step, fj = (z - (at && h === hp ? at.z - PATCH : -12000)) / step;
+      const i = Math.max(0, Math.min(n - 2, Math.floor(fi))), j = Math.max(0, Math.min(n - 2, Math.floor(fj))), fx = fi - i, fz = fj - j;
+      const X = (k) => x0 + k * step, Z = (k) => (at && h === hp ? at.z - PATCH : -12000) + k * step;
+      if (fx + fz <= 1) { const a = h(X(i), Z(j)); return a + fx * (h(X(i + 1), Z(j)) - a) + fz * (h(X(i), Z(j + 1)) - a); }
+      const d = h(X(i + 1), Z(j + 1)); return d + (1 - fx) * (h(X(i), Z(j + 1)) - d) + (1 - fz) * (h(X(i + 1), Z(j)) - d);
+    };
+    const hp = (x, z) => patchAt(at, x, z).gy;
+    const hi = (x, z) => { const t = heightAt(x / 4, z / 4); return t.water ? -1.6 : t.h * 4; };
+    if (at && Math.abs(wx - at.x) < PATCH - 200 && Math.abs(wz - at.z) < PATCH - 200) return tri(at.x - PATCH, (2 * PATCH) / (PATCH_N - 1), PATCH_N, hp, wx, wz);
+    return tri(-12000, 24000 / (INNER_N - 1), INNER_N, hi, wx, wz);
+  }
+  // (the meadow, Ed 2026-12-20: "a dirt road leading out from the field,
+  // winding out towards the city, maybe spindly windmills or other sensible
+  // structures in the landscape between the meadow and the city/tower, all
+  // to convey the sense of scale") the road's line: from the field's edge
+  // on the Tower's side, winding, to the town's wall
+  function roadLine(at) {
+    const tl = Math.hypot(at.x, at.z), ux = -at.x / tl, uz = -at.z / tl, vx = -uz, vz = ux;
+    const L = tl - 1185 - 40, pts = [];
+    for (let d = 0; d <= L; d += 8) {
+      const t = d / L, env = Math.sin(Math.PI * Math.min(1, t * 1.15));
+      const off = (240 * Math.sin(t * Math.PI * 3.1 + 0.6) + 70 * Math.sin(t * Math.PI * 9.3 + 2.1)) * env * Math.min(1, d / 260);
+      pts.push([at.x + ux * (40 + d) + vx * off, at.z + uz * (40 + d) + vz * off]);
+    }
+    return pts;
+  }
+  // the farmsteads (their lights, their houses): out over the country and
+  // along the road
+  function farmsOf(at) {
+    const farms = [];
+    let seed = 500;
+    const R = () => hash(seed++, 11, 43, 9);
+    const ok = (x, z) => !heightAt(x / 4, z / 4).water && Math.hypot(x, z) > 1500 && (!at || Math.hypot(x - at.x, z - at.z) > 300);
+    for (let f = 0; f < 140; f++) {
+      const a = R() * Math.PI * 2, r = 1500 + R() * 9000, x = Math.cos(a) * r, z = Math.sin(a) * r;
+      if (ok(x, z)) farms.push({ x, z, a: R() * Math.PI, n: 1 + Math.floor(R() * 4), mill: R() < 0.18 });
+    }
+    if (at) {
+      const line = roadLine(at);
+      for (let k = 30; k < line.length - 20; k += 22 + Math.floor(R() * 26)) {
+        const [x, z] = line[k], [x2, z2] = line[k + 1], dx = x2 - x, dz = z2 - z, dl = Math.hypot(dx, dz) || 1, side = R() < 0.5 ? -1 : 1, o = 40 + R() * 160;
+        const fx = x - (dz / dl) * o * side, fz = z + (dx / dl) * o * side;
+        if (ok(fx, fz)) farms.push({ x: fx, z: fz, a: Math.atan2(dz, dx) + (R() - 0.5) * 0.6, n: 1 + Math.floor(R() * 3), mill: R() < 0.45 });
+      }
+    }
+    return farms;
+  }
+  // the road, the farmsteads, the windmills, the trees by the road: the
+  // tower mesh's format (pos, nrm, col with its flag, ix), in the land's frame
+  function countryMesh(at) {
+    const pos = [], nrm = [], col = [], ix = [];
+    const vert = (p, n, c) => { pos.push(p[0], p[1], p[2]); nrm.push(n[0], n[1], n[2]); col.push(c[0], c[1], c[2], 0); return pos.length / 3 - 1; };
+    const quad = (a, b, c, e, n, cl) => { const i = vert(a, n, cl), j = vert(b, n, cl), k = vert(c, n, cl), l = vert(e, n, cl); ix.push(i, j, k, i, k, l, i, k, j, i, l, k); };
+    const sh = (c, k) => c.map((v) => Math.min(255, Math.round(v * k)));
+    // a box at (x, y, z) turned a, w (along) by d (across), y..y+h; a roof ridge of rise r along it
+    const box = (x, y, z, a, w, d, h, c, roof = 0, rc = null) => {
+      const ux = Math.cos(a), uz = Math.sin(a), vx = -uz, vz = ux;
+      const P = (s, t, yy) => [x + ux * s + vx * t, yy, z + uz * s + vz * t];
+      const hw = w / 2, hd = d / 2, y1 = y + h;
+      quad(P(hw, -hd, y), P(hw, hd, y), P(hw, hd, y1), P(hw, -hd, y1), [ux, 0, uz], c);
+      quad(P(-hw, hd, y), P(-hw, -hd, y), P(-hw, -hd, y1), P(-hw, hd, y1), [-ux, 0, -uz], c);
+      quad(P(-hw, -hd, y), P(hw, -hd, y), P(hw, -hd, y1), P(-hw, -hd, y1), [-vx, 0, -vz], sh(c, 0.85));
+      quad(P(hw, hd, y), P(-hw, hd, y), P(-hw, hd, y1), P(hw, hd, y1), [vx, 0, vz], sh(c, 0.85));
+      if (!roof) { quad(P(-hw, -hd, y1), P(hw, -hd, y1), P(hw, hd, y1), P(-hw, hd, y1), [0, 1, 0], sh(c, 1.05)); return; }
+      const r = rc || [96, 60, 44], k = Math.hypot(hd, roof);
+      quad(P(-hw - 0.4, -hd - 0.4, y1), P(hw + 0.4, -hd - 0.4, y1), P(hw + 0.4, 0, y1 + roof), P(-hw - 0.4, 0, y1 + roof), [-vx * roof / k, hd / k, -vz * roof / k], r);
+      quad(P(hw + 0.4, hd + 0.4, y1), P(-hw - 0.4, hd + 0.4, y1), P(-hw - 0.4, 0, y1 + roof), P(hw + 0.4, 0, y1 + roof), [vx * roof / k, hd / k, vz * roof / k], sh(r, 0.85));
+      quad(P(hw, -hd, y1), P(hw, hd, y1), P(hw, 0, y1 + roof), P(hw, 0, y1 + roof), [ux, 0, uz], c);
+      quad(P(-hw, hd, y1), P(-hw, -hd, y1), P(-hw, 0, y1 + roof), P(-hw, 0, y1 + roof), [-ux, 0, -uz], c);
+    };
+    const WALL = [196, 184, 158], TIMBER = [92, 70, 50], THATCH = [150, 124, 70], TILE = [128, 70, 52], SAIL = [222, 214, 196], LEAF = [52, 78, 40], DIRT = [184, 160, 116];
+    // the road: a ribbon a little over the land
+    if (at) {
+      const line = roadLine(at);
+      let prev = null;
+      for (let k = 0; k < line.length - 1; k++) {
+        const [x, z] = line[k], [x2, z2] = line[k + 1], dx = x2 - x, dz = z2 - z, dl = Math.hypot(dx, dz) || 1, nx = -dz / dl, nz = dx / dl;
+        const far = Math.hypot(x - at.x, z - at.z), lift = 0.5 + far * 0.003, hw = 3 + far * 0.0025, hw2 = 3 + Math.hypot(x2 - at.x, z2 - at.z) * 0.0025, // (wider the farther: it reads as a road out to the town)
+          y = landY(at, x, z) + lift, y2 = landY(at, x2, z2) + lift;
+        const a = prev || [[x - nx * hw, y, z - nz * hw], [x + nx * hw, y, z + nz * hw]];
+        const b = [[x2 - nx * hw2, y2, z2 - nz * hw2], [x2 + nx * hw2, y2, z2 + nz * hw2]];
+        quad(a[0], a[1], b[1], b[0], [0, 1, 0], sh(DIRT, 0.92 + 0.12 * hash(k, 3, 44, 9)));
+        prev = b;
+        // trees by the road, here and there in a row
+        if (hash(Math.floor(k / 9), 5, 45, 9) < 0.35 && k % 3 === 0 && far > 120) {
+          const side = hash(Math.floor(k / 9), 6, 46, 9) < 0.5 ? -1 : 1, tx = x + nx * (hw + 5) * side, tz = z + nz * 8 * side, ty = landY(at, tx, tz) + lift * 0.5;
+          box(tx, ty, tz, 0, 0.8, 0.8, 3, TIMBER);
+          box(tx, ty + 2.5, tz, 0.4, 5 + hash(k, 7, 47, 9) * 2, 5, 5 + hash(k, 8, 48, 9) * 3, sh(LEAF, 0.85 + 0.3 * hash(k, 9, 49, 9)));
+        }
+      }
+    }
+    // the farmsteads: a house, a barn, now and then a windmill on its rise
+    for (const f of farmsOf(at)) {
+      const y = landY(at, f.x, f.z) - 0.5, ca = Math.cos(f.a), sa = Math.sin(f.a), k = hash(Math.round(f.x), Math.round(f.z), 50, 9);
+      box(f.x, y, f.z, f.a, 10, 6, 4.5, WALL, 3.2, k < 0.5 ? THATCH : TILE);
+      box(f.x - sa * 12, landY(at, f.x - sa * 12, f.z + ca * 12) - 0.5, f.z + ca * 12, f.a, 14, 8, 6, sh(TIMBER, 1.2), 4, sh(TIMBER, 0.9));
+      if (k > 0.7) box(f.x + ca * 12, y, f.z + sa * 12, 0, 4, 4, 3, THATCH, 2, THATCH); // (a rick)
+      if (f.mill) {
+        // spindly: a tall tapering tower of timber, a cap, four long sails
+        const mx = f.x + ca * 30 + sa * 10, mz = f.z + sa * 30 - ca * 10, my = landY(at, mx, mz) - 0.5, H = 17;
+        for (let i = 0; i < 4; i++) box(mx, my + (i * H) / 4, mz, f.a, 4.2 - i * 0.7, 4.2 - i * 0.7, H / 4 + 0.05, i % 2 ? sh(WALL, 0.95) : WALL);
+        box(mx, my + H, mz, f.a, 2.6, 3, 1.4, TIMBER, 1.4, TIMBER);
+        const face = f.a + Math.PI / 2, hx = mx + Math.cos(face) * 2.2, hz = mz + Math.sin(face) * 2.2, hy = my + H + 0.4, spin = k * 6.28;
+        for (let i = 0; i < 4; i++) {
+          const g = spin + (i * Math.PI) / 2, ex = Math.cos(f.a) * Math.cos(g), ey = Math.sin(g), ez = Math.sin(f.a) * Math.cos(g);
+          const px = -Math.sin(g) * Math.cos(f.a), py = Math.cos(g), pz = -Math.sin(g) * Math.sin(f.a), W = 1.6, Lo = 12;
+          const P = (l, s) => [hx + ex * l + px * s, hy + ey * l + py * s, hz + ez * l + pz * s];
+          quad(P(1, -W / 2), P(Lo, -W / 2), P(Lo, W / 2), P(1, W / 2), [Math.cos(face), 0, Math.sin(face)], SAIL);
+        }
+      }
+    }
+    return { pos: new Float32Array(pos), nrm: new Float32Array(nrm), col: new Uint8Array(col), ix: new Uint32Array(ix) };
+  }
   function meadowColour(wx, wz) {
     const a = 0.35, u = wx * Math.cos(a) + wz * Math.sin(a), v = -wx * Math.sin(a) + wz * Math.cos(a);
     const cu = Math.floor(u / 170), cv = Math.floor((v + (hash(cu, 0, 35, 9) * 60)) / 120);
@@ -151,18 +278,13 @@ window.Vista = (() => {
       for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) { const a = base + j * n + i; ix.push(a, a + n, a + 1, a + 1, a + n, a + n + 1); }
     }
     grid(260, (u) => Math.sign(u) * Math.pow(Math.abs(u), 2.2) * 60000, false);
-    grid(241, (u) => u * 3000, true);
-    if (at) gridAt(301);
+    grid(INNER_N, (u) => u * 3000, true);
+    if (at) gridAt(PATCH_N);
     function gridAt(n) {
       const base = pos.length / 3;
       for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
         const wx = at.x + ((i / (n - 1)) * 2 - 1) * PATCH, wz = at.z + ((j / (n - 1)) * 2 - 1) * PATCH;
-        const t = heightAt(wx / 4, wz / 4);
-        const ground = t.water ? -1.6 : t.h * 4, R = rollAt(at, wx, wz);
-        // flat at the place's own height under it, the land's (and the hills on it) beyond
-        const ax = Math.abs(wx - at.x), az = Math.abs(wz - at.z), r = Math.hypot(ax, az), sq = Math.min(1, Math.max(0, (r - 40) / 400));
-        const rr = Math.max(ax, az) + (r - Math.max(ax, az)) * sq * sq * (3 - 2 * sq), w = Math.min(1, Math.max(0, (rr - PATCH_IN) / (DOME - PATCH_IN)));
-        const gy = at.y - 0.2 + (ground + R.lift - at.y + 0.2) * (1 - (1 - w) * (1 - w));
+        const t = heightAt(wx / 4, wz / 4), { gy, rr } = patchAt(at, wx, wz);
         pos.push(wx, gy, wz);
         let c = t.water ? colourAt(wx / 4, wz / 4, t.h, true) : meadowColour(wx, wz);
         // (the down's own slopes, under the field's edge: its grass, rough, before the fields below)
@@ -291,7 +413,7 @@ void main() {
     float hAvg = max(0.0, ro.y + rd.y * tS * 0.5);
     haze = 1.0 - exp(-tS * 0.0000125 * exp(-hAvg / 9600.0) * 3.0);
   }
-  vec3 amb = mix(uHor, uZen, 0.45) * 0.7;
+  vec3 amb = mix(uHor, uZen, 0.45) * (0.7 + 0.55 * smoothstep(0.1, -0.05, uSun.y)); // (by night the clouds no darker than the sky round them)
   float ph = 0.55 + 0.9 * pow(max(dot(rd, uSun), 0.0), 5.0);
   bool tower = uLow > 0.5;
   float tT = tower ? min(tS, towerHit(ro, rd)) : tS; // (the Tower in front: no cloud past it)
@@ -597,10 +719,10 @@ void main() {
   vec3 p = aPos.xyz; float k = aPos.w; // (its seed)
   gl_Position = uVP * vec4(p, 1.0);
   float d = length(p - uEye);
-  gl_PointSize = clamp(4000.0 / d, 1.5, 3.0);
+  gl_PointSize = clamp(5000.0 / d, 1.5, 3.5);
   float lit = step(h1(k * 3.1), 0.35 + 0.65 * uNight); // (the town lights up as the dusk comes)
   float fl = 0.85 + 0.15 * sin(uTime * (1.5 + 3.0 * h1(k)) + k * 7.0);
-  vC = mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.84, 0.55), h1(k * 1.7)) * (1.2 + 1.4 * h1(k * 5.3)) * fl;
+  vC = mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.84, 0.55), h1(k * 1.7)) * (2.4 + 2.6 * h1(k * 5.3)) * fl;
   float fo = 1.0 - exp(-d * 0.0000125 * 3.0 * uHaze * 0.3);
   vA = uNight * lit * (1.0 - fo);
 }`;
@@ -625,15 +747,10 @@ void main() { vec2 q = gl_PointCoord * 2.0 - 1.0; float r = dot(q, q); if (r > 1
       out.push(Math.cos(a) * (d[0] + 1.5), y, Math.sin(a) * (d[0] + 1.5), 5000 + i);
     }
     // the farmsteads out over the country: a few lit windows together
-    for (let f = 0; f < 140; f++) {
-      const a = R() * Math.PI * 2, r = 1500 + R() * 9000, fx = Math.cos(a) * r, fz = Math.sin(a) * r;
-      if (at && Math.hypot(fx - at.x, fz - at.z) < 300) continue;
-      const t = heightAt(fx / 4, fz / 4);
-      if (t.water) continue;
-      let gy = t.h * 4;
-      if (at && Math.abs(fx - at.x) < PATCH && Math.abs(fz - at.z) < PATCH) gy += rollAt(at, fx, fz).lift;
-      const n = 1 + Math.floor(R() * 4);
-      for (let j = 0; j < n; j++) out.push(fx + (R() - 0.5) * 30, gy + 2 + R() * 4, fz + (R() - 0.5) * 30, 9000 + f * 8 + j);
+    let fk = 0;
+    for (const f of farmsOf(at)) {
+      const gy = landY(at, f.x, f.z);
+      for (let j = 0; j < f.n; j++) out.push(f.x + (R() - 0.5) * 14, gy + 1.5 + R() * 3, f.z + (R() - 0.5) * 14, 9000 + fk++);
     }
     return new Float32Array(out);
   }
@@ -696,6 +813,21 @@ void main() {
         gl.bindVertexArray(null);
       }
       if (V.at) {
+        const c = countryMesh(V.at);
+        V.countryVao = gl.createVertexArray();
+        gl.bindVertexArray(V.countryVao);
+        [[c.pos, 3, gl.FLOAT, false], [c.nrm, 3, gl.FLOAT, false], [c.col, 4, gl.UNSIGNED_BYTE, true]].forEach(([data, n, type, norm], i) => {
+          const b = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, b);
+          gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+          gl.enableVertexAttribArray(i);
+          gl.vertexAttribPointer(i, n, type, norm, 0, 0);
+        });
+        const cb = gl.createBuffer();
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, cb);
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, c.ix, gl.STATIC_DRAW);
+        V.countryCount = c.ix.length;
+        gl.bindVertexArray(null);
         V.lights = compile(gl, LIGHT_VS, LIGHT_FS, ["aPos"]);
         const lp = lightsMesh(V.at);
         V.lightVao = gl.createVertexArray();
@@ -763,7 +895,7 @@ void main() {
     gl.uniform3fv(u.uEye, eyeL);
     gl.uniform1f(u.uGain, V.at ? LAND_GAIN : 1);
     const murk = V.at ? Math.min(1, V.murk || 0) : 0;
-    gl.uniform1f(u.uHaze, V.at ? 3.5 * (1 + 4 * murk) : 1);
+    gl.uniform1f(u.uHaze, V.at ? 3.5 * (1 + 2.5 * murk) : 1);
     gl.uniform1f(u.uSnow, V.at ? Math.min(1, V.snowLie || 0) : 0);
     gl.uniform1f(u.uWet, V.at ? Math.min(1, V.wet || 0) : 0);
     gl.uniform3fv(u.uSun, L.sun);
@@ -787,9 +919,13 @@ void main() {
       gl.uniform3fv(t.uSky, L.sky);
       gl.uniform3fv(t.uHor, L.hor);
       gl.uniform3fv(t.uZen, L.zen);
-      gl.uniform1f(t.uHaze, V.at ? 1.6 * (1 + 4 * murk) : 1);
+      gl.uniform1f(t.uHaze, V.at ? 1.6 * (1 + 2.5 * murk) : 1);
       gl.bindVertexArray(V.towerVao);
       gl.drawElements(gl.TRIANGLES, V.towerCount, gl.UNSIGNED_INT, 0);
+      if (V.countryVao) {
+        gl.bindVertexArray(V.countryVao);
+        gl.drawElements(gl.TRIANGLES, V.countryCount, gl.UNSIGNED_INT, 0);
+      }
     }
     if (V.lightVao) {
       const night = Math.min(1, Math.max(0, (0.12 - L.sun[1]) / 0.14));
@@ -800,7 +936,7 @@ void main() {
         gl.uniform3fv(q.uEye, eyeL);
         gl.uniform1f(q.uTime, performance.now() / 1000);
         gl.uniform1f(q.uNight, night * night * (3 - 2 * night));
-        gl.uniform1f(q.uHaze, 3.5 * (1 + 4 * murk));
+        gl.uniform1f(q.uHaze, 3.5 * (1 + 2.5 * murk));
         gl.depthMask(false);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE);

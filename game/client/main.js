@@ -15660,7 +15660,8 @@ const duelMain = (DM) => {
       // weather where you stand: snow lying on it as it lies here (full at
       // 3 cm), wet and darker in the rain, the air thicker with falling rain,
       // snow and fog
-      vista.snowLie = Math.min(1, (grid ? Grid.fallenOf(grid) : 0) / 3000);
+      const lie = snowUnder(player.p);
+      vista.snowLie = Math.min(1, Math.max((grid ? Grid.fallenOf(grid) : 0) / 3000, lie ? lie.depth / 0.03 : 0));
       vista.wet = Math.min(1, rain.ground || 0);
       vista.murk = Math.min(1, (rain.share || 0) * 0.5 + (snow.share || 0) * 0.6 + (grid ? Grid.fogOf(grid) / 1000 : 0));
     }
