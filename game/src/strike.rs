@@ -645,7 +645,7 @@ pub fn resolve_bodies(
 ) -> Outcome {
     resolve_halted(
         groups, path, weapon, attack, &|_, t| materials(t), speed_mm_s, roll_pm, charge_pm, knobs,
-        None, None, None, None,
+        None, None, None, None, None,
     )
     .0
 }
@@ -720,7 +720,7 @@ pub(crate) struct Halt {
 /// blade stops on it, as on a voxel it could not shear). Points and blunt
 /// zones are as ever.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_halted(
+fn resolve_halted(
     groups: &[Group<'_>],
     path: &[Sample],
     weapon: &Weapon,
@@ -734,6 +734,7 @@ pub(crate) fn resolve_halted(
     keen: Option<&dyn Fn(i32) -> i64>,
     worn: Option<&Worn>,
     arm: Option<&Arm>,
+    grids: Option<&mut [ContactGrid; 2]>,
 ) -> (Outcome, bool) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
@@ -764,7 +765,7 @@ pub(crate) fn resolve_halted(
         return (outcome, false);
     }
 
-    let (met, instants) = meetings_in(groups, path, weapon, knobs.thrust_cos, arm);
+    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -1603,6 +1604,17 @@ fn meetings_in(
     thrust_cos: i64,
     arm: Option<&Arm>,
 ) -> (Vec<Met>, Vec<Instant>) {
+    meetings_with_grids(groups, path, weapon, thrust_cos, arm, None)
+}
+
+fn meetings_with_grids(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+    thrust_cos: i64,
+    arm: Option<&Arm>,
+    mut cached: Option<&mut [ContactGrid; 2]>,
+) -> (Vec<Met>, Vec<Instant>) {
     let length = f64::from(weapon.length_mm);
     // (solid bodies, slice 3: whatever meets first) zones behind the base,
     // a grip's ([`whole`]), carry the segment back that far along the
@@ -1800,11 +1812,18 @@ fn meetings_in(
         // voxels, is searched on a grid of its own: cloth and mail lie on
         // the very cells of skin, and neither hides the other)
         let split = all_placed.iter().position(|p| p.row.tissue == Tissue::Armor).unwrap_or(all_placed.len());
-        for (offset, placed) in [(0, &all_placed[..split]), (split, &all_placed[split..])] {
+        for (layer, offset, placed) in [(0, 0, &all_placed[..split]), (1, split, &all_placed[split..])] {
         if placed.is_empty() {
             continue;
         }
-        let grids = BoneGrid::all(placed);
+        let uncached;
+        let grids = match cached.as_deref_mut() {
+            Some(layers) => layers[layer].get(placed),
+            None => {
+                uncached = BoneGrid::all(placed);
+                &uncached
+            }
+        };
         // the weapon, then (slice 3) the forearm: a voxel it meets sooner
         // is the forearm's
         for (on_arm, segments) in [(false, &blades), (true, &forearms)] {
@@ -1839,13 +1858,21 @@ fn meetings_in(
                             let to = ((p[i].max(q[i]) + grow) / size).floor() as i32;
                             from.max(grid.lo[i])..=to.min(grid.lo[i] + grid.dim[i] as i32 - 1)
                         };
-                        for x in range(0) {
-                            for y in range(1) {
-                                for z in range(2) {
-                                    let Some(i) = grid.at([x, y, z]) else {
+                        let [xs, ys, zs] = [0, 1, 2].map(range);
+                        if zs.is_empty() {
+                            continue;
+                        }
+                        let z0 = *zs.start();
+                        let nz = (*zs.end() - z0 + 1) as usize;
+                        for x in xs {
+                            for y in ys.clone() {
+                                // The three ranges have already been clipped to this grid.
+                                let row = grid.index([x, y, z0]).expect("clipped to bone");
+                                for (z, &cell) in zs.clone().zip(&grid.cells[row..row + nz]) {
+                                    if cell == 0 {
                                         continue;
-                                    };
-                                    let i = i + offset;
+                                    }
+                                    let i = cell as usize - 1 + offset;
                                     let slot = first[i];
                                     if slot != usize::MAX && met[slot].0 <= instant {
                                         continue;
@@ -2214,11 +2241,33 @@ impl BoneGrid {
         }
         Some(at)
     }
+}
 
-    /// The index into `placed` of the voxel at cell `c`.
-    fn at(&self, c: [i32; 3]) -> Option<usize> {
-        let v = self.cells[self.index(c)?];
-        (v > 0).then(|| v as usize - 1)
+/// One burst can bruise the same cells many times. The index depends
+/// only on their ordered bone-local addresses, never marks, materials
+/// or world transforms. Check every address, even after a nested blast.
+#[derive(Default)]
+struct ContactGrid {
+    layout: Vec<u64>,
+    grids: Vec<Option<BoneGrid>>,
+}
+
+impl ContactGrid {
+    fn get(&mut self, placed: &[Placed]) -> &[Option<BoneGrid>] {
+        let address = |p: &Placed| {
+            (u64::from(p.bone) << 48)
+                | (u64::from(p.key.x as u16) << 32)
+                | (u64::from(p.key.y as u16) << 16)
+                | u64::from(p.key.z as u16)
+        };
+        if placed.len() != self.layout.len()
+            || !placed.iter().map(address).eq(self.layout.iter().copied())
+        {
+            self.grids = BoneGrid::all(placed);
+            self.layout.clear();
+            self.layout.extend(placed.iter().map(address));
+        }
+        &self.grids
     }
 }
 
@@ -2867,12 +2916,13 @@ pub(crate) struct FragmentBatch<'db> {
     db: &'db Db<Arena>,
     placement: pose::FragmentPlacement<'db>,
     layers: Option<fragment_armour::Layers>,
+    grids: [ContactGrid; 2],
     cost: crate::benchstat::StrikeCost,
 }
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, placement: pose::FragmentPlacement::new(db), layers: None, cost: Default::default() }
+        Self { db, placement: pose::FragmentPlacement::new(db), layers: None, grids: Default::default(), cost: Default::default() }
     }
 
     pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<Struck, String> {
@@ -3576,7 +3626,7 @@ fn apply_as(
             }
             _ => (weapon.clone(), None),
         };
-        let carve = |halt: Option<Halt>| {
+        let mut carve = |halt: Option<Halt>| {
             resolve_halted(
                 &groups,
                 &req.path,
@@ -3591,6 +3641,7 @@ fn apply_as(
                 keen,
                 worn.as_ref(),
                 arm.as_ref(),
+                batch.as_deref_mut().map(|b| &mut b.grids),
             )
         };
         // (the force model, slice 3: a live path that meets a held weapon
@@ -11398,6 +11449,29 @@ mod carve_tests {
         out
     }
 
+    #[test]
+    fn fragment_grid_tracks_cell_replacements_and_order() {
+        let mut placed = soft_block(VoxelState::Intact);
+        let mut cached = ContactGrid::default();
+        let check = |cache: &mut ContactGrid, cells: &[Placed]| {
+            let got = cache.get(cells);
+            let expected = BoneGrid::all(cells);
+            let shape = |g: &Option<BoneGrid>| g.as_ref().map(|b| (b.lo, b.dim, b.cells.clone()));
+            assert!(got.iter().map(shape).eq(expected.iter().map(shape)));
+        };
+        check(&mut cached, &placed);
+        placed[0].row.mark = 1;
+        check(&mut cached, &placed);
+        placed.swap(0, 1);
+        check(&mut cached, &placed);
+        placed[0].key.x = -13;
+        check(&mut cached, &placed);
+        placed[0].bone = (placed[0].bone + 1) % rig::BONES as u8;
+        check(&mut cached, &placed);
+        placed.remove(1);
+        check(&mut cached, &placed);
+    }
+
     /// Creatures, slice 1b: the same sword on the same limb cuts less deep
     /// into an orc (its hide and muscle, `kind_materials`) than into a man:
     /// at every force it removes no more, and a light cut that opens a
@@ -11427,6 +11501,7 @@ mod carve_tests {
                 1000,
                 0,
                 &knobs,
+                None,
                 None,
                 None,
                 None,
@@ -11475,6 +11550,7 @@ mod carve_tests {
                 &arms.knobs,
                 None,
                 keen,
+                None,
                 None,
                 None,
             )
