@@ -1473,6 +1473,11 @@ pub(crate) fn snapshot_in(r: &ArenaRead<'_>) -> fold3::Result<Vec<(&'static str,
 static BY_KEY: std::sync::LazyLock<std::collections::HashMap<String, usize>> =
     std::sync::LazyLock::new(|| KNOBS.iter().enumerate().map(|(i, k)| (k.key.to_owned(), i)).collect());
 
+/// Whether a change in the shared tuning table can affect `effective_in`.
+pub(crate) fn is_knob(key: &str) -> bool {
+    BY_KEY.contains_key(key)
+}
+
 /// Look up a value in declaration order, as returned by `snapshot_in`.
 pub(crate) fn snapshot_value(values: &[(&str, i64)], key: &str) -> i64 {
     let entry = values[BY_KEY[key]];

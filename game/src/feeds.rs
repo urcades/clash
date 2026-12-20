@@ -1190,6 +1190,16 @@ fn pieces_diff(last: &Lines, now: &Lines) -> Option<String> {
     s::pieces_delta(last, now)
 }
 
+// Damage increments growth tallies stored alongside the global knobs.
+// Leave the figures and look subscriptions intact. Only rebuild the full
+// tuning frame if a declared knob changed (including a removed override).
+struct KnobWake(Subscription<(String, Change<i64>)>);
+impl Wake for KnobWake {
+    fn wait(&self) -> Result<Option<u64>, ()> {
+        collect(&self.0, POLL, |(key, _)| crate::tuning::is_knob(key))
+    }
+}
+
 fn tuning_read(r: &ArenaRead<'_>) -> fold3::Result<String> {
     Ok(wire::tuning(&crate::tuning::effective_in(r)?))
 }
@@ -1278,7 +1288,7 @@ impl Hub {
             // (the bow, slice 3: and `items`: an arrow lodged in a wound,
             // or pulled from it, changes its line)
             t(Text::Wounds).snapshots(WoundsWake(r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
-            t(Text::Tuning).run(r.tuning.subscribe(), w.clone(), st.clone());
+            t(Text::Tuning).run(KnobWake(r.tuning.subscribe()), w.clone(), st.clone());
             // the caps frame carries `part_works`, `caps` and the lung
             // share (from `intact`)
             t(Text::Caps).snapshots((r.caps.subscribe(), r.part_works.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
@@ -1517,6 +1527,25 @@ mod tests {
         assert_eq!(wake.wait(), Ok(Some(db.snapshot().epoch())));
         db.write(|tx| tx.items.upsert(71, lodged)).unwrap();
         db.write(|tx| tx.items.remove(&71)).unwrap();
+        assert_eq!(wake.wait(), Ok(Some(db.snapshot().epoch())));
+    }
+
+    #[test]
+    fn tuning_wakes_for_a_knob_in_a_growth_commit_and_for_removal() {
+        let db = crate::schema::memory();
+        let wake = db.read(|r| KnobWake(r.tuning.subscribe()));
+        db.write(|tx| tx.tuning.upsert("body.2.tally.speed".into(), 10)).unwrap();
+        assert_eq!(wake.wait(), Ok(None));
+        // Some knob names also start with "body.".
+        let knob = "body.radius_mm".to_owned();
+        db.write(|tx| {
+            tx.tuning.upsert("body.2.muscle".into(), 1005)?;
+            tx.tuning.upsert(knob.clone(), 260)
+        }).unwrap();
+        let changed = db.snapshot().epoch();
+        db.write(|tx| tx.tuning.upsert("body.2.look".into(), 11)).unwrap();
+        assert_eq!(wake.wait(), Ok(Some(changed)));
+        db.write(|tx| tx.tuning.remove(&knob)).unwrap();
         assert_eq!(wake.wait(), Ok(Some(db.snapshot().epoch())));
     }
 
