@@ -546,7 +546,7 @@ struct Inner {
     /// (Slice 4) The bots' helper processes, and the bots last told to
     /// them. (Bots over both cores: [`crate::bots::hosts`] helpers, each
     /// playing its share of the bots on a socket of its own.)
-    helpers: Vec<crate::bots::Helper>,
+    helpers: BTreeMap<u8, crate::bots::Helper>,
     told_bots: Vec<(BodyId, u8)>,
     /// (Bots over both cores) Which helper plays each bot (kept while it
     /// lives, so no bot changes hands mid-fight), and which helper each
@@ -556,6 +556,33 @@ struct Inner {
 }
 
 impl Inner {
+    /// Keep live assignments stable, including fighters retiring on their
+    /// next death. Empty shards must not boot a second copy of the world.
+    fn assign_helpers(&mut self, hosts: u8) {
+        let Self { slots, bot_host, helpers, host_conns, outs, .. } = self;
+        bot_host.retain(|id, p| *p < hosts && slots.get(id).is_some_and(|s| s.bot.is_some()));
+        for (&id, slot) in slots.iter() {
+            if slot.bot.is_some() && !bot_host.contains_key(&id) {
+                let least = (0..hosts).min_by_key(|p| bot_host.values().filter(|q| *q == p).count()).unwrap_or(0);
+                bot_host.insert(id, least);
+            }
+        }
+        helpers.retain(|part, _| bot_host.values().any(|p| p == part));
+        for &part in bot_host.values() {
+            helpers.entry(part).or_default();
+        }
+        // A retiring socket may still have buffered messages. Revoke its
+        // assignment before another bot can take that helper's number.
+        host_conns.retain(|_, p| helpers.contains_key(p));
+        outs.retain(|(conn, body, _)| *body != HOST || host_conns.contains_key(conn));
+    }
+
+    fn host_plays(&self, conn: u64, part: u8, body: BodyId) -> bool {
+        self.host_conns.get(&conn) == Some(&part)
+            && self.bot_host.get(&body) == Some(&part)
+            && self.slots.get(&body).is_some_and(|s| s.bot.is_some())
+    }
+
     fn wanted_bots(&self, humans: usize, limit: i64, current: usize, now: Instant) -> usize {
         let cap = limit.clamp(0, i64::from(BOTS)) as usize;
         let wanted = (MAX_FIGHTERS as usize).saturating_sub(humans + self.waiting.len()).min(cap);
@@ -639,7 +666,7 @@ pub struct Seat {
 impl Seat {
     /// (Slice 4) Whether this socket plays body `b`.
     pub fn plays(&self, b: BodyId) -> bool {
-        if self.host { self.m.plays_bot(b, self.part) } else { b == self.body }
+        if self.host { self.m.lock().host_plays(self.conn, self.part, b) } else { b == self.body }
     }
 }
 
@@ -736,6 +763,11 @@ impl Match {
     /// (it reaches the server there). Never told, there are no bots.
     pub fn set_port(&self, port: u16) {
         self.port.store(port, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Optional load hint. The place frame still selects the authoritative plan.
+    pub(crate) fn plan_path(&self) -> String {
+        crate::place::plan_path(self.hall)
     }
 
     /// (Shellshock) Whether this is the guns-only match.
@@ -958,6 +990,9 @@ impl Match {
             return None;
         }
         let mut inner = self.lock();
+        if !inner.helpers.contains_key(&part) {
+            return None;
+        }
         inner.next_conn += 1;
         let conn = inner.next_conn;
         // (its own earlier socket, if any, let go; the other helpers' kept)
@@ -1539,8 +1574,8 @@ impl Match {
         }
     }
 
-    /// (Slice 4) The bots, each beat: the helper running while a human is
-    /// seated (stopped, and every bot gone, when none is); the seats a
+    /// (Slice 4) The bots, each beat: helpers running only for their
+    /// seated bots (all gone when no humans remain); the seats a
     /// human does not hold filled with bots, and bots let go when humans
     /// want their seats; the helper told which bodies it plays.
     fn bots(&self) {
@@ -1555,18 +1590,11 @@ impl Match {
         let port = self.port.load(std::sync::atomic::Ordering::Relaxed);
         let hosts = crate::bots::hosts();
         if humans == 0 || port == 0 {
-            for h in &mut inner.helpers {
-                h.stop();
-            }
             let ids: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| *id).collect();
             for id in ids {
                 self.drop_bot(inner, id, now);
             }
         } else {
-            inner.helpers.resize_with(usize::from(hosts), crate::bots::Helper::default);
-            for (part, h) in inner.helpers.iter_mut().enumerate() {
-                h.ensure(&self.dir, port, &self.key, self.guns, part as u8);
-            }
             let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
             let want = inner.wanted_bots(humans, self.knob("dm.bots", DEFAULT_BOTS), staying.len(), Instant::now());
             if staying.len() > want {
@@ -1584,17 +1612,12 @@ impl Match {
                 }
             }
         }
-        // (bots over both cores: each bot to the helper with the fewest, and
-        // kept there while it lives)
-        let bots: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| *id).collect();
-        inner.bot_host.retain(|id, p| bots.contains(id) && *p < hosts);
-        for id in &bots {
-            if !inner.bot_host.contains_key(id) {
-                let least = (0..hosts).min_by_key(|p| inner.bot_host.values().filter(|q| *q == p).count()).unwrap_or(0);
-                inner.bot_host.insert(*id, least);
-            }
+        inner.assign_helpers(hosts);
+        for (&part, h) in &mut inner.helpers {
+            // Keep retrying after a dropped helper even if the roster is unchanged.
+            h.ensure(&self.dir, port, &self.key, self.guns, part);
         }
-        let told: Vec<(BodyId, u8)> = bots.iter().map(|id| (*id, host_of(inner, *id))).collect();
+        let told: Vec<(BodyId, u8)> = inner.bot_host.iter().map(|(&id, &part)| (id, part)).collect();
         if told != inner.told_bots {
             inner.told_bots = told;
             let Inner { outs, host_conns, told_bots, .. } = &mut *inner;
@@ -2261,6 +2284,50 @@ fn send_all(inner: &mut Inner, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_bots_build_the_same_arena_as_the_match() {
+        use clash_bots::{net, page::place as bot_place};
+        for name in [PLACE, CRYPT_PLACE, GUNS_PLACE] {
+            let _here = crate::place::Here::set(crate::place::index_of(name).unwrap());
+            let frame = crate::place::frame(&[]);
+            let text = crate::place::frame_with_plan(&frame);
+            let Some(net::Msg::Place { blocks, digest, plan, .. }) = net::decode_text(&text) else {
+                panic!("{name} did not reach the bot as a place frame");
+            };
+            let b = bot_place::parse(&plan).and_then(bot_place::build).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!((b.count as i64, i64::from(b.digest)), (blocks, digest), "{name}");
+        }
+    }
+
+    #[test]
+    fn helpers_follow_occupied_shards_through_retirement_and_reconnect() {
+        let slot = |n| Slot::of(&DmSeat { bot: n, ..DmSeat::default() });
+        let mut inner = Inner::default();
+        inner.slots.insert(1, slot(0));
+        inner.assign_helpers(4);
+        assert!(inner.helpers.is_empty()); // human only
+        inner.slots.insert(2, slot(1));
+        inner.slots.insert(3, slot(2));
+        inner.assign_helpers(4);
+        assert_eq!(inner.helpers.len(), 2);
+        inner.host_conns.insert(10, 0);
+        inner.host_conns.insert(11, 1);
+        inner.slots.remove(&2);
+        inner.slots.get_mut(&3).unwrap().leaving = true;
+        inner.assign_helpers(4);
+        assert_eq!(inner.helpers.keys().copied().collect::<Vec<_>>(), [1]);
+        assert!(inner.host_plays(11, 1, 3));
+        assert!(!inner.host_conns.contains_key(&10));
+        inner.slots.remove(&3);
+        inner.assign_helpers(4);
+        assert!(inner.helpers.is_empty() && inner.host_conns.is_empty());
+        inner.slots.insert(2, slot(1));
+        inner.assign_helpers(4);
+        inner.host_conns.insert(12, 0);
+        assert!(inner.host_plays(12, 0, 2));
+        assert!(!inner.host_plays(10, 0, 2));
+    }
 
     #[test]
     fn bots_leave_room_for_humans_before_refilling() {

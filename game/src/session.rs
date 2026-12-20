@@ -76,12 +76,15 @@ pub(crate) fn wounds_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
     let rows = r.wounds.iter().collect::<fold3::Result<Vec<_>>>()?;
     // (the bow, slice 3: the wounds an arrow is lodged in)
     let mut plugged = std::collections::BTreeSet::new();
-    let mut bodies: Vec<BodyId> = rows.iter().map(|((b, _), _)| *b).collect();
-    bodies.dedup();
-    for body in bodies {
-        let wounds = crate::wounds::of(r, body)?;
-        for seq in crate::lodged::plugged(r, body, &wounds)? {
-            plugged.insert((body, seq));
+    // Fold3 iterates in (body, sequence) order, so each contiguous
+    // group already contains the rows needed to check for plugs.
+    for group in rows.chunk_by(|((a, _), _), ((b, _), _)| a == b) {
+        let ((body, _), _) = &group[0];
+        for arrow in crate::lodged::arrows_in(r, *body)? {
+            let wounds = group.iter().map(|((_, seq), wound)| (seq, wound));
+            if let Some(seq) = crate::lodged::plug_in(wounds, &arrow) {
+                plugged.insert((*body, seq));
+            }
         }
     }
     Ok(wire::wounds_plugged(&rows, &plugged))
@@ -284,18 +287,20 @@ fn hold_places(msg: ClientMsg, held: &mut crate::place::Held, db: &Db<Arena>) ->
 
 /// Persistence: the loose bodies after connecting, as changes. A `pieces`
 /// frame's lines keyed by their id (the first word).
-pub(crate) fn piece_lines(frame: &str) -> BTreeMap<String, String> {
+pub(crate) type PieceLines = BTreeMap<Arc<str>, Arc<str>>;
+
+pub(crate) fn piece_lines(frame: &str) -> PieceLines {
     frame
         .lines()
         .skip(1)
-        .filter_map(|l| Some((l.split(' ').next()?.to_string(), l.to_string())))
+        .filter_map(|l| Some((Arc::from(l.split(' ').next()?), Arc::from(l))))
         .collect()
 }
 
 /// The `pieces~` frame between two keyed sets of `pieces` lines: each line
 /// new or changed whole, then `-<id>` for each id gone; `None` when nothing
 /// differs. The browser applies it to the whole it holds.
-pub(crate) fn pieces_delta(last: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
+pub(crate) fn pieces_delta(last: &PieceLines, now: &PieceLines) -> Option<String> {
     let mut out = String::from("pieces~\n");
     let mut any = false;
     for (id, line) in now {
@@ -336,10 +341,24 @@ pub(crate) fn blocks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// Items as matter, slice 1: the `floor` frame (each item lying loose).
 #[cfg(test)]
 pub(crate) fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
-    floor_with_armour(r).map(|(frame, _)| frame)
+    floor_with_armour(r).map(|(rows, _)| rows.frame(false))
 }
 
-pub(crate) fn floor_with_armour(r: &ArenaRead<'_>) -> fold3::Result<(String, std::collections::BTreeSet<ItemId>)> {
+pub(crate) struct FloorRows {
+    equipment: String,
+    arrows: Vec<(ItemId, Place)>,
+}
+
+impl FloorRows {
+    pub(crate) fn frame(&self, ranges: bool) -> String {
+        let mut frame = self.equipment.clone();
+        wire::append_arrows(&mut frame, &self.arrows, ranges);
+        frame
+    }
+}
+
+pub(crate) fn floor_with_armour(r: &ArenaRead<'_>) -> fold3::Result<(FloorRows, std::collections::BTreeSet<ItemId>)> {
+    let mut arrows = Vec::new();
     let mut rows = Vec::new();
     let mut worn = Vec::new();
     let mut hung = Vec::new();
@@ -355,23 +374,23 @@ pub(crate) fn floor_with_armour(r: &ArenaRead<'_>) -> fold3::Result<(String, std
             }
             // (the armour stand, 6d: what hangs on each stand, after the armour)
             Place::Stand { body, suit, piece } => hung.push((body, item, suit, piece)),
+            _ if crate::shot::in_arrows(&i) => arrows.push((item, i.at)),
             _ => {}
         }
     }
     rows.sort_unstable();
     worn.sort_unstable();
     hung.sort_unstable();
-    // (the bow, ranged slice 1: every arrow, last)
-    let arrows = crate::shot::arrows(r)?;
     // (bodies, slice 5: each loose armour piece's piece, before the arrows)
     let shed = r.shed.iter().collect::<fold3::Result<Vec<_>>>()?;
-    let frame = format!("{}{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::shed(&shed), wire::arrows(&arrows));
-    Ok((frame, worn.into_iter().map(|(_, item, _, _)| item).collect()))
+    let equipment = format!("{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::shed(&shed));
+    Ok((FloorRows { equipment, arrows }, worn.into_iter().map(|(_, item, _, _)| item).collect()))
 }
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
 /// what it was made as (its body, suit, piece and that body's shape).
-pub(crate) type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
+/// Kept in send order and shared by pages that saw the same snapshot.
+pub(crate) type FreshSent = BTreeMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
 
 /// Weapon damage, slice 7: the whetstone (`at` none) or the anvil (`at`
 /// where the body was last held) on what `body` holds in `hand`, once in
@@ -443,18 +462,23 @@ pub(crate) fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Optio
 /// The armour stand (6d): every piece on a stand that has no voxels
 /// stored, by item, with what it is made as (its body, suit, piece and
 /// that body's shape).
-pub(crate) fn stand_pieces(r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
-    let mut now: FreshSent = std::collections::HashMap::new();
+pub(crate) fn stand_pieces_in(r: &ArenaRead<'_>, memo: &mut crate::feeds::ItemsMemo) -> fold3::Result<FreshSent> {
+    let mut now = FreshSent::new();
     for row in r.items.range(crate::armour::STAND_FIRST..) {
         let (item, i) = row?;
         if let Place::Stand { body, suit, piece } = i.at
             && r.item_voxels.range((item, 0)..=(item, u16::MAX)).next().is_none()
         {
-            let shape = crate::growth::formed(r, body)?.shape_key();
+            let shape = memo.stand_build(r, body)?.shape_key();
             now.insert(item, (body, suit, piece, shape));
         }
     }
     Ok(now)
+}
+
+#[cfg(test)]
+pub(crate) fn stand_pieces(r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
+    stand_pieces_in(r, &mut crate::feeds::ItemsMemo::default())
 }
 
 /// The armour stand (6d): add to `sends` the voxels of every piece on a
@@ -466,25 +490,28 @@ pub(crate) fn stand_pieces(r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
 pub(crate) fn fresh_sends_in(
     r: &ArenaRead<'_>,
     sends: &mut Vec<(ItemId, Arc<Vec<crate::schema::ItemVoxel>>)>,
-    sent: &mut FreshSent,
+    sent: &mut Arc<FreshSent>,
     touched: &std::collections::BTreeSet<ItemId>,
     memo: &mut crate::feeds::ItemsMemo,
 ) -> fold3::Result<()> {
     let now = memo.stands(r)?;
-    let mut fresh: Vec<(ItemId, Arc<Vec<crate::schema::ItemVoxel>>)> = Vec::new();
-    let mut ids: Vec<ItemId> = now.keys().copied().collect();
-    ids.sort_unstable();
-    for item in ids {
-        let what = now[&item];
+    // An ordinary hit on worn armour leaves all fresh pieces alone.
+    // Still replace an empty send for a touched stand with its fresh cells.
+    if *sent == now && !touched.iter().any(|id| now.contains_key(id))
+        && !sends.iter().any(|(id, _)| now.contains_key(id))
+    {
+        *sent = now;
+        return Ok(());
+    }
+    let mut fresh = Vec::new();
+    for (&item, &what) in now.iter() {
         if sent.get(&item) == Some(&what) && !touched.contains(&item) {
             continue;
         }
         fresh.push((item, memo.fresh(r, item, what)?));
     }
-    let mut gone: Vec<ItemId> = sent.keys().filter(|k| !now.contains_key(k)).copied().collect();
-    gone.sort_unstable();
-    for item in gone {
-        if !sends.iter().any(|(i, _)| *i == item) {
+    for &item in sent.keys() {
+        if !now.contains_key(&item) && !sends.iter().any(|(i, _)| *i == item) {
             sends.push((item, memo.stored_voxels(r, item)?));
         }
     }
@@ -500,7 +527,7 @@ pub(crate) fn fresh_sends_in(
 fn fresh_sends(
     r: &ArenaRead<'_>,
     sends: &mut Vec<(ItemId, Vec<crate::schema::ItemVoxel>)>,
-    sent: &mut FreshSent,
+    sent: &mut Arc<FreshSent>,
     touched: &std::collections::BTreeSet<ItemId>,
 ) -> fold3::Result<()> {
     let mut memo = crate::feeds::ItemsMemo::default();
@@ -707,7 +734,7 @@ pub(crate) fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 
 /// Serve one WebSocket until it closes. Blocks the calling thread.
 pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
-    run_in(db, stream, offer, false, None);
+    run_in(db, stream, offer, false, false, None);
 }
 
 /// (Deathmatch, slice 3) A page of the match, `who` (which joined): the
@@ -718,11 +745,18 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 /// (Slice 4) `key`: the bots' helper's socket, which plays every bot body.
 /// (Bots over both cores) `key` comes with the helper's `part`.
 pub fn run_dm(m: Arc<crate::dm::Match>, who: &str, key: Option<(&str, u8)>, stream: TcpStream, offer: &Offer, packed: bool) {
-    let _here = m.here();
-    run_in(m.db().clone(), stream, offer, packed, Some((m, who.to_string(), key.map(|(k, p)| (k.to_string(), p)))));
+    run_dm_with_quivers(m, who, key, stream, offer, packed, false);
 }
 
-fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm: Option<(Arc<crate::dm::Match>, String, Option<(String, u8)>)>) {
+pub(crate) fn run_dm_with_quivers(
+    m: Arc<crate::dm::Match>, who: &str, key: Option<(&str, u8)>, stream: TcpStream,
+    offer: &Offer, packed: bool, quivers: bool,
+) {
+    let _here = m.here();
+    run_in(m.db().clone(), stream, offer, packed, quivers, Some((m, who.to_string(), key.map(|(k, p)| (k.to_string(), p)))));
+}
+
+fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, quivers: bool, dm: Option<(Arc<crate::dm::Match>, String, Option<(String, u8)>)>) {
     let Ok(sock) = Socket::accept(stream, offer) else {
         return;
     };
@@ -782,6 +816,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
     };
     if packed { feeds.enable_packed_voxels(); }
+    if quivers { feeds.enable_quiver_ranges(); }
     let setup = {
         let snap = db.snapshot();
         let since = snap.epoch();
@@ -1055,6 +1090,11 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
     }
     // (deathmatch fix-ups 2: each line with when it came in, `came`; its
     // limits and the match's checks judge it then)
+    // Compare complete frame arrivals within this connection on the
+    // monotonic clock, separately from the game's millisecond timestamps.
+    let trace_origin = (crate::benchstat::on()
+        && std::env::var("CLASH_TRACE_ROUNDS").is_ok_and(|s| s == "1"))
+        .then(Instant::now);
     let lines = read_apart(sock);
     // (faster networking: in the match, a backlog's stale poses dropped)
     let host = seat.as_ref().is_some_and(|s| s.host);
@@ -1292,6 +1332,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             Ok(ClientMsg::FighterOff(b) | ClientMsg::Corpse(b, _)) => vec![*b],
             _ => Vec::new(),
         };
+        let mut trigger = None;
         let result = match parsed {
             // (stats and builds, slice 2: the choice of a body and the `
             // menu's figures; each answered only to this page)
@@ -2072,11 +2113,24 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             // speed it left at: `fired <round> <mm/s>`)
             Ok(ClientMsg::Fire(f)) => {
                 let body = f.body;
+                let start = crate::benchstat::on().then(std::time::Instant::now);
                 // (faster networking: judged by when its line came, so a
                 // backlog here doesn't bunch two shots into one cycle)
-                crate::gun::fire(&db, &f, at_ms)
+                let fired = if let (Some(origin), Some(start)) = (trace_origin, start) {
+                    let mut due = None;
+                    let result = crate::gun::fire_observed(&db, &f, at_ms, Some(&mut due));
+                    trigger = Some((body, f.round, came.duration_since(origin), start, due, result.is_ok()));
+                    result
+                } else {
+                    crate::gun::fire(&db, &f, at_ms)
+                };
+                fired
                     .map(|speed| {
                         out.text(&format!("fired\n{} {speed}", f.round));
+                        if let Some(start) = start {
+                            println!("stats: fire body={body} round={} dispatch_us={} reply_us={}",
+                                f.round, start.saturating_duration_since(came).as_micros(), start.elapsed().as_micros());
+                        }
                         // (Shellshock) the other pages see its tracer
                         if let Some(seat) = &seat
                             && let Ok(Some(l)) = db.read(|r| r.loosed.get(&f.round))
@@ -2092,14 +2146,32 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 _ => crate::gun::reload_stop(&db, body, at_ms),
             },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
+                use crate::benchstat::Schedule;
                 let start = std::time::Instant::now();
-                // (PR 213: the shot's own result is sent once it commits,
-                // before any grenade chain it set off is worked out)
+                let schedule_start = Schedule::sample();
+                let replied = std::cell::Cell::new(None);
                 let reply = |s: &strike::Struck| {
-                    out.text(&wire::shot(arrow, s));
+                    if out.text(&wire::shot(arrow, s)) {
+                        let elapsed = start.elapsed();
+                        replied.set(Some((elapsed, Schedule::sample())));
+                        crate::benchstat::shot_replied(elapsed);
+                    }
                 };
                 let judged = strike::apply_shot_with_reply(&db, arrow, &req, &winds, now_ms(), Some(&reply));
-                crate::benchstat::shot_judged(start.elapsed());
+                let elapsed = start.elapsed();
+                let schedule_end = Schedule::sample();
+                crate::benchstat::shot_judged(elapsed);
+                // The primary result is already enqueued. Secondary strikes
+                // still occupy this session before it can dispatch new input.
+                if crate::benchstat::on() && let Some((reply, scheduled)) = replied.get() {
+                    let primary = schedule_start.zip(scheduled)
+                        .map(|(begin, end)| end.since(begin, "primary")).unwrap_or_default();
+                    let cost = scheduled.zip(schedule_end)
+                        .map(|(begin, end)| end.since(begin, "followup")).unwrap_or_default();
+                    println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}{}{primary}",
+                        req.attacker, start.saturating_duration_since(came).as_micros(), reply.as_micros(),
+                        elapsed.saturating_sub(reply).as_micros(), cost);
+                }
                 judged.map(|s| shove(&s))
             }
             Ok(ClientMsg::Land(arrow, at)) => crate::throw::land(&db, arrow, at, false, now_ms()),
@@ -2320,6 +2392,14 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             (Err(e), None) => error(&out, &e),
             (Ok(()), _) => {}
         }
+        if let Some((body, round, arrival, start, due, accepted)) = trigger {
+            // Both the fired and error paths have attempted to enqueue
+            // their answer. handler_us includes any tracer broadcast.
+            let handler_us = start.elapsed().as_micros();
+            let due = due.map_or_else(|| "-".to_owned(), |ms| ms.to_string());
+            println!("stats: trigger body={body} round={round} received_us={} at_ms={at_ms} due_ms={due} dispatch_us={} handler_us={handler_us} accepted={}",
+                arrival.as_micros(), start.saturating_duration_since(came).as_micros(), u8::from(accepted));
+        }
     }
     // (performance pass, slice 3) out of the store's feeds
     drop(feeds);
@@ -2420,10 +2500,20 @@ mod tests {
         assert_eq!(db.read(|r| crate::items::voxels_of(r, helmet)).unwrap(), made);
         assert_eq!(db.read(|r| armour::fresh_of(r, helmet)).unwrap(), None);
         // (the sends: every fresh piece once, then only what changes)
-        let mut sent: FreshSent = std::collections::HashMap::new();
+        let mut sent = Arc::default();
         let mut sends = Vec::new();
         db.read(|r| fresh_sends(r, &mut sends, &mut sent, &Default::default())).unwrap();
         assert_eq!(sends.len(), 111);
+        assert!(sends.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        // Worn damage should not resend the stand. A touched piece on
+        // that same stand still replaces its empty placeholder.
+        let mut worn = vec![(helmet, made.clone())];
+        db.read(|r| fresh_sends(r, &mut worn, &mut sent, &[helmet].into())).unwrap();
+        assert_eq!(worn, vec![(helmet, made)]);
+        let fresh = sends[0].0;
+        let mut touched = vec![(fresh, Vec::new())];
+        db.read(|r| fresh_sends(r, &mut touched, &mut sent, &[fresh].into())).unwrap();
+        assert_eq!(touched, sends[..1]);
         let mut again = Vec::new();
         db.read(|r| fresh_sends(r, &mut again, &mut sent, &Default::default())).unwrap();
         assert!(again.is_empty());

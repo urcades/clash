@@ -78,9 +78,17 @@ impl Sky {
         if i0 > i1 || j0 > j1 {
             return false;
         }
-        let before = self.top.clone();
+        // A dirty tile changes only these row spans. Save those texels to
+        // detect changes without cloning the entire arena for every tile.
+        let width = (i1 - i0 + 1) as usize;
+        let stride = self.w;
+        let start = |j: i64| j as usize * stride + i0 as usize;
+        let mut before = Vec::with_capacity(width * (j1 - j0 + 1) as usize);
+        for j in j0..=j1 {
+            before.extend_from_slice(&self.top[start(j)..start(j) + width]);
+        }
         self.fill(b, i0, j0, i1, j1);
-        before != self.top
+        (j0..=j1).zip(before.chunks_exact(width)).any(|(j, row)| row != &self.top[start(j)..start(j) + width])
     }
     /// Sky.topAt(m, x, z)
     pub fn top_at(&self, x: f64, z: f64) -> f64 {
@@ -96,6 +104,24 @@ impl Sky {
     pub fn open(m: Option<&Sky>, p: [f64; 3]) -> bool {
         m.is_none_or(|m| m.top_at(p[0], p[2]) <= p[1] + 0.05)
     }
+}
+
+#[test]
+fn sky_touch_matches_a_full_rebuild_at_the_edge_and_across_rows() {
+    let mut b = Core::new(2, 0, 0, 0, 0, 0);
+    b.field = [-4.0, -1.0, -3.0, 4.0, 8.0, 3.0];
+    b.blocks.copy_from_slice(&[-4000, 0, -3000, 4000, 100, 3000, 0, 3100, 2500, 1500, 4000, 3000, 3000, 0]);
+    let mut m = Sky::map(&b);
+    let edge = [3.1, 1.5, 4.0, 3.0];
+    assert!(!m.touch(&b, edge));
+    b.off[1] = 1;
+    assert!(m.touch(&b, edge));
+    assert_eq!(m.top, Sky::map(&b).top);
+    assert!(!m.touch(&b, edge));
+    b.off[1] = 0;
+    assert!(m.touch(&b, edge));
+    assert_eq!(m.top, Sky::map(&b).top);
+    assert!(!m.touch(&b, [10.0, 10.0, 11.0, 11.0]));
 }
 
 // ---- the grid's weather (grid.js: load, change, clock) ----

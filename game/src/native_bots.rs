@@ -8,8 +8,7 @@
 //! sessions see the same socket and the same lines as before. A frame
 //! every [`FRAME_MS`] on a fixed schedule, as `bots.mjs` ran it.
 //!
-//! `CLASH_BOTS=node` keeps the node helper ([`crate::bots`]); so does the
-//! melee match until its bots' blows are ported (slice 6e).
+//! `CLASH_BOTS=node` keeps the node helper ([`crate::bots`]) for both modes.
 
 use clash_bots::{rng, Host};
 use kit::ws::{self, Frame};
@@ -57,15 +56,14 @@ impl Native {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
-    /// Stopped: its socket shut, its thread joined.
+    /// Retired under the match lock. Shut the socket and let the worker
+    /// exit on its own so a cold graph build cannot stall the match.
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(s) = self.stream.take() {
             let _ = s.shutdown(Shutdown::Both);
         }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        drop(self.thread.take());
     }
 }
 
@@ -80,10 +78,12 @@ fn connect(port: u16, key: &str, guns: bool, part: u8) -> std::io::Result<TcpStr
     let mut s = TcpStream::connect(("127.0.0.1", port))?;
     s.set_nodelay(true)?;
     let part = if part > 0 { format!("&part={part}") } else { String::new() };
+    // Share the pages' packed voxel frames and sparse armour patches. A
+    // legacy listener forces a full item range read even for one lost cell.
     let mode = if guns { "&mode=guns" } else { "" };
     let r = seed().to_le_bytes();
     let nonce = ws::base64(&[r, r.map(|x| x.rotate_left(3))].concat());
-    write!(s, "GET /ws?dm=bots&key={key}{part}{mode} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n\r\n")?;
+    write!(s, "GET /ws?dm=bots&key={key}{part}{mode}&vox=1&quivers=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n\r\n")?;
     // the answer's head, a byte at a time (nothing of the frames after it read)
     let mut head = Vec::new();
     let mut b = [0u8; 1];
@@ -112,7 +112,7 @@ fn send(s: &mut TcpStream, f: &Frame, mask: &mut u32) -> std::io::Result<()> {
 
 /// The host played on `stream` until it closes, falls silent or is told
 /// to stop.
-fn play(stream: TcpStream, guns: bool, stop: &AtomicBool) -> std::io::Result<()> {
+fn play(stream: TcpStream, guns: bool, stop: &Arc<AtomicBool>) -> std::io::Result<()> {
     let (tx, rx) = mpsc::channel::<Frame>();
     let reading = stream.try_clone()?;
     std::thread::Builder::new().name("bots reader".into()).spawn(move || {
@@ -134,9 +134,13 @@ fn play(stream: TcpStream, guns: bool, stop: &AtomicBool) -> std::io::Result<()>
     })?;
     let mut out = stream;
     let mut mask = seed() as u32;
+    // Negotiate before the host asks for items. The first inventory is
+    // still a full floor, and mixed commits always refresh that snapshot.
+    send(&mut out, &Frame::Text("arrows~".into()), &mut mask)?;
     let t0 = Instant::now();
     let now = |t: Instant| t.duration_since(t0).as_secs_f64() * 1000.0;
     let mut host = Host::new(guns, Box::new(rng::Live::new(seed())));
+    host.world.stop = Some(stop.clone());
     host.opened(now(Instant::now()));
     let mut heard = Instant::now();
     let mut due = Instant::now();
@@ -144,6 +148,9 @@ fn play(stream: TcpStream, guns: bool, stop: &AtomicBool) -> std::io::Result<()>
     while !stop.load(Ordering::Relaxed) {
         let start = Instant::now();
         loop {
+            if stop.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             match rx.try_recv() {
                 Ok(f) => {
                     heard = Instant::now();
