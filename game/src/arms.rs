@@ -2590,7 +2590,7 @@ mod tests {
     /// call 5) with 26.
     #[test]
     fn schema_version_was_bumped() {
-        assert_eq!(crate::schema::SCHEMA_VERSION, 29); // (29: cords, the tendon_ok view)
+        assert_eq!(crate::schema::SCHEMA_VERSION, 30); // (30: tissue and material counts)
     }
 
     #[test]

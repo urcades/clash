@@ -72,29 +72,49 @@ fn said(e: fold3::Error) -> String {
 
 /// `body`'s worn grenades as committed in `r`: (slot, item), by slot.
 pub fn worn(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId)>> {
-    let mut out = Vec::new();
-    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
-        if let Place::Belt { body: b, slot } = item.at
-            && b == body
-            && (FIRST..FIRST + WORN).contains(&slot)
-            && item.weapon == FRAG
-        {
-            out.push((slot, id));
-        }
+    Ok(Belt::read(r, body)?.worn)
+}
+
+/// Grenades from the same committed inventory used to place the armour.
+/// Look up the fuse only when a primed grenade matters.
+#[derive(Default)]
+pub(crate) struct Belt {
+    worn: Vec<(u8, ItemId)>,
+    primed: Option<ItemId>,
+}
+
+impl Belt {
+    fn read(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Self> {
+        Ok(Self::from_items(body, &crate::items::held(r, crate::schema::Holder::Body(body))?))
     }
-    out.sort_unstable();
-    Ok(out)
+
+    pub(crate) fn from_items(body: BodyId, items: &[(ItemId, ItemRow)]) -> Self {
+        let mut belt = Self::default();
+        for (id, item) in items {
+            let Place::Belt { body: b, slot } = item.at else { continue };
+            if b != body || item.weapon != FRAG {
+                continue;
+            }
+            if (FIRST..FIRST + WORN).contains(&slot) {
+                belt.worn.push((slot, *id));
+            } else if slot == PRIMED && belt.primed.is_none() {
+                belt.primed = Some(*id);
+            }
+        }
+        belt.worn.sort_unstable();
+        belt
+    }
+
+    fn fuse(&self, r: &ArenaRead<'_>) -> fold3::Result<Option<(ItemId, Loosed)>> {
+        let Some(id) = self.primed else { return Ok(None) };
+        Ok(r.loosed.get(&id)?.map(|l| (id, l)))
+    }
 }
 
 /// `body`'s primed grenade, in its hand or dropped (its `loosed` speed
 /// [`DROPPED`]), as committed in `r`: the item and its `loosed` row.
 pub fn primed(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, Loosed)>> {
-    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
-        if item.at == (Place::Belt { body, slot: PRIMED }) && item.weapon == FRAG {
-            return Ok(r.loosed.get(&id)?.map(|l| (id, l)));
-        }
-    }
-    Ok(None)
+    Belt::read(r, body)?.fuse(r)
 }
 
 /// `body`'s worn grenades are `n` (up to [`WORN`]): one it has stays, one
@@ -244,6 +264,30 @@ pub fn cook_off(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(usize, usi
 /// at `at` (mm): the blast ([`crate::blast::explode`]), then its
 /// fragments ([`fragments`]).
 pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+    set_off_in(&mut crate::strike::FragmentBatch::new(db), item, at, now_ms)
+}
+
+// A first detonation owns the scratch space. Nested detonations borrow it
+// after the triggering strike has committed and returned its projections.
+pub(crate) fn chain(
+    db: &Db<Arena>,
+    batch: Option<&mut crate::strike::FragmentBatch<'_>>,
+    grenades: Vec<(ItemId, [i32; 3])>,
+    now_ms: u64,
+) {
+    let run = |batch: &mut crate::strike::FragmentBatch<'_>| {
+        for (item, at) in grenades {
+            let _ = set_off_in(batch, item, at, now_ms);
+        }
+    };
+    match batch {
+        Some(batch) => run(batch),
+        None => run(&mut crate::strike::FragmentBatch::new(db)),
+    }
+}
+
+fn set_off_in(batch: &mut crate::strike::FragmentBatch<'_>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+    let db = batch.db();
     let by = db.read(|r| -> fold3::Result<BodyId> {
         Ok(match r.items.get(&item)?.map(|i| i.at) {
             Some(Place::Belt { body, .. }) => body,
@@ -262,7 +306,7 @@ pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Resul
     {
         b.push(at);
     }
-    Ok((blocks, strike_round(db, by, item, at, &near, now_ms)))
+    Ok((blocks, strike_round(batch, by, item, at, &near, now_ms)))
 }
 
 /// A hand grenade `item` (thrown by `by`) has burst at `at` and broken the
@@ -270,11 +314,11 @@ pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Resul
 /// pushes the bodies `near` (a slow, wide one): Ed, 2026-12-18, "a pretty
 /// long delay between them exploding near an enemy and the enemy
 /// reflecting the damage". The bodies the blast struck.
-fn strike_round(db: &Db<Arena>, by: BodyId, item: ItemId, at: [i32; 3], near: &crate::blast::Near, now_ms: u64) -> usize {
+fn strike_round(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, item: ItemId, at: [i32; 3], near: &crate::blast::Near, now_ms: u64) -> usize {
     let t = std::time::Instant::now();
-    let hits = fragments(db, by, at, u64::from(item) ^ now_ms, now_ms);
+    let hits = fragments_in(batch, by, at, u64::from(item) ^ now_ms, now_ms);
     let frags_ms = t.elapsed().as_millis();
-    let struck = crate::blast::blows(db, near, at, now_ms);
+    let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch));
     println!("grenade: {item} burst at {} {} {}: {hits} fragments struck in {frags_ms} ms, the blast {struck} bodies in {} ms more", at[0], at[1], at[2], t.elapsed().as_millis() - frags_ms);
     struck
 }
@@ -291,7 +335,7 @@ pub fn burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<
     if let Ok(mut t) = THROWN.lock() {
         t.remove(&item);
     }
-    Ok((blocks, strike_round(db, by, item, at, &near, now_ms)))
+    Ok((blocks, strike_round(&mut crate::strike::FragmentBatch::new(db), by, item, at, &near, now_ms)))
 }
 
 /// (Ed, 2026-12-18: a thrown hand grenade bounces and rolls, and bursts
@@ -401,11 +445,64 @@ pub fn directions(seed: u64) -> Vec<[f64; 3]> {
         .collect()
 }
 
+// Posed voxels arrive in part and cell order. Consecutive groups often
+// fit a small box even for a moving limb. Two levels of boxes skip most
+// of the 3,000 × voxel tests. Points stay in their original order.
+const LEAF: usize = 8;
+const GROUP: usize = 16;
+struct Bounds {
+    nearest2: f64,
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+impl Bounds {
+    fn empty() -> Self {
+        Self { nearest2: f64::MAX, lo: [f64::MAX; 3], hi: [f64::MIN; 3] }
+    }
+
+    fn include(&mut self, other: &Bounds) {
+        self.nearest2 = self.nearest2.min(other.nearest2);
+        for k in 0..3 {
+            self.lo[k] = self.lo[k].min(other.lo[k]);
+            self.hi[k] = self.hi[k].max(other.hi[k]);
+        }
+    }
+
+    fn crosses(&self, inv: [f64; 3], limit: f64) -> bool {
+        let (mut enter, mut leave) = (0.0f64, limit);
+        for k in 0..3 {
+            let a = self.lo[k] * inv[k];
+            let b = self.hi[k] * inv[k];
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+            if enter > leave {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Which fragments of `dirs` from `at` meet the voxels `placed` (world
 /// mm), nearest first along each: (direction, how far it meets, mm). A
 /// fragment going down meets the floor under `at` first (`floor_mm`
 /// below it) and is spent.
 pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64) -> Vec<([f64; 3], f64)> {
+    trace::<false>(at, dirs, placed, floor_mm, |_, _| true)
+}
+
+// For a live burst, keep the nearest unblocked hits as we go. The last
+// direction might be the first point-blank one, so retain the larger cap
+// until every direction has been checked. Unlimited queries still return
+// every hit in stable distance order.
+fn trace<const CAPPED: bool>(
+    at: [f64; 3],
+    dirs: &[[f64; 3]],
+    placed: &[[f32; 3]],
+    floor_mm: f64,
+    mut clear: impl FnMut([f64; 3], f64) -> bool,
+) -> Vec<([f64; 3], f64)> {
     if placed.is_empty() {
         return Vec::new();
     }
@@ -418,13 +515,49 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
             hi[k] = hi[k].max(f64::from(p[k]) + FRAG_MEET_MM);
         }
     }
-    let mut out = Vec::new();
+    let near = [0, 1, 2].map(|k| ((lo[k] - at[k]).powi(2)).min((hi[k] - at[k]).powi(2))).iter().sum::<f64>().sqrt();
+    // Boxes relative to the blast. The extra 0.01 mm conservatively pads
+    // the broad phase against reciprocal rounding near a tangent.
+    let pad = FRAG_MEET_MM + 0.01;
+    let leaves: Vec<_> = placed
+        .chunks(LEAF)
+        .map(|points| {
+            let mut bounds = Bounds::empty();
+            for p in points {
+                let mut d2 = 0.0;
+                for k in 0..3 {
+                    let v = f64::from(p[k]) - at[k];
+                    d2 += v * v;
+                    bounds.lo[k] = bounds.lo[k].min(v - pad);
+                    bounds.hi[k] = bounds.hi[k].max(v + pad);
+                }
+                bounds.nearest2 = bounds.nearest2.min(d2);
+            }
+            bounds
+        })
+        .collect();
+    let mut groups: Vec<_> = leaves
+        .chunks(GROUP)
+        .enumerate()
+        .map(|(i, chunk)| {
+            let mut bounds = Bounds::empty();
+            for child in chunk {
+                bounds.include(child);
+            }
+            (i, bounds)
+        })
+        .collect();
+    // Visiting the nearest groups first usually finds a close hit early
+    // when a grenade bursts on a belt. Only the minimum t is observed,
+    // never which cell gave it. Directions and tied hits stay in order.
+    groups.sort_unstable_by(|a, b| a.1.nearest2.total_cmp(&b.1.nearest2));
+    let mut out: Vec<([f64; 3], f64)> = Vec::new();
+    let mut cutoff = f64::MAX;
     for d in dirs {
         // (spent in the floor before it gets anywhere: down further than
         // the burst is above the floor)
         if d[1] < 0.0 {
             let to_floor = floor_mm / -d[1];
-            let near = [0, 1, 2].map(|k| ((lo[k] - at[k]).powi(2)).min((hi[k] - at[k]).powi(2))).iter().sum::<f64>().sqrt();
             if to_floor < near.min(FRAG_REACH_MM) * 0.5 {
                 continue;
             }
@@ -445,30 +578,76 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
         if t0 > t1 {
             continue;
         }
-        let mut best = f64::MAX;
-        for p in placed {
-            let w = [0, 1, 2].map(|k| f64::from(p[k]) - at[k]);
-            let t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
-            if t <= 0.0 || t >= best || t > FRAG_REACH_MM {
+        // An equal distance loses to an earlier direction. Reuse the
+        // same conservative radius and slab tests as for an earlier cell.
+        let mut best = cutoff;
+        // Keep reciprocals finite even on a parallel axis. The largest
+        // possible shift over 20 m is 2e-8 mm, well within the padding.
+        let inv = d.map(|v| 1.0 / v.abs().max(1e-12).copysign(v));
+        // t = w·d, q = w - d*t, so |w|² = |q|² + (2 - |d|²)*t².
+        // For an earlier hit the centre must lie inside this squared
+        // radius. Keep the padding and allow non-unit test directions.
+        let factor = (2.0 - d.iter().map(|c| c * c).sum::<f64>()).max(0.0);
+        let reach = best.min(FRAG_REACH_MM);
+        let mut limit = reach * reach * factor + pad * pad;
+        for &(i, ref group) in &groups {
+            if group.nearest2 > limit {
+                break;
+            }
+            if !group.crosses(inv, best.min(FRAG_REACH_MM)) {
                 continue;
             }
-            let q = [0, 1, 2].map(|k| w[k] - d[k] * t);
-            if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < FRAG_MEET_MM * FRAG_MEET_MM {
-                best = t;
+            for (j, leaf) in leaves[i * GROUP..].iter().take(GROUP).enumerate() {
+                if leaf.nearest2 > limit || !leaf.crosses(inv, best.min(FRAG_REACH_MM)) {
+                    continue;
+                }
+                let start = (i * GROUP + j) * LEAF;
+                for p in placed[start..].iter().take(LEAF) {
+                    let w = [0, 1, 2].map(|k| f64::from(p[k]) - at[k]);
+                    let t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+                    if t <= 0.0 || t >= best || t > FRAG_REACH_MM {
+                        continue;
+                    }
+                    let q = [0, 1, 2].map(|k| w[k] - d[k] * t);
+                    if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < FRAG_MEET_MM * FRAG_MEET_MM {
+                        best = t;
+                        limit = best * best * factor + pad * pad;
+                    }
+                }
             }
         }
-        if best < f64::MAX {
-            out.push((*d, best));
+        if best < cutoff && clear(*d, best) {
+            if CAPPED {
+                if out.len() == FRAG_HITS_CLOSE {
+                    out.pop();
+                }
+                let pos = out.partition_point(|hit| hit.1 <= best);
+                out.insert(pos, (*d, best));
+                if out.len() == FRAG_HITS_CLOSE {
+                    cutoff = out[FRAG_HITS_CLOSE - 1].1;
+                }
+            } else {
+                out.push((*d, best));
+            }
         }
     }
-    out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    if !CAPPED {
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    } else if out.first().is_some_and(|hit| hit.1 >= POINT_BLANK_MM) {
+        out.truncate(FRAG_HITS);
+    }
     out
 }
 
 /// A grenade's fragments from `at` (mm), thrown by `by` (0: none), strike
 /// every body they meet. The strikes made.
 pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u64) -> usize {
+    fragments_in(&mut crate::strike::FragmentBatch::new(db), by, at, seed, now_ms)
+}
+
+fn fragments_in(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u64) -> usize {
     use crate::strike::{Placement, Request, Sample, Target};
+    let db = batch.db();
     let dirs = directions(seed);
     let a = at.map(f64::from);
     // how far over the floor it burst (a ground column under it, else its own height)
@@ -508,27 +687,29 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
         let pts: Vec<[f32; 3]> = placed.iter().map(|p| p.world_mm).collect();
         // (walls, floors and cover stop them: a room holds its grenade's fragments)
         let plan = crate::place::get();
-        let hits: Vec<([f64; 3], f64)> = meets(a, &dirs, &pts, floor_mm)
-            .into_iter()
-            .filter(|(d, t)| {
-                let n = ((t - 120.0) / 100.0).max(0.0) as usize;
-                (0..n).all(|i| {
-                    let u = 60.0 + 100.0 * i as f64;
-                    !plan.solid([0, 1, 2].map(|k| (a[k] + d[k] * u) as i32))
-                })
+        let hits = trace::<true>(a, &dirs, &pts, floor_mm, |d, t| {
+            let n = ((t - 120.0) / 100.0).max(0.0) as usize;
+            (0..n).all(|i| {
+                let u = 60.0 + 100.0 * i as f64;
+                !plan.solid([0, 1, 2].map(|k| (a[k] + d[k] * u) as i32))
             })
-            .collect();
+        });
         let n = hits.len();
-        let cap = if hits.first().is_some_and(|(_, t)| *t < POINT_BLANK_MM) { FRAG_HITS_CLOSE } else { FRAG_HITS };
+        if n == 0 {
+            continue;
+        }
         // (each fragment an item in flight, all made in one write and
         // the spent ones taken in one more: a burst's commits are its
         // strikes, not three a fragment)
         let shooter = if by == 0 { body } else { by };
-        let shots: Vec<([f64; 3], f64, f64)> = hits.into_iter().take(cap).map(|(d, t)| (d, t, (f64::from(FRAG_MM_S) * (-t / FRAG_FADE_MM).exp()).max(1000.0))).collect();
+        let shots: Vec<([f64; 3], f64, f64)> = hits.into_iter().map(|(d, t)| (d, t, (f64::from(FRAG_MM_S) * (-t / FRAG_FADE_MM).exp()).max(1000.0))).collect();
         let made = db.write(|tx| {
             let mut ids = Vec::with_capacity(shots.len());
             let mut id = ITEMS_FIRST + (1 << 20);
             for (d, _, speed) in &shots {
+                if !ids.is_empty() {
+                    id += 1; // Skip the id we just filled.
+                }
                 while tx.items.get(&id)?.is_some() {
                     id += 1;
                 }
@@ -540,40 +721,43 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             Ok(ids)
         });
         let Ok(frags) = made else { continue };
-        for (&(d, t, speed), &frag) in shots.iter().zip(&frags) {
-            // a fragment: a slug in flight (slowed by how far it came), its
-            // line through the body
-            // (the path's span a whole number of ms at the fragment's speed,
-            // so the speed the strike reads from it is the fragment's)
-            let span_ms = 1;
-            let len = speed * f64::from(span_ms) / 1000.0;
-            let after = (len * 0.5).min(300.0);
-            let before = len - after;
-            let path: Vec<Sample> = (0..41)
-                .map(|i| {
+        // The target and weapon are common to all the shots. Refill
+        // the path in place after the preceding strike has returned.
+        let span_ms = 1;
+        let mut req = Request {
+            attacker: shooter,
+            weapon: FRAG_ROUND.into(),
+            attack: crate::shot::ATTACK.into(),
+            variant: crate::shot::VARIANT.into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms,
+            path: Vec::with_capacity(41),
+            targets: vec![Target { body, at: Placement::Posed(pose) }],
+            weapons: Vec::new(),
+            hand: None,
+        };
+        batch.series(|batch| {
+            for (&(d, t, speed), &frag) in shots.iter().zip(&frags) {
+                // a fragment: a slug in flight (slowed by how far it came), its
+                // line through the body
+                // (the path's span a whole number of ms at the fragment's speed,
+                // so the speed the strike reads from it is the fragment's)
+                let len = speed * f64::from(span_ms) / 1000.0;
+                let after = (len * 0.5).min(300.0);
+                let before = len - after;
+                req.path.clear();
+                for i in 0..41 {
                     let u = t - before + (before + after) * f64::from(i) / 40.0;
                     let tip = [0, 1, 2].map(|k| (a[k] + d[k] * u) as f32);
                     let base = [0, 1, 2].map(|k| tip[k] - (d[k] * 13.0) as f32);
-                    Sample { base, tip }
-                })
-                .collect();
-            let req = Request {
-                attacker: shooter,
-                weapon: FRAG_ROUND.into(),
-                attack: crate::shot::ATTACK.into(),
-                variant: crate::shot::VARIANT.into(),
-                speed_mm_s: 0,
-                charge_pm: 0,
-                span_ms,
-                path,
-                targets: vec![Target { body, at: Placement::Posed(pose) }],
-                weapons: Vec::new(),
-                hand: None,
-            };
-            if crate::strike::apply_give_in(db, Some(frag), &req, now_ms).is_ok() {
-                struck += 1;
+                    req.path.push(Sample { base, tip });
+                }
+                if batch.strike(frag, &req, now_ms).is_ok() {
+                    struck += 1;
+                }
             }
-        }
+        });
         // (spent: whatever is left of them goes)
         let _ = db.write(|tx| {
             for &frag in &frags {
@@ -585,9 +769,7 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             }
             Ok(())
         });
-        if n > 0 {
-            println!("grenade: body {body} met by {n} fragments");
-        }
+        println!("grenade: {n} fragments selected for body {body}");
     }
     struck
 }
@@ -598,10 +780,14 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
 /// is reached. `contacts` are the voxels it reached (part, cell) with
 /// where each lies in the world (mm).
 pub fn hit_on_body(r: &ArenaRead<'_>, body: BodyId, contacts: &[(crate::schema::PartIx, [i16; 3], [f32; 3])]) -> fold3::Result<Vec<(ItemId, [i32; 3])>> {
+    hit_on_belt(r, &Belt::read(r, body)?, contacts)
+}
+
+pub(crate) fn hit_on_belt(r: &ArenaRead<'_>, belt: &Belt, contacts: &[(crate::schema::PartIx, [i16; 3], [f32; 3])]) -> fold3::Result<Vec<(ItemId, [i32; 3])>> {
     use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND};
     let mut out = Vec::new();
     let v = f64::from(crate::voxels::VOXEL_MM);
-    for (slot, item) in worn(r, body)? {
+    for &(slot, item) in &belt.worn {
         let at = SLOT_MM[usize::from(slot - FIRST)].map(|c| (f64::from(c) / v).round() as i32);
         if let Some((_, _, w)) = contacts.iter().find(|(p, c, _)| {
             *p == HIPS && (0..3).all(|k| (i32::from(c[k]) - at[k]).abs() <= HIT_CELLS)
@@ -609,7 +795,7 @@ pub fn hit_on_body(r: &ArenaRead<'_>, body: BodyId, contacts: &[(crate::schema::
             out.push((item, w.map(|c| c as i32)));
         }
     }
-    if let Some((item, l)) = primed(r, body)?
+    if let Some((item, l)) = belt.fuse(r)?
         && l.speed_mm_s != DROPPED
         && let Some((_, _, w)) = contacts.iter().find(|(p, _, _)| matches!(*p, LEFT_HAND | LEFT_FINGERS | RIGHT_HAND | RIGHT_FINGERS))
     {
@@ -625,12 +811,19 @@ pub const GRAZE_MM: f64 = 45.0;
 /// past body `body` posed by `bones`: the worn grenades it passes within
 /// [`GRAZE_MM`] of (over armour or not), (item, where, mm).
 pub fn grazed(r: &ArenaRead<'_>, body: BodyId, bones: &crate::strike::Bones, path: &[[f64; 3]]) -> fold3::Result<Vec<(ItemId, [i32; 3])>> {
-    let mut out = Vec::new();
     if path.len() < 2 {
-        return Ok(out);
+        return Ok(Vec::new());
+    }
+    Ok(grazed_on_belt(&Belt::read(r, body)?, bones, path))
+}
+
+pub(crate) fn grazed_on_belt(belt: &Belt, bones: &crate::strike::Bones, path: &[[f64; 3]]) -> Vec<(ItemId, [i32; 3])> {
+    let mut out = Vec::new();
+    if path.len() < 2 || belt.worn.is_empty() {
+        return out;
     }
     let m = &bones[crate::rig::bone_of(crate::anatomy::HIPS, 0)];
-    for (slot, item) in worn(r, body)? {
+    for &(slot, item) in &belt.worn {
         let l = SLOT_MM[usize::from(slot - FIRST)].map(f64::from);
         let w = [0, 1, 2].map(|i| f64::from(m[i]) * l[0] + f64::from(m[4 + i]) * l[1] + f64::from(m[8 + i]) * l[2] + f64::from(m[12 + i]));
         let near = path.windows(2).any(|s| {
@@ -644,7 +837,7 @@ pub fn grazed(r: &ArenaRead<'_>, body: BodyId, bones: &crate::strike::Bones, pat
             out.push((item, w.map(|c| c as i32)));
         }
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
@@ -653,6 +846,26 @@ mod tests {
     use crate::bodies::{CLONE, PLAYER};
 
     const T0: u64 = 1_000_000;
+
+    #[test]
+    fn belt_keeps_slot_then_item_order_and_the_first_primed_grenade() {
+        let item = |weapon: &str, body, slot| ItemRow {
+            weapon: weapon.into(),
+            home: -1,
+            at: Place::Belt { body, slot },
+        };
+        let belt = Belt::from_items(CLONE, &[
+            (1, item(FRAG, CLONE, FIRST + 1)),
+            (2, item(FRAG, CLONE, FIRST)),
+            (3, item(FRAG, CLONE, FIRST)),
+            (4, item(FRAG, PLAYER, FIRST)),
+            (5, item(crate::bandage::ROLL, CLONE, FIRST)),
+            (6, item(FRAG, CLONE, PRIMED)),
+            (7, item(FRAG, CLONE, PRIMED)),
+        ]);
+        assert_eq!(belt.worn, vec![(FIRST, 2), (FIRST, 3), (FIRST + 1, 1)]);
+        assert_eq!(belt.primed, Some(6));
+    }
 
     fn alive(db: &Db<Arena>, body: BodyId) -> bool {
         db.read(|r| crate::caps::read(r, body)).map(|(_, c)| c & (1 << crate::caps::ALIVE) != 0).unwrap()
@@ -750,6 +963,121 @@ mod tests {
         let t = std::time::Instant::now();
         set_off(&db, on, [x, top + 100, z], T0).unwrap();
         println!("TIME yard burst: {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn grouped_fragments_match_an_exhaustive_scan() {
+        // Symmetric cloud around the origin, with the floor beyond reach.
+        // No ray can fail the original floor or whole-body bounds tests.
+        let mut points = Vec::new();
+        for x in -5..=5 {
+            for y in -4..=4 {
+                for z in -4..=4 {
+                    points.push([(x * 20) as f32, (y * 20) as f32, (z * 20) as f32]);
+                }
+            }
+        }
+        // Include a partial group with the nearest2 hit for several rays.
+        points.extend([[2.0, 0.0, 0.0], [0.0, -2.0, 0.0], [0.0, 2.0, 0.0]]);
+        let mut dirs = directions(42);
+        dirs.truncate(256);
+        dirs.extend([[1.0, 0.0, -0.0], [0.0, -1.0, 0.0], [1e-15, 1.0, 0.0]]);
+        let mut expected = Vec::new();
+        for d in &dirs {
+            let mut best = f64::MAX;
+            for p in &points {
+                let w = p.map(f64::from);
+                let t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+                if t <= 0.0 || t >= best || t > FRAG_REACH_MM {
+                    continue;
+                }
+                let q = [0, 1, 2].map(|k| w[k] - d[k] * t);
+                if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < FRAG_MEET_MM * FRAG_MEET_MM {
+                    best = t;
+                }
+            }
+            if best < f64::MAX {
+                expected.push((*d, best));
+            }
+        }
+        expected.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for _ in 0..2 {
+            assert_eq!(meets([0.0; 3], &dirs, &points, FRAG_REACH_MM), expected);
+            points.reverse();
+        }
+    }
+
+    #[test]
+    fn capped_fragments_match_sort_then_cover_then_cap() {
+        let at = [31000.0, 1200.0, -42000.0];
+        let mut points = Vec::new();
+        for x in -5..=5 {
+            for y in -4..=4 {
+                for z in -4..=4 {
+                    points.push([31000.0 + (x * 20) as f32, 1200.0 + (y * 20) as f32, -42000.0 + (z * 20) as f32]);
+                }
+            }
+        }
+        let dirs = directions(69);
+        let clear = |d: [f64; 3], t: f64| d[0] > 0.0 && t > 2.0;
+        let all = meets(at, &dirs, &points, 60.0);
+        let mut expected: Vec<_> = all.into_iter().filter(|&(d, t)| clear(d, t)).collect();
+        assert!(expected.len() > FRAG_HITS_CLOSE);
+        expected.truncate(FRAG_HITS_CLOSE);
+        assert_eq!(trace::<true>(at, &dirs, &points, 60.0, clear), expected);
+    }
+
+    #[test]
+    fn last_unblocked_ray_can_raise_the_cap_and_preserves_earlier_ties() {
+        let x = [1.0, 0.0, 0.0];
+        let z = [0.0, 0.0, 1.0];
+        let close = [-1.0, 0.0, 0.0];
+        let far = FRAG_REACH_MM as f32;
+        let mut dirs: Vec<_> = [x, z].into_iter().cycle().take(FRAG_HITS_CLOSE * 2).collect();
+        dirs.push(close);
+        // All the initial rays tie at the inclusive maximum range. The
+        // last ray can displace only the latest of the retained ties.
+        let points = |d| [[far, 0.0, 0.0], [0.0, 0.0, far], [d, 0.0, 0.0]];
+        let mut checked = 0;
+        let hits = trace::<true>([0.0; 3], &dirs, &points(-1499.0), 60.0, |_, _| {
+            checked += 1;
+            true
+        });
+        assert_eq!(checked, FRAG_HITS_CLOSE + 1);
+        assert_eq!(hits.len(), FRAG_HITS_CLOSE);
+        assert_eq!(hits[0], (close, 1499.0));
+        for (i, hit) in hits[1..].iter().enumerate() {
+            assert_eq!(*hit, (dirs[i], FRAG_REACH_MM));
+        }
+        let edge = trace::<true>([0.0; 3], &dirs, &points(-1500.0), 60.0, |_, _| true);
+        assert_eq!(edge.len(), FRAG_HITS);
+        assert_eq!(edge[0], (close, POINT_BLANK_MM));
+        let blocked = trace::<true>([0.0; 3], &dirs, &points(-1499.0), 60.0, |d, _| d != close);
+        assert_eq!(blocked, hits[1..=FRAG_HITS]);
+    }
+
+    #[test]
+    fn closer_projected_hits_can_come_from_farther_groups() {
+        // The first group gives t=100. The next radii exceed 100,
+        // but the voxels pass just inside the hit cylinder at t=99.
+        let mut points = vec![[100.0, 0.0, 0.0]; LEAF * GROUP];
+        points.extend(vec![[0.0, 0.0, 100.0]; LEAF * GROUP]);
+        points.extend([[99.0, 15.99, 0.0], [0.0, 15.99, 99.0]]);
+        let x = [1.0, 0.0, 0.0];
+        let z = [0.0, 0.0, 1.0];
+        for dirs in [[x, z], [z, x]] {
+            assert_eq!(meets([0.0; 3], &dirs, &points, 60.0), vec![(dirs[0], 99.0), (dirs[1], 99.0)]);
+        }
+    }
+
+    #[test]
+    fn fragment_bounds_keep_strict_tangency_and_inclusive_reach() {
+        let d = [0.0, 0.0, 1.0];
+        let mut points = vec![[16.0, 0.0, 12.0]; LEAF * GROUP];
+        points.push([0.0, 0.0, 20001.0]);
+        assert!(meets([0.0; 3], &[d], &points, 60.0).is_empty());
+        points.push([15.999, 0.0, 20000.0]);
+        assert_eq!(meets([0.0; 3], &[d], &points, 60.0), vec![(d, FRAG_REACH_MM)]);
     }
 
     #[test]

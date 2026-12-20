@@ -20,6 +20,35 @@ pub fn on() -> bool {
     *ON.get_or_init(|| std::env::var("CLASH_STATS").is_ok_and(|v| v == "1"))
 }
 
+/// Linux accounts CPU time and runnable wait separately for the *current*
+/// thread. Sample at handler entry, primary reply and completion, outside the
+/// database writer. Missing counters must not look like zero cost.
+#[derive(Clone, Copy)]
+pub(crate) struct Schedule {
+    cpu_ns: u64,
+    wait_ns: u64,
+}
+
+impl Schedule {
+    pub(crate) fn sample() -> Option<Self> {
+        if !cfg!(target_os = "linux") || !on() {
+            return None;
+        }
+        let line = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+        let mut fields = line.split_ascii_whitespace();
+        Some(Self {
+            cpu_ns: fields.next()?.parse().ok()?,
+            wait_ns: fields.next()?.parse().ok()?,
+        })
+    }
+
+    pub(crate) fn since(self, start: Self, stage: &str) -> String {
+        format!(" {stage}_cpu_us={} {stage}_runnable_us={}",
+            self.cpu_ns.saturating_sub(start.cpu_ns) / 1000,
+            self.wait_ns.saturating_sub(start.wait_ns) / 1000)
+    }
+}
+
 struct Tally {
     /// Each body's latest move not yet relayed: when its line arrived.
     pending: HashMap<BodyId, Instant>,
@@ -145,6 +174,7 @@ struct Timings {
     waited_us: Vec<u64>,
     checked_us: Vec<u64>,
     judged_us: Vec<u64>,
+    replied_us: Vec<u64>,
     since: Instant,
 }
 
@@ -152,12 +182,18 @@ fn timings(melee: bool) -> std::sync::MutexGuard<'static, Timings> {
     static S: OnceLock<Mutex<Timings>> = OnceLock::new();
     static B: OnceLock<Mutex<Timings>> = OnceLock::new();
     let (cell, name) = if melee { (&B, "blows") } else { (&S, "shots") };
-    cell.get_or_init(|| Mutex::new(Timings { name, waited_us: Vec::new(), checked_us: Vec::new(), judged_us: Vec::new(), since: Instant::now() })).lock().unwrap_or_else(|e| e.into_inner())
+    cell.get_or_init(|| Mutex::new(Timings { name, waited_us: Vec::new(), checked_us: Vec::new(), judged_us: Vec::new(), replied_us: Vec::new(), since: Instant::now() })).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A `shot` line waited `waited` in its queue and was checked in `checked`.
 pub fn shot_checked(waited: Duration, checked: Duration) {
     checked_in(false, waited, checked);
+}
+
+/// Time to enqueue the committed primary hit. Judgment below includes
+/// the remaining work on the session, including secondary explosions.
+pub fn shot_replied(took: Duration) {
+    timings(false).replied_us.push(us(took));
 }
 
 /// A `shot` line was judged in `took`.
@@ -188,11 +224,100 @@ fn judged_in(melee: bool, took: Duration) {
         return;
     }
     let name = s.name;
-    let line = format!("{name}: waited {} · checked {} · judged {}", summary(&mut s.waited_us), summary(&mut s.checked_us), summary(&mut s.judged_us));
+    let mut line = format!("{name}: waited {} · checked {} · judged {}", summary(&mut s.waited_us), summary(&mut s.checked_us), summary(&mut s.judged_us));
+    if !s.replied_us.is_empty() {
+        line.push_str(&format!(" · replied {}", summary(&mut s.replied_us)));
+        s.replied_us.clear();
+    }
     s.waited_us.clear();
     s.checked_us.clear();
     s.judged_us.clear();
     s.since = Instant::now();
     drop(s);
     println!("{line}");
+}
+
+/// Wall time between transaction boundaries. Entry includes Fold3 setup
+/// and lock acquisition. The tail includes local drops and commit hooks.
+/// Neither interval implies time on CPU or time spent on a particular lock.
+#[derive(Default)]
+pub(crate) struct StrikeCost {
+    begin: Duration,
+    setup: Duration,
+    armour: Duration,
+    contact: Duration,
+    damage: Duration,
+    tail: Duration,
+    count: usize,
+    max: Duration,
+}
+
+impl StrikeCost {
+    fn add(&mut self, cost: Self) {
+        self.begin += cost.begin;
+        self.setup += cost.setup;
+        self.armour += cost.armour;
+        self.contact += cost.contact;
+        self.damage += cost.damage;
+        self.tail += cost.tail;
+        self.count += cost.count;
+        self.max = self.max.max(cost.max);
+    }
+
+    pub fn record(self, batch: Option<&mut Self>) {
+        if let Some(sum) = batch {
+            sum.add(self);
+        } else if self.max >= Duration::from_millis(25) {
+            self.report("slow strike");
+        }
+    }
+
+    pub fn report(&self, what: &str) {
+        if self.count != 0 {
+            println!(
+                "stats: {what} n={} begin={}µs setup={}µs contact={}µs damage={}µs tail={}µs max={}µs armour={}µs",
+                self.count, us(self.begin), us(self.setup), us(self.contact), us(self.damage), us(self.tail), us(self.max), us(self.armour)
+            );
+        }
+    }
+}
+
+pub(crate) struct StrikeTimer {
+    start: Instant,
+    entered: Instant,
+    before_armour: Instant,
+    placed: Instant,
+    carved: Instant,
+    leaving: Instant,
+}
+
+impl StrikeTimer {
+    pub fn start() -> Option<Self> {
+        on().then(|| {
+            let start = Instant::now();
+            Self { start, entered: start, before_armour: start, placed: start, carved: start, leaving: start }
+        })
+    }
+    pub fn entered(&mut self) { self.entered = Instant::now(); }
+    pub fn before_armour(&mut self) { self.before_armour = Instant::now(); }
+    pub fn placed(&mut self) { self.placed = Instant::now(); }
+    pub fn carved(&mut self) { self.carved = Instant::now(); }
+    pub fn leaving(&mut self) { self.leaving = Instant::now(); }
+
+    /// Successful writes only. Print outside the writer and combine an
+    /// entire fragment series into one line to avoid perturbing its timing.
+    pub fn committed(self) -> StrikeCost {
+        let end = Instant::now();
+        StrikeCost {
+            begin: self.entered - self.start,
+            setup: self.placed - self.entered,
+            // A subset of setup. Keep existing totals comparable across builds.
+            armour: self.placed - self.before_armour,
+            contact: self.carved - self.placed,
+            damage: self.leaving - self.carved,
+            tail: end - self.leaving,
+            count: 1,
+            max: end - self.start,
+        }
+    }
 }

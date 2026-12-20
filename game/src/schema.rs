@@ -1400,6 +1400,13 @@ pub struct Arena {
     /// by its kills (0 for none), ordered.
     #[view]
     pub dm_board: OrderedView<String, i64>,
+    /// All remaining cells by tissue, including crushed and charred cells.
+    /// Their mass survives until the cells actually leave the body.
+    #[view]
+    pub tissue_cells: MapView<(BodyId, Tissue), i64>,
+    /// Counts by item and material. A dent changes neither mass nor volume.
+    #[view]
+    pub material_cells: MapView<(ItemId, u8), i64>,
 }
 
 impl Declare for Arena {
@@ -1423,6 +1430,11 @@ impl Declare for Arena {
             .define(&b.paint_place.key_by_with(|_, _| 0u8).count());
         declare_match(b);
         declare_caps(b);
+        // Append derived counts after the older views so their keyspace
+        // names stay put. The current material and tuning values are read
+        // at query time, never baked into a count.
+        b.tissue_cells.define(&b.voxels.key_by_with(|k, v| (k.body, v.tissue)).count());
+        b.material_cells.define(&b.item_voxels.key_by_with(|k, v| (k.0, v.material)).count());
     }
 }
 
@@ -1746,7 +1758,8 @@ fn declare_caps(b: &mut ArenaBuilder) {
 /// part (`part_works`). 27: the performance pass, slice 4: `held_by`.
 /// 28: rules as data, slice 5: the match's views (`dm_kills`, `dm_died`,
 /// `dm_lives`, `dm_board`). 29: cords, the `tendon_ok` view.
-pub const SCHEMA_VERSION: u64 = 29;
+/// 30: tissue and material counts for mass and buoyancy.
+pub const SCHEMA_VERSION: u64 = 30;
 
 /// The stored format. Bump whenever any stored row type or key changes:
 /// fold3 does not detect that, and old rows would be misread. Bump it too
@@ -2335,6 +2348,50 @@ mod tests {
                 mark: 0,
             },
         )
+    }
+
+    #[test]
+    fn mass_counts_include_damaged_cells_and_follow_changes_and_rollback() {
+        let db = memory();
+        let item = ItemVoxel {
+            x: 0, y: 0, z: 0, material: 2, purpose: 0, zone: 0,
+            state: crate::items::WHOLE, mark: 0, rgb: [0; 3], matter: Vec::new(), part: 0,
+        };
+        let (key, row) = voxel(0, VoxelState::Crushed);
+        db.write(|tx| {
+            tx.voxels.upsert(key.clone(), row.clone())?;
+            tx.voxels.extend([voxel(1, VoxelState::Charred), voxel(2, VoxelState::Intact)])?;
+            tx.item_voxels.upsert((7, 0), item.clone())?;
+            tx.item_voxels.upsert((7, 1), item.clone())
+        }).unwrap();
+
+        let edit = |tx: &mut ArenaWrite<'_>| -> fold3::Result<()> {
+            tx.voxels.remove(&key)?;
+            tx.voxels.upsert(VoxelKey { body: FIRST_PIECE, ..key.clone() }, row.clone())?;
+            tx.item_voxels.remove(&(7, 0))?;
+            tx.item_voxels.upsert((7, 1), ItemVoxel { material: 3, ..item.clone() })?;
+            // The write side sees edits, the starting snapshot still has both cells.
+            assert_eq!(tx.tissue_cells.get(&(1, Tissue::Bone))?, Some(2));
+            assert_eq!(tx.material_cells.get(&(7, 2))?, None);
+            assert_eq!(tx.read().material_cells.get(&(7, 2))?, Some(2));
+            Ok(())
+        };
+        let aborted = db.write(|tx| {
+            edit(tx)?;
+            Err::<(), _>(fold3::Error::reject(std::io::Error::other("discard the strike")))
+        });
+        assert!(aborted.is_err());
+        db.read(|r| {
+            assert_eq!(r.tissue_cells.get(&(1, Tissue::Bone)).unwrap(), Some(3));
+            assert_eq!(r.material_cells.get(&(7, 2)).unwrap(), Some(2));
+        });
+        db.write(edit).unwrap();
+        db.read(|r| {
+            assert_eq!(r.tissue_cells.get(&(1, Tissue::Bone)).unwrap(), Some(2));
+            assert_eq!(r.tissue_cells.get(&(FIRST_PIECE, Tissue::Bone)).unwrap(), Some(1));
+            assert_eq!(r.material_cells.get(&(7, 2)).unwrap(), None);
+            assert_eq!(r.material_cells.get(&(7, 3)).unwrap(), Some(1));
+        });
     }
 
     #[test]

@@ -8,6 +8,10 @@ use crate::fxhash::{FxMap, FxSet};
 
 use fold3::schema::Db;
 
+mod fragment_armour;
+mod fragment_debris;
+mod fragment_rules;
+
 use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
 use crate::clash::{self, Clash, State, WeaponState};
 use crate::pose::{self, Placed, Pose};
@@ -64,6 +68,97 @@ pub fn body_cells(
             Ok((key, row, cell))
         })
         .collect()
+}
+
+// Both living and loose bodies enter the strike in VoxelKey order.
+// Armour lives in a separate array and must never enter the tissue lookup.
+type PlacedBody = (BodyId, Vec<Placed>, Bones, Origin);
+
+fn find_voxel<'a>(bodies: &'a [PlacedBody], key: &VoxelKey) -> Option<&'a Placed> {
+    let (_, placed, ..) = bodies.iter().find(|(body, ..)| *body == key.body)?;
+    let index = placed.binary_search_by(|p| p.key.cmp(key)).ok()?;
+    Some(&placed[index])
+}
+
+// pose::place_with already read the exact body_cells range from this
+// transaction. Use rest cells for connectivity even when the pose is bent.
+fn surviving_cells(placed: &[Placed], effects: &FxMap<&VoxelKey, Effect>) -> Vec<sever::Cell> {
+    let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
+    let mut cells = Vec::with_capacity(placed.len());
+    // Most fragments affect only a few of the thousands of cells. Put
+    // those effects in placement order instead of hashing every voxel.
+    // Keep the direct map walk for large cuts.
+    let sparse = effects.len() < placed.len() / 16;
+    let mut edits = Vec::new();
+    if sparse {
+        edits = vec![None; placed.len()];
+        for (key, &effect) in effects {
+            if let Ok(i) = placed.binary_search_by(|p| p.key.cmp(key)) {
+                edits[i] = Some(effect);
+            }
+        }
+    }
+    for (i, p) in placed.iter().enumerate() {
+        let effect = if sparse { edits[i] } else { effects.get(&p.key).copied() };
+        let row = match effect {
+            Some(e) => match e.after(&p.row) {
+                Some(row) => row,
+                None => continue,
+            },
+            None => p.row.clone(),
+        };
+        let o = origins[usize::from(p.key.part)];
+        let at = [o[0] + i32::from(p.key.x), o[1] + i32::from(p.key.y), o[2] + i32::from(p.key.z)];
+        cells.push(sever::Cell { key: p.key.clone(), row, at });
+    }
+    cells
+}
+
+// surviving_cells only filters the ordered tissue placements. Match their
+// world coordinates once in order, without rebuilding a key map for each
+// lodged arrow or severed piece.
+fn surviving_positions(placed: &[Placed], cells: &[sever::Cell]) -> Vec<[f32; 3]> {
+    let mut remaining = placed.iter();
+    cells.iter().map(|c| {
+        remaining.find(|p| p.key == c.key).expect("surviving cell was placed").world_mm
+    }).collect()
+}
+
+// Share one walk of the cells still attached after severing. Signal and
+// fracture rules both need to distinguish an absent part from a present
+// part with no conductors or bone. Keep the first cell of each part in
+// both projections and preserve the original order at overlapping joints.
+#[derive(Default)]
+struct KeptTissue {
+    per_part: [usize; 16],
+    lungs: [i64; 2],
+    signal: Vec<(VoxelKey, VoxelRow, [i32; 3])>,
+    skeletal: Vec<(VoxelKey, VoxelRow)>,
+}
+
+impl KeptTissue {
+    fn collect(cells: &[sever::Cell], kept: &[usize], through: Option<Tissue>) -> Self {
+        let mut out = Self::default();
+        for &i in kept {
+            let c = &cells[i];
+            let n = &mut out.per_part[usize::from(c.key.part)];
+            let first = *n == 0;
+            *n += 1;
+            let intact = c.row.state == VoxelState::Intact;
+            if intact && c.key.part == TORSO && c.row.tissue == Tissue::Lung {
+                out.lungs[usize::from(c.key.x > 0)] += 1;
+            }
+            if first || c.row.tissue == Tissue::Bone {
+                out.skeletal.push((c.key.clone(), c.row.clone()));
+            }
+            if let Some(t) = through
+                && (first || intact && (c.row.tissue == t || c.row.tissue == Tissue::Brain))
+            {
+                out.signal.push((c.key.clone(), c.row.clone(), c.at));
+            }
+        }
+        out
+    }
 }
 
 /// Which parts still have signal, in `PARTS` order.
@@ -346,6 +441,8 @@ pub struct ArmourCell {
     pub item: ItemId,
     pub index: u16,
     pub material: ItemMaterial,
+    /// Index in items::MATERIALS from the same row as the impact properties.
+    pub material_id: u8,
     pub pushed: bool,
     pub mark: u8,
     /// How thick its piece is against a blow, per mille of one layer's:
@@ -603,7 +700,7 @@ pub fn resolve_bodies(
 ) -> Outcome {
     resolve_halted(
         groups, path, weapon, attack, &|_, t| materials(t), speed_mm_s, roll_pm, charge_pm, knobs,
-        None, None, None, None,
+        None, None, None, None, None,
     )
     .0
 }
@@ -678,7 +775,7 @@ pub(crate) struct Halt {
 /// blade stops on it, as on a voxel it could not shear). Points and blunt
 /// zones are as ever.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn resolve_halted(
+fn resolve_halted(
     groups: &[Group<'_>],
     path: &[Sample],
     weapon: &Weapon,
@@ -692,6 +789,7 @@ pub(crate) fn resolve_halted(
     keen: Option<&dyn Fn(i32) -> i64>,
     worn: Option<&Worn>,
     arm: Option<&Arm>,
+    grids: Option<&mut [ContactGrid; 2]>,
 ) -> (Outcome, bool) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
@@ -722,7 +820,7 @@ pub(crate) fn resolve_halted(
         return (outcome, false);
     }
 
-    let (met, instants) = meetings_in(groups, path, weapon, knobs.thrust_cos, arm);
+    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids, worn);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -749,9 +847,6 @@ pub(crate) fn resolve_halted(
     // step; armour met later, along the blow's way through, is passed)
     let mut afirst: Vec<Option<usize>> = vec![None; groups.len()];
     let mut am_in: Vec<Option<i64>> = vec![None; groups.len()];
-    // (the bow, slice 2: each group's occupied cells, read once its armour
-    // is met by an arrow; and the arrow's way, its path's travel)
-    let mut occ: Vec<Option<HashSet<(PartIx, i16, i16, i16)>>> = vec![None; groups.len()];
     let travel: V3 = {
         let (a, b) = (path[0].tip, path[path.len() - 1].tip);
         [0, 1, 2].map(|i| f64::from(b[i]) - f64::from(a[i]))
@@ -817,19 +912,9 @@ pub(crate) fn resolve_halted(
         }
     }
     let mut layers: Vec<Option<Layer>> = (0..groups.len()).map(|_| None).collect();
-    // per group, its intact eye voxels by (part, cell): which eye
-    let eyes: Vec<HashMap<(PartIx, i16, i16, i16), u8>> = groups
-        .iter()
-        .map(|(placed, _)| {
-            placed
-                .iter()
-                .filter(|p| p.row.state == VoxelState::Intact)
-                .filter_map(|p| {
-                    eye_of(p.row.tissue).map(|e| ((p.key.part, p.key.x, p.key.y, p.key.z), e))
-                })
-                .collect()
-        })
-        .collect();
+    // Only a blow bruising skin can swell adjacent eyes shut. Avoid a
+    // whole-body scan for every fragment stopped by armour.
+    let mut eyes: Vec<Option<FxMap<(PartIx, i16, i16, i16), u8>>> = vec![None; groups.len()];
     // (deeper cuts, slice 2) per met voxel, whether a voxel of its body's
     // flesh (not bone, not worn armour) is met after it: an edge goes
     // around a bone it cannot shear only while there is flesh left to cut
@@ -946,10 +1031,7 @@ pub(crate) fn resolve_halted(
             // off square where it first meets this body's armour; under
             // `skid_pm` it skids, marking the voxel, and goes no further)
             if first && let Some(sa) = w.shot {
-                let occupied = occ[g].get_or_insert_with(|| {
-                    groups[g].0.iter().map(|p| (p.key.part, p.key.x, p.key.y, p.key.z)).collect()
-                });
-                let share = armour_share_pm(&groups[g].0[i], groups[g].1, occupied, travel);
+                let share = group_armour_share_pm(groups[g], i, travel);
                 outcome.angles.push((g, share));
                 if share < sa.skid_pm {
                     outcome.armour.push((g, j, ArmourHit::Marked(cell.mark.saturating_add(1).min(crate::wear::MAX_MARK))));
@@ -1116,9 +1198,16 @@ pub(crate) fn resolve_halted(
             // branches below
             let mut shuts: Vec<(u8, u8)> = Vec::new();
             if p.row.tissue == Tissue::Skin && level > 0 {
+                let nearby = eyes[g].get_or_insert_with(|| {
+                    groups[g].0.iter()
+                        .filter(|v| v.row.state == VoxelState::Intact)
+                        .filter_map(|v| eye_of(v.row.tissue)
+                            .map(|e| ((v.key.part, v.key.x, v.key.y, v.key.z), e)))
+                        .collect()
+                });
                 let k = &p.key;
                 for (dx, dy, dz) in FACE_STEPS {
-                    if let Some(&e) = eyes[g].get(&(k.part, k.x + dx, k.y + dy, k.z + dz))
+                    if let Some(&e) = nearby.get(&(k.part, k.x + dx, k.y + dy, k.z + dz))
                         && !shuts.iter().any(|(had, _)| *had == e)
                     {
                         shuts.push((e, level));
@@ -1567,6 +1656,44 @@ fn meetings_in(
     thrust_cos: i64,
     arm: Option<&Arm>,
 ) -> (Vec<Met>, Vec<Instant>) {
+    meetings_with_grids(groups, path, weapon, thrust_cos, arm, None, None)
+}
+
+fn meetings_with_grids(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+    thrust_cos: i64,
+    arm: Option<&Arm>,
+    cached: Option<&mut [ContactGrid; 2]>,
+    worn: Option<&Worn>,
+) -> (Vec<Met>, Vec<Instant>) {
+    // Decide once per strike. Ordinary thin projectiles keep the simple
+    // box scan with no overlap bookkeeping in their inner loop.
+    let size = f64::from(VOXEL_MM);
+    let grow = weapon.zones.iter().map(zone_grow).fold(size / 2.0, f64::max);
+    if grow >= 4.0 * size {
+        scan_meetings::<true>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+    } else {
+        scan_meetings::<false>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+    }
+}
+
+fn zone_grow(z: &crate::schema::Zone) -> f64 {
+    f64::from(VOXEL_MM) / 2.0 + f64::from(z.half_thickness_mm.max(0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_meetings<const PRUNE: bool>(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+    thrust_cos: i64,
+    arm: Option<&Arm>,
+    mut cached: Option<&mut [ContactGrid; 2]>,
+    worn: Option<&Worn>,
+    grow: f64,
+) -> (Vec<Met>, Vec<Instant>) {
     let length = f64::from(weapon.length_mm);
     // (solid bodies, slice 3: whatever meets first) zones behind the base,
     // a grip's ([`whole`]), carry the segment back that far along the
@@ -1631,13 +1758,6 @@ fn meetings_in(
     }
 
     let size = f64::from(VOXEL_MM);
-    let zone_grow = |z: &crate::schema::Zone| size / 2.0 + f64::from(z.half_thickness_mm.max(0));
-    // candidates are searched with the thickest zone's growth
-    let grow = weapon
-        .zones
-        .iter()
-        .map(zone_grow)
-        .fold(size / 2.0, f64::max);
     let thrust = thrust_cos as f64 / 1000.0;
     // a point that travels less than a quarter voxel around an instant has
     // no direction worth trusting (near the pivot of a swing)
@@ -1756,81 +1876,116 @@ fn meetings_in(
     // squared distance to the blade then, and the zone and contact
     let mut met: Vec<(usize, f64, usize, usize, usize, Contact, u8, i32, bool)> = Vec::new();
     for (g, &(all_placed, bones)) in groups.iter().enumerate() {
-        // (instant, squared distance, zone, contact, dent, along, thrusting)
-        type First = (usize, f64, usize, Contact, u8, i32, bool);
-        let mut first: Vec<Option<First>> = vec![None; all_placed.len()];
+        // A fragment has just one pass, in instant order for each cell.
+        // One bit records a hit. Only a later forearm pass can replace
+        // it with an earlier one, which needs the index into met.
+        let bits = cached.is_some() && forearms.is_empty();
+        let mut seen = if bits { vec![0u64; all_placed.len().div_ceil(64)] } else { Vec::new() };
+        let mut first = if bits { Vec::new() } else { vec![usize::MAX; all_placed.len()] };
         // (items as matter, slice 3a-2: a body's worn armour, after its own
         // voxels, is searched on a grid of its own: cloth and mail lie on
         // the very cells of skin, and neither hides the other)
-        let split = all_placed.iter().position(|p| p.row.tissue == Tissue::Armor).unwrap_or(all_placed.len());
-        for (offset, placed) in [(0, &all_placed[..split]), (split, &all_placed[split..])] {
+        let split = worn.and_then(|w| w.start.get(g).copied()).unwrap_or_else(|| {
+            all_placed.iter().position(|p| p.row.tissue == Tissue::Armor).unwrap_or(all_placed.len())
+        });
+        for (layer, offset, placed) in [(0, 0, &all_placed[..split]), (1, split, &all_placed[split..])] {
         if placed.is_empty() {
             continue;
         }
-        let grids = BoneGrid::all(placed);
+        let uncached;
+        let grids = match cached.as_deref_mut() {
+            Some(layers) => layers[layer].get(placed),
+            None => {
+                uncached = BoneGrid::all(placed);
+                &uncached
+            }
+        };
         // the weapon, then (slice 3) the forearm: a voxel it meets sooner
         // is the forearm's
         for (on_arm, segments) in [(false, &blades), (true, &forearms)] {
-        for (instant, &(a, b)) in segments.iter().enumerate() {
+        // The exact clip and contact tests still see each instant
+        // in order for each voxel. Reject a whole run only if every
+        // segment in it misses this bone, including its thickest zone.
+        const BLOCK: usize = 12;
+        for (block, run) in segments.chunks(BLOCK).enumerate() {
+            let bounds = segment_bounds(run);
             for (bone, grid) in grids.iter().enumerate() {
                 let Some(grid) = grid else { continue };
-                let (la, lb) = (to_local(&bones[bone], a), to_local(&bones[bone], b));
-                // every cube of this bone lies in this box, grown
                 let lo = grid.lo.map(|c| f64::from(c) * size - grow);
-                let hi =
-                    [0, 1, 2].map(|i| f64::from(grid.lo[i] + grid.dim[i] as i32 - 1) * size + grow);
-                let Some((t0, t1)) = clip_segment(la, lb, lo, hi) else {
+                let hi = [0, 1, 2].map(|i| f64::from(grid.lo[i] + grid.dim[i] as i32 - 1) * size + grow);
+                if outside_bone(bounds, &bones[bone], lo, hi) {
                     continue;
-                };
-                let at = |t: f64| [0, 1, 2].map(|i| la[i] + (lb[i] - la[i]) * t);
-                let len = distance2(la, lb, lb).sqrt() * (t1 - t0);
-                let pieces = ((len / size).ceil() as usize).max(1);
-                for k in 0..pieces {
-                    let p = at(t0 + (t1 - t0) * k as f64 / pieces as f64);
-                    let q = at(t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64);
-                    // the cells whose grown cube meets this piece's box
-                    let range = |i: usize| {
-                        let from = ((p[i].min(q[i]) - grow) / size).ceil() as i32;
-                        let to = ((p[i].max(q[i]) + grow) / size).floor() as i32;
-                        from.max(grid.lo[i])..=to.min(grid.lo[i] + grid.dim[i] as i32 - 1)
+                }
+                for (j, &(a, b)) in run.iter().enumerate() {
+                    let instant = block * BLOCK + j;
+                    let (la, lb) = (to_local(&bones[bone], a), to_local(&bones[bone], b));
+                    let Some((t0, t1)) = clip_segment(la, lb, lo, hi) else {
+                        continue;
                     };
-                    for x in range(0) {
-                        for y in range(1) {
-                            for z in range(2) {
-                                let Some(i) = grid.at([x, y, z]) else {
-                                    continue;
-                                };
-                                let i = i + offset;
-                                if first[i].is_some_and(|f| f.0 <= instant) {
+                    let at = |t: f64| [0, 1, 2].map(|i| la[i] + (lb[i] - la[i]) * t);
+                    let len = distance2(la, lb, lb).sqrt() * (t1 - t0);
+                    let pieces = ((len / size).ceil() as usize).max(1);
+                    // Pieces only bound the search. The exact test below uses
+                    // the whole segment (la, lb), so a cell in the preceding
+                    // piece has the same answer, even a miss. Never carry the
+                    // box to a new instant, bone, layer or pass.
+                    let mut previous = None;
+                    for k in 0..pieces {
+                        let p = at(t0 + (t1 - t0) * k as f64 / pieces as f64);
+                        let q = at(t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64);
+                        // the cells whose grown cube meets this piece's box
+                        let range = |i: usize| {
+                            let from = ((p[i].min(q[i]) - grow) / size).ceil() as i32;
+                            let to = ((p[i].max(q[i]) + grow) / size).floor() as i32;
+                            (from.max(grid.lo[i]), to.min(grid.lo[i] + grid.dim[i] as i32 - 1))
+                        };
+                        let cells = [0, 1, 2].map(range);
+                        let prior = if PRUNE { previous.replace(cells) } else { None };
+                        exposed_rows(cells, prior, |x, y, z0, z1| {
+                            let nz = (z1 - z0 + 1) as usize;
+                            // The three ranges have already been clipped to this grid.
+                            let row = grid.index([x, y, z0]).expect("clipped to bone");
+                            for (z, &cell) in (z0..=z1).zip(&grid.cells[row..row + nz]) {
+                                if cell == 0 {
                                     continue;
                                 }
+                                let i = cell as usize - 1 + offset;
+                                let slot = if bits {
+                                    if seen[i / 64] & (1 << (i % 64)) != 0 {
+                                        continue;
+                                    }
+                                    usize::MAX
+                                } else {
+                                    let slot = first[i];
+                                    if slot != usize::MAX && met[slot].0 <= instant {
+                                        continue;
+                                    }
+                                    slot
+                                };
                                 let c = [x, y, z].map(|c| f64::from(c) * size);
                                 if let Some((zone, contact, dent, along, thrusting)) =
                                     meet(segments, on_arm, instant, &bones[bone], la, lb, c)
                                 {
-                                    first[i] = Some((
-                                        instant,
-                                        distance2(c, la, lb),
-                                        zone,
-                                        contact,
-                                        dent,
-                                        along,
-                                        thrusting,
-                                    ));
+                                    let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
+                                    if slot == usize::MAX {
+                                        if bits {
+                                            seen[i / 64] |= 1 << (i % 64);
+                                        } else {
+                                            first[i] = met.len();
+                                        }
+                                        met.push(hit);
+                                    } else {
+                                        met[slot] = hit;
+                                    }
                                 }
                             }
-                        }
+                        });
                     }
                 }
             }
         }
         }
         }
-        met.extend(first.iter().enumerate().filter_map(|(i, f)| {
-            f.map(|(instant, d2, zone, contact, dent, along, thrusting)| {
-                (instant, d2, g, i, zone, contact, dent, along, thrusting)
-            })
-        }));
     }
     // (solid bodies, slice 3: whatever meets first) what lies behind the
     // base (a grip, a forearm) and the weapon ahead of it: whichever meets
@@ -1858,6 +2013,8 @@ fn meetings_in(
             .then(x.1.total_cmp(&y.1))
             .then_with(|| armour(y.2, y.3).cmp(&armour(x.2, x.3)))
             .then_with(|| key(x.2, x.3).cmp(key(y.2, y.3)))
+            // Previously ties retained the group and voxel scan order.
+            .then_with(|| (x.2, x.3).cmp(&(y.2, y.3)))
     });
     let met = met
         .into_iter()
@@ -2118,6 +2275,48 @@ pub fn flat_at(path: &[Sample], weapon: &Weapon, edge: [i32; 3], flat_deg: i32, 
 
 type V3 = [f64; 3];
 
+/// Walk a piece's clipped cell box in x/y/z order, omitting its overlap
+/// with the previous box. Bounds are inclusive. Wide pressure slabs can
+/// overlap for every row of a bone, often for many pieces in a row.
+#[inline(always)]
+fn exposed_rows(
+    cells: [(i32, i32); 3],
+    previous: Option<[(i32, i32); 3]>,
+    mut visit: impl FnMut(i32, i32, i32, i32),
+) {
+    let [(x0, x1), (y0, y1), (z0, z1)] = cells;
+    if z0 > z1 {
+        return;
+    }
+    let previous = previous.filter(|p| p[2].0 <= p[2].1);
+    let full_yz = previous.is_some_and(|[_, (a, b), (c, d)]| {
+        a <= y0 && b >= y1 && c <= z0 && d >= z1
+    });
+    if full_yz && previous.is_some_and(|p| p[0].0 <= x0 && p[0].1 >= x1) {
+        return;
+    }
+    for x in x0..=x1 {
+        let overlap = previous.filter(|p| p[0].0 <= x && x <= p[0].1);
+        if full_yz && overlap.is_some() {
+            continue;
+        }
+        for y in y0..=y1 {
+            if let Some([_, (a, b), (lo, hi)]) = overlap
+                && a <= y && y <= b
+            {
+                if z0 < lo {
+                    visit(x, y, z0, z1.min(lo - 1));
+                }
+                if z1 > hi {
+                    visit(x, y, z0.max(hi + 1), z1);
+                }
+            } else {
+                visit(x, y, z0, z1);
+            }
+        }
+    }
+}
+
 /// One bone's voxels on a dense grid of their part-local cells.
 struct BoneGrid {
     /// The lowest cell.
@@ -2172,12 +2371,129 @@ impl BoneGrid {
         }
         Some(at)
     }
+}
 
-    /// The index into `placed` of the voxel at cell `c`.
-    fn at(&self, c: [i32; 3]) -> Option<usize> {
-        let v = self.cells[self.index(c)?];
-        (v > 0).then(|| v as usize - 1)
+/// One burst can bruise the same cells many times. The index depends
+/// only on their ordered bone-local addresses, never marks, materials
+/// or world transforms. Check every address, even after a nested blast.
+#[derive(Default)]
+struct ContactGrid {
+    layout: Vec<u64>,
+    grids: Vec<Option<BoneGrid>>,
+    // Filled only on a shrink. As long as the same bounds survive,
+    // each retained address keeps its dense index and boundary faces.
+    slots: Vec<(u32, u8)>,
+}
+
+impl ContactGrid {
+    fn address(p: &Placed) -> u64 {
+        (u64::from(p.bone) << 48)
+            | (u64::from(p.key.x as u16) << 32)
+            | (u64::from(p.key.y as u16) << 16)
+            | u64::from(p.key.z as u16)
     }
+
+    // A hole in the middle of a limb shifts subsequent indices but
+    // usually leaves the bounds intact. Fill the old storage in order
+    // (the last occupant of a cell wins), checking the six faces as we
+    // go. Keep the exact same clipping bounds as BoneGrid::all. If a
+    // face or a bone disappears, get() discards this partial result.
+    fn refill(&mut self, placed: &[Placed]) -> bool {
+        let mut faces = [0u8; rig::BONES];
+        for grid in self.grids.iter_mut().flatten() {
+            grid.cells.fill(0);
+        }
+        if self.slots.is_empty() {
+            self.layout.clear();
+            self.slots.reserve(placed.len());
+            for (i, p) in placed.iter().enumerate() {
+                let b = usize::from(p.bone);
+                let Some(grid) = &mut self.grids[b] else { return false };
+                let c = [p.key.x, p.key.y, p.key.z].map(i32::from);
+                let Some(at) = grid.index(c) else { return false };
+                let Ok(slot) = u32::try_from(at) else { return false };
+                let mut mask = 0u8;
+                for axis in 0..3 {
+                    let d = (c[axis] - grid.lo[axis]) as usize;
+                    mask |= (u8::from(d == 0) | (u8::from(d + 1 == grid.dim[axis]) << 1)) << (2 * axis);
+                }
+                faces[b] |= mask;
+                grid.cells[at] = i as u32 + 1;
+                self.layout.push(Self::address(p));
+                self.slots.push((slot, mask));
+            }
+        } else {
+            // Most later holes remove a few rows without reordering the
+            // rest. Match the exact subsequence while compacting in place.
+            // Equal addresses have equal slots, even for overlapping armour.
+            let mut old = 0;
+            for (i, p) in placed.iter().enumerate() {
+                let address = Self::address(p);
+                while self.layout.get(old).is_some_and(|&a| a != address) {
+                    old += 1;
+                }
+                let Some(&(slot, mask)) = self.slots.get(old) else { return false };
+                let b = usize::from(p.bone);
+                let Some(grid) = &mut self.grids[b] else { return false };
+                faces[b] |= mask;
+                grid.cells[slot as usize] = i as u32 + 1;
+                self.layout[i] = address;
+                self.slots[i] = (slot, mask);
+                old += 1;
+            }
+            self.layout.truncate(placed.len());
+            self.slots.truncate(placed.len());
+        }
+        self.grids.iter().zip(faces).all(|(grid, mask)| grid.is_none() || mask == 0b11_11_11)
+    }
+
+    fn get(&mut self, placed: &[Placed]) -> &[Option<BoneGrid>] {
+        if placed.len() == self.layout.len()
+            && placed.iter().map(Self::address).eq(self.layout.iter().copied())
+        {
+            return &self.grids;
+        }
+        if placed.len() < self.layout.len() && self.refill(placed) {
+            return &self.grids;
+        }
+        self.grids = BoneGrid::all(placed);
+        self.slots.clear();
+        self.layout.clear();
+        self.layout.extend(placed.iter().map(Self::address));
+        &self.grids
+    }
+}
+
+fn segment_bounds(run: &[(V3, V3)]) -> (V3, V3) {
+    let (mut low, mut high) = (run[0].0, run[0].0);
+    for &(a, b) in run {
+        for i in 0..3 {
+            low[i] = low[i].min(a[i]).min(b[i]);
+            high[i] = high[i].max(a[i]).max(b[i]);
+        }
+    }
+    (low, high)
+}
+
+// Project the two extreme corners along each local axis. Keep subtraction,
+// multiplication and addition in to_local order so rounding cannot shrink
+// the bound past any transformed endpoint. Touching still counts.
+fn outside_bone((low, high): (V3, V3), m: &[f32; 16], lo: V3, hi: V3) -> bool {
+    let a = [0, 1, 2].map(|r| low[r] - f64::from(m[12 + r]));
+    let b = [0, 1, 2].map(|r| high[r] - f64::from(m[12 + r]));
+    for c in 0..3 {
+        let (mut min, mut max) = (0., 0.);
+        for r in 0..3 {
+            let t = f64::from(m[4 * c + r]);
+            let (u, v) = (t * a[r], t * b[r]);
+            min += u.min(v);
+            max += u.max(v);
+        }
+        if max < lo[c] || min > hi[c] {
+            return true;
+        }
+    }
+    false
 }
 
 /// World mm into the frame of the bone whose rigid matrix is `m`
@@ -2604,7 +2920,7 @@ pub fn apply_winded(
     now_ms: u64,
     roll_pm: i32,
 ) -> Result<Struck, String> {
-    apply_as(db, req, winds, now_ms, roll_pm, false, None, None, None, false)
+    apply_as(db, req, winds, now_ms, roll_pm, false, None, None, None, false, None, None)
 }
 
 /// A live contact (the force model, slice 1; see [`crate::live`]): the
@@ -2644,7 +2960,7 @@ pub fn apply_live(db: &Db<Arena>, req: &Request, winds: &Winds, now_ms: u64) -> 
     if req.charge_pm != 0 {
         return Err("a live contact has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, true, None, None, None, false)
+    apply_as(db, req, winds, now_ms, 1000, true, None, None, None, false, None, None)
 }
 
 /// (The flail, slice 3) A flail line's claim beside the head's path: the
@@ -2705,7 +3021,7 @@ pub fn apply_flail(
     }
     let mut head = req.clone();
     head.path = crate::flail::head_path(claim);
-    apply_as(db, &head, winds, now_ms, 1000, true, None, None, Some(FlailBlow { haft: &req.path, claim }), false)
+    apply_as(db, &head, winds, now_ms, 1000, true, None, None, Some(FlailBlow { haft: &req.path, claim }), false, None, None)
 }
 
 /// The bow (ranged, part 1, slice 1): the arrow `arrow`, loosed by
@@ -2743,6 +3059,20 @@ pub fn apply_flail(
 /// its line stops an edge or a blunt face; it stays in a body as an arrow
 /// does (a point), else falls to the floor as a dropped item.
 pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, now_ms: u64) -> Result<Struck, String> {
+    apply_shot_with_reply(db, arrow, req, winds, now_ms, None)
+}
+
+/// The reply describes only this projectile. Queue it once its transaction
+/// commits, before any grenade it struck. Resolve the secondary strikes in
+/// order on the same thread, including when the shooter's socket is gone.
+pub(crate) fn apply_shot_with_reply(
+    db: &Db<Arena>,
+    arrow: ItemId,
+    req: &Request,
+    winds: &Winds,
+    now_ms: u64,
+    reply: Option<&dyn Fn(&Struck)>,
+) -> Result<Struck, String> {
     if req.weapon != crate::shot::ARROW && !crate::gun::is_round(&req.weapon) {
         if req.attack != crate::throw::ATTACK || !crate::throw::VARIANTS.contains(&req.variant.as_str()) {
             return Err(format!(
@@ -2754,15 +3084,15 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
         if req.charge_pm != 0 {
             return Err("a throw has no charge".into());
         }
-        return apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false);
+    } else {
+        if req.attack != crate::shot::ATTACK || req.variant != crate::shot::VARIANT {
+            return Err(format!("a shot's attack is {:?}, its variant {:?}", crate::shot::ATTACK, crate::shot::VARIANT));
+        }
+        if req.charge_pm != 0 {
+            return Err("a shot has no charge".into());
+        }
     }
-    if req.attack != crate::shot::ATTACK || req.variant != crate::shot::VARIANT {
-        return Err(format!("a shot's attack is {:?}, its variant {:?}", crate::shot::ATTACK, crate::shot::VARIANT));
-    }
-    if req.charge_pm != 0 {
-        return Err("a shot has no charge".into());
-    }
-    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false)
+    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false, reply, None)
 }
 
 /// (Crippling) A body gives in (`crate::givein`): its own round (`shot`)
@@ -2770,7 +3100,62 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
 /// shot it is quiet, and none of a striker's own checks are made (a
 /// flinched, retching or knocked-open body may still give in).
 pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms: u64) -> Result<Struck, String> {
-    apply_as(db, req, &Winds::full(), now_ms, 1000, false, shot, None, None, true)
+    apply_as(db, req, &Winds::full(), now_ms, 1000, false, shot, None, None, true, None, None)
+}
+
+/// A synchronous chain of grenade detonations. A nested burst can strike
+/// another fighter and then come back to the first. Keep their projections
+/// separate, and only until the outermost call returns. No transaction or
+/// lock spans two strikes.
+pub(crate) struct FragmentBatch<'db> {
+    db: &'db Db<Arena>,
+    targets: Vec<(BodyId, Box<FragmentGeometry<'db>>)>,
+    debris: Option<fragment_debris::Count>,
+    rules: Option<fragment_rules::Rules>,
+    cost: crate::benchstat::StrikeCost,
+}
+
+struct FragmentGeometry<'db> {
+    placement: pose::FragmentPlacement<'db>,
+    layers: Option<fragment_armour::Layers>,
+    grids: [ContactGrid; 2],
+}
+
+impl<'db> FragmentBatch<'db> {
+    pub(crate) fn new(db: &'db Db<Arena>) -> Self {
+        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default() }
+    }
+
+    pub(crate) fn db(&self) -> &'db Db<Arena> {
+        self.db
+    }
+
+    // Both the blast and fragment loops visit only FIGHTERS (at most six).
+    // The caller has exactly one posed target. Each cache validates its
+    // inputs and drains intervening committed changes under the writer.
+    fn target(&mut self, body: BodyId) -> &mut FragmentGeometry<'db> {
+        if let Some(i) = self.targets.iter().position(|(id, _)| *id == body) {
+            return &mut self.targets[i].1;
+        }
+        self.targets.push((body, Box::new(FragmentGeometry {
+            placement: pose::FragmentPlacement::new(self.db),
+            layers: None,
+            grids: Default::default(),
+        })));
+        &mut self.targets.last_mut().unwrap().1
+    }
+
+    pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<(), String> {
+        apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self)).map(|_| ())
+    }
+
+    // Keep the existing one line per burst and target. A nested burst
+    // reports its own costs before the outer loop resumes.
+    pub(crate) fn series(&mut self, run: impl FnOnce(&mut Self)) {
+        let outer = std::mem::take(&mut self.cost);
+        run(self);
+        std::mem::replace(&mut self.cost, outer).report("fragments");
+    }
 }
 
 /// The arena, slice 2: the word a landing's `strikes` row (and a death
@@ -2826,6 +3211,20 @@ pub fn apply_landing_at(
     ground: &Ground,
     now_ms: u64,
 ) -> Result<Struck, String> {
+    landing_in(db, body, at, path, span_ms, ground, now_ms, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn landing_in(
+    db: &Db<Arena>,
+    body: BodyId,
+    at: Placement,
+    path: Vec<Sample>,
+    span_ms: i32,
+    ground: &Ground,
+    now_ms: u64,
+    batch: Option<&mut FragmentBatch<'_>>,
+) -> Result<Struck, String> {
     let req = Request {
         attacker: body,
         weapon: FALL.into(),
@@ -2840,7 +3239,7 @@ pub fn apply_landing_at(
         weapons: Vec::new(),
         hand: None,
     };
-    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false)
+    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, batch)
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
@@ -2857,6 +3256,8 @@ fn apply_as(
     fall: Option<&Ground>,
     flail: Option<FlailBlow<'_>>,
     give_in: bool,
+    reply: Option<&dyn Fn(&Struck)>,
+    mut batch: Option<&mut FragmentBatch<'_>>,
 ) -> Result<Struck, String> {
     // (the flail, slice 3: a head may come back at its own wielder)
     // (crippling: and a body giving in strikes itself)
@@ -2892,16 +3293,24 @@ fn apply_as(
     let mut line: Option<String> = None;
     // (crippling, round 2: the hand grenades the blow sets off, once written)
     let set_off: std::cell::RefCell<Vec<(ItemId, [i32; 3])>> = std::cell::RefCell::new(Vec::new());
+    let mut timer = crate::benchstat::StrikeTimer::start();
+    // An aborted write does not spend its epoch. Return the rules to this
+    // batch only after Fold3 confirms the strike event committed.
+    let mut cache = batch.as_deref_mut().and_then(|b| b.rules.take());
     let done = db.write(|tx| {
+        if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
+        let rules = fragment_rules::Rules::for_strike(&mut cache, tx)?;
+        let values = rules.values.as_slice();
+        let rule = |key: &str| tuning::snapshot_value(values, key);
         // (blood, slice 1) the bodies' blood is brought up to now first:
         // the attacker and every target (a loose one has none)
-        let bleed = crate::blood::Knobs::read(&tx.read())?;
-        let breath = crate::organs::Knobs::read(&tx.read())?;
+        let bleed = &rules.bleed;
+        let breath = &rules.breath;
         for body in std::iter::once(req.attacker).chain(req.targets.iter().map(|t| t.body)) {
-            crate::blood::settle(tx, body, now_ms, &bleed)?;
+            crate::blood::settle(tx, body, now_ms, bleed)?;
             // (slice 4: and its breath)
-            crate::organs::settle(tx, body, now_ms, &breath)?;
+            crate::organs::settle(tx, body, now_ms, breath)?;
         }
         let r = tx.read();
         if !r.bodies.contains(&req.attacker)? {
@@ -2963,10 +3372,15 @@ fn apply_as(
                     }
                     let pose = pose.clamped();
                     posed.push((t.body, pose));
+                    let bones = rig::matrices(&pose);
+                    let placed = match batch.as_deref_mut() {
+                        Some(b) => b.target(t.body).placement.place(db, tx, t.body, &pose, &bones)?,
+                        None => pose::place_with(&r, t.body, &bones)?,
+                    };
                     placed_bodies.push((
                         t.body,
-                        pose::place(&r, t.body, &pose)?,
-                        rig::matrices(&pose),
+                        placed,
+                        bones,
                         Origin {
                             frozen: pose.ints(),
                             at: STILL,
@@ -3082,14 +3496,20 @@ fn apply_as(
         // the hand the striker's own `clashes` row names, and whether this
         // strike lowers its guard: only a strike with an item that guards
         // does (stage 3D-3; with nothing held, as ever)
-        let attacker_held = wield::held_by(tx, req.attacker)?;
+        // A projectile has no striking hand. A quiet strike never lowers
+        // the guard, so its attacker's inventory cannot affect either test.
+        let attacker_held = if quiet && striking.hands.is_empty() {
+            Vec::new()
+        } else {
+            wield::held_by(tx, req.attacker)?
+        };
         let strike_hand = stop_hand_of_strike(
             &striking,
             crate::rack::is_worn(&weapon),
             req.hand,
             attacker_held.len(),
         );
-        let lowers_guard = {
+        let lowers_guard = !quiet && {
             let weighed = attacker_held
                 .iter()
                 .map(|h| Ok((h.clone(), crate::arms::weight_in(&r, &h.weapon)?)))
@@ -3223,18 +3643,14 @@ fn apply_as(
                 ready - now_ms
             ));
         }
-        let materials: HashMap<Tissue, Material> =
-            r.materials.iter().collect::<fold3::Result<_>>()?;
-        // (creatures, slice 1b: each struck body's kind, and the kinds' own
-        // matter: a voxel of an orc is judged by its hide and muscle; a
-        // man's exactly as before)
-        let kind_materials: HashMap<(u8, Tissue), Material> =
-            r.kind_materials.iter().collect::<fold3::Result<_>>()?;
-        let lives = lives_before(&r, req)?;
+        let tables = fragment_rules::Tables::load(&mut rules.tables, &r)?;
+        let materials = &tables.materials;
+        let kind_materials = &tables.kind_materials;
+        let lives = lives_before(&r, &placed_bodies)?;
         // a blow on an opened body starts with more (stage 3B-3)
-        let pk = parry::Knobs::read(&r)?;
-        let wk = WindKnobs::read(&r)?;
-        let mut knobs = knobs_in(&r)?;
+        let pk = tables.parry;
+        let wk = tables.wind;
+        let mut knobs = rules.strike;
         // (deeper cuts, slice 1: what set the force, for the blow log)
         let mut why = crate::blowlog::Force::default();
         // and a tired attacker's with less (stage 3C)
@@ -3292,7 +3708,7 @@ fn apply_as(
         // (the bow, slice 2, head shots: an arrow's point needs
         // `shot.skull_pm` of the skull's yield)
         if arrow_shot {
-            knobs.skull_pm = crate::shot::Knobs::read(&r)?.skull_pm;
+            knobs.skull_pm = rule("shot.skull_pm");
         }
         // (the bow, slice 3: an arrow lodged in the striking hand's arm, its
         // blow starts at `lodged.arm_pm`; exactly as before with none)
@@ -3320,27 +3736,36 @@ fn apply_as(
             }
         }
         let charge_pm = charge_allowed(req.charge_pm, previous, &knobs, now_ms);
+        // Tissue is repr(u8). Validate the same cells in the same order,
+        // without rehashing the same handful of materials per voxel.
+        let mut defined = [false; 256];
+        for tissue in materials.keys() {
+            defined[*tissue as usize] = true;
+        }
         if let Some(p) = placed_bodies
             .iter()
             .flat_map(|(_, placed, _, _)| placed)
-            .find(|p| !materials.contains_key(&p.row.tissue))
+            .find(|p| !defined[p.row.tissue as usize])
         {
             return refuse(format!("there is no material for {:?}", p.row.tissue));
         }
         // (items as matter, slice 3a-2: the armour each struck body wears,
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
-        let (armoured, mut worn) = place_armour(&r, &placed_bodies)?;
+        if let Some(t) = &mut timer { t.before_armour(); }
+        let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
+        let inventories = target_items(&r, &placed_bodies)?;
+        let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
+        if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
         if point_led
             && let Some(w) = worn.as_mut()
         {
-            let k = crate::shot::Knobs::read(&r)?;
             // (firearms, slice 1: a round's nose needs `gun.plate_pm` of
             // what any point needs against plate, not an arrow's share)
-            let plate_pm = if round_shot { crate::tuning::value_in(&r, "gun.plate_pm")? } else { k.plate_pm };
-            w.shot = Some(ShotArmour { skid_pm: k.skid_pm, plate_pm });
+            let plate_pm = rule(if round_shot { "gun.plate_pm" } else { "shot.plate_pm" });
+            w.shot = Some(ShotArmour { skid_pm: rule("shot.skid_pm"), plate_pm });
         }
         // (the owner's spear through plate: a piercing head, fully charged,
         // in both hands, its point fresh)
@@ -3377,7 +3802,11 @@ fn apply_as(
         // (a landing meets no weapon: the body's own are not in its way)
         // (the flail, slice 3: nor a head come back at its own wielder)
         let own_head = flail.is_some() && req.targets.iter().any(|t| t.body == req.attacker);
-        let met = if fall.is_some() || own_head { None } else { first_weapon_met(tx, req, &posed, &weapon)? };
+        let met = if fall.is_some() || own_head {
+            None
+        } else {
+            first_weapon_met(tx, req, &posed, &weapon, batch.is_some().then_some(&inventories))?
+        };
         // (the flail, slice 4: the wrap. A link of the chain that meets a
         // held weapon or a shield before the head does wraps it: the head
         // goes on round, meeting no weapon, and lands with the speed its
@@ -3398,7 +3827,7 @@ fn apply_as(
             (Some((.., m)), Some(fb)) => {
                 let head_g = crate::lab::flail_of(&req.weapon).map_or(0, |f| f.head_g);
                 let cost = crate::tuning::value_in(&r, crate::flail::WRAP_COST_KNOB)?;
-                let fast = crate::shot::Knobs::read(&r)?.fast_mm_s;
+                let fast = rule("force.fast_mm_s") / 1000;
                 let units = crate::flail::wrapped_units(fb.claim, req.span_ms, m.sample_pm, head_g, cost, fast);
                 Attack {
                     base_momentum: attack.base_momentum.min(units),
@@ -3438,7 +3867,7 @@ fn apply_as(
             }
             _ => (weapon.clone(), None),
         };
-        let carve = |halt: Option<Halt>| {
+        let mut carve = |halt: Option<Halt>| {
             resolve_halted(
                 &groups,
                 &req.path,
@@ -3453,6 +3882,7 @@ fn apply_as(
                 keen,
                 worn.as_ref(),
                 arm.as_ref(),
+                batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).grids),
             )
         };
         // (the force model, slice 3: a live path that meets a held weapon
@@ -3799,7 +4229,7 @@ fn apply_as(
         // track: a wound channel)
         let mut outcome = outcome;
         if arrow_shot {
-            let brain = crate::shot::Knobs::read(&r)?.brain;
+            let brain = rule("shot.brain");
             wound_channel(&mut outcome, &placed_bodies, brain);
         }
         // (firearms, slice 1: a round sheds its energy in what it bores
@@ -3808,15 +4238,15 @@ fn apply_as(
         let mut round_stopped = false;
         if round_shot {
             let ck = CavityKnobs {
-                fast_mm_s: crate::shot::Knobs::read(&r)?.fast_mm_s,
-                drag_pm: crate::tuning::value_in(&r, "shot.tissue_drag_pm")?,
-                cavity_mj: crate::tuning::value_in(&r, "shot.cavity_j")?,
-                neck_mm: crate::tuning::value_in(&r, "shot.neck_mm")? / 1000,
-                hollow_pm: if crate::gun::hollow(&req.weapon) { crate::tuning::value_in(&r, "gun.hollow_pm")? } else { 1000 }, // (slice 3: a rifle round is jacketed)
-                head_pm: crate::tuning::value_in(&r, "shot.head_cavity_pm")?,
-                exit_pm: crate::tuning::value_in(&r, "shot.exit_pm")?,
-                fragments: crate::tuning::value_in(&r, "shot.fragments")?,
-                fragment_pm: crate::tuning::value_in(&r, "shot.fragment_pm")?,
+                fast_mm_s: rule("force.fast_mm_s") / 1000,
+                drag_pm: rule("shot.tissue_drag_pm"),
+                cavity_mj: rule("shot.cavity_j"),
+                neck_mm: rule("shot.neck_mm") / 1000,
+                hollow_pm: if crate::gun::hollow(&req.weapon) { rule("gun.hollow_pm") } else { 1000 }, // (slice 3: a rifle round is jacketed)
+                head_pm: rule("shot.head_cavity_pm"),
+                exit_pm: rule("shot.exit_pm"),
+                fragments: rule("shot.fragments"),
+                fragment_pm: rule("shot.fragment_pm"),
             };
             let mass_g = crate::arms::weight_in(&r, &weapon)?;
             let speed = path_speed(&req.path, req.span_ms);
@@ -3837,7 +4267,8 @@ fn apply_as(
         // skull into the brain
         // (not counted in the reply's `removed` and `crushed`: what the
         // blade did)
-        let driven = driven_in(&mut outcome, &placed_bodies, &r)?;
+        let driven = driven_in(&mut outcome, &placed_bodies, &r, values)?;
+        if let Some(t) = &mut timer { t.carved(); }
         let blade_did = outcome.effects.len() - driven;
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
@@ -3860,9 +4291,15 @@ fn apply_as(
             }
         }
         if let Some(w) = &worn {
-            for &(g, j, hit) in &outcome.armour {
-                let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
-                let key = (cell.item, cell.index);
+            // A shattered plate can touch hundreds of cells. Keep the
+            // contact log in impact order, but group the writes by key.
+            // Stable order matters for repeated hits on the same cell.
+            let mut hits: Vec<_> = outcome.armour.iter().filter_map(|&(g, j, hit)| {
+                let cell = w.cells.get(g)?.get(j)?;
+                Some(((cell.item, cell.index), hit))
+            }).collect();
+            hits.sort_by_key(|&(key, _)| key);
+            for (key, hit) in hits {
                 let Some(v) = tx.item_voxels.get(&key)? else { continue };
                 match hit {
                     ArmourHit::Marked(level) => {
@@ -3878,10 +4315,13 @@ fn apply_as(
                     }
                 }
                 if !matches!(hit, ArmourHit::Marked(_)) && v.state != crate::items::PUSHED {
-                    *torn.entry(cell.item).or_insert(0) += 1;
+                    *torn.entry(key.0).or_insert(0) += 1;
                 }
             }
-            if let (Some(item), Some(own)) = (striking.item, r.weapons.get(&req.weapon)?) {
+            if !outcome.turned.is_empty()
+                && let Some(item) = striking.item
+                && let Some(own) = r.weapons.get(&req.weapon)?
+            {
                 for &(_, _, along, lead, m) in &outcome.turned {
                     armour_sides.push(crate::damage::Side {
                         item,
@@ -3918,7 +4358,7 @@ fn apply_as(
         // strike's reads are done, below)
         let mut thrown_lies: Option<(ItemId, [i32; 7])> = None;
         if let Some(arrow) = shot {
-            let stick = crate::shot::Knobs::read(&r)?.stick_voxels;
+            let stick = rule("shot.stick_voxels") / 1000;
             let fate = match in_shield.take() {
                 Some(f) => f,
                 // (firearms, slice 1: a round stays only where it was
@@ -3955,24 +4395,27 @@ fn apply_as(
         }
         let effects: FxMap<&VoxelKey, Effect> =
             outcome.effects.iter().map(|(k, e)| (k, *e)).collect();
-        // (cords) each struck body's numb parts before this blow: a blow
-        // that cuts the feeling nerve is still felt
-        let mut numb_before: FxMap<BodyId, u16> = FxMap::default();
-        for (body, _, _, _) in &placed_bodies {
-            numb_before.insert(*body, crate::cords::numb(&tx.read(), *body)?);
-        }
-        let rows: FxMap<&VoxelKey, &VoxelRow> = placed_bodies
-            .iter()
-            .flat_map(|(_, placed, _, _)| placed)
-            .map(|p| (&p.key, &p.row))
-            .collect();
+        // Most rounds touch a few cells. The later wound, harm and log
+        // passes read those same keys. Seared rims also look up neighbours.
+        let cell_count: usize = placed_bodies.iter().map(|(_, placed, ..)| placed.len()).sum();
+        let rows: FxMap<&VoxelKey, &VoxelRow> = if !seared && outcome.effects.len() < cell_count / 8 {
+            outcome.effects.iter().filter_map(|(key, _)| {
+                find_voxel(&placed_bodies, key).map(|p| (&p.key, &p.row))
+            }).collect()
+        } else {
+            placed_bodies.iter().flat_map(|(_, placed, ..)| placed).map(|p| (&p.key, &p.row)).collect()
+        };
 
+        // Through the connectivity walk, the authoritative inputs are
+        // the pre-strike snapshot, effects and the surviving cells. Stage
+        // the table edits in this transaction until the first live read.
+        let mut tissue = Vec::with_capacity(outcome.effects.len());
         let (mut removed, mut crushed) = (0u32, 0u32);
         for (i, (key, effect)) in outcome.effects.iter().enumerate() {
             let counted = u32::from(i < blade_did);
             match effect.after(rows[key]) {
                 None => {
-                    tx.voxels.remove(key)?;
+                    tissue.push((key.clone(), None));
                     removed += counted;
                 }
                 Some(row) => {
@@ -3981,7 +4424,7 @@ fn apply_as(
                     }
                     // (modern guns, slice 2a: seared round its track)
                     let row = if seared && matches!(effect, Effect::Crushed | Effect::Dented(_)) { VoxelRow { state: crate::schema::VoxelState::Charred, mark: 0, ..row } } else { row };
-                    tx.voxels.upsert(key.clone(), row)?;
+                    tissue.push((key.clone(), Some(row)));
                 }
             }
         }
@@ -4005,7 +4448,7 @@ fn apply_as(
             for n in rim {
                 let row = rows[&n];
                 if row.state != crate::schema::VoxelState::Charred {
-                    tx.voxels.upsert(n.clone(), VoxelRow { state: crate::schema::VoxelState::Charred, mark: 0, ..row.clone() })?;
+                    tissue.push((n, Some(VoxelRow { state: crate::schema::VoxelState::Charred, mark: 0, ..row.clone() })));
                 }
             }
         }
@@ -4013,10 +4456,8 @@ fn apply_as(
         // What each struck body still holds: a body the blade removed
         // voxels from is walked for what came loose; a body that keeps
         // signal rows has its signal recomputed from what it kept.
-        let values = tuning::effective_in(&r)?;
-        let sever_knobs = SeverKnobs::from(&values);
-        let mut ledger = wounds::Ledger::new(max_wounds(&values));
-        let bleed = crate::blood::Knobs::from(&values);
+        let sever_knobs = &rules.sever;
+        let mut ledger = wounds::Ledger::new(rules.max_wounds);
         // (body, placed, bones, origin, cut, keeps signal, its cells as
         // committed before this strike less what the blade did)
         let mut struck = Vec::new();
@@ -4032,17 +4473,7 @@ fn apply_as(
             if !(cut || touched && keeps_signal) {
                 continue;
             }
-            let mut cells: Vec<sever::Cell> = Vec::new();
-            for (key, row, at) in body_cells(&r, *body)? {
-                let row = match effects.get(&key) {
-                    Some(e) => match e.after(&row) {
-                        Some(row) => row,
-                        None => continue,
-                    },
-                    None => row,
-                };
-                cells.push(sever::Cell { key, row, at });
-            }
+            let cells = surviving_cells(placed, &effects);
             struck.push((*body, placed, bones, origin, cut, keeps_signal, cells));
         }
         // (creatures, slice 4, design 8.4) a bolted plate (the works
@@ -4058,7 +4489,7 @@ fn apply_as(
                     let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
                     // (by the piece's size: a bigger piece is held by more
                     // straps and more of the body under it)
-                    let size = tx.read().item_voxels.range((cell.item, 0)..=(cell.item, u16::MAX)).count() as i64;
+                    let size = crate::items::voxel_count(&tx.read(), cell.item)? as i64;
                     if m / 1000 >= units * size / 1000 {
                         heavy.push(cell.item);
                     }
@@ -4080,7 +4511,7 @@ fn apply_as(
         // (blood, slice 4) the struck bodies left with neither lung
         let mut lungs_gone: HashSet<BodyId> = HashSet::new();
         let mut breaks_before: HashMap<BodyId, Vec<(breaks::BreakKey, crate::schema::Break)>> = HashMap::new();
-        let partly = breaks::partly_pm(&values);
+        let partly = rules.partly;
         for (body, placed, bones, origin, cut, keeps_signal, cells) in &struck {
             let (body, cut, keeps_signal) = (body, *cut, *keeps_signal);
             // its broken bones before this strike
@@ -4093,11 +4524,11 @@ fn apply_as(
                     origin,
                     cells,
                 };
-                let (split, gone, made) = freed.commit(tx, req, &outcome, &sever_knobs, now_ms)?;
+                let (split, gone, made) = freed.commit(tx, req, &outcome, sever_knobs, now_ms, &mut tissue)?;
                 removed += gone;
                 // (the bow: an arrow lodged in it goes with its part)
-                if !crate::shot::lodged_in(&tx.read(), *body)?.is_empty() {
-                    let world: HashMap<&VoxelKey, [f32; 3]> = placed.iter().map(|p| (&p.key, p.world_mm)).collect();
+                let lodged = &inventories[body].lodged;
+                if !lodged.is_empty() {
                     let mut owner: Vec<Option<BodyId>> = vec![None; cells.len()];
                     for &i in &split.kept {
                         owner[i] = Some(*body);
@@ -4109,9 +4540,10 @@ fn apply_as(
                     }
                     let at: Vec<(VoxelKey, [f32; 3])> = cells
                         .iter()
-                        .map(|c| (c.key.clone(), world.get(&c.key).copied().unwrap_or([0.0; 3])))
+                        .zip(surviving_positions(placed, cells))
+                        .map(|(c, world)| (c.key.clone(), world))
                         .collect();
-                    crate::shot::follow_cut(tx, *body, &at, &owner)?;
+                    crate::shot::follow_cut_with(tx, *body, lodged, &at, &owner)?;
                 }
                 let opened: Vec<(VoxelKey, Tissue, Contact)> = outcome
                     .effects
@@ -4163,7 +4595,7 @@ fn apply_as(
                     &opened,
                     &blade_of,
                     now_ms,
-                    &bleed,
+                    bleed,
                     (req.attacker, &req.weapon),
                 )?;
                 }
@@ -4252,44 +4684,21 @@ fn apply_as(
             } else {
                 (0..cells.len()).collect()
             };
-            let mut per_part = [0usize; 16];
-            for &i in &kept {
-                if let Some(n) = per_part.get_mut(cells[i].key.part as usize) {
-                    *n += 1;
-                }
-            }
-            kept_parts.insert(*body, per_part);
-            // (blood, slice 4) its lungs by side (x > 0 the left), each
-            // against half its spawn lung, after this strike
+            let through = if keeps_signal { Some(crate::creature::row_in(tx, *body)?.signal) } else { None };
+            let kept_tissue = KeptTissue::collect(cells, &kept, through);
+            kept_parts.insert(*body, kept_tissue.per_part);
+            // (blood, slice 4) each lung against half its spawn lung
             if cut && !crate::schema::is_loose(*body) {
                 let spawn = i64::from(tx.read().baseline.get(&(*body, crate::anatomy::TORSO, Tissue::Lung))?.unwrap_or(0));
                 if spawn > 0 {
-                    let side = |left: bool| {
-                        kept.iter()
-                            .filter(|&&i| {
-                                let c = &cells[i];
-                                c.key.part == crate::anatomy::TORSO
-                                    && c.row.tissue == Tissue::Lung
-                                    && c.row.state == crate::schema::VoxelState::Intact
-                                    && (c.key.x > 0) == left
-                            })
-                            .count() as i64
-                    };
-                    let lung_pm = crate::organs::Knobs::from(&values).lung_pm;
-                    let least = spawn * lung_pm / 2000;
-                    if side(true) < least && side(false) < least {
+                    let least = spawn * breath.lung_pm / 2000;
+                    if kept_tissue.lungs.iter().all(|&n| n < least) {
                         lungs_gone.insert(*body);
                     }
                 }
             }
-            if keeps_signal {
-                let kept: Vec<(VoxelKey, VoxelRow, [i32; 3])> = kept
-                    .iter()
-                    .map(|&i| (cells[i].key.clone(), cells[i].row.clone(), cells[i].at))
-                    .collect();
-                // (creatures, slice 3: through its kind's tissue)
-                let through = crate::creature::row_in(tx, *body)?.signal;
-                write_signal(tx, *body, signal_through(&kept, through))?;
+            if let Some(through) = through {
+                write_signal(tx, *body, signal_through(&kept_tissue.signal, through))?;
             }
             // broken bones, before `release` reads what the hands can do:
             // every part the strike touched or that had a break; a loose
@@ -4300,11 +4709,7 @@ fn apply_as(
                 .filter(|((b, _), _)| b == body)
                 .map(|((_, part), _)| *part)
                 .chain(broken.iter().map(|((_, part, _), _)| *part));
-            let kept: Vec<(VoxelKey, VoxelRow)> = kept
-                .iter()
-                .map(|&i| (cells[i].key.clone(), cells[i].row.clone()))
-                .collect();
-            breaks::recompute_from(tx, *body, parts, &kept, partly, keeps_signal)?;
+            breaks::recompute_from(tx, *body, parts, &kept_tissue.skeletal, partly, keeps_signal)?;
             // (creatures, slice 4, design 8.5) a blunt blow that crushed a
             // machine's frame at a joint jams the segment the joint turns
             // (one not already broken through)
@@ -4340,15 +4745,18 @@ fn apply_as(
                     broken: &broken,
                     soft,
                 };
-                blunt.inner_wounds(tx, &mut ledger, &bleed, (req.attacker, &req.weapon), now_ms)?;
+                blunt.inner_wounds(tx, &mut ledger, bleed, (req.attacker, &req.weapon), now_ms)?;
             }
         }
+        // swell and release consult live views of the body. Every
+        // removal, transfer and replacement must be visible by now.
+        write_tissue(tx, tissue)?;
         let struck_bodies: Vec<BodyId> = placed_bodies
             .iter()
             .map(|(body, _, _, _)| *body)
             .filter(|body| !crate::schema::is_loose(*body))
             .collect();
-        swell(tx, &struck_bodies, &outcome.shut, &values, now_ms)?;
+        swell(tx, &struck_bodies, &outcome.shut, values, now_ms)?;
         let mut items = release(tx, req, &pieces, &kept_parts, now_ms)?;
         if let Some((item, at)) = thrown_lies {
             crate::throw::land_in(tx, item, at, false, now_ms)?;
@@ -4377,7 +4785,7 @@ fn apply_as(
                     ledger.cut_bands(&tx.read(), *body, k.part, k.y)?;
                 }
             }
-            for (slot, roll) in crate::bandage::belt_of(&tx.read(), *body)? {
+            for &(slot, roll) in &inventories[body].rolls {
                 let at = crate::bandage::SLOT_MM[slot as usize].map(|v| (v as f64 / f64::from(crate::voxels::VOXEL_MM)).round() as i32);
                 let near: Vec<Contact> = mine
                     .iter()
@@ -4406,16 +4814,23 @@ fn apply_as(
             if crate::schema::is_loose(*body) {
                 continue;
             }
+            // Only the belt and hands can meet a grenade. pose::place
+            // yields VoxelKey order, so keep the original contact order
+            // without scanning every placed voxel for each effect.
+            use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND};
             let contacts: Vec<(PartIx, [i16; 3], [f32; 3])> = outcome
                 .effects
                 .iter()
-                .filter(|(k, _)| k.body == *body)
-                .filter_map(|(k, _)| placed.iter().find(|p| p.key == *k).map(|p| (k.part, [k.x, k.y, k.z], p.world_mm)))
+                .filter(|(k, _)| k.body == *body && matches!(k.part, HIPS | LEFT_FINGERS | LEFT_HAND | RIGHT_FINGERS | RIGHT_HAND))
+                .filter_map(|(k, _)| {
+                    let i = placed.binary_search_by(|p| p.key.cmp(k)).ok()?;
+                    Some((k.part, [k.x, k.y, k.z], placed[i].world_mm))
+                })
                 .collect();
             if contacts.is_empty() {
                 continue;
             }
-            for hit in crate::grenade::hit_on_body(&tx.read(), *body, &contacts)? {
+            for hit in crate::grenade::hit_on_belt(&tx.read(), &inventories[body].grenades, &contacts)? {
                 set_off.borrow_mut().push(hit);
             }
         }
@@ -4428,7 +4843,7 @@ fn apply_as(
             };
             let tips: Vec<[f64; 3]> = req.path[..=upto.min(last)].iter().map(|p| p.tip.map(f64::from)).collect();
             for (body, _, bones, _) in &placed_bodies {
-                for hit in crate::grenade::grazed(&tx.read(), *body, bones, &tips)? {
+                for hit in crate::grenade::grazed_on_belt(&inventories[body].grenades, bones, &tips) {
                     if !set_off.borrow().iter().any(|(i, _)| *i == hit.0) {
                         set_off.borrow_mut().push(hit);
                     }
@@ -4449,7 +4864,7 @@ fn apply_as(
             let path: Vec<([f64; 3], [f64; 3])> =
                 req.path[..=upto.min(last)].iter().map(|p| (p.base.map(f64::from), p.tip.map(f64::from))).collect();
             for (body, _, bones, _) in &placed_bodies {
-                let ins = crate::lodged::arrows_in(&tx.read(), *body)?;
+                let ins = crate::lodged::arrows_from(&inventories[body].lodged);
                 let mut shafts = Vec::new();
                 for a in &ins {
                     if crate::lodged::snapped(&tx.read(), a.arrow)? {
@@ -4502,15 +4917,27 @@ fn apply_as(
         };
         blow.record_deaths(tx)?;
         // (blood, slice 3) each struck body's pain, flinch and surge
-        let pk3 = crate::pain::Knobs::from(&values);
+        let pk3 = &rules.pain;
         for body in &struck_bodies {
+            // pain::take ignores the dead. Check after record_deaths so a
+            // killing blow also skips the nerve, break and rib queries.
+            if tx.deaths.get(body)?.is_some() {
+                continue;
+            }
+            // tx.read() is the start-of-strike snapshot. A blow cutting a
+            // feeling nerve is still felt, just as before the tissue edits.
+            let mut numb_before = None;
             let mut b = crate::pain::Blow::default();
             for ((k, e), _) in outcome.effects.iter().zip(&outcome.contacts) {
                 if k.body != *body {
                     continue;
                 }
                 // (cords) a numb part feels nothing of a blow
-                if crate::cords::is_numb(numb_before.get(body).copied().unwrap_or(0), k.part) {
+                let numb = match numb_before {
+                    Some(mask) => mask,
+                    None => *numb_before.insert(crate::cords::numb(&tx.read(), *body)?),
+                };
+                if crate::cords::is_numb(numb, k.part) {
                     continue;
                 }
                 let t = rows[k].tissue;
@@ -4551,7 +4978,7 @@ fn apply_as(
                 b.bone = true;
             }
             b.serious |= limb_off.contains(body);
-            crate::pain::take(tx, *body, b, now_ms, &pk3)?;
+            crate::pain::take(tx, *body, b, now_ms, pk3)?;
         }
         // (hazards, slice 3) a burning thing that struck (a lit torch, a hot
         // weapon, a lit arrow or a thrown torch) burns each body where it
@@ -4583,7 +5010,9 @@ fn apply_as(
             .collect();
         // (persistence: items made here never count)
         let made = pieces.len();
-        let evicted = limit_pieces(tx, sever_knobs.max_pieces, &spared, made)?;
+        let evicted = limit_pieces_with_count(
+            tx, sever_knobs.max_pieces, &spared, made, batch.as_deref_mut().map(|b| &mut b.debris),
+        )?;
         pieces.retain(|(id, _)| !evicted.contains(id));
         for id in &evicted {
             ledger.forget(*id);
@@ -4592,7 +5021,6 @@ fn apply_as(
         // intestines retches the body; a deep cut through the intestines
         // spills them (any blow that takes them away, Ed 2026-12-17); both lungs gone or the cord cut in the neck stops
         // the breath (not for a body this blow killed)
-        let ok4 = crate::organs::Knobs::from(&values);
         // (bodies, slice 4) the bodies this blow knocked out, for their harms
         let mut knocked: HashSet<BodyId> = HashSet::new();
         for body in &struck_bodies {
@@ -4622,8 +5050,8 @@ fn apply_as(
             if stomach || intestine {
                 let gut = [crate::anatomy::TORSO, crate::anatomy::HIPS];
                 if let Some(seq) = ledger.newest_in(&tx.read(), *body, &gut)? {
-                    crate::organs::retch(tx, *body, seq, stomach, now_ms, &ok4)?;
-                    if spilled >= ok4.spill_voxels {
+                    crate::organs::retch(tx, *body, seq, stomach, now_ms, breath)?;
+                    if spilled >= breath.spill_voxels {
                         ledger.spill(&tx.read(), *body, seq)?;
                     }
                 }
@@ -4646,7 +5074,7 @@ fn apply_as(
                 }
             }
             if skull + brain > 0 {
-                let v = |key: &str| values.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v).max(0);
+                let v = |key: &str| values.iter().find(|(k, _)| *k == key).map_or(0, |(_, v)| *v).max(0);
                 // (fix-ups, call 5) a skull cracked before this blow goes
                 // at `down.ko_cracked_pm` of the line
                 let cracked = breaks_before
@@ -4678,7 +5106,7 @@ fn apply_as(
                 }
             }
             if let Some(seq) = crate::lodged::plug_of(&now, a)
-                && let Some(w) = crate::lodged::tear(&now[&seq], &bleed)
+                && let Some(w) = crate::lodged::tear(&now[&seq], bleed)
             {
                 tx.wounds.upsert((*body, seq), w)?;
             }
@@ -4760,7 +5188,7 @@ fn apply_as(
         if let Some(until) = opened_until {
             striker = Some(parry::opened(striker, until));
         }
-        if !quiet && lowers_guard && before.is_some_and(|g| g.since_ms != 0) {
+        if lowers_guard && before.is_some_and(|g| g.since_ms != 0) {
             striker = striker.map(|g| Guard {
                 since_ms: 0,
                 down_ms: now_ms,
@@ -4775,13 +5203,14 @@ fn apply_as(
         }
         // (solid bodies, slice 2) every blow pushes the bodies it landed
         // on, and the body behind a guard it met ([`crate::push`]); a fall
-        // or a spike pushes nothing
-        let shoves = if fall.is_some() {
+        // or a spike pushes nothing. Grenade fragments never send a
+        // shove response. Skip constructing only this unused output.
+        let shoves = if fall.is_some() || batch.is_some() {
             Vec::new()
         } else {
             let r = tx.read();
             let k = crate::push::Knobs::read(&r)?;
-            let shot_fast_mm_s = if round_shot { crate::shot::Knobs::read(&r)?.fast_mm_s } else { 0 };
+            let shot_fast_mm_s = if round_shot { rule("force.fast_mm_s") / 1000 } else { 0 };
             let upk = crate::force::units_per_kns();
             // (the striker's weight behind a shield's shove, and behind a
             // clicked thrust in two hands: a one-handed stab has none)
@@ -4892,6 +5321,19 @@ fn apply_as(
             }
             .line(&tx.read())?);
         }
+        if let Some(batch) = batch.as_deref_mut() {
+            let geometry = batch.target(req.targets[0].body);
+            if let Some(layers) = &mut geometry.layers {
+                layers.recycle(armoured, worn);
+            }
+            if placed_bodies.len() == 1
+                && let Some((_, pose)) = posed.first()
+                && let Some((body, placed, ..)) = placed_bodies.pop()
+            {
+                geometry.placement.recycle(body, pose, placed);
+            }
+        }
+        if let Some(t) = &mut timer { t.leaving(); }
         Ok(Struck {
             id: id.raw(),
             removed,
@@ -4911,14 +5353,25 @@ fn apply_as(
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
     });
-    if done.is_ok()
-        && let Some(line) = line
-    {
-        crate::blowlog::write(&line);
-    }
-    if done.is_ok() {
-        for (item, at) in set_off.into_inner() {
-            let _ = crate::grenade::set_off(db, item, at, now_ms);
+    // Fold3 can reject a write after the closure returns. Send only on commit.
+    if let Ok(struck) = &done {
+        let cost = timer.map(crate::benchstat::StrikeTimer::committed);
+        if let Some(batch) = batch.as_deref_mut() {
+            batch.rules = cache;
+        }
+        if let Some(reply) = reply {
+            reply(struck);
+        }
+        if let Some(cost) = cost {
+            // Blast pressure uses the geometry cache too, but isn't a fragment.
+            cost.record(if fall.is_some() { None } else { batch.as_deref_mut().map(|b| &mut b.cost) });
+        }
+        if let Some(line) = line {
+            crate::blowlog::write(&line);
+        }
+        let grenades = set_off.into_inner();
+        if !grenades.is_empty() {
+            crate::grenade::chain(db, batch, grenades, now_ms);
         }
     }
     done
@@ -4942,6 +5395,11 @@ struct Harmed<'a> {
 impl Harmed<'_> {
     fn write(&self, tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
         use crate::harms;
+        // A burst may continue well after its target dies. The strike
+        // that kills it still counts, using the pre-strike death row.
+        if !harms::keeps(tx, body)? {
+            return Ok(());
+        }
         let mine: Vec<(&VoxelKey, &Effect, &Contact)> = self
             .outcome
             .effects
@@ -5024,7 +5482,7 @@ impl Harmed<'_> {
             harms::FALL
         };
         let (by, weapon) = if self.fall { (0, "-") } else { (self.req.attacker, self.req.weapon.as_str()) };
-        for (i, part) in parts.iter().enumerate() {
+        let entries = parts.iter().enumerate().map(|(i, part)| {
             let mut h = harms::new(self.now_ms, by, weapon, cause);
             if !self.fall {
                 h.attack = self.req.attack.clone();
@@ -5059,9 +5517,9 @@ impl Harmed<'_> {
             if self.knocked.contains(&body) && (*part == HEAD || (i == 0 && !parts.contains(&HEAD))) {
                 h.stopped |= 1 << caps::CONSCIOUS;
             }
-            harms::push(tx, body, h)?;
-        }
-        Ok(())
+            h
+        });
+        harms::append_kept(tx, body, entries).map(|_| ())
     }
 }
 
@@ -5268,13 +5726,12 @@ fn wound_channel(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, B
         return;
     }
     for (body, placed, _, _) in placed_bodies {
-        let tissue: FxMap<&VoxelKey, &Placed> = placed.iter().map(|p| (&p.key, p)).collect();
         let bored: Vec<VoxelKey> = outcome
             .effects
             .iter()
             .zip(&outcome.contacts)
             .filter(|((k, e), c)| {
-                k.body == *body && *e == Effect::Removed && **c == Contact::Piercing && tissue.get(k).is_some_and(|p| p.row.tissue == Tissue::Brain)
+                k.body == *body && *e == Effect::Removed && **c == Contact::Piercing && find_voxel(placed_bodies, k).is_some_and(|p| p.row.tissue == Tissue::Brain)
             })
             .map(|((k, _), _)| k.clone())
             .collect();
@@ -5380,11 +5837,11 @@ fn round_cavity(
     speed_mm_s: i64,
     k: &CavityKnobs,
 ) -> bool {
-    let tissue: FxMap<&VoxelKey, &Placed> = placed_bodies.iter().flat_map(|(_, placed, ..)| placed.iter().map(|p| (&p.key, p))).collect();
+    let tissue = |key: &VoxelKey| find_voxel(placed_bodies, key).map(|p| p.row.tissue);
     let bored: Vec<usize> = (0..outcome.effects.len())
         .filter(|&i| {
             let (key, e) = &outcome.effects[i];
-            *e == Effect::Removed && outcome.contacts[i] == Contact::Piercing && tissue.contains_key(key)
+            *e == Effect::Removed && outcome.contacts[i] == Contact::Piercing && tissue(key).is_some()
         })
         .collect();
     if bored.is_empty() || speed_mm_s <= 0 {
@@ -5394,7 +5851,7 @@ fn round_cavity(
     let mut v = speed_mm_s as f64 / 1000.0;
     // (a hollow point opens in flesh unless armour closed its nose first:
     // something it bored that is no body's tissue)
-    let armoured = outcome.effects.iter().any(|(key, e)| *e == Effect::Removed && !tissue.contains_key(key));
+    let armoured = outcome.effects.iter().any(|(key, e)| *e == Effect::Removed && tissue(key).is_none());
     let drag_pm = if armoured { k.drag_pm } else { k.drag_pm * k.hollow_pm.max(0) / 1000 };
     let fast = k.fast_mm_s as f64 / 1000.0;
     let mut pool_mj = 0.0f64;
@@ -5403,21 +5860,13 @@ fn round_cavity(
     let mut crush: Vec<(usize, VoxelKey)> = Vec::new();
     let mut touched: FxSet<VoxelKey> = outcome.effects.iter().map(|(k, _)| k.clone()).collect();
     let voxel_mm = f64::from(crate::voxels::VOXEL_MM);
-    // (each tear looks only at the intact voxels of one body's part:
-    // gathered once, not scanned out of every placed voxel per tear)
-    let mut parts: FxMap<(BodyId, PartIx), Vec<&Placed>> = FxMap::default();
-    for (b, placed, ..) in placed_bodies {
-        for p in placed.iter().filter(|p| p.row.state == VoxelState::Intact) {
-            parts.entry((*b, p.key.part)).or_default().push(p);
-        }
-    }
     for (n, &i) in bored.iter().enumerate() {
         if v <= fast {
             cut = Some(n);
             break;
         }
         let key = outcome.effects[i].0.clone();
-        let t = tissue[&key].row.tissue;
+        let t = tissue(&key).expect("bored tissue");
         let take = (drag_pm.max(0) * round_density_pm(t)) as f64 / 1e6;
         let after = (v * (1.0 - take.min(1.0))).max(0.0);
         let lost = 0.5 * m * (v * v - after * after) * 1000.0;
@@ -5444,7 +5893,7 @@ fn round_cavity(
                     }
                     let at = bored[(n + 1 + j).min(bored.len() - 1)];
                     let anchor = outcome.effects[at].0.clone();
-                    if tear(&parts, &anchor, 4, 1, &mut touched, &mut crush, at) == 1 {
+                    if tear(placed_bodies, &anchor, 4, 1, &mut touched, &mut crush, at) == 1 {
                         left -= 1;
                     } else {
                         stuck += 1;
@@ -5462,7 +5911,7 @@ fn round_cavity(
         if want == 0 {
             continue;
         }
-        let got = tear(&parts, &key, if head { 5 } else { 3 }, want, &mut touched, &mut crush, i);
+        let got = tear(placed_bodies, &key, if head { 5 } else { 3 }, want, &mut touched, &mut crush, i);
         pool_mj -= got as f64 * cost;
     }
     // (realistic guns: through and out, what it leaves with blows the
@@ -5475,7 +5924,7 @@ fn round_cavity(
             let exit_mj = 0.5 * m * v * v * 1000.0 * k.exit_pm as f64 / 1000.0 + pool_mj.max(0.0);
             let want = (exit_mj / cost).floor() as usize;
             if want > 0 {
-                tear(&parts, &key, if head { 5 } else { 4 }, want, &mut touched, &mut crush, last);
+                tear(placed_bodies, &key, if head { 5 } else { 4 }, want, &mut touched, &mut crush, last);
             }
         }
     }
@@ -5510,7 +5959,7 @@ fn round_cavity(
 /// bleeding one at the same distance), crushed as effect `i`'s cavity
 /// (pushed to `crush`). How many.
 fn tear(
-    parts: &FxMap<(BodyId, PartIx), Vec<&Placed>>,
+    bodies: &[PlacedBody],
     key: &VoxelKey,
     reach: i32,
     want: usize,
@@ -5518,22 +5967,39 @@ fn tear(
     crush: &mut Vec<(usize, VoxelKey)>,
     i: usize,
 ) -> usize {
-    let Some(part) = parts.get(&(key.body, key.part)) else { return 0 };
-    let mut near: Vec<(i32, bool, VoxelKey)> = part
+    let Some((_, part, ..)) = bodies.iter().find(|(body, ..)| *body == key.body) else { return 0 };
+    // VoxelKey sorts by body, part, x, y, z. Skip all other parts and
+    // columns before the exact distance test and the original tie-break.
+    let min = (key.part, i32::from(key.x) - reach);
+    let max = (key.part, i32::from(key.x) + reach);
+    let lo = part.partition_point(|p| (p.key.part, i32::from(p.key.x)) < min);
+    let hi = part.partition_point(|p| (p.key.part, i32::from(p.key.x)) <= max);
+    let mut near: Vec<(i32, bool, VoxelKey)> = part[lo..hi]
         .iter()
+        .filter(|p| p.row.state == VoxelState::Intact)
         .filter_map(|p| {
             let d = [p.key.x - key.x, p.key.y - key.y, p.key.z - key.z].map(i32::from);
             let cheb = d[0].abs().max(d[1].abs()).max(d[2].abs());
             (cheb <= reach && !touched.contains(&p.key)).then(|| (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], !crate::wounds::bleeds(p.row.tissue), p.key.clone()))
         })
         .collect();
-    near.sort_unstable(); // (keys are unique: the same order)
-    let got = near.len().min(want);
+    nearest(&mut near, want);
+    let got = near.len();
     for (_, _, key) in near.into_iter().take(got) {
         touched.insert(key.clone());
         crush.push((i, key));
     }
     got
+}
+
+// The last component of each candidate is its unique voxel key. The
+// selected prefix therefore has exactly the full sort's tie order.
+fn nearest<T: Ord>(near: &mut Vec<T>, count: usize) {
+    if near.len() > count {
+        near.select_nth_unstable(count);
+        near.truncate(count);
+    }
+    near.sort_unstable();
 }
 
 /// Firearms, slice 1 (the design's section 6.5): a round plate stopped
@@ -5562,20 +6028,38 @@ fn behind_plate(
     let count = usize::try_from((units / 15).clamp(2, 9)).unwrap_or(2);
     let at = cell.world_mm;
     let touched: HashSet<&VoxelKey> = outcome.effects.iter().map(|(k, _)| k).collect();
+    let limit = 12 * i64::from(crate::voxels::VOXEL_MM).pow(2);
     let mut near: Vec<(i64, VoxelKey)> = placed
         .iter()
-        .filter(|p| p.row.state == VoxelState::Intact && !touched.contains(&p.key))
-        .map(|p| {
+        .filter(|p| p.row.state == VoxelState::Intact)
+        .filter_map(|p| {
             let d = [0, 1, 2].map(|i| i64::from((p.world_mm[i] - at[i]) as i32));
-            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2], p.key.clone())
+            let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            (d2 <= limit && !touched.contains(&p.key)).then(|| (d2, p.key.clone()))
         })
-        .filter(|(d2, _)| *d2 <= 2 * 2 * i64::from(crate::voxels::VOXEL_MM).pow(2) * 3)
         .collect();
-    near.sort();
-    for (_, key) in near.into_iter().take(count) {
+    nearest(&mut near, count);
+    for (_, key) in near {
         outcome.effects.push((key, Effect::Bruised(level)));
         outcome.contacts.push(Contact::Blunt);
     }
+}
+
+/// Only these contacts can drive bone inward. A torso bruise can press
+/// on an already broken rib, but a bruise cannot break the skull inward.
+fn driven_contacts(effects: &[(VoxelKey, Effect)], body: BodyId) -> (bool, bool) {
+    let (mut torso, mut head) = (false, false);
+    for (key, effect) in effects {
+        if key.body != body {
+            continue;
+        }
+        torso |= key.part == TORSO;
+        head |= key.part == HEAD && !matches!(effect, Effect::Bruised(_));
+        if torso && head {
+            break;
+        }
+    }
+    (torso, head)
 }
 
 /// (Fix-ups, call 5) Bone this blow drives inward, crushed as a blunt
@@ -5593,29 +6077,48 @@ fn behind_plate(
 ///
 /// Loose pieces are left alone. Read with the strike's own `r`. How many
 /// effects it put at the end of `outcome`'s.
-fn driven_in(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)], r: &ArenaRead<'_>) -> fold3::Result<usize> {
-    let values = tuning::effective_in(r)?;
-    let v = |key: &str| values.iter().find(|(k, _)| k == key).map_or(0, |(_, v)| *v).max(0) / 1000;
+fn driven_in(
+    outcome: &mut Outcome,
+    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    r: &ArenaRead<'_>,
+    values: &[(&str, i64)],
+) -> fold3::Result<usize> {
+    let v = |key: &str| values.iter().find(|(k, _)| *k == key).map_or(0, |(_, v)| *v).max(0) / 1000;
     let (rib_lung, skull_brain) = (usize::try_from(v("break.rib_lung")).unwrap_or(0), usize::try_from(v("break.skull_brain")).unwrap_or(0));
     if rib_lung == 0 && skull_brain == 0 {
         return Ok(0);
     }
-    let (crack, crush) = breaks::skull_pm(&values);
     let cheb = |a: [i16; 3], b: [i16; 3]| (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).abs()).max().unwrap_or(0);
     let mut extra: Vec<(VoxelKey, u8)> = Vec::new();
     for (body, placed, _, _) in placed_bodies {
         if crate::schema::is_loose(*body) {
             continue;
         }
-        let mine: Vec<(VoxelKey, Effect)> = outcome.effects.iter().filter(|(k, _)| k.body == *body).cloned().collect();
-        if mine.is_empty() {
+        let (torso, head) = driven_contacts(&outcome.effects, *body);
+        let check_skull = head && skull_brain > 0;
+        // Only ribs broken before this hit can be driven into the lung.
+        // Check this before loading the body's shape and its spawn cage.
+        let mut broken = Vec::new();
+        if torso && rib_lung > 0 && crate::creature::row_of(r, *body)?.breathes {
+            for row in r.breaks.range((*body, TORSO, 0)..=(*body, TORSO, u8::MAX)) {
+                let ((_, _, segment), b) = row?;
+                if b.level >= breaks::FULLY {
+                    broken.push(segment);
+                }
+            }
+        }
+        if !check_skull && broken.is_empty() {
             continue;
         }
+        let mine = outcome.effects.iter().filter(|(k, _)| k.body == *body);
         let cage = breaks::cage_for(&crate::growth::formed(r, *body)?);
         let touched: HashSet<VoxelKey> = outcome.effects.iter().map(|(k, _)| k.clone()).chain(extra.iter().map(|(k, _)| k.clone())).collect();
         // the intact voxels of `tissue` in `part` nearest `from` (within
         // three cells), at most `n`, none already struck
         let nearest = |part: PartIx, tissue: Tissue, from: &[[i16; 3]], n: usize, taken: &HashMap<VoxelKey, u8>| -> Vec<(VoxelKey, u8)> {
+            if n == 0 || from.is_empty() {
+                return Vec::new();
+            }
             let mut near: Vec<(i32, VoxelKey, u8)> = placed
                 .iter()
                 .filter(|p| p.key.part == part && p.row.tissue == tissue && p.row.state == VoxelState::Intact)
@@ -5634,14 +6137,11 @@ fn driven_in(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, Bones
             near.into_iter().take(n).map(|(_, k, code)| (k, code)).collect()
         };
         let mut mine_extra: HashMap<VoxelKey, u8> = HashMap::new();
-        if rib_lung > 0 && crate::creature::row_of(r, *body)?.breathes {
+        if !broken.is_empty() {
             let mut met: Vec<[i16; 3]> = Vec::new();
-            for row in r.breaks.range((*body, TORSO, 0)..=(*body, TORSO, u8::MAX)) {
-                let ((_, _, segment), b) = row?;
+            for segment in broken {
                 let Some(rib) = cage.ribs.iter().find(|x| x.segment == segment) else { continue };
-                if b.level >= breaks::FULLY
-                    && mine.iter().any(|(k, _)| k.part == TORSO && rib.cells.iter().any(|c| cheb(*c, [k.x, k.y, k.z]) <= 2))
-                {
+                if mine.clone().any(|(k, _)| k.part == TORSO && rib.cells.iter().any(|c| cheb(*c, [k.x, k.y, k.z]) <= 2)) {
                     met.extend(&rib.cells);
                 }
             }
@@ -5649,15 +6149,15 @@ fn driven_in(outcome: &mut Outcome, placed_bodies: &[(BodyId, Vec<Placed>, Bones
                 mine_extra.insert(k, code);
             }
         }
-        if skull_brain > 0 && !cage.skull.is_empty() {
+        if check_skull && !cage.skull.is_empty() {
             let skull: HashSet<[i16; 3]> = cage.skull.iter().copied().collect();
-            let hit: Vec<[i16; 3]> = mine
-                .iter()
+            let hit: Vec<[i16; 3]> = mine.clone()
                 .filter(|(k, e)| k.part == HEAD && !matches!(e, Effect::Bruised(_)) && skull.contains(&[k.x, k.y, k.z]))
                 .map(|(k, _)| [k.x, k.y, k.z])
                 .collect();
             if !hit.is_empty() {
-                let effects: HashMap<&VoxelKey, Effect> = mine.iter().map(|(k, e)| (k, *e)).collect();
+                let (crack, crush) = breaks::skull_pm(values);
+                let effects: HashMap<&VoxelKey, Effect> = mine.map(|(k, e)| (k, *e)).collect();
                 let head: Vec<([i16; 3], VoxelRow)> = placed
                     .iter()
                     .filter(|p| p.key.part == HEAD)
@@ -6473,11 +6973,65 @@ fn parried_opening(
     Ok(parry::open_ms(weight, grip, pk))
 }
 
-/// The first weapon held by a posed target that the blade meets along the
-/// path (the earliest meeting; between equals, the target named first,
-/// then its left hand): the body, what it holds there, where it is placed
-/// (its solid, which says how many hands hold it), and the meeting. The blade's zones are `weapon`'s (the shape
-/// it strikes with).
+/// These lookups all use the committed state at the start of this strike.
+/// Keep one inventory per body until the write returns. Live item checks
+/// still use the transaction, and a nested explosion starts a fresh read.
+#[derive(Default)]
+struct TargetItems {
+    stowed: bool,
+    armour: Vec<ItemId>,
+    heavy: HashSet<ItemId>,
+    rolls: Vec<(u8, ItemId)>,
+    grenades: crate::grenade::Belt,
+    lodged: Vec<(ItemId, crate::schema::ItemRow)>,
+}
+
+fn target_items(
+    r: &ArenaRead<'_>,
+    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+) -> fold3::Result<FxMap<BodyId, TargetItems>> {
+    let mut by_body = FxMap::default();
+    for (body, ..) in placed_bodies {
+        if by_body.contains_key(body) {
+            continue;
+        }
+        let held = crate::items::held(r, crate::schema::Holder::Body(*body))?;
+        let mut mine = TargetItems {
+            grenades: crate::grenade::Belt::from_items(*body, &held),
+            ..TargetItems::default()
+        };
+        // Armour and lodged items stay in item ID order. Belt rolls are
+        // visited in slot order, breaking ties by ID as in bandage::belt_of.
+        for (id, row) in held {
+            match row.at {
+                Place::Stowed { body: b } if b == *body => mine.stowed = true,
+                Place::Armour { body: b, .. } if b == *body => {
+                    mine.armour.push(id);
+                    if row.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
+                        mine.heavy.insert(id);
+                    }
+                }
+                Place::Belt { body: b, slot } if b == *body && row.weapon == crate::bandage::ROLL => {
+                    mine.rolls.push((slot, id));
+                }
+                Place::Lodged { body: b, .. } if b == *body => mine.lodged.push((id, row)),
+                _ => {}
+            }
+        }
+        mine.rolls.sort_unstable();
+        by_body.insert(*body, mine);
+    }
+    Ok(by_body)
+}
+
+/// Shared by cells of the same material during one projection. Keep missing
+/// rows too, so the grenade cache can detect a material added between hits.
+struct ArmourMaterial {
+    value: Option<ItemMaterial>,
+    plate: bool,
+    soft: bool,
+}
+
 /// Items as matter, slice 3a-2: for each placed body, its voxels followed
 /// by the armour it wears placed with its bones (`None` when it wears none,
 /// so its group is its voxels alone), and what each armour voxel is.
@@ -6485,48 +7039,54 @@ fn parried_opening(
 fn place_armour(
     r: &ArenaRead<'_>,
     placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    inventories: &FxMap<BodyId, TargetItems>,
+    mut cache: Option<&mut Option<fragment_armour::Layers>>,
 ) -> fold3::Result<(Vec<Option<Vec<Placed>>>, Option<Worn>)> {
-    let mut by_body: HashMap<BodyId, Vec<ItemId>> = HashMap::new();
-    let mut heavy: HashSet<ItemId> = HashSet::new();
-    // (performance pass, slice 4: the placed bodies' items, not every item)
-    for (b, ..) in placed_bodies {
-        if by_body.contains_key(b) {
-            continue;
-        }
-        let mine = by_body.entry(*b).or_default();
-        for (id, i) in crate::items::held(r, crate::schema::Holder::Body(*b))? {
-            if let Place::Armour { body, .. } = i.at
-                && body == *b
-            {
-                mine.push(id);
-                if i.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
-                    heavy.insert(id);
-                }
-            }
-        }
-    }
     let knobs = ArmourKnobs::read(r)?;
     let mut out = Vec::new();
     let (mut start, mut cells) = (Vec::new(), Vec::new());
     let mut any = false;
-    let mut mats: HashMap<u8, Option<ItemMaterial>> = HashMap::new();
+    // Unknown IDs all resolve to the same empty material name.
+    const UNKNOWN: usize = crate::items::MATERIALS.len();
+    let mut mats: [Option<ArmourMaterial>; UNKNOWN + 1] = [const { None }; UNKNOWN + 1];
     for (body, placed, bones, _) in placed_bodies {
         start.push(placed.len());
         let mut mine = Vec::new();
         let mut all: Option<Vec<Placed>> = None;
-        for &item in by_body.get(body).map_or(&[][..], |v| v.as_slice()) {
+        let items = inventories[body].armour.as_slice();
+        let heavy = &inventories[body].heavy;
+        if placed_bodies.len() == 1
+            && let Some(slot) = cache.as_deref_mut()
+            && let Some(layers) = slot
+        {
+            if let Some((all, mine)) = layers.refresh(r, *body, bones, items, heavy, knobs, placed) {
+                any = !mine.is_empty();
+                out.push(any.then_some(all));
+                cells.push(mine);
+                continue;
+            }
+            *slot = None;
+        }
+        for &item in items {
+            let (thick_pm, thick_dent_pm) = if heavy.contains(&item) {
+                (knobs.heavy_pm, knobs.heavy_dent_pm)
+            } else {
+                (1000, 1000)
+            };
             for row in r.item_voxels.range((item, 0)..=(item, u16::MAX)) {
                 let ((_, index), v) = row?;
-                if !mats.contains_key(&v.material) {
-                    let name = crate::items::MATERIALS.get(usize::from(v.material)).copied().unwrap_or("");
-                    mats.insert(v.material, r.item_materials.get(&name.to_string())?);
+                let i = usize::from(v.material).min(UNKNOWN);
+                if mats[i].is_none() {
+                    let name = crate::items::MATERIALS.get(i).copied().unwrap_or("");
+                    mats[i] = Some(ArmourMaterial {
+                        value: r.item_materials.get(&name.to_string())?,
+                        plate: matches!(name, "steel" | "iron" | "ceramic"),
+                        soft: matches!(name, "cloth" | "leather" | "padding" | "aramid"),
+                    });
                 }
-                let Some(Some(material)) = mats.get(&v.material).cloned() else { continue };
+                let Some(ArmourMaterial { value: Some(material), plate, soft }) = &mats[i] else { continue };
                 let bone = rig::bone_of(v.part, v.y);
-                let m = &bones[bone];
-                let s = VOXEL_MM as f32;
-                let l = [f32::from(v.x) * s, f32::from(v.y) * s, f32::from(v.z) * s];
-                let world_mm = [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i]);
+                let world_mm = pose::cell_world(&bones[bone], v.x, v.y, v.z);
                 let list = all.get_or_insert_with(|| placed.clone());
                 list.push(Placed {
                     key: VoxelKey { body: *body, part: v.part, x: v.x, y: v.y, z: v.z },
@@ -6538,15 +7098,19 @@ fn place_armour(
                     bone: bone as u8,
                     world_mm,
                 });
-                let (thick_pm, thick_dent_pm) = if heavy.contains(&item) { (knobs.heavy_pm, knobs.heavy_dent_pm) } else { (1000, 1000) };
-                // (creatures, slice 4: the works plate's iron is plate too)
-                // (shellshock: and power armour's ceramic; its aramid is soft)
-                let plate = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"steel") | Some(&"iron") | Some(&"ceramic"));
-                let soft = matches!(crate::items::MATERIALS.get(usize::from(v.material)), Some(&"cloth") | Some(&"leather") | Some(&"padding") | Some(&"aramid"));
-                let brittle = material.shatter_pm > 0;
-                mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate, soft, brittle });
+                mine.push(ArmourCell {
+                    item, index, material: material.clone(), material_id: v.material,
+                    pushed: v.state == crate::items::PUSHED, mark: v.mark,
+                    thick_pm, thick_dent_pm, plate: *plate, soft: *soft, brittle: material.shatter_pm > 0,
+                });
                 any = true;
             }
+        }
+        if placed_bodies.len() == 1
+            && let Some(slot) = cache.as_deref_mut()
+            && all.is_some()
+        {
+            *slot = fragment_armour::Layers::capture(r, *body, bones, items, heavy, knobs, &mats);
         }
         out.push(all);
         cells.push(mine);
@@ -6599,6 +7163,35 @@ fn shatter(outcome: &mut Outcome, armoured: &[Option<Vec<Placed>>], w: &Worn, mm
     }
 }
 
+// A shot asks for one surface normal per group, at its first armour
+// contact. Scan the group's tissue and equipment once, keeping only the
+// 5×5×5 neighbourhood in one mask. Overlapping layers count as one cell.
+// The sums are small integers, so placement order cannot affect them.
+fn group_armour_share_pm((placed, bones): Group<'_>, i: usize, travel: V3) -> i64 {
+    let p = &placed[i];
+    let mut seen = 0u128;
+    let mut out = [0.0; 3];
+    for q in placed {
+        if q.key.part != p.key.part {
+            continue;
+        }
+        let dx = q.key.x.wrapping_sub(p.key.x);
+        let dy = q.key.y.wrapping_sub(p.key.y);
+        let dz = q.key.z.wrapping_sub(p.key.z);
+        if !(-2..=2).contains(&dx) || !(-2..=2).contains(&dy) || !(-2..=2).contains(&dz) {
+            continue;
+        }
+        let bit = 1u128 << ((dx + 2) * 25 + (dy + 2) * 5 + (dz + 2));
+        if seen & bit == 0 {
+            seen |= bit;
+            out[0] -= f64::from(dx);
+            out[1] -= f64::from(dy);
+            out[2] -= f64::from(dz);
+        }
+    }
+    armour_incidence_pm(p, bones, out, travel)
+}
+
 /// The bow, slice 2 (the design's section 7, the angle): the share of an
 /// arrow travelling `travel` (world) that goes into the armour voxel `p`,
 /// per mille: the cosine of the angle between its way and the surface's
@@ -6624,6 +7217,10 @@ pub fn armour_share_pm(p: &Placed, bones: &Bones, occupied: &HashSet<(PartIx, i1
             }
         }
     }
+    armour_incidence_pm(p, bones, out, travel)
+}
+
+fn armour_incidence_pm(p: &Placed, bones: &Bones, out: V3, travel: V3) -> i64 {
     let Some(m) = bones.get(usize::from(p.bone)) else { return 1000 };
     let n: V3 = [0, 1, 2].map(|r| f64::from(m[r]) * out[0] + f64::from(m[4 + r]) * out[1] + f64::from(m[8 + r]) * out[2]);
     let (nl, tl) = (norm(n), norm(travel));
@@ -6745,13 +7342,22 @@ fn first_weapon_met(
     req: &Request,
     posed: &[(BodyId, Pose)],
     weapon: &Weapon,
+    fragment_items: Option<&FxMap<BodyId, TargetItems>>,
 ) -> fold3::Result<Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)>> {
+    // Only for one fragment target, using this strike's inventory. Blood
+    // and breath settlement can drop held items, but nothing before this
+    // meeting can stow one. A new fragment always takes a fresh inventory.
+    // Keep live reads for the hands and for any possible stowed item.
+    let unstowed = match req.targets.as_slice() {
+        [t] if fragment_items.and_then(|m| m.get(&t.body)).is_some_and(|i| !i.stowed) => Some(t.body),
+        _ => None,
+    };
     let blade: Vec<(i32, i32, i32)> = weapon
         .zones
         .iter()
         .map(|z| (z.from_mm, z.to_mm, z.half_thickness_mm))
         .collect();
-    first_met_along(tx, req.attacker, posed, &req.path, req.span_ms, &blade)
+    first_met_along(tx, req.attacker, posed, &req.path, req.span_ms, &blade, unstowed)
 }
 
 /// (The flail, slice 4) The first held (or stowed) weapon or shield of
@@ -6772,7 +7378,7 @@ fn chain_met(
     let mut first: Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)> = None;
     for j in 0..points.saturating_sub(1) {
         let path: Vec<Sample> = claim.chains.iter().map(|c| Sample { base: c[j], tip: c[j + 1] }).collect();
-        if let Some(met) = first_met_along(tx, req.attacker, &others, &path, req.span_ms, &blade)?
+        if let Some(met) = first_met_along(tx, req.attacker, &others, &path, req.span_ms, &blade, None)?
             && first.as_ref().is_none_or(|f| met.3.sample_pm < f.3.sample_pm)
         {
             first = Some(met);
@@ -6791,25 +7397,24 @@ fn first_met_along(
     path: &[Sample],
     span_ms: i32,
     blade: &[(i32, i32, i32)],
+    unstowed: Option<BodyId>,
 ) -> fold3::Result<Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)>> {
     let mut first: Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)> = None;
     for (body, pose) in posed {
         let holding = wield::held_by(tx, *body)?;
         let held: Vec<wield::Held<'_>> = holding.iter().map(wield::Holding::held).collect();
-        let mut placed: Vec<(wield::Holding, wield::Solid)> = holding
-            .iter()
-            .cloned()
-            .zip(wield::solids(pose, &held))
-            .collect();
+        let solids = wield::solids(pose, &held);
         // (stage 3D-4: its stowed item too, where it rests, after what it
         // holds; never the striker's own)
-        if *body != attacker
+        let stowed = if *body != attacker && unstowed != Some(*body)
             && let Some(h) = wield::stowed_by(tx, *body)?
             && let Some(solid) = wield::stow_place(pose, &h.weapon)
         {
-            placed.push((h, solid));
-        }
-        for (h, solid) in placed {
+            Some((h, solid))
+        } else {
+            None
+        };
+        for (h, solid) in holding.into_iter().zip(solids).chain(stowed) {
             let Some(m) = clash::meeting(path, span_ms, blade, &solid) else {
                 continue;
             };
@@ -6858,8 +7463,11 @@ impl Blow<'_> {
             let Some(&head_before) = self.lives.get(&body) else {
                 continue;
             };
-            let (_, held) = caps::read_in(tx, body)?;
             if tx.deaths.get(&body)?.is_some() {
+                continue;
+            }
+            let alive = tx.caps.get(&(body, caps::ALIVE))? == Some(true);
+            if alive && !self.halved.contains(&body) {
                 continue;
             }
             let head_off = self.head_off.get(&body).copied().unwrap_or(0);
@@ -6876,7 +7484,7 @@ impl Blow<'_> {
             if halved {
                 tx.down.upsert(body, crate::blood::DEAD)?;
                 crate::blood::let_go(tx, body, self.now_ms)?;
-            } else if held & (1 << caps::ALIVE) != 0 {
+            } else if alive {
                 continue;
             }
             let cause = if head {
@@ -6950,34 +7558,23 @@ fn most_frequent(counts: &[usize; 3]) -> Option<Contact> {
         })
 }
 
-/// Each target that is not loose and is alive as committed in `r`, with
-/// how many head voxels it has.
-fn lives_before(r: &ArenaRead<'_>, req: &Request) -> fold3::Result<HashMap<BodyId, usize>> {
+/// Count every head voxel, including crushed or charred ones. The pose
+/// already contains the same committed tissue in VoxelKey order. Armour
+/// has not been appended yet.
+fn lives_before(
+    r: &ArenaRead<'_>,
+    targets: &[PlacedBody],
+) -> fold3::Result<HashMap<BodyId, usize>> {
     let mut lives = HashMap::new();
-    for t in &req.targets {
-        let body = t.body;
-        if crate::schema::is_loose(body) || caps::read(r, body)?.1 & (1 << caps::ALIVE) == 0 {
+    for &(body, ref placed, ..) in targets {
+        if crate::schema::is_loose(body) || r.caps.get(&(body, caps::ALIVE))? != Some(true) {
             continue;
         }
-        let head = r
-            .voxels
-            .range(part_range(body, HEAD))
-            .try_fold(0usize, |n, row| row.map(|_| n + 1))?;
+        const { assert!(HEAD == 0) };
+        let head = placed.partition_point(|p| p.key.part == HEAD);
         lives.insert(body, head);
     }
     Ok(lives)
-}
-
-/// Every voxel key of `body`'s `part`.
-fn part_range(body: BodyId, part: PartIx) -> std::ops::RangeInclusive<VoxelKey> {
-    let at = |c: i16| VoxelKey {
-        body,
-        part,
-        x: c,
-        y: c,
-        z: c,
-    };
-    at(i16::MIN)..=at(i16::MAX)
 }
 
 /// The identity transform: position 0, quaternion (0, 0, 0, 1) × 10000.
@@ -7005,11 +7602,11 @@ struct SeverKnobs {
 }
 
 impl SeverKnobs {
-    fn from(values: &[(String, i64)]) -> SeverKnobs {
+    fn from(values: &[(&str, i64)]) -> SeverKnobs {
         let get = |key: &str| {
             values
                 .iter()
-                .find(|(k, _)| k == key)
+                .find(|(k, _)| *k == key)
                 .map(|(_, v)| *v)
                 .expect("every sever knob is in tuning::KNOBS")
         };
@@ -7039,6 +7636,25 @@ struct Freed<'a> {
     cells: &'a [sever::Cell],
 }
 
+// Fold3's typed table writes read the previous value. An out-of-order
+// edit makes that next read remerge the pending run. Sorting *all* edits
+// once avoids rebuilding a growing run for each cell of a severed limb.
+// A stable sort keeps a crush followed by a removal in precisely that
+// order. No edits cross strike or transaction boundaries.
+fn write_tissue(
+    tx: &ArenaWrite<'_>,
+    mut edits: Vec<(VoxelKey, Option<VoxelRow>)>,
+) -> fold3::Result<()> {
+    edits.sort_by(|a, b| a.0.cmp(&b.0));
+    for (key, row) in edits {
+        match row {
+            Some(row) => tx.voxels.upsert(key, row)?,
+            None => { tx.voxels.remove(&key)?; }
+        }
+    }
+    Ok(())
+}
+
 impl Freed<'_> {
     /// Walk the body for what came loose and write it: crumbs removed,
     /// each free group moved to a new body with a `pieces` row and its
@@ -7052,40 +7668,31 @@ impl Freed<'_> {
         outcome: &Outcome,
         knobs: &SeverKnobs,
         now_ms: u64,
+        tissue: &mut Vec<(VoxelKey, Option<VoxelRow>)>,
     ) -> fold3::Result<(sever::Split, u32, Vec<(BodyId, Vec<VoxelKey>)>)> {
         let cells = self.cells;
         // skin holds in a row nothing has been taken from (against the
         // body's own shape at spawn: stats and builds)
-        let whole = sever::whole_rows_for(cells, &crate::growth::formed(&tx.read(), self.body)?);
+        let build = crate::growth::formed(&tx.read(), self.body)?;
         // (creatures, slice 3: a kind may hold by its own number, the
         // skeleton's bone by one bone neighbour)
         let bridge_min = match crate::creature::row_in(tx, self.body)?.holds_by {
             Some(key) => u32::try_from(crate::tuning::value_in(&tx.read(), key)?.max(0) / 1000).unwrap_or(u32::MAX),
             None => knobs.bridge_min,
         };
-        let split = sever::split_with(
-            cells,
-            self.origin.anchor,
-            bridge_min,
-            knobs.crumb_max,
-            &|c| whole.contains(&(c.key.part, c.key.y)),
-        );
+        let split = sever::split_for(cells, self.origin.anchor, bridge_min, knobs.crumb_max, &build);
         let mut gone = 0u32;
         for &i in split.crumbs.iter().chain(&split.torn) {
-            tx.voxels.remove(&cells[i].key)?;
+            tissue.push((cells[i].key.clone(), None));
             gone += 1;
         }
         if split.free.is_empty() {
             return Ok((split, gone, Vec::new()));
         }
 
-        let world: HashMap<&VoxelKey, [f32; 3]> =
-            self.placed.iter().map(|p| (&p.key, p.world_mm)).collect();
+        let world = surviving_positions(self.placed, cells);
         let world_of = |ix: &[usize]| -> Vec<V3> {
-            ix.iter()
-                .filter_map(|&i| world.get(&cells[i].key))
-                .map(|w| w.map(f64::from))
-                .collect()
+            ix.iter().map(|&i| world[i].map(f64::from)).collect()
         };
         let rest = world_of(&split.kept);
         // the momentum the blade still had when it last met this body
@@ -7100,15 +7707,6 @@ impl Freed<'_> {
         };
         let blade = blade_velocity(&req.path, req.span_ms, interval);
 
-        // Every old key is removed before any new key is written: in fold3,
-        // alternating removes and inserts in one transaction costs time
-        // that grows with the square of the rows touched (about 26 µs a
-        // voxel at 4000 voxels, against 0.6 µs with all removes first).
-        for group in &split.free {
-            for &i in group {
-                tx.voxels.remove(&cells[i].key)?;
-            }
-        }
         let mut made = Vec::new();
         // (the shape it was made in: slice 3)
         let figures = crate::growth::formed(&tx.read(), self.body)?;
@@ -7124,7 +7722,8 @@ impl Freed<'_> {
                     body: id,
                     ..c.key.clone()
                 };
-                tx.voxels.upsert(key.clone(), c.row.clone())?;
+                tissue.push((c.key.clone(), None));
+                tissue.push((key.clone(), Some(c.row.clone())));
                 if let Some(n) = count.get_mut(c.key.part as usize) {
                     *n += 1;
                 }
@@ -7178,7 +7777,7 @@ fn swell(
     tx: &mut ArenaWrite<'_>,
     bodies: &[BodyId],
     shut: &[(BodyId, u8, u8)],
-    values: &[(String, i64)],
+    values: &[(&str, i64)],
     now_ms: u64,
 ) -> fold3::Result<()> {
     let knob = |level: u8| {
@@ -7190,10 +7789,15 @@ fn swell(
             .expect("every sight.shut knob is in tuning::KNOBS")
     };
     for &body in bodies {
-        let (_, held) = caps::read_in(tx, body)?;
-        for eye in 0..2u8 {
+        // With no deadline to clear or swelling to add, the eyes need
+        // no live view read, even if the blow just destroyed one.
+        let deadlines = [tx.shut.get(&(body, 0))?, tx.shut.get(&(body, 1))?];
+        if deadlines == [None, None] && !shut.iter().any(|&(b, _, _)| b == body) {
+            continue;
+        }
+        let held = caps::held_in(tx, body)?;
+        for (eye, row) in (0..2u8).zip(deadlines) {
             let has = held & (1 << (caps::EYE_LEFT + eye)) != 0;
-            let row = tx.shut.get(&(body, eye))?;
             if !has {
                 if row.is_some() {
                     tx.shut.remove(&(body, eye))?;
@@ -7218,10 +7822,10 @@ fn swell(
 }
 
 /// `blood.max_wounds` in whole wounds.
-pub(crate) fn max_wounds(values: &[(String, i64)]) -> usize {
+pub(crate) fn max_wounds(values: &[(impl AsRef<str>, i64)]) -> usize {
     values
         .iter()
-        .find(|(k, _)| k == "blood.max_wounds")
+        .find(|(k, _)| k.as_ref() == "blood.max_wounds")
         .map_or(0, |(_, v)| {
             usize::try_from(v.max(&0) / 1000).unwrap_or(usize::MAX)
         })
@@ -7302,8 +7906,17 @@ impl Cut<'_> {
             }
         }
         let alive: Vec<bool> = owner.iter().map(Option::is_some).collect();
-        // `None` when no voxel of the wound's part is left
-        let owner_of = |w: &Wound| wounds::nearest(cells, &alive, w).and_then(|i| owner[i]);
+        // Cells stay in part order. When no piece came off, the first
+        // surviving cell of the part has the same owner as the nearest.
+        let owner_of = |w: &Wound| {
+            let start = cells.partition_point(|c| c.key.part < w.part);
+            let end = start + cells[start..].partition_point(|c| c.key.part == w.part);
+            if split.free.is_empty() {
+                return alive[start..end].iter().any(|&v| v).then_some(self.body);
+            }
+            wounds::nearest(&cells[start..end], &alive[start..end], w)
+                .and_then(|i| owner[start + i])
+        };
         for (seq, w) in ledger.wounds(r, self.body)? {
             match owner_of(&w) {
                 None => ledger.remove(r, self.body, seq)?,
@@ -7311,37 +7924,41 @@ impl Cut<'_> {
                 Some(_) => {}
             }
         }
-        let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
-        let emptied: HashSet<[i32; 3]> = opened
-            .iter()
-            .filter_map(|(k, _, _)| {
-                let o = origins.get(k.part as usize)?;
-                Some([
-                    o[0] + i32::from(k.x),
-                    o[1] + i32::from(k.y),
-                    o[2] + i32::from(k.z),
-                ])
-            })
-            .chain(split.crumbs.iter().chain(&split.torn).map(|&i| cells[i].at))
-            .collect();
-        let faces = wounds::Faces::new(cells, &alive, emptied);
-        // each freed group against what the body kept, then against
-        // every later freed group
-        let sides: Vec<(BodyId, &[usize])> = std::iter::once((self.body, &split.kept[..]))
-            .chain(
-                self.made
-                    .iter()
-                    .zip(&split.free)
-                    .map(|((id, _), g)| (*id, &g[..])),
-            )
-            .collect();
-        for (j, (id, group)) in sides.iter().enumerate().skip(1) {
-            for (other, side) in sides[..j].iter() {
-                if let Some((on_other, on_group)) = faces.between(side, group, now_ms, k) {
-                    // (the freed group holds bone: a limb or part of one came off)
-                    let limb_off = holds_bone(group);
-                    ledger.add(r, *other, named(stump(on_other, limb_off)))?;
-                    ledger.add(r, *id, named(stump(on_group, limb_off)))?;
+        // There is no pair of wound faces without a detached piece.
+        // Avoid indexing the whole body for an ordinary puncture.
+        if !split.free.is_empty() {
+            let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
+            let emptied: HashSet<[i32; 3]> = opened
+                .iter()
+                .filter_map(|(k, _, _)| {
+                    let o = origins.get(k.part as usize)?;
+                    Some([
+                        o[0] + i32::from(k.x),
+                        o[1] + i32::from(k.y),
+                        o[2] + i32::from(k.z),
+                    ])
+                })
+                .chain(split.crumbs.iter().chain(&split.torn).map(|&i| cells[i].at))
+                .collect();
+            let faces = wounds::Faces::new(cells, &alive, emptied);
+            // each freed group against what the body kept, then against
+            // every later freed group
+            let sides: Vec<(BodyId, &[usize])> = std::iter::once((self.body, &split.kept[..]))
+                .chain(
+                    self.made
+                        .iter()
+                        .zip(&split.free)
+                        .map(|((id, _), g)| (*id, &g[..])),
+                )
+                .collect();
+            for (j, (id, group)) in sides.iter().enumerate().skip(1) {
+                for (other, side) in sides[..j].iter() {
+                    if let Some((on_other, on_group)) = faces.between(side, group, now_ms, k) {
+                        // (the freed group holds bone: a limb or part of one came off)
+                        let limb_off = holds_bone(group);
+                        ledger.add(r, *other, named(stump(on_other, limb_off)))?;
+                        ledger.add(r, *id, named(stump(on_group, limb_off)))?;
+                    }
                 }
             }
         }
@@ -7473,8 +8090,6 @@ impl Blunt<'_> {
     }
 }
 
-/// The blade tip's velocity over path interval `interval` (samples `k` and
-/// `k + 1`), mm/s: the samples are evenly spaced over `span_ms`.
 /// (Creatures, slice 4, design 8.4) Each worn works plate of `torn` (item
 /// → how many of its voxels this blow took off or pushed in) that lost
 /// more than `auto.knock_pm` of the voxels it had (as committed, before
@@ -7505,7 +8120,7 @@ fn knock_off(tx: &mut ArenaWrite<'_>, torn: &HashMap<ItemId, usize>, heavy: &[It
     for (item, n) in items {
         let Some(row) = tx.items.get(&item)? else { continue };
         let Place::Armour { body, piece } = row.at else { continue };
-        let had = tx.read().item_voxels.range((item, 0)..=(item, u16::MAX)).count();
+        let had = crate::items::voxel_count(&tx.read(), item)?;
         if had == 0 {
             continue;
         }
@@ -7521,6 +8136,8 @@ fn knock_off(tx: &mut ArenaWrite<'_>, torn: &HashMap<ItemId, usize>, heavy: &[It
     Ok(())
 }
 
+/// The blade tip's velocity over path interval `interval` (samples `k` and
+/// `k + 1`), mm/s: the samples are evenly spaced over `span_ms`.
 fn blade_velocity(path: &[Sample], span_ms: i32, interval: usize) -> V3 {
     if path.len() < 2 {
         return [0.0; 3];
@@ -7654,16 +8271,21 @@ fn release(
     let mut items = Vec::new();
     for t in &req.targets {
         let body = t.body;
-        let (_, held) = caps::read_in(tx, body)?;
+        let left = tx.holds.get(&(body, bodies::LEFT))?;
+        let right = tx.holds.get(&(body, bodies::RIGHT))?;
+        if left.is_none() && right.is_none() {
+            continue;
+        }
+        let held = caps::held_in(tx, body)?;
         // an unconscious body lets go as a dead one does
         let conscious = held & (1 << caps::CONSCIOUS) != 0;
         // (hand, item) for each hand that holds something, and its fate
         let mut holding: Vec<(u8, ItemId, HandFate)> = Vec::new();
-        for (hand, part, grasp) in [
-            (bodies::LEFT, LEFT_HAND, caps::GRASP_LEFT),
-            (bodies::RIGHT, RIGHT_HAND, caps::GRASP_RIGHT),
+        for (hand, part, grasp, item) in [
+            (bodies::LEFT, LEFT_HAND, caps::GRASP_LEFT, left),
+            (bodies::RIGHT, RIGHT_HAND, caps::GRASP_RIGHT, right),
         ] {
-            let Some(item) = tx.holds.get(&(body, hand))? else {
+            let Some(item) = item else {
                 continue;
             };
             // the piece from this body holding most of the hand
@@ -7942,6 +8564,25 @@ pub(crate) fn limit_pieces(
     spared: &[BodyId],
     made: usize,
 ) -> fold3::Result<Vec<BodyId>> {
+    limit_pieces_with_count(tx, max, spared, made, None)
+}
+
+fn limit_pieces_with_count(
+    tx: &mut ArenaWrite<'_>,
+    max: usize,
+    spared: &[BodyId],
+    made: usize,
+    mut cache: Option<&mut Option<fragment_debris::Count>>,
+) -> fold3::Result<Vec<BodyId>> {
+    if let Some(slot) = cache.as_deref_mut()
+        && let Some(count) = slot
+    {
+        match count.refresh() {
+            Some(n) if n + made <= max => return Ok(Vec::new()),
+            Some(_) => {} // Resolve overflow with the current spared ids and resting order.
+            None => *slot = None,
+        }
+    }
     let r = tx.read();
     let mut total = made;
     // (moving, born, id): resting first
@@ -7951,13 +8592,16 @@ pub(crate) fn limit_pieces(
         // (persistence: a corpse or a dropped item is never taken; only
         // debris counts against the limit)
         // (loot: nor a severed part someone carries)
-        if p.kind != Kind::Piece || crate::gear::is_parked(&p) {
+        if !fragment_debris::counts(&p) {
             continue;
         }
         total += 1;
         if !spared.contains(&id) {
             candidates.push((!p.rested, p.born_ms, id));
         }
+    }
+    if let Some(slot) = cache {
+        slot.get_or_insert_with(|| fragment_debris::Count::new(&r, total - made));
     }
     if total <= max {
         return Ok(Vec::new());
@@ -8135,16 +8779,14 @@ fn charge_allowed(claim: i32, ready: Option<u64>, knobs: &Knobs, now_ms: u64) ->
 }
 
 /// The `strike.*` tuning values as committed in `r`.
+#[cfg(test)]
 fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
-    let values = tuning::effective_in(r)?;
-    let get = |key: &str| {
-        values
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| *v)
-            .expect("every strike knob is in tuning::KNOBS")
-    };
-    Ok(Knobs {
+    Ok(knobs_from(&tuning::snapshot_in(r)?))
+}
+
+fn knobs_from(values: &[(&str, i64)]) -> Knobs {
+    let get = |key| tuning::snapshot_value(values, key);
+    Knobs {
         cut_cost: get("strike.cut_cost"),
         crush_cost: get("strike.crush_cost"),
         speed_gain: get("strike.speed_gain"),
@@ -8167,7 +8809,7 @@ fn knobs_in(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
         // `apply_shot` lowers it for an arrow's point
         skull_pm: 1000,
         bone_drag_pm: get("strike.bone_drag_pm"),
-    })
+    }
 }
 
 /// Squared distance from `c` to the segment `a`–`b`.
@@ -8202,6 +8844,69 @@ mod tests {
         db.read(|r| body_cells(r, PLAYER)).unwrap()
     }
 
+    #[test]
+    fn driven_contacts_distinguish_torso_and_head_bruises_per_body() {
+        let hit = |body, part, effect| (VoxelKey { body, part, x: 0, y: 0, z: 0 }, effect);
+        let mut effects = vec![
+            hit(PLAYER, HIPS, Effect::Removed),
+            hit(PLAYER, HEAD, Effect::Bruised(2)),
+            hit(CLONE, HEAD, Effect::Dented(1)),
+        ];
+        assert_eq!(driven_contacts(&effects, PLAYER), (false, false));
+        assert_eq!(driven_contacts(&effects, CLONE), (false, true));
+        effects.push(hit(PLAYER, TORSO, Effect::Bruised(1)));
+        assert_eq!(driven_contacts(&effects, PLAYER), (true, false));
+        effects.push(hit(PLAYER, HEAD, Effect::Removed));
+        assert_eq!(driven_contacts(&effects, PLAYER), (true, true));
+    }
+
+    #[test]
+    fn sorted_tissue_matches_direct_writes_and_live_views() {
+        let run = |sorted: bool| {
+            let db = schema::memory();
+            bodies::ensure_spawned(&db).unwrap();
+            let changes = db.read(|r| r.voxels.subscribe());
+            let live = db.write(|tx| {
+                let mut edits = Vec::new();
+                for body in [CLONE, PLAYER] {
+                    let cells = body_cells(&tx.read(), body)?;
+                    for (i, (key, row, _)) in cells.into_iter().rev().step_by(53).enumerate() {
+                        let crushed = VoxelRow { state: VoxelState::Crushed, ..row.clone() };
+                        edits.push((key.clone(), Some(crushed.clone())));
+                        if i % 2 == 0 {
+                            // Damage, then detach or destroy the same cell.
+                            edits.push((key.clone(), None));
+                            if i % 4 == 0 {
+                                edits.push((VoxelKey { body: body + 1000, ..key }, Some(crushed)));
+                            }
+                        } else {
+                            edits.push((key, Some(VoxelRow { mark: 1, ..row })));
+                        }
+                    }
+                }
+                if sorted {
+                    write_tissue(tx, edits)?;
+                } else {
+                    for (key, value) in edits {
+                        if let Some(row) = value {
+                            tx.voxels.upsert(key, row)?;
+                        } else {
+                            tx.voxels.remove(&key)?;
+                        }
+                    }
+                }
+                let counts = tx.intact.iter().collect::<fold3::Result<Vec<_>>>()?;
+                Ok((counts, caps::read_in(tx, PLAYER)?, caps::read_in(tx, CLONE)?))
+            }).unwrap();
+            let committed = db.read(|r| r.intact.iter().collect::<fold3::Result<Vec<_>>>()).unwrap();
+            assert_eq!(live.0, committed);
+            let delta = changes.try_recv().unwrap().unwrap().changes;
+            assert!(changes.try_recv().unwrap().is_none());
+            (live, delta)
+        };
+        assert_eq!(run(true), run(false));
+    }
+
     /// The body rows (cell y) holding `part`'s Nerve voxels, low to high.
     fn nerve_rows(cells: &Cells, part: PartIx) -> Vec<i32> {
         let mut rows: Vec<i32> = cells
@@ -8227,6 +8932,122 @@ mod tests {
     }
 
     #[test]
+    fn local_armour_angles_match_full_occupancy_with_overlapping_layers() {
+        let bones = rig::matrices(&Pose::rest([0; 3], 739));
+        let voxel = |part, x, y, z, tissue| Placed {
+            key: VoxelKey { body: PLAYER, part, x, y, z },
+            row: VoxelRow { tissue, state: VoxelState::Intact, mark: 0 },
+            bone: 0,
+            world_mm: [0.0; 3],
+        };
+        let mut group = vec![
+            voxel(TORSO, 1, 0, 0, Tissue::Skin),
+            voxel(HEAD, 0, -2, 0, Tissue::Skin),
+            voxel(TORSO, 0, 0, 0, Tissue::Armor),
+            voxel(TORSO, 1, 0, 0, Tissue::Armor),
+            voxel(TORSO, 2, -2, 2, Tissue::Armor),
+            voxel(TORSO, 0, 3, 0, Tissue::Armor),
+        ];
+        for _ in 0..2 {
+            let occupied = group.iter().map(|p| (p.key.part, p.key.x, p.key.y, p.key.z)).collect();
+            for (i, p) in group.iter().enumerate() {
+                for way in [[0.0; 3], [0.0, 1.0, 0.0], [2.0, -1.0, 3.0], [-2.0, 1.0, -3.0]] {
+                    assert_eq!(group_armour_share_pm((&group, &bones), i, way),
+                        armour_share_pm(p, &bones, &occupied, way));
+                }
+            }
+            group.reverse();
+        }
+    }
+
+    #[test]
+    fn bone_culling_keeps_rotated_contacts_and_boundary_touches() {
+        let mut pose = Pose::rest([72000, 1500, -620], 1700);
+        pose.angles_cdeg[0] = 2000;
+        let runs: Vec<_> = (0..41).map(|i| {
+            let n = f64::from(i);
+            ([72000. + n, 2000. - 4. * n, -610.], [71998., 2000. + n, -617. + n])
+        }).collect();
+        for m in &rig::matrices(&pose) {
+            for run in runs.chunks(12) {
+                let bounds = segment_bounds(run);
+                for &(a, b) in run {
+                    for contact in [a, b] {
+                        let pt = to_local(m, contact);
+                        assert!(!outside_bone(bounds, m, pt, pt));
+                        assert!(!outside_bone(bounds, m, pt.map(|v| v - 1.), pt));
+                    }
+                }
+                assert!(outside_bone(bounds, m, [1e6; 3], [1e7; 3]));
+            }
+        }
+    }
+
+    #[test]
+    fn posed_connections_match_the_ordered_rest_grid_after_damage() {
+        let db = schema::memory();
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        let mut pose = Pose::rest([100, 1500, -620], 1700);
+        pose.angles_cdeg[0] = 2000;
+        let placed = db.read(|r| pose::place(r, PLAYER, &pose)).unwrap();
+        for step in [7, 73] {
+            let effects: FxMap<_, _> = placed.iter().step_by(step).enumerate().map(|(i, p)| {
+                (&p.key, [Effect::Removed, Effect::Crushed, Effect::Dented(1), Effect::Bruised(2)][i % 4])
+            }).collect();
+            let want: Cells = db.read(|r| body_cells(r, PLAYER)).unwrap().into_iter().filter_map(|(key, row, at)| {
+                let row = match effects.get(&key) {
+                    Some(e) => e.after(&row)?,
+                    None => row,
+                };
+                Some((key, row, at))
+            }).collect();
+            let surviving = surviving_cells(&placed, &effects);
+            let positions: HashMap<_, _> = placed.iter().map(|p| (&p.key, p.world_mm)).collect();
+            let world = surviving_positions(&placed, &surviving);
+            assert_eq!(world, surviving.iter().map(|c| positions[&c.key]).collect::<Vec<_>>());
+            let got: Cells = surviving.into_iter().map(|c| (c.key, c.row, c.at)).collect();
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn bounded_tears_match_full_part_search_including_ties_and_prior_damage() {
+        let db = schema::memory();
+        bodies::spawn(&db, PLAYER, "player").unwrap();
+        let pose = Pose::rest([0; 3], 0);
+        let mut placed = db.read(|r| pose::place(r, PLAYER, &pose)).unwrap();
+        for p in placed.iter_mut().step_by(11) {
+            p.row.state = VoxelState::Crushed;
+        }
+        let bodies = [(PLAYER, placed, rig::matrices(&pose), Origin {
+            frozen: pose.ints(), at: STILL, anchor: Anchor::Part(TORSO),
+        })];
+        let placed = &bodies[0].1;
+        let mut touched = FxSet::default();
+        for (i, anchor) in placed.iter().step_by(113).enumerate() {
+            let k = &anchor.key;
+            assert_eq!(find_voxel(&bodies, k), Some(anchor));
+            let reach = 3 + i as i32 % 3;
+            let mut want = Vec::new();
+            for p in placed {
+                if p.key.part != k.part || p.row.state != VoxelState::Intact || touched.contains(&p.key) {
+                    continue;
+                }
+                let d = [p.key.x - k.x, p.key.y - k.y, p.key.z - k.z].map(i32::from);
+                if d.iter().all(|v| v.abs() <= reach) {
+                    want.push((d.iter().map(|x| x*x).sum::<i32>(), !wounds::bleeds(p.row.tissue), p.key.clone()));
+                }
+            }
+            want.sort_unstable();
+            let count = [1, 2, 9, 16][i % 4];
+            let expected: Vec<_> = want.into_iter().take(count).map(|(_, _, key)| (i, key)).collect();
+            let mut got = Vec::new();
+            assert_eq!(tear(&bodies, k, reach, count, &mut touched, &mut got, i), expected.len());
+            assert_eq!(got, expected);
+        }
+    }
+
+    #[test]
     fn body_cells_are_the_rest_pose_grid() {
         let cells = fresh();
         let mut want: Vec<(PartIx, [i32; 3], Tissue)> = crate::voxels::placed();
@@ -8238,6 +9059,35 @@ mod tests {
         have.sort_by_key(|(p, c, _)| (*p, *c));
         assert_eq!(have, want);
         assert!(cells.windows(2).all(|w| w[0].0 < w[1].0), "VoxelKey order");
+    }
+
+    #[test]
+    fn kept_projections_match_the_complete_cell_walk() {
+        for (body, through) in [(fresh(), Tissue::Nerve), (fresh_skeleton(), Tissue::Bone)] {
+            let mut cells: Vec<_> = body.into_iter().map(|(key, row, at)| sever::Cell { key, row, at }).collect();
+            for step in [usize::MAX, 37, 5] {
+                for c in cells.iter_mut().skip(step).step_by(step) {
+                    c.row.state = VoxelState::Crushed;
+                }
+                let kept: Vec<_> = (0..cells.len()).filter(|i| (i + 1) % step != 0).collect();
+                let got = KeptTissue::collect(&cells, &kept, Some(through));
+                let full: Cells = kept.iter().map(|&i| {
+                    let c = &cells[i];
+                    (c.key.clone(), c.row.clone(), c.at)
+                }).collect();
+                assert_eq!(signal_through(&got.signal, through), signal_through(&full, through));
+                for left in [false, true] {
+                    let count = full.iter().filter(|(k, r, _)| k.part == TORSO && (k.x > 0) == left
+                        && r.tissue == Tissue::Lung && r.state == VoxelState::Intact).count();
+                    assert_eq!(got.lungs[usize::from(left)], count as i64);
+                }
+                let mut seen = [false; 16];
+                let bones: Vec<_> = full.iter().filter(|(k, r, _)| {
+                    !std::mem::replace(&mut seen[k.part as usize], true) || r.tissue == Tissue::Bone
+                }).map(|(k, r, _)| (k.clone(), r.clone())).collect();
+                assert_eq!(got.skeletal, bones);
+            }
+        }
     }
 
     #[test]
@@ -10977,6 +11827,198 @@ mod carve_tests {
         out
     }
 
+    #[test]
+    fn thick_slab_rows_are_the_ordered_box_difference() {
+        // Include clipped and empty ranges, touching faces, a previous
+        // row strictly inside the new one and both directions of motion.
+        let boxes = [
+            [(-2, 2), (-1, 1), (-3, 3)],
+            [(-3, 1), (0, 2), (-4, -1)],
+            [(2, 3), (-1, 2), (3, 4)],
+            [(0, 0), (0, 0), (0, 0)],
+            [(-2, 2), (-1, 1), (-1, 1)],
+            [(-2, 2), (-1, 1), (5, 7)],
+            [(1, 0), (-1, 1), (-3, 3)],
+            [(-2, 2), (1, 0), (-3, 3)],
+            [(-2, 2), (-1, 1), (1, 0)],
+        ];
+        for cells @ [(x0, x1), (y0, y1), (z0, z1)] in boxes {
+            for previous in [None].into_iter().chain(boxes.map(Some)) {
+                let mut expected = Vec::new();
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        for z in z0..=z1 {
+                            let inside = previous.is_some_and(|p| {
+                                p.into_iter().zip([x, y, z]).all(|((a, b), c)| a <= c && c <= b)
+                            });
+                            if !inside {
+                                expected.push([x, y, z]);
+                            }
+                        }
+                    }
+                }
+                let mut got = Vec::new();
+                exposed_rows(cells, previous, |x, y, a, b| {
+                    assert!(a <= b);
+                    got.extend((a..=b).map(|z| [x, y, z]));
+                });
+                assert_eq!(got, expected, "{cells:?} minus {previous:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn thick_slab_matches_full_scan_across_angles_and_clipped_faces() {
+        let bones = flat();
+        let mut placed = limb(true);
+        placed.sort_by_key(|p| p.row.tissue == Tissue::Armor);
+        let groups = [(placed.as_slice(), &bones)];
+        let weapon = crate::fall::ground(600, 400);
+        let grow = zone_grow(&weapon.zones[0]);
+        // The top layer is at y=390 mm. Check contact exactly at the
+        // grown face and a miss just beyond, in addition to centre hits.
+        let top = f32::from(ROWS - 1) * 20.0 + 10.0 + grow as f32;
+        for (axis, height) in [
+            ([300.0, 0.0, 0.0], MID_MM),
+            ([0.0, 0.0, -300.0], MID_MM),
+            ([0.0, 300.0, 0.0], MID_MM),
+            ([-180.0, 0.0, 240.0], MID_MM),
+            ([100.0, -200.0, -200.0], MID_MM),
+            ([0.0, 0.0, 300.0], top),
+            ([0.0, 0.0, 300.0], top + 0.25),
+        ] {
+            let path = [-200.0, 200.0, -200.0].map(|x| {
+                let mid = [x, height, 0.0];
+                Sample {
+                    base: [0, 1, 2].map(|i| mid[i] - axis[i]),
+                    tip: [0, 1, 2].map(|i| mid[i] + axis[i]),
+                }
+            });
+            let full = scan_meetings::<false>(
+                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, None, None, grow,
+            );
+            let pruned = meetings_in(&groups, &path, &weapon, THRUST_COS_DEFAULT, None);
+            assert_eq!(full.0.is_empty(), height > top, "{axis:?}, {height}");
+            assert_eq!(pruned.0, full.0, "{axis:?}, {height}");
+        }
+    }
+
+    #[test]
+    fn fragment_grid_tracks_cell_replacements_and_order() {
+        let mut placed = soft_block(VoxelState::Intact);
+        let mut cached = ContactGrid::default();
+        let check = |cache: &mut ContactGrid, cells: &[Placed]| {
+            let got = cache.get(cells);
+            let expected = BoneGrid::all(cells);
+            let shape = |g: &Option<BoneGrid>| g.as_ref().map(|b| (b.lo, b.dim, b.cells.clone()));
+            assert!(got.iter().map(shape).eq(expected.iter().map(shape)));
+        };
+        check(&mut cached, &placed);
+        placed[0].row.mark = 1;
+        check(&mut cached, &placed);
+        placed.swap(0, 1);
+        check(&mut cached, &placed);
+        placed[0].key.x = -13;
+        check(&mut cached, &placed);
+        placed[0].bone = (placed[0].bone + 1) % rig::BONES as u8;
+        check(&mut cached, &placed);
+        placed.remove(1);
+        check(&mut cached, &placed);
+    }
+
+    #[test]
+    fn fragment_grid_refill_preserves_contacts_and_bounds() {
+        let arms = Arms::new();
+        let bones = flat();
+        let path = through_the_middle();
+        let mut placed = limb(true);
+        placed.sort_by_key(|p| p.row.tissue == Tissue::Armor);
+        let mut grids: [ContactGrid; 2] = Default::default();
+        let check = |grids: &mut [ContactGrid; 2], cells: &[Placed]| {
+            let groups = [(cells, &bones)];
+            let cold = meetings_in(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None);
+            let warm = meetings_with_grids(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None, Some(grids), None);
+            assert!(!cold.0.is_empty());
+            assert_eq!(warm.0, cold.0);
+            let split = cells.partition_point(|p| p.row.tissue != Tissue::Armor);
+            for (cache, layer) in grids.iter().zip([&cells[..split], &cells[split..]]) {
+                let shape = |g: &Option<BoneGrid>| g.as_ref().map(|b| (b.lo, b.dim, b.cells.clone()));
+                assert!(cache.grids.iter().map(shape).eq(BoneGrid::all(layer).iter().map(shape)));
+            }
+        };
+        // Duplicate armour occupants must keep the same winner as a
+        // fresh scan when an earlier cell vanishes from each layer.
+        let overlapping = placed
+            .iter()
+            .find(|p| p.row.tissue == Tissue::Armor && p.key.y == MID && p.key.z == 0)
+            .unwrap()
+            .clone();
+        placed.push(overlapping);
+        check(&mut grids, &placed);
+        let buffers = |g: &[ContactGrid; 2]| g.each_ref().map(|layer| {
+            layer.grids[usize::from(LOWER_LEFT_ARM)].as_ref().unwrap().cells.as_ptr()
+        });
+        let before = buffers(&grids);
+        placed.retain(|p| !(p.key.y == MID && p.key.x > 0 && p.key.z == 0));
+        check(&mut grids, &placed);
+        assert_eq!(buffers(&grids), before);
+        // Shrinking a face, losing a bone and growing new tissue must all
+        // restore exact bounds even after partially filling the old grid.
+        placed.retain(|p| p.key.y > 0);
+        check(&mut grids, &placed);
+        let mut extra = placed[0].clone();
+        extra.bone = (extra.bone + 1) % rig::BONES as u8;
+        placed.insert(0, extra);
+        check(&mut grids, &placed);
+        placed.remove(0);
+        check(&mut grids, &placed);
+    }
+
+    #[test]
+    fn fragment_grid_compaction_matches_repeated_cold_contacts() {
+        let arms = Arms::new();
+        let bones = flat();
+        let mut path = through_the_middle();
+        // Cross the same cells twice. A later hit cannot replace the first.
+        path.extend(sweep(MID_MM, 200.0, -200.0));
+        let mut placed = limb(true);
+        placed.sort_by_key(|p| p.row.tissue == Tissue::Armor);
+        let duplicate = placed.iter().find(|p| {
+            p.row.tissue == Tissue::Armor && p.key.y == MID && p.key.z == 0
+        }).unwrap().clone();
+        placed.push(duplicate);
+        let mut grids: [ContactGrid; 2] = Default::default();
+        let check = |grids: &mut [ContactGrid; 2], placed: &[Placed]| {
+            let groups = [(placed, &bones)];
+            let cold = meetings_in(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None);
+            let warm = meetings_with_grids(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None, Some(grids), None);
+            assert!(!cold.0.is_empty());
+            assert_eq!(warm.0, cold.0);
+            let split = placed.partition_point(|p| p.row.tissue != Tissue::Armor);
+            for (cache, layer) in grids.iter().zip([&placed[..split], &placed[split..]]) {
+                let shape = |g: &Option<BoneGrid>| g.as_ref().map(|b| (b.lo, b.dim, b.cells.clone()));
+                assert!(cache.grids.iter().map(shape).eq(BoneGrid::all(layer).iter().map(shape)));
+            }
+        };
+        check(&mut grids, &placed);
+        // Remove entire interior rows from each layer. The first shrink
+        // populates the slots. Later shrinks shift both layers' indices.
+        for y in [1, 3, 7, 15] {
+            placed.retain(|p| p.key.y != y);
+            check(&mut grids, &placed);
+            assert!(grids.iter().all(|g| !g.slots.is_empty()));
+        }
+        // Removing the winning duplicate must restore the other occupant.
+        placed.pop();
+        check(&mut grids, &placed);
+        // Simultaneous replacement and shrink, then loss of the low face.
+        placed.swap(0, 1);
+        placed.remove(2);
+        check(&mut grids, &placed);
+        placed.retain(|p| p.key.y != 0);
+        check(&mut grids, &placed);
+    }
+
     /// Creatures, slice 1b: the same sword on the same limb cuts less deep
     /// into an orc (its hide and muscle, `kind_materials`) than into a man:
     /// at every force it removes no more, and a light cut that opens a
@@ -11006,6 +12048,7 @@ mod carve_tests {
                 1000,
                 0,
                 &knobs,
+                None,
                 None,
                 None,
                 None,
@@ -11054,6 +12097,7 @@ mod carve_tests {
                 &arms.knobs,
                 None,
                 keen,
+                None,
                 None,
                 None,
             )
@@ -21190,6 +22234,22 @@ mod apply_tests {
         assert!(lin_speed(&vel) < 1200.0, "{vel:?}");
     }
 
+    #[test]
+    fn consecutive_strikes_pick_up_tuning_changes() {
+        let db = arena();
+        let req = realistic(&db, LOWER_LEFT_ARM, forearm_mid(), "heavy", 0);
+        let through = |s: &Struck| s.stopped_pm < 0 && s.momentum - s.absorbed >= 8;
+        tuning::set(&db, "strike.cut_cost", 60).unwrap();
+        assert!(through(&apply(&db, &req, T0, 1000).unwrap()));
+
+        // Identical target, path and roll, but the following transaction
+        // has a higher cutting cost. A stale snapshot would still cut through.
+        bodies::reset(&db).unwrap();
+        bodies::put_back_clone_shield(&db).unwrap();
+        tuning::set(&db, "strike.cut_cost", 1000).unwrap();
+        assert!(!through(&apply(&db, &req, T0 + 5000, 1000).unwrap()));
+    }
+
     /// A cut that stops inside the body frees nothing, or, if the walk
     /// frees something anyway, gives it only the push away from the body.
     /// Cuts made dear enough that a heavy click spends all its momentum in
@@ -22218,12 +23278,14 @@ mod apply_tests {
         let db = arena();
         sever(&db, NECK, between(NECK, HEAD), 1000, T0);
         let first = deaths(&db);
+        let pain = db.read(|r| r.pains.get(&CLONE)).unwrap();
         assert_eq!(first.len(), 1);
         let c = centre_of(&db, Tissue::Heart);
         let (_, path) = row_sweep(&db, &clone_pose(), TORSO, c[1].round() as i32);
         let s = apply(&db, &charged(heavy(path), 1000), T0 + 10_000, 1000).unwrap();
         assert!(s.removed > 0, "{s:?}");
         assert_eq!(deaths(&db), first);
+        assert_eq!(db.read(|r| r.pains.get(&CLONE)).unwrap(), pain);
     }
 
     #[test]
@@ -23170,6 +24232,52 @@ mod apply_tests {
         ))
     }
 
+    // Compare the fragment shortcut to the full live search on the same
+    // path and transaction, including the identity and instant of contact.
+    fn fragment_meeting(tx: &ArenaWrite<'_>, req: &Request) -> fold3::Result<Option<u8>> {
+        let pose = clone_pose();
+        let origin = Origin { frozen: pose.ints(), at: STILL, anchor: Anchor::Part(TORSO) };
+        let placed = [(CLONE, Vec::new(), rig::matrices(&pose), origin)];
+        let inventories = target_items(&tx.read(), &placed)?;
+        let posed = [(CLONE, pose)];
+        let weapon = tx.weapons.get(&req.weapon)?.unwrap();
+        let fast = first_weapon_met(tx, req, &posed, &weapon, Some(&inventories))?;
+        assert_eq!(fast, first_weapon_met(tx, req, &posed, &weapon, None)?);
+        Ok(fast.map(|(_, h, _, _)| h.grip))
+    }
+
+    #[test]
+    fn fragment_meeting_sees_a_newly_stowed_shield_and_its_removal() {
+        let db = stowing(None);
+        clone_holding(&db, None);
+        let req = at_the_back(&stowing(Some(8)));
+        let meet = || db.write(|tx| fragment_meeting(tx, &req)).unwrap();
+        assert_eq!(meet(), None);
+        db.write(|tx| bodies::move_item(tx, 8, Place::Stowed { body: CLONE })).unwrap();
+        assert_eq!(meet(), Some(0));
+        db.write(|tx| {
+            bodies::move_item(tx, 8, Place::Rack(6))?;
+            // The committed inventory still includes it. Check it live.
+            assert_eq!(fragment_meeting(tx, &req)?, None);
+            Ok(())
+        }).unwrap();
+        assert_eq!(meet(), None);
+    }
+
+    #[test]
+    fn fragment_meeting_observes_a_sword_dropped_during_settlement() {
+        let db = stowing(None);
+        let req = heavy(into_the_sword(190.0));
+        db.write(|tx| {
+            assert_eq!(fragment_meeting(tx, &req)?, Some(1));
+            crate::blood::let_go(tx, CLONE, T0)?;
+            // The strike's inventory was read before the drop. Both
+            // hands must come from the live holds table.
+            assert_eq!(fragment_meeting(tx, &req)?, None);
+            Ok(())
+        }).unwrap();
+    }
+
     /// A shield stowed on the back meets a heavy cut from behind at each
     /// roll, at its full weight (the owner's call): the round shield and
     /// the kite stop it (or both stop) and nothing behind them is cut; the
@@ -23315,7 +24423,7 @@ mod apply_tests {
             .write(|tx| {
                 let posed = vec![(CLONE, clone_pose())];
                 let sword = tx.weapons.get(&"broadsword".to_string())?.unwrap();
-                first_weapon_met(tx, &req, &posed, &sword)
+                first_weapon_met(tx, &req, &posed, &sword, None)
             })
             .unwrap();
         assert!(
@@ -24434,7 +25542,7 @@ mod apply_tests {
                 })
                 .collect();
             let (_, holding, _, m) =
-                first_weapon_met(tx, req, &posed, &weapon)?.expect("met a plate");
+                first_weapon_met(tx, req, &posed, &weapon, None)?.expect("met a plate");
             assert!(holding.weapon.plate().is_some());
             let ck = clash::Knobs::read(&r)?;
             Ok(faced(&r, &weapon, &holding.weapon, &m, &ck)?.map(|(lead, _)| lead))
@@ -26509,7 +27617,7 @@ mod apply_tests {
                     Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
-            Ok(first_weapon_met(tx, req, &posed, &w)?.map(|(_, h, s, m)| (h, s, m)))
+            Ok(first_weapon_met(tx, req, &posed, &w, None)?.map(|(_, h, s, m)| (h, s, m)))
         })
         .unwrap()
         .expect("met a weapon")
@@ -27176,7 +28284,7 @@ mod apply_tests {
                         let wk = WindKnobs::read(&r)?;
                         let knobs = knobs_in(&r)?;
                         let Some((body, holding, solid, m)) =
-                            first_weapon_met(tx, &req, &posed, &weapon)?
+                            first_weapon_met(tx, &req, &posed, &weapon, None)?
                         else {
                             return Ok(None);
                         };
@@ -27278,7 +28386,7 @@ mod apply_tests {
                     })
                     .collect();
                 let ck = clash::Knobs::read(&r)?;
-                let Some((body, holding, solid, m)) = first_weapon_met(tx, &req, &posed, &weapon)? else {
+                let Some((body, holding, solid, m)) = first_weapon_met(tx, &req, &posed, &weapon, None)? else {
                     println!("{key}: none");
                     return Ok(());
                 };
@@ -27456,7 +28564,7 @@ mod apply_tests {
                     req.charge_pm.clamp(0, 1000),
                     &knobs,
                 );
-                let met = first_weapon_met(tx, req, &posed, &weapon)?;
+                let met = first_weapon_met(tx, req, &posed, &weapon, None)?;
                 // what `apply` puts against the blow, by the same code
                 let d = match met {
                     None => None,
@@ -27614,7 +28722,7 @@ mod apply_tests {
                         Placement::Rigid(_) | Placement::Folded(..) => None,
                     })
                     .collect();
-                Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, _, _, m)| m.along_pm))
+                Ok(first_weapon_met(tx, &req, &posed, &weapon, None)?.map(|(_, _, _, m)| m.along_pm))
             })
             .unwrap();
         let s = apply(&db, &req, T0, roll_pm).unwrap_or_else(|e| panic!("{key}: {e}"));
@@ -28430,7 +29538,7 @@ mod apply_tests {
                 })
                 .collect();
             let knobs = knobs_in(&r)?;
-            let Some((body, holding, solid, m)) = first_weapon_met(tx, req, &posed, &weapon)?
+            let Some((body, holding, solid, m)) = first_weapon_met(tx, req, &posed, &weapon, None)?
             else {
                 return Ok(None);
             };
@@ -28901,7 +30009,7 @@ mod apply_tests {
             let h = wield::held_by(tx, struck)?;
             let held: Vec<_> = h.iter().map(wield::Holding::held).collect();
             let solids = wield::solids(&pose, &held);
-            let met = first_weapon_met(tx, req, &posed, &weapon)?
+            let met = first_weapon_met(tx, req, &posed, &weapon, None)?
                 .map(|(_, holding, _, _)| (holding.hand, holding.name));
             Ok((met, solids))
         })
@@ -31593,7 +32701,7 @@ mod apply_tests {
                 let r = tx.read();
                 let weapon = r.weapons.get(&req.weapon)?.unwrap();
                 let posed = vec![(CLONE, clone_pose().clamped())];
-                Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, h, _, _)| h.hand))
+                Ok(first_weapon_met(tx, &req, &posed, &weapon, None)?.map(|(_, h, _, _)| h.hand))
             })
             .unwrap();
         assert_eq!(met, Some(wield::Hand::of(ix as u8)), "solid {ix}");
@@ -31822,7 +32930,7 @@ mod apply_tests {
                     let r = tx.read();
                     let weapon = r.weapons.get(&req.weapon)?.unwrap();
                     let posed = vec![(CLONE, clone_pose().clamped())];
-                    Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, h, _, _)| h.hand))
+                    Ok(first_weapon_met(tx, &req, &posed, &weapon, None)?.map(|(_, h, _, _)| h.hand))
                 })
                 .unwrap();
             assert_eq!(met, Some(wield::Hand::of(ix as u8)), "glove {ix}");
@@ -36536,7 +37644,7 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
                     recover_ms: 0,
                 };
                 let posed = vec![(CLONE, clone_pose().clamped())];
-                let (body, holding, solid, m) = first_weapon_met(tx, req, &posed, &weapon)?.unwrap();
+                let (body, holding, solid, m) = first_weapon_met(tx, req, &posed, &weapon, None)?.unwrap();
                 let held = wield::held_by(tx, body)?;
                 let striker = Striker {
                     weapon: &weapon,

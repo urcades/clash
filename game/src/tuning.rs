@@ -1451,25 +1451,45 @@ pub fn effective(db: &Db<Arena>) -> fold3::Result<Vec<(String, i64)>> {
 
 /// The same, read from a snapshot you already hold.
 pub fn effective_in(r: &ArenaRead<'_>) -> fold3::Result<Vec<(String, i64)>> {
-    KNOBS
-        .iter()
-        .map(|k| {
-            let stored = r.tuning.get(&k.key.to_string())?;
-            Ok((k.key.to_string(), stored.unwrap_or(k.default)))
-        })
-        .collect()
+    Ok(snapshot_in(r)?.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-// Index immutable definitions and reuse the owned keys Fold3 expects.
-// Overrides still come from the caller's exact snapshot on every read.
-static BY_KEY: std::sync::LazyLock<std::collections::HashMap<String, &'static Knob>> =
-    std::sync::LazyLock::new(|| KNOBS.iter().map(|k| (k.key.to_owned(), k)).collect());
+// Scan the sparse override table once and borrow static names in declaration
+// order. Body figures and obsolete overrides share this table. Fold3's
+// tx.read() sees the committed state at the start of a write transaction.
+pub(crate) fn snapshot_in(r: &ArenaRead<'_>) -> fold3::Result<Vec<(&'static str, i64)>> {
+    let mut values: Vec<_> = KNOBS.iter().map(|k| (k.key, k.default)).collect();
+    for row in r.tuning.iter() {
+        let (key, value) = row?;
+        if let Some(&index) = BY_KEY.get(&key) {
+            values[index].1 = value;
+        }
+    }
+    Ok(values)
+}
+
+// Only the definition index and the owned keys Fold3 expects are shared.
+// Overrides always come from the current snapshot.
+static BY_KEY: std::sync::LazyLock<std::collections::HashMap<String, usize>> =
+    std::sync::LazyLock::new(|| KNOBS.iter().enumerate().map(|(i, k)| (k.key.to_owned(), i)).collect());
+
+/// Whether a change in the shared tuning table can affect `effective_in`.
+pub(crate) fn is_knob(key: &str) -> bool {
+    BY_KEY.contains_key(key)
+}
+
+/// Look up a value in declaration order, as returned by `snapshot_in`.
+pub(crate) fn snapshot_value(values: &[(&str, i64)], key: &str) -> i64 {
+    let entry = values[BY_KEY[key]];
+    debug_assert_eq!(entry.0, key);
+    entry.1
+}
 
 /// One knob's value as `r` holds it: the stored value, else the default.
 /// Panics for a key that is not in `KNOBS` (a programming error).
 pub fn value_in(r: &ArenaRead<'_>, key: &str) -> fold3::Result<i64> {
-    let (name, knob) = BY_KEY.get_key_value(key).unwrap_or_else(|| panic!("{key} is not in tuning::KNOBS"));
-    Ok(r.tuning.get(name)?.unwrap_or(knob.default))
+    let (name, &index) = BY_KEY.get_key_value(key).unwrap_or_else(|| panic!("{key} is not in tuning::KNOBS"));
+    Ok(r.tuning.get(name)?.unwrap_or(KNOBS[index].default))
 }
 
 /// Store an override. Errs for an unknown key or a value outside the knob's bounds.
@@ -1839,6 +1859,46 @@ mod tests {
         let db = memory();
         assert_eq!(effective(&db).unwrap().len(), 677); // (Shellshock: ceramic_g, aramid_g, shatter_mm)
         assert_eq!(gravity(&db), 27500);
+    }
+
+    #[test]
+    fn sparse_snapshot_matches_point_reads_in_read_and_write_transactions() {
+        fn check(r: &ArenaRead<'_>) -> fold3::Result<()> {
+            let values = snapshot_in(r)?;
+            let mut expected = Vec::new();
+            for k in KNOBS {
+                let key = k.key.to_owned();
+                let value = r.tuning.get(&key)?.unwrap_or(k.default);
+                assert_eq!(value_in(r, &key)?, value);
+                assert_eq!(snapshot_value(&values, &key), value);
+                expected.push((key, value));
+            }
+            assert_eq!(effective_in(r)?, expected);
+            Ok(())
+        }
+
+        let db = memory();
+        set(&db, "strike.cut_cost", 250).unwrap();
+        let before = db.snapshot();
+        db.write(|tx| {
+            check(&tx.read())?;
+            tx.tuning.upsert("body.1.look".into(), 7)?;
+            tx.tuning.upsert("removed.key".into(), 99)?;
+            tx.tuning.upsert("strike.cut_cost".into(), 1000)?;
+            tx.tuning.upsert("shot.brain".into(), 0)?;
+            // The write handle sees staged changes. Its read snapshot does not.
+            assert_eq!(tx.tuning.get(&"strike.cut_cost".to_string())?, Some(1000));
+            assert_eq!(snapshot_value(&snapshot_in(&tx.read())?, "strike.cut_cost"), 250);
+            check(&tx.read())?;
+            tx.tuning.remove(&"strike.cut_cost".to_string())?;
+            check(&tx.read())
+        }).unwrap();
+        check(&db.at(&before)).unwrap();
+        db.read(check).unwrap();
+        db.write(|tx| {
+            tx.tuning.clear()?;
+            check(&tx.read())
+        }).unwrap();
     }
 
     /// A point always needs a real thrust to pierce, and piercing always

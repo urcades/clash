@@ -305,6 +305,10 @@ pub fn whole(weapon: &str, row: &Weapon) -> Vec<ItemVoxel> {
     let Some(m) = model(weapon) else {
         return Vec::new();
     };
+    from_model(m, row)
+}
+
+fn from_model(m: &Model, row: &Weapon) -> Vec<ItemVoxel> {
     let shares = matter(m, row, models().voxel_mm);
     m.voxels
         .iter()
@@ -339,6 +343,18 @@ pub fn voxels_of(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Vec<ItemVoxel
         .range((item, 0)..=(item, u16::MAX))
         .map(|row| row.map(|(_, v)| v))
         .collect()
+}
+
+/// Every stored voxel counts once, including marked or pushed cells and
+/// every material in a mixed piece. Read the counts in the same snapshot
+/// as the weapon or armour being checked.
+pub(crate) fn voxel_count(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<usize> {
+    let mut size = 0;
+    for row in r.material_cells.range((item, 0)..=(item, u8::MAX)) {
+        let (_, count) = row?;
+        size += count as usize;
+    }
+    Ok(size)
 }
 
 /// The highest item id below the stand's (`armour::STAND_FIRST`; 0 when
@@ -419,7 +435,11 @@ pub fn fresh(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Resu
     let Some(row) = row_of(&tx.read(), weapon)? else {
         return Ok(());
     };
-    for (i, v) in whole(weapon, &row).into_iter().enumerate() {
+    write_whole(tx, item, whole(weapon, &row))
+}
+
+fn write_whole(tx: &mut ArenaWrite<'_>, item: ItemId, voxels: Vec<ItemVoxel>) -> fold3::Result<()> {
+    for (i, v) in voxels.into_iter().enumerate() {
         let Ok(i) = u16::try_from(i) else { break };
         tx.item_voxels.upsert((item, i), v)?;
     }
@@ -431,14 +451,18 @@ pub fn fresh(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Resu
 /// whole writes nothing.
 pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Result<()> {
     let r = tx.read();
-    let want = match row_of(&r, weapon)? {
-        Some(row) => whole(weapon, &row),
+    // A burst can create sixty model-less slugs. They have no voxel
+    // matter regardless of their weapon row. Still check for stale
+    // voxels in case an old item id has been reused.
+    let want = match model(weapon) {
+        Some(m) => row_of(&r, weapon)?.map(|row| from_model(m, &row)).unwrap_or_default(),
         None => Vec::new(),
     };
     if voxels_of(&r, item)? == want {
         return Ok(());
     }
-    fresh(tx, item, weapon)
+    forget(tx, item)?;
+    write_whole(tx, item, want)
 }
 
 /// Items as matter, slice 2a: shape row `shape` of item `item` (of weapon
@@ -454,28 +478,32 @@ pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Re
 /// part with all its voxels is as it was, so a whole item's row is
 /// exactly its weapon's.
 pub fn worn_row(r: &ArenaRead<'_>, item: ItemId, weapon: &str, shape: Weapon) -> fold3::Result<Weapon> {
-    let Some(m) = model(weapon) else {
+    let Some(m) = model(weapon).filter(|m| !m.voxels.is_empty()) else {
         return Ok(shape);
     };
-    let Some(top) = m.voxels.iter().map(|v| v.y).max() else {
+    // Only a partial model can change the shape. Indices are unique, so
+    // at full count either every model cell is present (including the tip)
+    // or fits() would reject the set. Extra cells also cannot fit.
+    let count = voxel_count(r, item)?;
+    if count == 0 || count >= m.voxels.len() {
         return Ok(shape);
-    };
+    }
     let stored: Vec<((ItemId, u16), ItemVoxel)> = r
         .item_voxels
         .range((item, 0)..=(item, u16::MAX))
         .collect::<fold3::Result<_>>()?;
+    debug_assert_eq!(stored.len(), count);
     // (voxels that are not its weapon's model's say nothing of it: an item
     // whose row was rewritten to another weapon keeps its own reach)
     if !fits(m, stored.iter().map(|((_, i), v)| (*i, v))) {
         return Ok(shape);
     }
-    let far = stored.iter().map(|(_, v)| v.y).max();
-    let Some(far) = far else {
+    let Some(top) = m.voxels.iter().map(|v| v.y).max() else {
         return Ok(shape);
     };
-    if far >= top && stored.len() == m.voxels.len() {
+    let Some(far) = stored.iter().map(|(_, v)| v.y).max() else {
         return Ok(shape);
-    }
+    };
     let Some(own) = r.weapons.get(&weapon.to_string())? else {
         return Ok(shape);
     };
@@ -490,7 +518,7 @@ pub fn worn_row(r: &ArenaRead<'_>, item: ItemId, weapon: &str, shape: Weapon) ->
             last.to_mm = last.to_mm.min(end);
         }
     }
-    if stored.len() < m.voxels.len() && row.parts.len() == own.parts.len() {
+    if row.parts.len() == own.parts.len() {
         let kept: Vec<Option<&ItemVoxel>> = {
             let mut k = vec![None; m.voxels.len()];
             for ((_, i), x) in &stored {
@@ -723,6 +751,17 @@ mod tests {
     }
 
     #[test]
+    fn restoring_a_fragment_drops_stale_voxels_when_reusing_an_item_id() {
+        let db = arena();
+        assert!(model(crate::grenade::FRAG_ROUND).is_none());
+        assert!(!db.read(|r| voxels_of(r, 1)).unwrap().is_empty());
+        db.write(|tx| restore(tx, 1, crate::grenade::FRAG_ROUND)).unwrap();
+        assert!(db.read(|r| voxels_of(r, 1)).unwrap().is_empty());
+        db.write(|tx| restore(tx, 1, "broadsword")).unwrap();
+        each_item_whole(&db);
+    }
+
+    #[test]
     fn an_item_already_whole_writes_nothing_at_r() {
         let db = arena();
         let sub = db.read(|r| r.item_voxels.subscribe());
@@ -842,6 +881,72 @@ mod tests {
         assert_eq!(allot(1000, &[3, 1]), vec![750, 250]);
         assert_eq!(allot(1000, &[1; 3000]).iter().sum::<u32>(), 1000);
         assert!(allot(1000, &[]).is_empty());
+    }
+
+    #[test]
+    fn worn_rifle_uses_the_committed_count_across_damage_and_repair() {
+        use crate::gun::RIFLE;
+        let db = schema::memory();
+        let item = 500;
+        let rifle = arms::seed_row(RIFLE).unwrap();
+        db.write(|tx| tx.weapons.upsert(RIFLE.into(), rifle.clone())).unwrap();
+        let read = || {
+            db.read(|r| {
+                let n = voxel_count(r, item)?;
+                assert_eq!(n, voxels_of(r, item)?.len());
+                Ok::<_, fold3::Error>((n, worn_row(r, item, RIFLE, rifle.clone())?))
+            }).unwrap()
+        };
+        assert_eq!(read(), (0, rifle.clone()));
+        db.write(|tx| fresh(tx, item, RIFLE)).unwrap();
+        let model = model(RIFLE).unwrap();
+        let full = model.voxels.len();
+        assert_eq!(read(), (full, rifle.clone()));
+
+        // The stock and barrel are different materials. Take the tip off
+        // the barrel without changing what the strike's snapshot sees.
+        let top = model.voxels.iter().map(|v| v.y).max().unwrap();
+        db.write(|tx| {
+            for (i, v) in model.voxels.iter().enumerate() {
+                if v.y == top {
+                    tx.item_voxels.remove(&(item, i as u16))?;
+                }
+            }
+            assert_eq!(voxel_count(&tx.read(), item)?, full);
+            assert_eq!(worn_row(&tx.read(), item, RIFLE, rifle.clone())?, rifle);
+            Ok(())
+        }).unwrap();
+        let (remaining, short) = read();
+        assert!(remaining > 0 && remaining < full);
+        assert!(short.zones.last().unwrap().to_mm < rifle.zones.last().unwrap().to_mm);
+        db.write(|tx| restore(tx, item, RIFLE)).unwrap();
+        assert_eq!(read(), (full, rifle));
+    }
+
+    #[test]
+    fn foreign_voxels_do_not_shorten_a_weapon_at_any_count() {
+        use crate::gun::RIFLE;
+        let db = schema::memory();
+        let rifle = arms::seed_row(RIFLE).unwrap();
+        let item = 500;
+        db.write(|tx| {
+            tx.weapons.upsert(RIFLE.into(), rifle.clone())?;
+            // An item whose weapon changed but whose old model remains.
+            fresh(tx, item, "pistol")
+        }).unwrap();
+        let check = || {
+            let got = db.read(|r| worn_row(r, item, RIFLE, rifle.clone())).unwrap();
+            assert_eq!(got, rifle);
+        };
+        assert!(model("pistol").unwrap().voxels.len() < model(RIFLE).unwrap().voxels.len());
+        check();
+        // Even at full size, a cell out of place cannot change the shape.
+        db.write(|tx| restore(tx, item, RIFLE)).unwrap();
+        let foreign = db.read(|r| r.item_voxels.get(&(item, 0))).unwrap().unwrap();
+        db.write(|tx| tx.item_voxels.upsert((item, 1), foreign.clone())).unwrap();
+        check();
+        db.write(|tx| tx.item_voxels.upsert((item, u16::MAX), foreign)).unwrap();
+        check();
     }
 
     #[test]

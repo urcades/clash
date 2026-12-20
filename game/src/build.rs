@@ -559,21 +559,22 @@ pub fn default_weight_g() -> i64 {
 
 /// `body`'s weight now: its voxels as `r` holds them, grams.
 pub fn body_weight_g(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<i64> {
-    use crate::schema::{PartIx, VoxelKey};
-    let at = |part: PartIx, c: i16| VoxelKey {
-        body,
-        part,
-        x: c,
-        y: c,
-        z: c,
-    };
-    // (creatures, slice 1b: at its kind's densities)
+    Ok(body_mass_and_cells(r, body)?.0)
+}
+
+/// Mass in grams and the cell count for displaced water. Armour tissue
+/// contributes weight but no volume. Round once for the whole body.
+pub(crate) fn body_mass_and_cells(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<(i64, i64)> {
     let kind = crate::creature::of(r, body)?;
-    let mut mg = 0i64;
-    for row in r.voxels.range(at(0, i16::MIN)..=at(PartIx::MAX, i16::MAX)) {
-        mg += kind_voxel_mg(kind, row?.1.tissue);
+    let (mut mg, mut cells) = (0i64, 0i64);
+    for row in r.tissue_cells.range((body, Tissue::Skin)..=(body, Tissue::LAST)) {
+        let ((_, tissue), n) = row?;
+        mg += kind_voxel_mg(kind, tissue) * n;
+        if tissue != Tissue::Armor {
+            cells += n;
+        }
     }
-    Ok(mg / 1000)
+    Ok((mg / 1000, cells))
 }
 
 /// `body`'s weight whole, at its spawn: its `baseline` counts (the voxels
