@@ -626,6 +626,9 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             let mut ids = Vec::with_capacity(shots.len());
             let mut id = ITEMS_FIRST + (1 << 20);
             for (d, _, speed) in &shots {
+                if !ids.is_empty() {
+                    id += 1; // Skip the id we just filled.
+                }
                 while tx.items.get(&id)?.is_some() {
                     id += 1;
                 }
@@ -638,36 +641,37 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
         });
         let Ok(frags) = made else { continue };
         let mut batch = crate::strike::FragmentBatch::new(db);
+        // The target and weapon are common to all the shots. Refill
+        // the path in place after the preceding strike has returned.
+        let span_ms = 1;
+        let mut req = Request {
+            attacker: shooter,
+            weapon: FRAG_ROUND.into(),
+            attack: crate::shot::ATTACK.into(),
+            variant: crate::shot::VARIANT.into(),
+            speed_mm_s: 0,
+            charge_pm: 0,
+            span_ms,
+            path: Vec::with_capacity(41),
+            targets: vec![Target { body, at: Placement::Posed(pose) }],
+            weapons: Vec::new(),
+            hand: None,
+        };
         for (&(d, t, speed), &frag) in shots.iter().zip(&frags) {
             // a fragment: a slug in flight (slowed by how far it came), its
             // line through the body
             // (the path's span a whole number of ms at the fragment's speed,
             // so the speed the strike reads from it is the fragment's)
-            let span_ms = 1;
             let len = speed * f64::from(span_ms) / 1000.0;
             let after = (len * 0.5).min(300.0);
             let before = len - after;
-            let path: Vec<Sample> = (0..41)
-                .map(|i| {
-                    let u = t - before + (before + after) * f64::from(i) / 40.0;
-                    let tip = [0, 1, 2].map(|k| (a[k] + d[k] * u) as f32);
-                    let base = [0, 1, 2].map(|k| tip[k] - (d[k] * 13.0) as f32);
-                    Sample { base, tip }
-                })
-                .collect();
-            let req = Request {
-                attacker: shooter,
-                weapon: FRAG_ROUND.into(),
-                attack: crate::shot::ATTACK.into(),
-                variant: crate::shot::VARIANT.into(),
-                speed_mm_s: 0,
-                charge_pm: 0,
-                span_ms,
-                path,
-                targets: vec![Target { body, at: Placement::Posed(pose) }],
-                weapons: Vec::new(),
-                hand: None,
-            };
+            req.path.clear();
+            for i in 0..41 {
+                let u = t - before + (before + after) * f64::from(i) / 40.0;
+                let tip = [0, 1, 2].map(|k| (a[k] + d[k] * u) as f32);
+                let base = [0, 1, 2].map(|k| tip[k] - (d[k] * 13.0) as f32);
+                req.path.push(Sample { base, tip });
+            }
             if batch.strike(frag, &req, now_ms).is_ok() {
                 struck += 1;
             }
