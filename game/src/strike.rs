@@ -12031,7 +12031,7 @@ mod carve_tests {
         let leg = crate::anatomy::LEFT_LEG;
         let knee = (-100i16..100).find(|&y| rig::bone_of(leg, y) != rig::bone_of(leg, y + 1)).unwrap();
         let cell = |x, y, z, tissue| Placed {
-            key: VoxelKey { body: PLAYER, part: leg, x, y, z },
+            key: VoxelKey { body: crate::bodies::PLAYER, part: leg, x, y, z },
             row: VoxelRow { tissue, state: VoxelState::Intact, mark: 0 },
             bone: rig::bone_of(leg, y) as u8,
             world_mm: [0.0; 3],
