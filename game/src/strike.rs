@@ -3145,6 +3145,15 @@ impl<'db> FragmentBatch<'db> {
         &mut self.targets.last_mut().unwrap().1
     }
 
+    pub(crate) fn preview<T>(
+        &mut self,
+        body: BodyId,
+        pose: &Pose,
+        read: impl FnOnce(&ArenaRead<'_>) -> fold3::Result<T>,
+    ) -> fold3::Result<(&[Placed], T)> {
+        self.target(body).placement.preview(body, pose, read)
+    }
+
     pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<(), String> {
         apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self)).map(|_| ())
     }

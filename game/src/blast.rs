@@ -229,11 +229,21 @@ pub(crate) fn blows_in(
 /// The blast strikes `body` (standing as `s`, its middle `d` mm from the
 /// burst at `at`): a wide blunt face across the side that faced the burst,
 /// driven `fall::DEPTH_MM` into it at its middle's height.
-fn blow(db: &Db<Arena>, body: BodyId, s: &crate::schema::Stance, at: [i32; 3], d: i64, now_ms: u64, batch: Option<&mut crate::strike::FragmentBatch<'_>>) -> Result<(), String> {
+fn blow(db: &Db<Arena>, body: BodyId, s: &crate::schema::Stance, at: [i32; 3], d: i64, now_ms: u64, mut batch: Option<&mut crate::strike::FragmentBatch<'_>>) -> Result<(), String> {
     let pose = Pose::rest(s.pos_mm, s.yaw_mrad);
-    let (placed, area) = db
-        .read(|r| -> fold3::Result<_> { Ok((crate::pose::place(r, body, &pose)?, crate::matter::Knobs::read(r)?.area)) })
-        .map_err(|e| e.to_string())?;
+    let cold;
+    let (placed, area) = match batch.as_deref_mut() {
+        Some(batch) if std::ptr::eq(db, batch.db()) => batch
+            .preview(body, &pose, |r| Ok(crate::matter::Knobs::read(r)?.area))
+            .map_err(|e| e.to_string())?,
+        _ => {
+            let (rows, area) = db
+                .read(|r| -> fold3::Result<_> { Ok((crate::pose::place(r, body, &pose)?, crate::matter::Knobs::read(r)?.area)) })
+                .map_err(|e| e.to_string())?;
+            cold = rows;
+            (cold.as_slice(), area)
+        }
+    };
     if placed.is_empty() {
         return Err("nothing to strike".into());
     }

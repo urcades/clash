@@ -683,7 +683,7 @@ fn fragments_in(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, at: [i
     let mut struck = 0;
     for (body, s) in near {
         let pose = pose_of(body, &s);
-        let Ok(placed) = db.read(|r| crate::pose::place(r, body, &pose)) else { continue };
+        let Ok((placed, ())) = batch.preview(body, &pose, |_| Ok(())) else { continue };
         let pts: Vec<[f32; 3]> = placed.iter().map(|p| p.world_mm).collect();
         // (walls, floors and cover stop them: a room holds its grenade's fragments)
         let plan = crate::place::get();

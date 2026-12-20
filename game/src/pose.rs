@@ -269,6 +269,57 @@ impl<'db> FragmentPlacement<'db> {
         Self { db, target: None }
     }
 
+    // Both callers hold the Fold3 writer while consuming changes. No new
+    // snapshot can be published between the last delta and our read.
+    fn take_current(&mut self, body: BodyId) -> Option<(Pose, Vec<Placed>)> {
+        let target = self.target.as_mut()?;
+        if target.body != body {
+            return None;
+        }
+        let mut voxels = target.voxels.take()?;
+        target.refresh(&mut voxels).then_some((target.pose, voxels))
+    }
+
+    /// Project a target for choosing rays or the shape of a pressure blow.
+    /// Called outside a strike. Use the original pose here, even if the
+    /// strike will clamp it later. Read companion values from the same
+    /// snapshot. No lock spans the scan, repositioning or collision tests.
+    pub(crate) fn preview<T>(
+        &mut self,
+        body: BodyId,
+        pose: &Pose,
+        read: impl FnOnce(&ArenaRead<'_>) -> fold3::Result<T>,
+    ) -> fold3::Result<(&[Placed], T)> {
+        // A snapshot alone can be visible before its deltas are delivered.
+        // Take the writer just to synchronize the feed with that snapshot.
+        // Dropping the empty transaction publishes nothing.
+        let fence = self.db.store().begin()?;
+        let snapshot = self.db.snapshot();
+        let r = self.db.at(&snapshot);
+        let current = self.take_current(body);
+        if current.is_none() {
+            self.target = Some(FragmentTarget {
+                body,
+                pose: *pose,
+                voxels: None,
+                updates: r.voxels.subscribe(),
+            });
+        }
+        drop(fence);
+        let voxels = match current {
+            Some((prior, mut voxels)) => {
+                if prior != *pose {
+                    reposition(&mut voxels, &rig::matrices(pose));
+                }
+                voxels
+            }
+            None => place(&r, body, pose)?,
+        };
+        let target = self.target.as_mut().expect("current or freshly subscribed target");
+        target.pose = *pose;
+        Ok((target.voxels.insert(voxels), read(&r)?))
+    }
+
     /// Called only inside db.write, with the matrices of the clamped pose.
     /// Fold3 publishes all changes before the next writer starts. Taking
     /// the snapshot and subscribing under the writer lock closes the gap
@@ -286,14 +337,10 @@ impl<'db> FragmentPlacement<'db> {
             self.target = None;
             return place_with(&tx.read(), body, bones);
         }
-        if let Some(target) = &mut self.target
-            && target.body == body
-            && let Some(mut voxels) = target.voxels.take()
-            && target.refresh(&mut voxels)
-        {
-            if target.pose != *pose {
+        if let Some((prior, mut voxels)) = self.take_current(body) {
+            if prior != *pose {
                 reposition(&mut voxels, bones);
-                target.pose = *pose;
+                self.target.as_mut().unwrap().pose = *pose;
             }
             return Ok(voxels);
         }
@@ -418,6 +465,57 @@ mod tests {
         let db = schema::memory();
         bodies::ensure_spawned_without_shield(&db).unwrap();
         db.read(|r| place(r, PLAYER, pose)).unwrap()
+    }
+
+    #[test]
+    fn fragment_preview_and_strike_follow_committed_updates_without_a_lock_during_reads() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        let mut cache = FragmentPlacement::new(&db);
+        let pose = Pose::rest([27, 234, -260], 1247);
+        let mut moved = pose;
+        moved.angles_cdeg[0] = 2100;
+        let before = db.read(|r| place(r, PLAYER, &pose)).unwrap();
+        let key = before[1].key.clone();
+        let knob = String::from("preview.test");
+        let epoch = db.snapshot().epoch();
+        let (cold, seen) = cache.preview(PLAYER, &pose, |r| {
+            // Force another commit after taking the snapshot. The read
+            // must see the old pair and the next strike the new state.
+            db.write(|tx| {
+                tx.voxels.remove(&key)?;
+                tx.tuning.upsert(knob.clone(), 123)
+            })?;
+            r.tuning.get(&knob)
+        }).unwrap();
+        assert_eq!(seen, None);
+        assert_eq!(cold, before);
+        let buffer = cold.as_ptr();
+        assert_eq!(db.snapshot().epoch(), epoch + 1);
+        db.write(|tx| {
+            let hot = cache.place(&db, tx, PLAYER, &moved, &matrices(&moved))?;
+            assert_eq!(hot.as_ptr(), buffer);
+            assert_eq!(hot, place(&tx.read(), PLAYER, &moved)?);
+            assert_eq!(hot.len() + 1, before.len());
+            cache.recycle(PLAYER, &moved, hot);
+            Ok(())
+        }).unwrap();
+        let rejected = db.write(|tx| {
+            tx.voxels.remove(&before[2].key)?;
+            Err::<(), _>(fold3::Error::reject(ZeroQuaternion))
+        });
+        assert!(rejected.is_err());
+        let (hot, seen) = cache.preview(PLAYER, &pose, |r| r.tuning.get(&knob)).unwrap();
+        assert_eq!(seen, Some(123));
+        assert_eq!(hot.as_ptr(), buffer);
+        assert_eq!(hot, db.read(|r| place(r, PLAYER, &pose)).unwrap());
+        assert_eq!(db.snapshot().epoch(), epoch + 1);
+        // Reinserting tissue requires recalculating the missing coordinates.
+        db.write(|tx| tx.voxels.upsert(key.clone(), before[1].row.clone())).unwrap();
+        let (restored, ()) = cache.preview(PLAYER, &pose, |_| Ok(())).unwrap();
+        assert_eq!(restored, before);
+        let (other, ()) = cache.preview(bodies::CLONE, &moved, |_| Ok(())).unwrap();
+        assert_eq!(other, db.read(|r| place(r, bodies::CLONE, &moved)).unwrap());
     }
 
     #[test]
