@@ -26,10 +26,17 @@ def add_server_timings(row, log, shots, valid):
     # Join triggers by round ID in case another player's input intervened.
     fires = {e["round"]: e for e in stats(log, "fire") if e["body"] == 1}
     projections = {e["round"]: e for e in stats(log, "projection")}
+    impacts = {e["round"]: e for e in stats(log, "impact") if e["body"] == 1}
     for i in range(12):
         shot = shots[i] if valid else {}
         fire = fires.get(shot.get("round"), {})
         projection = projections.get(shot.get("round"), {})
+        # Older builds omit this trace. A missing measurement isn't zero.
+        impact = impacts.get(shot.get("round"), {})
+        for key in ("round", "strike", "removed", "crushed", "pieces"):
+            row[f"impact{i+1}_{key}"] = impact.get(key, "")
+        for key in ("begin", "setup", "armour", "contact", "damage", "tail", "max"):
+            row[f"impact{i+1}_{key}_us"] = impact.get(key, "")
         for key in ("pieces", "reused", "place_us"):
             row[f"shot{i+1}_{key}"] = projection.get(key, "")
         for key in ("dispatch_us", "reply_us", "followup_us", "followup_cpu_us", "followup_runnable_us",

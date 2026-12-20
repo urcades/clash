@@ -5363,6 +5363,15 @@ fn apply_as(
             reply(struck);
         }
         if let Some(cost) = cost {
+            // A primary round can miss its deadline well below the 25 ms
+            // slow-strike cutoff. Report after the reply, outside the writer.
+            // Fragment item IDs are reused. Keep those in their series.
+            if batch.is_none() && let Some(round) = shot {
+                cost.report(&format!(
+                    "impact body={} round={round} strike={} removed={} crushed={} pieces={}",
+                    req.attacker, struck.id, struck.removed, struck.crushed, struck.pieces.len()
+                ));
+            }
             // Blast pressure uses the geometry cache too, but isn't a fragment.
             cost.record(if fall.is_some() { None } else { batch.as_deref_mut().map(|b| &mut b.cost) });
         }
