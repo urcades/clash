@@ -1900,6 +1900,10 @@ fn scan_meetings<const PRUNE: bool>(
                 &uncached
             }
         };
+        // Wide blast faces cover the same rows for many successive
+        // instants. Each occupied grid slot names a unique placed index
+        // in this layer. With only one pass we can retire it on contact.
+        let mut remaining = if PRUNE && bits { vec![Vec::new(); grids.len()] } else { Vec::new() };
         // the weapon, then (slice 3) the forearm: a voxel it meets sooner
         // is the forearm's
         for (on_arm, segments) in [(false, &blades), (true, &forearms)] {
@@ -1916,6 +1920,17 @@ fn scan_meetings<const PRUNE: bool>(
                 if outside_bone(bounds, &bones[bone], lo, hi) {
                     continue;
                 }
+                // Allocate only for bones reached by the sweep. Wider
+                // grids and sweeps with a forearm keep the ordinary scan.
+                let mut masks = if PRUNE && bits && grid.dim[2] <= 64 {
+                    let rows = &mut remaining[bone];
+                    if rows.is_empty() {
+                        rows.resize(grid.dim[0] * grid.dim[1], u64::MAX);
+                    }
+                    Some(rows)
+                } else {
+                    None
+                };
                 for (j, &(a, b)) in run.iter().enumerate() {
                     let instant = block * BLOCK + j;
                     let (la, lb) = (to_local(&bones[bone], a), to_local(&bones[bone], b));
@@ -1943,6 +1958,34 @@ fn scan_meetings<const PRUNE: bool>(
                         let prior = if PRUNE { previous.replace(cells) } else { None };
                         exposed_rows(cells, prior, |x, y, z0, z1| {
                             let nz = (z1 - z0 + 1) as usize;
+                            let hit = |z, i| {
+                                let c = [x, y, z].map(|c| f64::from(c) * size);
+                                let (zone, contact, dent, along, thrusting) =
+                                    meet(segments, on_arm, instant, &bones[bone], la, lb, c)?;
+                                Some((instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting))
+                            };
+                            if let Some(rows) = &mut masks {
+                                let xy = (x - grid.lo[0]) as usize * grid.dim[1] + (y - grid.lo[1]) as usize;
+                                let row = &mut rows[xy];
+                                let span = (u64::MAX >> (64 - nz)) << (z0 - grid.lo[2]);
+                                let mut open = *row & span;
+                                // Ascending z, as in the ordinary scan. Empty
+                                // slots stay empty. A miss must be tried again
+                                // at the next instant, even in the same block.
+                                while open != 0 {
+                                    let bit = open.trailing_zeros();
+                                    open &= open - 1;
+                                    let cell = grid.cells[xy * grid.dim[2] + bit as usize];
+                                    if cell != 0 {
+                                        let Some(contact) = hit(grid.lo[2] + bit as i32, cell as usize - 1 + offset) else {
+                                            continue;
+                                        };
+                                        met.push(contact);
+                                    }
+                                    *row &= !(1 << bit);
+                                }
+                                return;
+                            }
                             // The three ranges have already been clipped to this grid.
                             let row = grid.index([x, y, z0]).expect("clipped to bone");
                             for (z, &cell) in (z0..=z1).zip(&grid.cells[row..row + nz]) {
@@ -1962,11 +2005,7 @@ fn scan_meetings<const PRUNE: bool>(
                                     }
                                     slot
                                 };
-                                let c = [x, y, z].map(|c| f64::from(c) * size);
-                                if let Some((zone, contact, dent, along, thrusting)) =
-                                    meet(segments, on_arm, instant, &bones[bone], la, lb, c)
-                                {
-                                    let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
+                                if let Some(hit) = hit(z, i) {
                                     if slot == usize::MAX {
                                         if bits {
                                             seen[i / 64] |= 1 << (i % 64);
@@ -11873,6 +11912,7 @@ mod carve_tests {
         let mut placed = limb(true);
         placed.sort_by_key(|p| p.row.tissue == Tissue::Armor);
         let groups = [(placed.as_slice(), &bones)];
+        let mut grids: [ContactGrid; 2] = Default::default();
         let weapon = crate::fall::ground(600, 400);
         let grow = zone_grow(&weapon.zones[0]);
         // The top layer is at y=390 mm. Check contact exactly at the
@@ -11898,8 +11938,47 @@ mod carve_tests {
                 &groups, &path, &weapon, THRUST_COS_DEFAULT, None, None, None, grow,
             );
             let pruned = meetings_in(&groups, &path, &weapon, THRUST_COS_DEFAULT, None);
+            let masked = meetings_with_grids(
+                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, Some(&mut grids), None,
+            );
             assert_eq!(full.0.is_empty(), height > top, "{axis:?}, {height}");
             assert_eq!(pruned.0, full.0, "{axis:?}, {height}");
+            assert_eq!(masked.0, full.0, "{axis:?}, {height}");
+        }
+    }
+
+    #[test]
+    fn thick_slab_masks_handle_sparse_rows_and_the_word_boundary() {
+        let bones = flat();
+        let mut grids: [ContactGrid; 2] = Default::default();
+        let mut weapon = crate::fall::ground(200, 400);
+        // A single box can cover the whole row, including both end bits.
+        weapon.zones[0].half_thickness_mm = 650;
+        let path = [-720.0, 0.0, -720.0].map(|x| Sample {
+            base: [x, -90.0, 0.0],
+            tip: [x, 110.0, 0.0],
+        });
+        let template = soft_block(VoxelState::Intact)[0].clone();
+        for width in [64i16, 65, 64, 63, 1] {
+            let mut placed = Vec::new();
+            for i in 0..width {
+                if i % 3 != 0 && i != width - 1 {
+                    continue;
+                }
+                let mut p = template.clone();
+                p.key.z = i - 32;
+                p.world_mm[2] = f32::from(p.key.z) * 20.0;
+                placed.push(p);
+            }
+            let groups = [(placed.as_slice(), &bones)];
+            let full = scan_meetings::<false>(
+                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, None, None, zone_grow(&weapon.zones[0]),
+            );
+            let masked = meetings_with_grids(
+                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, Some(&mut grids), None,
+            );
+            assert_eq!(full.0.len(), placed.len());
+            assert_eq!(masked.0, full.0, "row width {width}");
         }
     }
 
