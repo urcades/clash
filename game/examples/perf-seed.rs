@@ -8,6 +8,21 @@ fn main() {
     std::fs::create_dir("data").expect("run from an empty directory with no existing saves");
     let _here = place::Here::set(place::index_of("yard").unwrap());
     let m = Match::open_mode(std::path::Path::new("data/shellshock-yard"), true).unwrap();
+    // Prepare two returning humans in this disposable save. The regular
+    // join path will keep their bodies and stances, independent of spawn
+    // heat, clock time and the order in which the sockets arrive.
+    if std::env::var("FIXED_SEATS").as_deref() == Ok("1") {
+        for (who, number) in [("first", 5), ("second", 1)] {
+            let (body, mut stance) = m.join(who, who, "slight", 0, 5).unwrap();
+            let [x, y, z, yaw] = place::get().anchor(&format!("gun-spawn-{number}")).unwrap();
+            stance.pos_mm = [x, y, z];
+            stance.yaw_mrad = yaw;
+            m.db()
+                .write(|tx| tx.stance.upsert(body, stance.clone()))
+                .unwrap();
+            println!("seat {who} {body} {x} {y} {z} {yaw}");
+        }
+    }
     tuning::set(m.db(), "dm.bots", (bots * 1000) as _).unwrap();
     let weather = weather::Aid::Set(kind, if kind == 0 { 0 } else { 1000 }, 0);
     weather::aid(m.db(), weather, 1).unwrap();

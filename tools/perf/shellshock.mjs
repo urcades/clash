@@ -1,4 +1,4 @@
-// Two stationary clients against a disposable Linux server. Run via shellshock.sh.
+// Two to six stationary clients against a disposable Linux server. Run via shellshock.sh.
 // CPU and bot thread counters come from the server process, excluding this client.
 import { readFileSync, readdirSync } from "node:fs";
 import assert from "node:assert/strict";
@@ -7,26 +7,27 @@ import { setTimeout as sleep } from "node:timers/promises";
 const pid = process.env.SERVER_PID, bots = +process.env.BOTS, kind = +process.env.KIND;
 const directory = `/proc/${pid}/task/`;
 function usage() {
-  const bot = {};
+  const bot = {}, runQueue = {};
   const ticks = readFileSync(`/proc/${pid}/stat`, "utf8").split(" ");
   for (const tid of readdirSync(directory)) {
     const path = directory + tid + "/";
     try {
-      if (readFileSync(path + "comm", "utf8").startsWith("bots ")) {
-        bot[tid] = Number(readFileSync(path + "schedstat", "utf8").split(" ")[0]) / 1e6;
-      }
+      const [cpu, waiting] = readFileSync(path + "schedstat", "utf8").trim().split(/\s+/).map(Number);
+      runQueue[tid] = waiting / 1e6;
+      if (readFileSync(path + "comm", "utf8").startsWith("bots ")) bot[tid] = cpu / 1e6;
     } catch (e) {
       if (e.code !== "ENOENT") throw e; // A thread exited during sampling.
     }
   }
-  return { cpu: Number(ticks[13]) + Number(ticks[14]), bot, at: performance.now() };
+  return { cpu: Number(ticks[13]) + Number(ticks[14]), bot, runQueue, at: performance.now() };
 }
 let weather;
 globalThis.window = globalThis;
 await import("../../game/client/dm.js");
 await import("../../game/client/net.js");
 const { Dm, Net } = window;
-const humans = 2, expected = humans + bots;
+const humans = Number(process.env.HUMANS || 2), expected = humans + bots;
+assert.ok(Number.isInteger(humans) && humans >= 2 && expected <= 6, "use 2 to 6 humans and at most six players total");
 const port = Number(process.env.PORT || 8090);
 assert.ok(Number.isInteger(port) && port > 0 && port <= 65535);
 const host = "127.0.0.1:" + port;
@@ -35,10 +36,11 @@ const ms = n => Math.round(n * 10) / 10;
 const windowMs = +(process.env.WINDOW_MS || 5500);
 const players = [], errors = [], poses = [], fired = [], shot = [];
 const triggers = new Map(), contacts = new Map();
+const triggerTimes = new Map(), confirmation = [];
 let start, lastPose, changed = 0;
 
 async function seat(name) {
-  const who = name + Date.now();
+  const who = process.env.FIXED_SEATS === "1" ? name : name + Date.now();
   const url = "http://" + host + Dm.joinUrl({ name, gunsKit: 5 }, who, true);
   const signal = AbortSignal.timeout(15000);
   let retry = 100;
@@ -59,7 +61,8 @@ async function seat(name) {
   }
 }
 
-const initial = await Promise.all(["first", "second"].map(name => seat(name)));
+const names = ["first", "second", "third", "fourth", "fifth", "sixth"];
+const initial = await Promise.all(names.slice(0, humans).map(name => seat(name)));
 const [shooter, target] = initial;
 function connect(p) {
   players.push(p);
@@ -101,6 +104,7 @@ function connect(p) {
       const sent = kind === "fired" ? triggers : contacts;
       if (sent.has(id)) {
         (kind === "fired" ? fired : shot).push(t - sent.get(id));
+        if (kind === "shot") confirmation.push(t - triggerTimes.get(id));
         sent.delete(id);
       }
     }
@@ -114,7 +118,9 @@ async function shoot(round, i) {
   const aim = target.foot.map((x, k) => k === 1 ? x + Number(process.env.HEIGHT_MM || 1050) + i * 15 : x);
   const d = aim.map((x, k) => x - from[k]), distance = Math.hypot(...d);
   const unit = d.map(x => x / distance);
-  triggers.set(round, now());
+  const sent = now();
+  triggers.set(round, sent);
+  triggerTimes.set(round, sent);
   shooter.ws.send(["fire", shooter.id, round, ...from, ...unit.map(v => Math.round(v * 1000)), 0, 0, 0].join(" "));
   await sleep(Math.ceil(distance / 850));
   const at = mm => aim.map((x, k) => Math.round(x + unit[k] * mm));
@@ -153,16 +159,23 @@ try {
   await sleep(Math.max(0, windowMs - (now() - start)));
   const v = usage(), elapsed = v.at - u.at;
   const botMs = Object.keys(v.bot).map(t => v.bot[t] - (u.bot[t] || 0));
+  // Linux counts time runnable but waiting for a CPU, separately for
+  // each task. Only compare threads present at both observation points.
+  const queueMs = Object.keys(v.runQueue).filter(t => t in u.runQueue)
+    .map(t => v.runQueue[t] - u.runQueue[t]);
   const cpuPct = (v.cpu - u.cpu) * 100000 / (+process.env.HZ * elapsed);
   console.log(JSON.stringify({
-    bots, kind, weather, cpuPct, botMs, wallMs: elapsed, height: +process.env.HEIGHT_MM,
-    roster, errors: errors.slice(0, 4), changed, fired, shot,
-    shotMs: summary(shot), firedMs: summary(fired), poseGapMs: summary(poses),
+    humans, bots, kind, weather, cpuPct, botMs, wallMs: elapsed, height: +process.env.HEIGHT_MM,
+    runQueue: { totalMs: queueMs.reduce((a, b) => a + b, 0), ...summary(queueMs) },
+    startPoses: initial.map(p => [p.id, ...p.pose.slice(0, 4)]),
+    roster, errors: errors.slice(0, 4), changed, fired, shot, confirmation,
+    shotMs: summary(shot), confirmationMs: summary(confirmation), firedMs: summary(fired), poseGapMs: summary(poses),
   }));
   assert.deepEqual(errors, []);
   assert.ok(poses.length > 30 && (process.env.QUIET === "1" || changed > 0), "missing poses or target voxel changes");
   assert.equal(fired.length, process.env.QUIET === "1" ? 0 : 12);
   assert.equal(shot.length, process.env.QUIET === "1" ? 0 : 12);
+  assert.ok(confirmation.every(Number.isFinite));
 } finally {
   for (const p of players) {
     clearInterval(p.timer);

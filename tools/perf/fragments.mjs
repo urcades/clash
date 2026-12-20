@@ -1,4 +1,4 @@
-// Compare two release builds of game/examples/perf-fragments.rs.
+// Compare release builds of either perf-fragments or perf-chain.
 // Run on the same machine with the same Rust toolchain. Children inherit CPU affinity.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -8,21 +8,23 @@ const pairs = Number(count);
 assert.ok(before && after && Number.isSafeInteger(pairs) && pairs > 0,
   "usage: node tools/perf/fragments.mjs BEFORE AFTER [PAIRS]");
 const expected = new Map();
-const samples = { bare: [[], []], power: [[], []] };
+let samples;
 
 function run(binary) {
   const output = execFileSync(binary, [], { encoding: "utf8" });
   const result = new Map();
   for (const line of output.split("\n")) {
     if (!line.startsWith("case=")) continue;
-    const match = /^(case=(\w+) hits=60 order=[0-9a-f]+ state=[0-9a-f]+) us=(\d+)$/.exec(line);
+    const match = /^(case=(\w+) hits=(60|123) order=[0-9a-f]+ state=[0-9a-f]+) us=(\d+)$/.exec(line);
     assert.ok(match, line);
-    const [, signature, name, us] = match;
+    const [, signature, name, hits, us] = match;
+    assert.equal(Number(hits), name === "chain" ? 123 : 60);
     assert.ok(!result.has(name), "duplicate case " + name);
     if (!expected.has(name)) expected.set(name, signature);
     assert.equal(signature, expected.get(name), "strike order or state changed for " + name);
     result.set(name, Number(us));
   }
+  samples ??= result.has("chain") ? { chain: [[], []] } : { bare: [[], []], power: [[], []] };
   assert.deepEqual([...result.keys()], Object.keys(samples));
   return result;
 }
