@@ -21,7 +21,7 @@ pub fn on() -> bool {
 }
 
 /// Linux accounts CPU time and runnable wait separately for the *current*
-/// thread. Sample only at the two ends of a shot's follow-up, outside the
+/// thread. Sample at handler entry, primary reply and completion, outside the
 /// database writer. Missing counters must not look like zero cost.
 #[derive(Clone, Copy)]
 pub(crate) struct Schedule {
@@ -42,8 +42,8 @@ impl Schedule {
         })
     }
 
-    pub(crate) fn since(self, start: Self) -> String {
-        format!(" followup_cpu_us={} followup_runnable_us={}",
+    pub(crate) fn since(self, start: Self, stage: &str) -> String {
+        format!(" {stage}_cpu_us={} {stage}_runnable_us={}",
             self.cpu_ns.saturating_sub(start.cpu_ns) / 1000,
             self.wait_ns.saturating_sub(start.wait_ns) / 1000)
     }

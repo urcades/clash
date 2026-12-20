@@ -2132,6 +2132,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 use crate::benchstat::Schedule;
                 let start = std::time::Instant::now();
+                let schedule_start = Schedule::sample();
                 let replied = std::cell::Cell::new(None);
                 let reply = |s: &strike::Struck| {
                     if out.text(&wire::shot(arrow, s)) {
@@ -2147,9 +2148,11 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 // The primary result is already enqueued. Secondary strikes
                 // still occupy this session before it can dispatch new input.
                 if crate::benchstat::on() && let Some((reply, scheduled)) = replied.get() {
+                    let primary = schedule_start.zip(scheduled)
+                        .map(|(begin, end)| end.since(begin, "primary")).unwrap_or_default();
                     let cost = scheduled.zip(schedule_end)
-                        .map(|(begin, end)| end.since(begin)).unwrap_or_default();
-                    println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}{}",
+                        .map(|(begin, end)| end.since(begin, "followup")).unwrap_or_default();
+                    println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}{}{primary}",
                         req.attacker, start.saturating_duration_since(came).as_micros(), reply.as_micros(),
                         elapsed.saturating_sub(reply).as_micros(), cost);
                 }
