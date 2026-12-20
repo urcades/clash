@@ -1,0 +1,13 @@
+pair,build,median_ns,p95_ns
+1,before,2154,2264
+2,before,2163,2273
+3,before,2243,2353
+4,before,2143,2243
+5,before,2303,2414
+6,before,2153,5028
+1,after,2113,2243
+2,after,2133,2253
+3,after,2203,2294
+4,after,2114,2223
+5,after,2083,2183
+6,after,2213,2304

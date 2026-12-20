@@ -1,5 +1,7 @@
 # How much of a four-grenade stall can we remove?
 
+The [final comparison](performance-aftershock.md) tests delayed moving-target claims, reduces repeated blast pressure work and separates startup cost from connected gameplay. It includes another 32 live Shellshock attempts.
+
 **Two-grenade volleys got faster. A four-grenade chain can still block the shooter for hundreds of milliseconds.** In nine matched two-grenade pairs in local Shellshock, median second-shot confirmation fell from **53.7 to 38.2 ms**. Eight of nine pairs got faster. Over all 108 rounds per build, 89 → 96 confirmed within 50 ms of the trigger, and 107 → 108 within 50 ms of submitting the trajectory. The p95 from the trigger improved from 66.2 to 57.7 ms. The first impact remains expensive.
 
 Adding a nearby fighter with two more grenades produced a much harder test. Every second shot across 20 runs missed the 50 ms trigger deadline. With that layout the slowest confirmation on the revised server took **380.7 ms**. The spike occurred with no bots. The fixed replays show lower simulation cost, but the live results do not establish a reliable reduction in the longest waits.
