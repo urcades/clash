@@ -1,6 +1,6 @@
 // Two to six stationary clients against a disposable Linux server. Run via shellshock.sh.
 // CPU and bot thread counters come from the server process, excluding this client.
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { getPriority, setPriority } from "node:os";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -35,6 +35,17 @@ function botPriority(nice, apply = false) {
     assert.equal(getPriority(tid), nice);
   }
   return hosts.join(",");
+}
+// Optional shared cgroup v2 counter. It includes other tasks in this
+// environment, so do not attribute the whole interval to this match.
+function throttleCount() {
+  try {
+    const text = readFileSync("/sys/fs/cgroup/cpu.stat", "utf8");
+    const count = /^nr_throttled (\d+)$/m.exec(text);
+    if (count) return +count[1];
+  } catch (e) {
+    if (e.code !== "ENOENT" && e.code !== "EACCES") throw e;
+  }
 }
 let weather;
 globalThis.window = globalThis;
@@ -84,9 +95,13 @@ async function seat(name) {
 const names = ["first", "second", "third", "fourth", "fifth", "sixth"];
 const initial = await Promise.all(names.slice(0, humans).map(name => seat(name)));
 const [shooter, target] = initial;
+// For a quiet compatibility check, collect both negotiated formats from
+// one match. Leave the timed launcher on the normal client path.
+const checkFloor = process.env.CHECK_FLOOR === "1";
 function connect(p) {
   players.push(p);
-  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + "&mode=guns&vox=1&quivers=1");
+  const layout = checkFloor && p === target ? "" : "&quivers=1";
+  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + "&mode=guns&vox=1" + layout);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     ws.send("arrows~");
@@ -122,7 +137,10 @@ function connect(p) {
     if (p === shooter && kind === "weather") weather = line;
     if (kind === "dm-ping") ws.send("dm-pong " + line);
     if (kind === "error") errors.push(data.trim());
-    if (kind === "floor") p.ready ??= t;
+    if (kind === "floor") {
+      p.ready ??= t;
+      if (checkFloor && start === undefined) p.floor = data;
+    }
     if (p !== shooter) return;
     if (kind === "dm") {
       const { roster } = Net.decode(data);
@@ -188,6 +206,14 @@ try {
     assert.ok(now() - warmup < 30000, "waiting for inventories and roster " + JSON.stringify(shooter.roster));
     await sleep(25);
   }
+  if (checkFloor) {
+    assert.ok(!bots && process.env.QUIET === "1", "check inventories in a quiet match without bots");
+    assert.deepEqual(Net.decode(shooter.floor), Net.decode(target.floor));
+    assert.ok(shooter.floor.length < target.floor.length, "compact inventory expected");
+    for (const [p, name] of [[shooter, "compact"], [target, "legacy"]]) {
+      writeFileSync(process.env.FLOOR_DIR + "/" + name + ".txt", p.floor, { flag: "wx" });
+    }
+  }
   const roster = shooter.roster;
   assert.equal(roster.filter(name => /^Bot \d+$/.test(name)).length, expected - humans);
   const rounds = [...shooter.arrows].filter(([, a]) => a.kind === "quiver" && a.bow === +shooter.gun && a.slot < 30)
@@ -196,7 +222,8 @@ try {
   assert.equal(Number(weather.split(" ")[0]),kind,weather);
   const nice = process.env.BOT_NICE;
   const hosts = nice === undefined ? null : botPriority(+nice, true);
-  const u=usage();
+  const throttled = throttleCount();
+  const u = usage();
   start = now();
   const pending = [];
   for (const [i, [round]] of (process.env.QUIET === "1" ? [] : rounds).entries()) {
@@ -211,6 +238,9 @@ try {
   await sleep(Math.max(0, windowMs - (now() - start)));
   const v = usage(), elapsed = v.at - u.at;
   if (hosts !== null) assert.equal(botPriority(+nice), hosts);
+  const after = throttleCount();
+  const triggersAt = [...triggerTimes.values()];
+  const gaps = triggersAt.slice(1).map((t, i) => t - triggersAt[i]);
   const botMs = Object.keys(v.bot).map(t => v.bot[t] - (u.bot[t] || 0));
   // Linux counts time runnable but waiting for a CPU, separately for
   // each task. Only compare threads present at both observation points.
@@ -219,6 +249,8 @@ try {
   const cpuPct = (v.cpu - u.cpu) * 100000 / (+process.env.HZ * elapsed);
   console.log(JSON.stringify({
     humans, bots, kind, weather, cpuPct, botMs, wallMs: elapsed, height: +process.env.HEIGHT_MM,
+    triggerGapMs: summary(gaps), secondTriggerGapMs: gaps[0],
+    throttleCount: after === undefined || throttled === undefined ? undefined : after - throttled,
     runQueue: { totalMs: queueMs.reduce((a, b) => a + b, 0), ...summary(queueMs) },
     startPoses: initial.map(p => [p.id, ...p.pose.slice(0, 4)]),
     botPoseGapMs: summary(botGaps), botBodies: lastBotPose.size,
