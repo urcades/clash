@@ -131,6 +131,85 @@ mod tests {
     use crate::strike::{FragmentBatch, Placement, Request, Sample, Target};
 
     #[test]
+    fn signal_reuse_matches_fresh_floods_across_damage_and_intervening_writes() {
+        use crate::anatomy::{HEAD, LEFT_FINGERS, LEFT_HAND, NECK};
+        use crate::schema::VoxelState;
+
+        let db = crate::schema::memory();
+        let cell = |part, tissue, x| {
+            (
+                VoxelKey {
+                    body: CLONE,
+                    part,
+                    x,
+                    y: 0,
+                    z: 0,
+                },
+                VoxelRow {
+                    tissue,
+                    state: VoxelState::Intact,
+                    mark: 0,
+                },
+                [i32::from(x), 0, 0],
+            )
+        };
+        let mut cells = vec![
+            cell(HEAD, Tissue::Brain, 0),
+            cell(NECK, Tissue::Nerve, 1),
+            cell(LEFT_HAND, Tissue::Nerve, 2),
+            cell(LEFT_FINGERS, Tissue::Skin, 3),
+        ];
+        let mut cache = None;
+        let mut step = |body, through, input: &[(VoxelKey, VoxelRow, [i32; 3])], reused| {
+            db.write(|tx| {
+                let rules = Rules::for_strike(&mut cache, tx)?;
+                let mut projection = input.to_vec();
+                for (key, ..) in &mut projection {
+                    key.body = body;
+                }
+                let expected = crate::strike::signal_through(&projection, through);
+                let incoming = projection.as_ptr();
+                rules.signals.refresh(tx, body, through, projection)?;
+                let stored = rules.signals.0.iter().find(|s| s.body == body).unwrap();
+                assert_eq!(stored.cells.as_ptr() != incoming, reused);
+                for (part, on) in expected.into_iter().enumerate() {
+                    assert_eq!(tx.signal.get(&(body, part as u8))?, Some(on));
+                }
+                // Advance the epoch even when signal stayed the same, as the strike event does.
+                crate::bodies::new_body(tx)?;
+                Ok(())
+            })
+            .unwrap();
+        };
+        step(CLONE, Tissue::Nerve, &cells, false);
+        step(PLAYER, Tissue::Nerve, &cells, false);
+        step(CLONE, Tissue::Nerve, &cells, true);
+
+        // Identical geometry after another writer damaged or removed signal rows.
+        db.write(|tx| {
+            tx.signal.upsert((CLONE, LEFT_HAND), false)?;
+            tx.signal.remove(&(CLONE, LEFT_FINGERS))?;
+            Ok(())
+        })
+        .unwrap();
+        step(CLONE, Tissue::Nerve, &cells, false);
+        cells.pop(); // loss of the fingers' last nonconducting representative
+        step(CLONE, Tissue::Nerve, &cells, false);
+        cells[1].1.state = VoxelState::Crushed;
+        step(CLONE, Tissue::Nerve, &cells, false);
+        step(CLONE, Tissue::Nerve, &cells, true);
+        cells[1] = cell(NECK, Tissue::Bone, 1);
+        step(CLONE, Tissue::Nerve, &cells, false);
+        step(CLONE, Tissue::Bone, &cells, false);
+        step(CLONE, Tissue::Bone, &cells, true);
+        // Both conductors occupy the same slot. The last one in the projection wins.
+        cells[2] = cell(LEFT_HAND, Tissue::Bone, 1);
+        step(CLONE, Tissue::Bone, &cells, false);
+        cells.swap(1, 2);
+        step(CLONE, Tissue::Bone, &cells, false);
+    }
+
+    #[test]
     fn adjacent_fragments_share_rules_until_a_commit_or_rejection() {
         let db = crate::schema::memory();
         crate::bodies::ensure_spawned_without_shield(&db).unwrap();
