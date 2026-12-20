@@ -338,6 +338,7 @@ window.Doll = (() => {
     if (/no pack is worn/.test(m)) return "You wear no pack.";
     if (/does not go in a pack/.test(m)) return "A pack doesn't go in a pack.";
     if (/slots are full/.test(m)) return "You've no room left to carry it."; // (the carried slots)
+    if (/too small to carry/.test(m)) return "That's too small to carry.";
     if (/worn, not carried|put on, not carried/.test(m)) return "Put that on instead.";
     if (/nothing is in that slot/.test(m)) return "Nothing's there.";
     if (/hangs there already/.test(m)) return "Something hangs there already.";
@@ -492,7 +493,10 @@ window.Doll = (() => {
   };
   // the suits' colours, a worn piece's tile (no voxels of its own here)
   // (things with no picture: a flat swatch of their colour)
-  const SWATCH = { quiver: "#7a5a36", pack: "#6b5a44", rucksack: "#4f4232", parcel: "#a08a60" };
+  const SWATCH = { quiver: "#7a5a36", pack: "#6b5a44", rucksack: "#4f4232", parcel: "#a08a60", severed: "#7a2f2a" };
+  // (loot: a carried part, by the server's names for it, gear::remains_name)
+  const REMAINS = /^(head|torso|neck|fingers|remains|(left|right)-(leg|foot|arm|forearm|hand))$/;
+  const swatchOf = (w) => SWATCH[w] || (REMAINS.test(w) ? SWATCH.severed : undefined);
   const SUIT_RGB = ["#8a8a8a", "#b39a72", "#9aa0a6", "#c4c9d1", "#8d939c", "#9c7a4e", "#6f7d6a"];
   // the worn tiles as a body seen from the front (its right on your left):
   // [piece, column, row, columns spanned]
@@ -696,7 +700,7 @@ window.Doll = (() => {
     const thingOf = (r, wide = true) => {
       if (!r || !r.weapon) return null;
       const name = r.weapon === ROLL ? "bandage" : weaponWord(r.weapon);
-      return { name, cells: r.weapon === ROLL ? [] : pic(r.item, r.weapon), wide, swatch: SWATCH[r.weapon] };
+      return { name, cells: r.weapon === ROLL ? [] : pic(r.item, r.weapon), wide, swatch: swatchOf(r.weapon) };
     };
     // left: you, in words
     d.left.textContent = "";
@@ -783,7 +787,7 @@ window.Doll = (() => {
     d.feet.textContent = "";
     d.feet.append(head("At your feet"));
     const feet = g.feet.map((f) => {
-      const t = f.weapon ? { name: weaponWord(f.weapon), cells: pic(null, f.weapon), wide: true } : f.quiver ? { name: "quiver", cells: pic(null, "quiver"), swatch: SWATCH.quiver } : f.pack ? { name: weaponWord(f.pack === true ? "pack" : f.pack), cells: pic(null, f.pack === true ? "pack" : f.pack), swatch: SWATCH.pack } : f.stash ? { name: f.stash === ROLL ? "bandage" : weaponWord(f.stash), cells: pic(null, f.stash), swatch: SWATCH[f.stash] } : { name: pieceWord(f.piece, f.suit), swatch: SUIT_RGB[f.suit] || SUIT_RGB[0] };
+      const t = f.weapon ? { name: weaponWord(f.weapon), cells: pic(null, f.weapon), wide: true } : f.quiver ? { name: "quiver", cells: pic(null, "quiver"), swatch: SWATCH.quiver } : f.pack ? { name: weaponWord(f.pack === true ? "pack" : f.pack), cells: pic(null, f.pack === true ? "pack" : f.pack), swatch: SWATCH.pack } : f.stash ? { name: f.stash === ROLL ? "bandage" : f.stash === "severed" ? "severed part" : weaponWord(f.stash), cells: f.stash === "severed" ? [] : pic(null, f.stash), swatch: swatchOf(f.stash) } : { name: pieceWord(f.piece, f.suit), swatch: SUIT_RGB[f.suit] || SUIT_RGB[0] };
       return tile(s, null, t, { kind: "away" }, { kind: "feet", id: f.id, quiver: !!f.quiver, pack: !!f.pack, ...(f.weapon ? { weapon: f.weapon } : {}), ...(f.stash ? { stash: f.stash } : {}), ...(f.piece !== undefined ? { piece: f.piece } : {}) });
     });
     feet.push(tile(s, null, null, { kind: "away" }, null, { w: g.feet.length ? T : 3 * T + 2 * GAP, empty: g.feet.length ? "drop" : "drop things here" }));

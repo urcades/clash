@@ -2288,6 +2288,15 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             }
             Err(e) => Err(e),
         };
+        // (loot: a severed part set down by a body with no stance kept, the
+        // player's, put where the body was last seen)
+        if result.is_ok()
+            && matches!(line.split_whitespace().next(), Some("put" | "swap" | "unpocket" | "unpack"))
+            && let Some(body) = line.split_whitespace().nth(1).and_then(|b| b.parse::<BodyId>().ok())
+            && let Some((feet, _)) = held.seen(body)
+        {
+            let _ = crate::gear::place_unparked(&db, feet);
+        }
         if result.is_ok() {
             for b in anew {
                 placed_anew(&db, &motion, &falls, b, at_ms);
