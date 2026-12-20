@@ -535,6 +535,84 @@ const duelMain = (DM) => {
   // and done (the quests read and set them).
   const TALK_REACH = 2.4, TALK_CONE = 0.9, talkFlags = {};
   let talking = null; // { talk, f } while a talk is open
+  // (nerve, Ed 2026-12-19/20: a psyche that violence wears down, and that
+  // the town's folk read on your face) The player's nerve (Nerve), kept in
+  // the browser: shocked by the deaths and gore it sees and the killing it
+  // does, shown by a drained, closing screen, a heartbeat and shaking
+  // hands; its traits and the moment's strain make the bearing the folk
+  // remark on (Talk.start) and some choices need (talkFlags mind*).
+  const NERVE_KEY = "duel.nerve";
+  const nerve = Nerve.create((() => { try { return JSON.parse(localStorage.getItem(NERVE_KEY)); } catch { return null; } })());
+  let nerveSavedAt = 0, nerveLadder = false;
+  const nerveSave = (now, force) => {
+    if (!force && now - nerveSavedAt < 2000) return;
+    nerveSavedAt = now;
+    try { localStorage.setItem(NERVE_KEY, JSON.stringify(Nerve.save(nerve))); } catch { /* (no storage: this page only) */ }
+  };
+  // the bearing, and the talk's flags set by it
+  function nerveBearing() {
+    const now = Date.now(), t = Nerve.traits(nerve);
+    talkFlags.mindShaken = Nerve.state(nerve, now) !== "level";
+    talkFlags.mindHollow = t.hollow; talkFlags.mindCruel = t.cruel; talkFlags.mindHungry = t.cruel && t.hollow;
+    talkFlags.mindRuthless = t.ruthless; talkFlags.mindKind = t.kind;
+    return Nerve.bearing(nerve, now);
+  }
+  const NERVE_EYE = 1.6, NERVE_CONE = Math.cos(55 * DEG);
+  // whether the player sees feet `p` (m): within the eye's cone, no wall between
+  function nerveSees(p) {
+    const eye = [player.p[0], player.p[1] + NERVE_EYE, player.p[2]], c = [p[0], p[1] + 1.0, p[2]];
+    const d = [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]], len = Math.hypot(...d);
+    if (len < 1.5) return true;
+    const flat = Math.hypot(d[0], d[2]);
+    if (flat > 0.01 && (-Math.sin(input.yaw) * d[0] - Math.cos(input.yaw) * d[2]) / flat < NERVE_CONE) return false;
+    const place = Place.current();
+    if (!place) return true;
+    const hit = Place.ray(place, eye, d.map((v) => v / len), len);
+    return !hit || hit.t === undefined || hit.t >= len - 0.4;
+  }
+  const nervePos = (id) => { const n = npcs.get(id); return n && n.state && n.state.pos ? n.state.pos : null; };
+  // a sight of `kind` (Nerve.KINDS) at body `id`, `base` 0..1 at arm's length
+  function nerveSight(id, kind, base) {
+    if (HEADLESS) return;
+    const now = Date.now();
+    if (id === PLAYER) { Nerve.witness(nerve, kind, base, 0, now); return; }
+    const p = nervePos(id);
+    if (!p || !nerveSees(p)) return;
+    Nerve.witness(nerve, kind, base, Math.hypot(p[0] - player.p[0], p[1] - player.p[1], p[2] - player.p[2]), now);
+  }
+  // a death come: the player's own clears the moment's nerve; one the
+  // player made is a kill (the nearer, the heavier; worse on one pleading);
+  // another's, seen, a shock
+  function nerveDeath(id, row) {
+    if (HEADLESS) return;
+    const now = Date.now();
+    if (id === PLAYER) { Nerve.died(nerve, now); nerveSave(now, true); return; }
+    if (row && row.attacker === PLAYER) {
+      const p = nervePos(id), n = npcs.get(id);
+      const m = p ? Math.hypot(p[0] - player.p[0], p[1] - player.p[1], p[2] - player.p[2]) : 10;
+      Nerve.kill(nerve, m, !!n && (n.mode === "plead" || n.mode === "cower"), now);
+    } else nerveSight(id, "death", 0.22);
+    nerveSave(now, true);
+  }
+  // the screen's part: colour drained, the edges closing in
+  let nerveShade = null, nerveFilter = "";
+  function nerveLook(nowMs) {
+    if (HEADLESS || typeof document === "undefined") return;
+    const l = Nerve.look(nerve, Date.now());
+    const f = l.grey > 0.02 ? `saturate(${(1 - l.grey).toFixed(2)})` : "";
+    if (f !== nerveFilter) { nerveFilter = f; canvas.style.filter = f; }
+    if (!nerveShade && l.edge > 0.01) {
+      nerveShade = document.createElement("div");
+      nerveShade.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:4;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 45%,rgba(8,0,0,0.92) 100%);opacity:0";
+      document.body.appendChild(nerveShade);
+    }
+    if (nerveShade) nerveShade.style.opacity = l.edge.toFixed(2);
+    nerveSave(nowMs);
+  }
+  window.duelNerve = () => { const now = Date.now(); return { ...Nerve.save(nerve), strain: Nerve.strain(nerve, now), state: Nerve.state(nerve, now), traits: Nerve.traits(nerve), bearing: Nerve.bearing(nerve, now) }; }; // (browser checks)
+  window.duelNerveSee = (kind = "death", base = 0.4, m = 2) => Nerve.witness(nerve, kind, base, m, Date.now()); // (browser checks) a sight
+  window.duelNerveLedger = (patch) => { Object.assign(nerve.ledger, patch || {}); nerveSave(0, true); return { ...nerve.ledger }; }; // (browser checks) the ledger set
+  window.duelNerveReset = () => { Object.assign(nerve, Nerve.create(null)); nerveSave(0, true); }; // a fresh mind
   function talkEnd() {
     if (!talking) return;
     Town.hold(talking.f, null);
@@ -554,6 +632,7 @@ const duelMain = (DM) => {
     const k = Number(m[1]) - 1, v = Talk.view(talking.talk, talkFlags);
     if (k >= v.choices.length) return;
     const go = Talk.choose(talking.talk, k, talkFlags);
+    if (talking.talk.calm) { Nerve.calm(nerve, talking.talk.calm, Date.now()); talking.talk.calm = 0; nerveBearing(); nerveSave(0, true); } // (nerve: a kind word steadies)
     // (the carried slots: a choice's server line, a sale or a handing over)
     for (const line of talking.talk.sends.splice(0)) dollQueue.push({ line, at: now });
     if (!go) talkEnd();
@@ -574,7 +653,7 @@ const duelMain = (DM) => {
     if (!town || fp.locked || !Down.allows(downOf(PLAYER).state, "stand")) return false;
     const near = Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE);
     if (!near || (rackTarget && rackTarget.d <= near.d)) return false;
-    const key = Talk.scriptFor(near.f), talk = key && Talk.start(key);
+    const key = Talk.scriptFor(near.f), talk = key && Talk.start(key, nerveBearing()); // (nerve: the folk read your face)
     if (!talk) return false;
     const who = Talk.view(talk, talkFlags).name;
     swapTarget = null; putOffer = null;
@@ -2647,6 +2726,7 @@ const duelMain = (DM) => {
     }
     const cell = [sx / m, sy / m, sz / m], o = Math.hypot(cell[0], cell[2]) > 0.5 ? [cell[0], 0, cell[2]] : [0, 0, 1], ol = Math.hypot(...o);
     organTears.push({ body, part, cell, out: o.map((x) => Math.round((1000 * x) / ol)), got, t: performance.now() });
+    nerveSight(body, "gore", Math.min(0.5, 0.12 + 0.01 * n + (got.brain ? 0.15 : 0) + (body === PLAYER ? 0.15 : 0))); // (nerve: guts and brains seen)
     while (organTears.length > 16) organTears.shift();
   }
   // A gush out of `at` along unit `d`: `got` ({ gut, offal, purple, brain,
@@ -6332,6 +6412,8 @@ const duelMain = (DM) => {
       terminal.bank = msg.bank;
       ladder.state = msg.state;
       ladder.rung = msg.rung;
+      if (nerveLadder && msg.spares > ladder.spares) Nerve.spare(nerve); // (nerve: a pleading foe left alone)
+      nerveLadder = true;
       ladder.kills = msg.kills; ladder.spares = msg.spares; // (slice 6: the run's tally)
       if (ladder.runOver && !ladder.runKept) { ladder.runKept = true; keepBestRun(); }
       if (msg.state !== 1) ladder.dropped = false;
@@ -6748,6 +6830,7 @@ const duelMain = (DM) => {
       // (the ladder, slice 6: your death ends the run: its tally asked for, then kept among the best)
       if (deathsLive && deaths.has(PLAYER) && !before.has(PLAYER)) Sound.ui("toll"); // (the sound pass, slice 6: the death screen)
       if (deathsLive && deaths.has(PLAYER) && !before.has(PLAYER) && inRing() && net) { ladder.runOver = true; ladder.runKept = false; net.send("points"); }
+      if (deathsLive) for (const [id, row] of deaths) if (!before.has(id)) nerveDeath(id, row); // (nerve)
       deathsLive = true;
       enemy = Respawn.enemy(enemy, pieces.pieces, deaths.has(CLONE)); // (the clone alive here: the one now standing)
       // (deathmatch, slice 2: an extra fighter's death row gone: laid down as a corpse)
@@ -13401,7 +13484,7 @@ const duelMain = (DM) => {
     const other = sets.get(CLONE);
     if (other) layers.peaks.set(CLONE, Math.max(layers.peaks.get(CLONE) || 0, other.voxels.size));
     const lost = layers.peak > 0 ? 1 - n / layers.peak : 0;
-    const target = playerState === "dead" ? 0 : SoundEvents.strainOf({ lost, caps: Number.isInteger(playerCaps) ? playerCaps : null, strength: windStrength(PLAYER, now), pain: Pain.strain(painState, PLAYER, now, bloodOf.get(PLAYER) ? bloodOf.get(PLAYER).pm : undefined, painKnobs()) });
+    const target = playerState === "dead" ? 0 : Math.max(Nerve.strain(nerve, Date.now()) * 0.85, SoundEvents.strainOf({ lost, caps: Number.isInteger(playerCaps) ? playerCaps : null, strength: windStrength(PLAYER, now), pain: Pain.strain(painState, PLAYER, now, bloodOf.get(PLAYER) ? bloodOf.get(PLAYER).pm : undefined, painKnobs()) }));
     layers.strain = SoundEvents.ease(layers.strain, target, frameMs);
     // (slice 6: the listener's own ears under water: the world closed, dull)
     const ears = SoundEvents.listenerAt(listenerView), drowned = !!ears && underWater(ears) ? UNDER_MUFFLE : 0;
@@ -15495,7 +15578,10 @@ const duelMain = (DM) => {
     // (blood, slice 1: woozy, the player's first-person view sways)
     const playerWoozy = woozyOf(PLAYER);
     // (slice 3: and trembles with pain's wear, Pain.shake)
-    const playerShake = Pain.shake(now / 1000, Pain.wear(painState, PLAYER, now, painKnobs()), painKnobs()) + Cold.shake(now / 1000, coldOf(PLAYER, now), coldKnobs); // (weather, slice 6: and shivers)
+    Nerve.ease(nerve, Date.now(), !!town); // (nerve: wear falls in quiet, faster in the town)
+    nerveLook(now);
+    const playerShake = Pain.shake(now / 1000, Pain.wear(painState, PLAYER, now, painKnobs()), painKnobs()) + Cold.shake(now / 1000, coldOf(PLAYER, now), coldKnobs) // (weather, slice 6: and shivers)
+      + (deaths.has(PLAYER) ? 0 : Nerve.shake(now / 1000, nerve, Date.now())); // (nerve: shaking hands)
     if ((playerWoozy > 0 || playerShake !== 0) && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll + playerShake);
     const viewM = view(eye, viewUp);
     listenerView = viewM;
