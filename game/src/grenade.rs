@@ -403,20 +403,22 @@ pub fn directions(seed: u64) -> Vec<[f64; 3]> {
 
 // Posed voxels arrive in part and cell order. Consecutive groups often
 // fit a small box even for a moving limb. Two levels of boxes skip most
-// of the 3,000 × voxel tests without sorting or changing the contact test.
-const LEAF: usize = 16;
+// of the 3,000 × voxel tests. Points stay in their original order.
+const LEAF: usize = 8;
 const GROUP: usize = 16;
 struct Bounds {
+    nearest2: f64,
     lo: [f64; 3],
     hi: [f64; 3],
 }
 
 impl Bounds {
     fn empty() -> Self {
-        Self { lo: [f64::MAX; 3], hi: [f64::MIN; 3] }
+        Self { nearest2: f64::MAX, lo: [f64::MAX; 3], hi: [f64::MIN; 3] }
     }
 
     fn include(&mut self, other: &Bounds) {
+        self.nearest2 = self.nearest2.min(other.nearest2);
         for k in 0..3 {
             self.lo[k] = self.lo[k].min(other.lo[k]);
             self.hi[k] = self.hi[k].max(other.hi[k]);
@@ -464,25 +466,33 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
         .map(|points| {
             let mut bounds = Bounds::empty();
             for p in points {
+                let mut d2 = 0.0;
                 for k in 0..3 {
                     let v = f64::from(p[k]) - at[k];
+                    d2 += v * v;
                     bounds.lo[k] = bounds.lo[k].min(v - pad);
                     bounds.hi[k] = bounds.hi[k].max(v + pad);
                 }
+                bounds.nearest2 = bounds.nearest2.min(d2);
             }
             bounds
         })
         .collect();
-    let groups: Vec<_> = leaves
+    let mut groups: Vec<_> = leaves
         .chunks(GROUP)
-        .map(|chunk| {
+        .enumerate()
+        .map(|(i, chunk)| {
             let mut bounds = Bounds::empty();
             for child in chunk {
                 bounds.include(child);
             }
-            bounds
+            (i, bounds)
         })
         .collect();
+    // Visiting the nearest groups first usually finds a close hit early
+    // when a grenade bursts on a belt. Only the minimum t is observed,
+    // never which cell gave it. Directions and tied hits stay in order.
+    groups.sort_unstable_by(|a, b| a.1.nearest2.total_cmp(&b.1.nearest2));
     let mut out = Vec::new();
     for d in dirs {
         // (spent in the floor before it gets anywhere: down further than
@@ -513,12 +523,20 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
         // Keep reciprocals finite even on a parallel axis. The largest
         // possible shift over 20 m is 2e-8 mm, well within the padding.
         let inv = d.map(|v| 1.0 / v.abs().max(1e-12).copysign(v));
-        for (i, group) in groups.iter().enumerate() {
+        // t = w·d, q = w - d*t, so |w|² = |q|² + (2 - |d|²)*t².
+        // For an earlier hit the centre must lie inside this squared
+        // radius. Keep the padding and allow non-unit test directions.
+        let factor = (2.0 - d.iter().map(|c| c * c).sum::<f64>()).max(0.0);
+        let mut limit = FRAG_REACH_MM * FRAG_REACH_MM * factor + pad * pad;
+        for &(i, ref group) in &groups {
+            if group.nearest2 > limit {
+                break;
+            }
             if !group.crosses(inv, best.min(FRAG_REACH_MM)) {
                 continue;
             }
             for (j, leaf) in leaves[i * GROUP..].iter().take(GROUP).enumerate() {
-                if !leaf.crosses(inv, best.min(FRAG_REACH_MM)) {
+                if leaf.nearest2 > limit || !leaf.crosses(inv, best.min(FRAG_REACH_MM)) {
                     continue;
                 }
                 let start = (i * GROUP + j) * LEAF;
@@ -531,6 +549,7 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
                     let q = [0, 1, 2].map(|k| w[k] - d[k] * t);
                     if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < FRAG_MEET_MM * FRAG_MEET_MM {
                         best = t;
+                        limit = best * best * factor + pad * pad;
                     }
                 }
             }
@@ -844,7 +863,7 @@ mod tests {
                 }
             }
         }
-        // Include a partial group with the closest hit for several rays.
+        // Include a partial group with the nearest2 hit for several rays.
         points.extend([[2.0, 0.0, 0.0], [0.0, -2.0, 0.0], [0.0, 2.0, 0.0]]);
         let mut dirs = directions(42);
         dirs.truncate(256);
@@ -871,6 +890,20 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(meets([0.0; 3], &dirs, &points, FRAG_REACH_MM), expected);
             points.reverse();
+        }
+    }
+
+    #[test]
+    fn closer_projected_hits_can_come_from_farther_groups() {
+        // The first group gives t=100. The next radii exceed 100,
+        // but the voxels pass just inside the hit cylinder at t=99.
+        let mut points = vec![[100.0, 0.0, 0.0]; LEAF * GROUP];
+        points.extend(vec![[0.0, 0.0, 100.0]; LEAF * GROUP]);
+        points.extend([[99.0, 15.99, 0.0], [0.0, 15.99, 99.0]]);
+        let x = [1.0, 0.0, 0.0];
+        let z = [0.0, 0.0, 1.0];
+        for dirs in [[x, z], [z, x]] {
+            assert_eq!(meets([0.0; 3], &dirs, &points, 60.0), vec![(dirs[0], 99.0), (dirs[1], 99.0)]);
         }
     }
 
