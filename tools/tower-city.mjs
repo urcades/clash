@@ -167,12 +167,12 @@ for (const r of B.interiors || []) carve({ x0: r.x0 + 0.01, x1: r.x1 - 0.01, y0:
 const PIT = { x0: -64, x1: 64, y0: BED - 0.1, y1: 400, z0: -336 + TZ, z1: -208 + TZ };
 const inPit = (x, z) => x > PIT.x0 && x < PIT.x1 && z > PIT.z0 && z < PIT.z1;
 carve(PIT);
-// (2026-12-20) the gun range's yard in the Old Garrison, the west quarter
-// (tools/tower-range.py, x -360 to -224 m, z -56 to 56 m): the houses
+// (2026-12-20) the Shooting Gallery's burnt-out block in the Rag Warren
+// (tools/tower-gallery.py, x -250 to -114 m, z -306 to -194 m): the houses
 // carved out of it down to the street, the street kept
-const RANGE = { x0: -360, x1: -224, y0: 0, y1: 400, z0: -56 + TZ, z1: 56 + TZ };
-const inRange = (x, z) => x > RANGE.x0 && x < RANGE.x1 && z > RANGE.z0 && z < RANGE.z1;
-carve(RANGE);
+const GALLERY = { x0: -250, x1: -114, y0: 0, y1: 400, z0: -306 + TZ, z1: -194 + TZ };
+const inGallery = (x, z) => x > GALLERY.x0 && x < GALLERY.x1 && z > GALLERY.z0 && z < GALLERY.z1;
+carve(GALLERY);
 // the wicket door in the portal's bronze doors (zf = TZ + 51.5)
 { const zf = TZ + 51.5, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
 
@@ -244,7 +244,7 @@ for (const l of lines) out.push(l);
 // the Tower precinct's fire bowls and beacons (brazier-*: wide, day and night)
 let lamps = 0;
 for (const [x, y, z, kind] of B.lights) {
-  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z) || inPit(x, z) || inRange(x, z)) continue;
+  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z) || inPit(x, z) || inGallery(x, z)) continue;
   // (Ed 2026-12-18: "a gradient of grandiosity to decrepit presentation as
   // the tower is scaled") past floor 1 (y > 150 m) a lamp is a guttering
   // candle's light: dim, short, the murk kept

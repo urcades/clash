@@ -34,7 +34,11 @@ ground 250 -1500 4000 0 1 floor floor 4000 0
 anchor square 12000 0 36000 0
 
 # ---- the outer walls ----
-box outer-s wall -20000 -1500 -44000 20000 4000 -43000 2000 500 1000 1 0
+# (the Shooting Gallery, 2026-12-20: the range is the crews' night gun yard
+# in the Tower town's Rag Warren, tools/tower-gallery.py) a 4 m gate in the
+# middle of the outer south wall: out through it, back to the town
+box outer-sw wall -20000 -1500 -44000 -2000 4000 -43000 2000 500 1000 1 0
+box outer-se wall 2000 -1500 -44000 20000 4000 -43000 2000 500 1000 1 0
 box outer-n wall -20000 -1500 43000 20000 4000 44000 2000 500 1000 1 0
 box outer-w wall -20000 -1500 -43000 -19000 4000 43000 1000 500 2000 1 0
 box outer-e wall 19000 -1500 -43000 20000 4000 43000 1000 500 2000 1 0

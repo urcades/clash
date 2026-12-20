@@ -961,8 +961,17 @@ each says what kind of work it is.
   ladder's terminal, bell and portcullis in the Pit; the guild and night
   pits; the Cistern ring below; removing the ring place)
 - Remove the field (`DUEL_PLACE=field`) entirely. (clean-up, not started)
-- Where the gun range and the meadow go: a town training yard and farmland
-  outside the walls were proposed, not confirmed. (owner's call)
+- Where the gun range and the meadow go. (partly done, 2026-12-20: the gun
+  range is the Shooting Gallery now, the Scavenger crews' night gun yard to
+  the death in the Rag Warren, tools/tower-gallery.py; chained by day, its
+  gatehouse loads the range's place after dark and its near gate leads back;
+  off the title. Left: the Tower on its skyline (Vista at an offset), the
+  crews at the gate and a gun table in place of the racks, your town body
+  and kit carried in. The meadow: Ed wants it a long, dramatic way from the
+  town, rolling green or yellow hills by season and weather, the Tower
+  looming in the distance through the clouds; not started)
+- The sanctioned Pit by day: dulled blades, knockouts only (Ed 2026-12-20,
+  a follow-up)
 - The title leads with the Tower. (small)
 - Walking between the places, later. (larger)
 - The wheel: the old yard's worn detail (statues, capitals, vaults and iron,

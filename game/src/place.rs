@@ -75,10 +75,11 @@ const MEADOW: &str = include_str!("../models/meadow.txt");
 /// uses the base's materials. (The Tower's world, 2026-12-19) The Pit, the
 /// ring sunk into the town's south quarter (`tower-pit.txt`, written by
 /// tools/tower-pit.py; tools/tower-city.mjs carves its basin). (2026-12-20)
-/// The gun range in the Old Garrison, the west quarter (`tower-range.txt`,
-/// written by tools/tower-range.py; tools/tower-city.mjs carves its yard).
+/// The Shooting Gallery, the crews' night gun yard in the Rag Warren
+/// (`tower-gallery.txt`, written by tools/tower-gallery.py;
+/// tools/tower-city.mjs carves its block).
 pub const TOWER_FILE: &str = "game/models/tower.txt";
-const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-range.txt"));
+const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-gallery.txt"));
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range, (Shellshock) the yard, (beasts) the
@@ -1640,6 +1641,14 @@ mod tests {
         assert_eq!(b.standing_top(start[0], start[2], 2000), 0, "New Game's start on the Pit's north rim");
         let clone = b.anchor("clone").unwrap();
         assert_eq!(b.standing_top(clone[0], clone[2], 2000), -8600, "your opponent in the Pit's ring");
+        // (2026-12-20) the Shooting Gallery's block in the Rag Warren: the
+        // street before its gatehouse and in it, the gate chained, the lane
+        let gate = b.anchor("gallery-gate").unwrap();
+        assert_eq!(b.standing_top(gate[0] + 4000, gate[2], 2000), 0, "the street before the Gallery's gatehouse");
+        assert_eq!(b.ground_at(gate[0], gate[2], 1000), Some(0), "in the gatehouse, under its beam");
+        assert!(b.solid([gate[0] - 2000, 950, gate[2]]), "the chain across the lane's gate");
+        let mid = b.anchor("gallery-middle").unwrap();
+        assert_eq!(b.standing_top(mid[0], mid[2], 2000), 0, "the lane's floor");
     }
 
     /// (Shellshock) The yard (the wheel, tools/yard-wheel.py) builds, with

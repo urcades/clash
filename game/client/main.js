@@ -631,15 +631,43 @@ const duelMain = (DM) => {
   // the Pit's rim, `pit-start`; New Game, `&new=1`, starts on Hall Square:
   // the Pit is found, not pointed to)
   const PIT_START = TOWER && typeof location !== "undefined" && new URLSearchParams(location.search).get("at") === "pit";
-  const NEW_GAME = TOWER && typeof location !== "undefined" && (new URLSearchParams(location.search).has("new") || PIT_START);
+  // (the Tower's world, Ed 2026-12-20) the Shooting Gallery: the crews'
+  // night gun yard in the Rag Warren (tools/tower-gallery.py). By day its
+  // gate is chained; after dark, stepping into its gatehouse loads the
+  // Gallery, the range's place (`/?range=1&from=town`: its lane, ladder and
+  // racks), and walking back out of its near gate loads the town again at
+  // the gatehouse (`&at=gallery`). The hour goes along both ways (`&hour=`).
+  const Q = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
+  const GALLERY_START = TOWER && Q.get("at") === "gallery";
+  const FROM_TOWN = RANGE && Q.get("from") === "town";
+  const ASKED_HOUR = Q.has("hour") && Number.isFinite(Number(Q.get("hour"))) ? ((Number(Q.get("hour")) % 24) + 24) % 24 : null;
+  const NEW_GAME = TOWER && typeof location !== "undefined" && (new URLSearchParams(location.search).has("new") || PIT_START || GALLERY_START);
   const pit = { in: false, startDue: null };
+  const gallery = { left: false, noteAt: -Infinity };
+  function galleryFrame(now) {
+    if (gallery.left || chooser.open || !serverPlace) return;
+    const go = (href) => { gallery.left = true; location.href = `${href}&hour=${lightState.hour.toFixed(2)}`; };
+    if (FROM_TOWN) {
+      // (the Gallery: out through the near end's gate, back to the town)
+      if (player.p[2] < -42.4 && Math.abs(player.p[0]) < 2) go("/?tower=1&at=gallery");
+      return;
+    }
+    const g = TOWER && serverPlace.anchors && serverPlace.anchors.get && serverPlace.anchors.get("gallery-gate");
+    if (!g) return;
+    const dx = player.p[0] - g[0] / 1000, dz = player.p[2] - g[2] / 1000;
+    if (dx > 0.8 || dx < -1.8 || Math.abs(dz) > 2.5) return;
+    if (Sky.phase(lightState.hour) === "night") return go("/?range=1&from=town");
+    if (now - gallery.noteAt > 5000) { gallery.noteAt = now; modeNote = { text: "the gate is chained shut. Come back after dark.", since: now }; }
+  }
   function pitFrame(now) {
     if (!TOWER || !serverPlace) return;
     const a = serverPlace.anchors;
     const mid = a && a.get && a.get("pit-middle");
     if (pit.startDue !== null && now >= pit.startDue) {
       pit.startDue = null;
-      const st = a && a.get && a.get("pit-start");
+      // (`&at=gallery`: out of the Gallery, on the street before its gatehouse, facing away)
+      const g = GALLERY_START && a && a.get && a.get("gallery-gate");
+      const st = g ? [g[0] + 4000, g[1], g[2], -1571] : a && a.get && a.get("pit-start");
       if (st) { player.p = [st[0] / 1000, st[1] / 1000, st[2] / 1000]; player.v = [0, 0, 0]; input.yaw = st[3] / 1000; }
     }
     if (!mid || chooser.open) return;
@@ -1544,7 +1572,7 @@ const duelMain = (DM) => {
     fighting = false;
     Chooser.setOpen(chooser, true, origins || null);
     // (the Tower's world: New Game's `/?tower=1&new=1` goes straight to the body)
-    if (TOWER && NEW_GAME && chooser.step === "title") { Chooser.key(chooser, "Enter"); Chooser.draw(chooser); }
+    if (((TOWER && NEW_GAME) || FROM_TOWN) && chooser.step === "title") { Chooser.key(chooser, "Enter"); Chooser.draw(chooser); }
     barUp = false; Bar.setShown(barDom, false); // (the new-game screens: the bar hides while they are open)
     Sound.ui("open"); // (the sound pass, slice 6)
     if (!Chooser.ready(chooser) && net && net.send("lineup")) chooser.asked = true;
@@ -1587,7 +1615,7 @@ const duelMain = (DM) => {
     for (const line of lines) net.send(line);
     net.send(`look ${PLAYER} ${Chooser.lookCode(chooser)}`);
     closeChooser(performance.now());
-    if (TOWER && PIT_START) pit.startDue = performance.now() + 1500; // (the Tower's world: then on to the Pit's rim)
+    if (TOWER && (PIT_START || GALLERY_START)) pit.startDue = performance.now() + 1500; // (the Tower's world: then on to the Pit's rim)
     // (the weapon lab, slice 2: a page opened by the lab's "try it",
     // /?lab=<design>, puts the design in the player's right hand once)
     if (labAsked) { net.send(`lab ${labAsked} 1 1`); labAsked = null; }
@@ -5748,9 +5776,17 @@ const duelMain = (DM) => {
       towerFog.started = true;
       net.send(`weather set 3 ${towerFog.base} ${F.wind}`);
       net.send(`gale ${F.wind} ${F.toward} ${F.gust}`);
-      lightState.hour = lightState.target = F.opens; net.send(hourLine(F.opens));
+      const opens = ASKED_HOUR ?? F.opens; // (back from the Shooting Gallery: its hour)
+      lightState.hour = lightState.target = opens; net.send(hourLine(opens));
       lightState.rate = 24 / (F.dayMin * 60); lightState.run = true;
       towerFog.sent = towerFog.base; towerFog.at = performance.now();
+      Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
+    }
+    // (the Shooting Gallery) in from the town: the town's hour, running at its pace
+    if (FROM_TOWN && net && !gallery.clock) {
+      gallery.clock = true;
+      lightState.hour = lightState.target = ASKED_HOUR ?? 22; net.send(hourLine(lightState.hour));
+      lightState.rate = 24 / (Tower.FOG.dayMin * 60); lightState.run = true;
       Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
     }
     placeChanged(msg.changes, performance.now(), false);
@@ -15484,6 +15520,7 @@ const duelMain = (DM) => {
     townFrame(bodies, eye, now); // (the hub's townsfolk)
     errandFrame();
     pitFrame(now); // (the Tower's world: a bout in the Pit)
+    galleryFrame(now); // (and the Shooting Gallery's gate, both ways)
     Render.draw(renderer, {
       budget: frameBudget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),

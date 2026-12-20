@@ -257,9 +257,9 @@ def emit(cells, gv, name="st"):
 
 
 # (the Tower's world) the town's carves, plan mm: the Pit's basin and the gun
-# range's yard (tools/tower-city.mjs); a statue there stood on a house that's
-# gone, so nothing of it is kept
-CARVES = [(-64000, -336000, 64000, -208000), (-360000, -56000, -224000, 56000)]
+# Shooting Gallery's block (tools/tower-city.mjs); a statue there stood on a
+# house that's gone, so nothing of it is kept
+CARVES = [(-64000, -336000, 64000, -208000), (-250000, -306000, -114000, -194000)]
 
 
 def carved(v):
