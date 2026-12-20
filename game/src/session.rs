@@ -2265,6 +2265,17 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                     Err("slow down".into())
                 }
             }
+            Ok(ClientMsg::Gallery(body, what)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    if what == "sword" && body == bodies::CLONE {
+                        crate::gallery::home(&db)
+                    } else {
+                        crate::gallery::arm(&db, body, &what, now_ms())
+                    }
+                } else {
+                    Err("slow down".into())
+                }
+            }
             Ok(ClientMsg::Deliver(body)) => {
                 if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
                     crate::gear::deliver(&db, body)

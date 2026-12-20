@@ -10,18 +10,21 @@ night, where seedy people hand duelists guns to fight to the death. It sits
 in the Rag Warren, by the crews' den and the salvage market (the town-map
 diorama's south-west), a gutted block west of the Pit. Here:
 
-  the duelling lane, box for box as game/models/range.txt has it (the
-    range's place is the Gallery's inside: its gate loads it), turned so
+  the duelling lane, box for box as game/models/range.txt has it (the gun
+    range's own lane, fought in here as the Pit's ring is), turned so
     its near end (yours, the plan's -z) faces east, toward the Pit, and its
     far end west; its middle at (-190, -250) m; its near end's outer wall
-    has a 4 m gate in it, chained by day
+    has a 4 m gate in it; a crewman bars the way by day
   round it: the burnt-out block, charred walls standing to broken heights,
     rubble heaps, a fallen hall behind the far end, braziers either side of
     the gate and a crude timber gatehouse over it
   tools/tower-city.mjs carves the town's houses out of the yard (x -250 to
     -114 m, z -306 to -194 m), down to the street
 
-  anchors: gallery-gate (in the gate, facing in: the way in), gallery-middle
+  anchors: gallery-gate (in the gatehouse), gallery-middle, gallery-yours and
+    gallery-theirs (the duellists' marks), gallery-gun-<gun> (where you stand
+    to take one off the crews' table), keeper-gallery(-guard) (the town's
+    folk: the crews' boss at the table, a guard at the gate)
 
 Run: python3 tools/tower-gallery.py > game/models/tower-gallery.txt
 """
@@ -75,10 +78,13 @@ with open(os.path.join(here, "..", "game", "models", "range.txt")) as f:
         name, mat = p[1], p[2]
         x0, y0, z0, x1, y1, z1, bx, by, bz = (int(v) for v in p[3:12])
         y0 = max(y0, -300)  # (the town's street is solid below)
-        # (range.txt's outer south wall already has the near end's gate)
-        X0, Z0 = turn(x0, z0)
-        X1, Z1 = turn(x1, z1)
-        box(f"gallery-{name}", MAT.get(mat, "stone"), X0, y0, Z0, X1, y1, Z1, bx=bz, by=by, bz=bx)
+        pieces = [(x0, x1)]
+        if name == "outer-s":  # the near end's gate, the way in from the town
+            pieces = [(x0, -GATE), (GATE, x1)]
+        for k, (a, b) in enumerate(pieces):
+            X0, Z0 = turn(a, z0)
+            X1, Z1 = turn(b, z1)
+            box(f"gallery-{name}{'-' + str(k) if len(pieces) > 1 else ''}", MAT.get(mat, "stone"), X0, y0, Z0, X1, y1, Z1, bx=bz, by=by, bz=bx)
 
 # the lane's floor: beaten earth over the street
 box("gallery-floor", "earth", CX - 44 * M, -300, CZ - 20 * M, CX + 44 * M, 0, CZ + 20 * M, bx=4000, by=300, bz=4000)
@@ -147,10 +153,26 @@ for k in range(5):
     z = CZ - 16 * M + k * 8 * M
     tilt = h(k, 9)
     box(f"gallery-hall-beam-{k}", "timber", hx0 + 1000, 0, z - 250, hx1, 600 + int(tilt * 2500), z + 250, bx=1000, by=600, bz=500)
-# the chain across the lane's gate (seen by day; after dark the gate's way
-# in, the gatehouse, loads the Gallery before it): a heavy chain and its lock
-box("gallery-chain", "iron", CX + 43800, 900, CZ - GATE, CX + 44200, 1050, CZ + GATE, bx=400, by=150, bz=1000)
-box("gallery-lock", "iron", CX + 43700, 650, CZ - 200, CX + 44300, 1050, CZ + 200, bx=600, by=400, bz=400)
+# the chain that bars the gate by day, unhooked and hung coiled on the
+# gatehouse's south tower (by day a crewman bars the way: the page's)
+box("gallery-chain-hook", "iron", GH + 1500, 2200, CZ - 5200, GH + 1700, 2400, CZ - 3800, bx=200, by=200, bz=1400)
+box("gallery-chain-coil", "iron", GH + 1500, 1300, CZ - 4900, GH + 1900, 2200, CZ - 4100, bx=400, by=900, bz=800)
+# the crews' table in the near corridor, north of the way in: five guns
+# laid on it (`gallery-gun-<gun>`: hold E there to take it), the boss
+# behind it (`keeper-gallery`), a guard at the gatehouse (`keeper-gallery-guard`)
+TX0, TX1 = CX + 38600, CX + 39400
+box("gallery-table-top", "timber", TX0, 820, CZ + 4000, TX1, 900, CZ + 10000, bx=800, by=80, bz=1500)
+for zz in (CZ + 4100, CZ + 9800):
+    for xx in (TX0 + 50, TX1 - 150):
+        box(f"gallery-table-leg-{xx - CX}-{zz - CZ}", "timber", xx, 0, zz, xx + 100, 820, zz + 100, bx=100, by=820, bz=100)
+GUNS = [("pistol", 300), ("revolver", 320), ("carbine", 800), ("rifle", 1100), ("shotgun", 1000)]
+for i, (g, ln) in enumerate(GUNS):
+    z = CZ + 4600 + i * 1200
+    box(f"gallery-gun-{g}", "iron", TX0 + 200, 900, z - ln // 2, TX0 + 260, 960, z + ln // 2, bx=60, by=60, bz=ln)
+    box(f"gallery-gun-{g}-stock", "timber", TX0 + 180, 900, z + ln // 2 - min(300, ln // 3), TX0 + 300, 990, z + ln // 2, bx=120, by=90, bz=min(300, ln // 3))
+    anchor(f"gallery-gun-{g}", TX0 - 900, 0, z, 1571)
+anchor("keeper-gallery", TX1 + 1100, 0, CZ + 7000, 1571)
+anchor("keeper-gallery-guard", GH + 2000, 0, CZ - 3500, -1571)
 # braziers by the gate, lit after dark (the town's lamps: FireLight's brazier-*)
 for s in (-1, 1):
     x, z = GH + 4 * M, CZ + s * 7 * M
@@ -160,6 +182,10 @@ for s in (-1, 1):
 # ---- the marks ----
 anchor("gallery-middle", CX, 0, CZ)
 anchor("gallery-gate", GH, 0, CZ, 1571)
+# the duellists' marks, as the range's `player` and `clone`: yours by the
+# near end, the opponent's by the far
+anchor("gallery-yours", CX + 28 * M, 0, CZ, -1571)
+anchor("gallery-theirs", CX - 28 * M, 0, CZ, 1571)
 
 print("\n".join(out))
 print(f"# {count} boxes", file=sys.stderr)

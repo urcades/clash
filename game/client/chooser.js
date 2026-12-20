@@ -156,8 +156,8 @@ window.Chooser = (() => {
       if (code === "KeyD") { s.dm = true; s.guns = false; fitKit(s); next(s); } // (deathmatch, slice 3)
       if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); } // (shellshock: the guns-only match)
       // (the gun range: its own page, `/?range=1`; from there, back to the
-      // title. Ed 2026-12-20: it is the Shooting Gallery now, the crews' night
-      // gun yard in the Tower town, found there, not on the title)
+      // title. Ed 2026-12-20: its duels are the Shooting Gallery's now, the
+      // crews' night gun yard in the Tower town, found there, not on the title)
       if (code === "KeyG" && s.range && typeof location !== "undefined") location.href = "/";
       // (beasts, slice 1: the meadow, its own page, `/?meadow=1`; from there, back to the ring)
       if (code === "KeyM" && typeof location !== "undefined") location.href = s.meadow ? "/" : "/?meadow=1";
@@ -585,8 +585,8 @@ window.Chooser = (() => {
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
-    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: take a gun and step into the yard · G: back to the title" : s.meadow && title ? "Enter: walk into the meadow · M: back to the title · D: deathmatch · S: shellshock" : s.tower && title ? "Enter: walk into the town · L flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
-    if (s.range && title) d.heading.textContent = "THE SHOOTING GALLERY";
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the title" : s.meadow && title ? "Enter: walk into the meadow · M: back to the title · D: deathmatch · S: shellshock" : s.tower && title ? "Enter: walk into the town · L flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
+    if (s.range && title) d.heading.textContent = "THE RANGE";
     if (s.meadow && title) d.heading.textContent = "THE MEADOW";
     if (s.tower && title) d.heading.textContent = "THE TOWER";
   }

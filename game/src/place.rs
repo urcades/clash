@@ -1642,11 +1642,15 @@ mod tests {
         let clone = b.anchor("clone").unwrap();
         assert_eq!(b.standing_top(clone[0], clone[2], 2000), -8600, "your opponent in the Pit's ring");
         // (2026-12-20) the Shooting Gallery's block in the Rag Warren: the
-        // street before its gatehouse and in it, the gate chained, the lane
+        // street before its gatehouse and in it, the crews' table, the lane
         let gate = b.anchor("gallery-gate").unwrap();
         assert_eq!(b.standing_top(gate[0] + 4000, gate[2], 2000), 0, "the street before the Gallery's gatehouse");
         assert_eq!(b.ground_at(gate[0], gate[2], 1000), Some(0), "in the gatehouse, under its beam");
-        assert!(b.solid([gate[0] - 2000, 950, gate[2]]), "the chain across the lane's gate");
+        let gun = b.anchor("gallery-gun-rifle").unwrap();
+        assert_eq!(b.standing_top(gun[0], gun[2], 2000), 0, "before the crews' table");
+        assert!(b.solid([gun[0] + 1000, 850, gun[2]]), "the crews' table");
+        let theirs = b.anchor("gallery-theirs").unwrap();
+        assert_eq!(b.standing_top(theirs[0], theirs[2], 2000), 0, "the opponent's end of the lane");
         let mid = b.anchor("gallery-middle").unwrap();
         assert_eq!(b.standing_top(mid[0], mid[2], 2000), 0, "the lane's floor");
     }

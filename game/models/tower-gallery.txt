@@ -1,7 +1,7 @@
 # The Shooting Gallery (written by tools/tower-gallery.py; see its doc):
 # the crews' night gun yard in the Rag Warren, its near end east.
-box gallery-outer-sw stone -147000 -300 -270000 -146000 4000 -252000 1000 500 2000 0 0
-box gallery-outer-se stone -147000 -300 -248000 -146000 4000 -230000 1000 500 2000 0 0
+box gallery-outer-s-0 stone -147000 -300 -270000 -146000 4000 -252000 1000 500 2000 0 0
+box gallery-outer-s-1 stone -147000 -300 -248000 -146000 4000 -230000 1000 500 2000 0 0
 box gallery-outer-n stone -234000 -300 -270000 -233000 4000 -230000 1000 500 2000 0 0
 box gallery-outer-w stone -233000 -300 -270000 -147000 4000 -269000 2000 500 1000 0 0
 box gallery-outer-e stone -233000 -300 -231000 -147000 4000 -230000 2000 500 1000 0 0
@@ -244,11 +244,35 @@ box gallery-hall-beam-1 timber -248000 0 -258250 -236000 789 -257750 1000 600 50
 box gallery-hall-beam-2 timber -248000 0 -250250 -236000 1209 -249750 1000 600 500 0 0
 box gallery-hall-beam-3 timber -248000 0 -242250 -236000 1219 -241750 1000 600 500 0 0
 box gallery-hall-beam-4 timber -248000 0 -234250 -236000 2405 -233750 1000 600 500 0 0
-box gallery-chain iron -146200 900 -252000 -145800 1050 -248000 400 150 1000 0 0
-box gallery-lock iron -146300 650 -250200 -145700 1050 -249800 600 400 400 0 0
+box gallery-chain-hook iron -142500 2200 -255200 -142300 2400 -253800 200 200 1400 0 0
+box gallery-chain-coil iron -142500 1300 -254900 -142100 2200 -254100 400 900 800 0 0
+box gallery-table-top timber -151400 820 -246000 -150600 900 -240000 800 80 1500 0 0
+box gallery-table-leg-38650-4100 timber -151350 0 -245900 -151250 820 -245800 100 820 100 0 0
+box gallery-table-leg-39250-4100 timber -150750 0 -245900 -150650 820 -245800 100 820 100 0 0
+box gallery-table-leg-38650-9800 timber -151350 0 -240200 -151250 820 -240100 100 820 100 0 0
+box gallery-table-leg-39250-9800 timber -150750 0 -240200 -150650 820 -240100 100 820 100 0 0
+box gallery-gun-pistol iron -151200 900 -245550 -151140 960 -245250 60 60 300 0 0
+box gallery-gun-pistol-stock timber -151220 900 -245350 -151100 990 -245250 120 90 100 0 0
+anchor gallery-gun-pistol -152300 0 -245400 1571
+box gallery-gun-revolver iron -151200 900 -244360 -151140 960 -244040 60 60 320 0 0
+box gallery-gun-revolver-stock timber -151220 900 -244146 -151100 990 -244040 120 90 106 0 0
+anchor gallery-gun-revolver -152300 0 -244200 1571
+box gallery-gun-carbine iron -151200 900 -243400 -151140 960 -242600 60 60 800 0 0
+box gallery-gun-carbine-stock timber -151220 900 -242866 -151100 990 -242600 120 90 266 0 0
+anchor gallery-gun-carbine -152300 0 -243000 1571
+box gallery-gun-rifle iron -151200 900 -242350 -151140 960 -241250 60 60 1100 0 0
+box gallery-gun-rifle-stock timber -151220 900 -241550 -151100 990 -241250 120 90 300 0 0
+anchor gallery-gun-rifle -152300 0 -241800 1571
+box gallery-gun-shotgun iron -151200 900 -241100 -151140 960 -240100 60 60 1000 0 0
+box gallery-gun-shotgun-stock timber -151220 900 -240400 -151100 990 -240100 120 90 300 0 0
+anchor gallery-gun-shotgun -152300 0 -240600 1571
+anchor keeper-gallery -149500 0 -243000 1571
+anchor keeper-gallery-guard -142000 0 -253500 -1571
 box gallery-brazier-0 iron -140400 0 -257400 -139600 1100 -256600 800 1100 800 0 0
 anchor brazier-gallery-0 -140000 1100 -257000 0
 box gallery-brazier-2 iron -140400 0 -243400 -139600 1100 -242600 800 1100 800 0 0
 anchor brazier-gallery-2 -140000 1100 -243000 0
 anchor gallery-middle -190000 0 -250000 0
 anchor gallery-gate -144000 0 -250000 1571
+anchor gallery-yours -162000 0 -250000 -1571
+anchor gallery-theirs -218000 0 -250000 1571
