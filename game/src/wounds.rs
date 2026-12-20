@@ -177,11 +177,11 @@ const FACES: [[i32; 3]; 6] = [
 fn facing(
     cells: &[sever::Cell],
     from: &[usize],
-    to: &HashSet<usize>,
+    to: &crate::fxhash::FxSet<usize>,
     occupied: &crate::fxhash::FxMap<[i32; 3], usize>,
     emptied: &HashSet<[i32; 3]>,
 ) -> Vec<usize> {
-    let mut seen: HashSet<[i32; 3]> = from.iter().map(|&i| cells[i].at).collect();
+    let mut seen: crate::fxhash::FxSet<[i32; 3]> = from.iter().map(|&i| cells[i].at).collect();
     let mut layer: Vec<[i32; 3]> = seen.iter().copied().collect();
     let mut found: Vec<usize> = Vec::new();
     let mut first: Option<u32> = None;

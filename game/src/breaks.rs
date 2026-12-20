@@ -24,7 +24,7 @@
 //! moves with a part that goes whole to a piece, and is otherwise dropped
 //! (`strike::apply`).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::anatomy::{
@@ -190,7 +190,7 @@ pub fn of(cells: &[([i16; 3], VoxelRow)], spawn: &BTreeMap<i16, u32>, partly_pm:
     let Some(&first) = rows.first() else {
         return whole;
     };
-    let intact: HashSet<[i16; 3]> = bone.iter().filter(|(_, ok)| *ok).map(|(c, _)| *c).collect();
+    let intact: crate::fxhash::FxSet<[i16; 3]> = bone.iter().filter(|(_, ok)| *ok).map(|(c, _)| *c).collect();
     let start: Vec<[i16; 3]> = intact.iter().filter(|c| c[1] == first).copied().collect();
     if start.is_empty() {
         return Break {
@@ -241,8 +241,8 @@ pub fn of(cells: &[([i16; 3], VoxelRow)], spawn: &BTreeMap<i16, u32>, partly_pm:
 /// Every cell of `cells` reached from `start` through any of the 26
 /// neighbours in `cells` (bone joined only diagonally, as a slanted cut
 /// can leave it, is still joined).
-fn flood(cells: &HashSet<[i16; 3]>, start: Vec<[i16; 3]>) -> HashSet<[i16; 3]> {
-    let mut seen: HashSet<[i16; 3]> = start.iter().copied().collect();
+fn flood(cells: &crate::fxhash::FxSet<[i16; 3]>, start: Vec<[i16; 3]>) -> crate::fxhash::FxSet<[i16; 3]> {
+    let mut seen: crate::fxhash::FxSet<[i16; 3]> = start.iter().copied().collect();
     let mut queue: VecDeque<[i16; 3]> = start.into();
     while let Some(c) = queue.pop_front() {
         for dz in -1..=1 {
@@ -345,7 +345,7 @@ pub fn cage_for(build: &crate::build::Build) -> Arc<Cage> {
 
 /// Whether bone cell `c` is whole in `cells` (by cell): there and not
 /// crushed.
-fn whole(cells: &HashMap<[i16; 3], &VoxelRow>, c: &[i16; 3]) -> bool {
+fn whole(cells: &crate::fxhash::FxMap<[i16; 3], &VoxelRow>, c: &[i16; 3]) -> bool {
     cells.get(c).is_some_and(|r| r.tissue == Tissue::Bone && r.state != VoxelState::Crushed)
 }
 
@@ -355,7 +355,7 @@ pub fn ribs_of(cells: &[([i16; 3], VoxelRow)], cage: &Cage) -> Vec<(u8, Break)> 
     if cells.is_empty() {
         return Vec::new();
     }
-    let at: HashMap<[i16; 3], &VoxelRow> = cells.iter().map(|(c, r)| (*c, r)).collect();
+    let at: crate::fxhash::FxMap<[i16; 3], &VoxelRow> = cells.iter().map(|(c, r)| (*c, r)).collect();
     cage.ribs
         .iter()
         .filter(|rib| rib.cells.iter().any(|c| !whole(&at, c)))
@@ -371,7 +371,7 @@ pub fn skull_of(cells: &[([i16; 3], VoxelRow)], cage: &Cage, crack_pm: i64, crus
     if cells.is_empty() || cage.skull.is_empty() {
         return none;
     }
-    let at: HashMap<[i16; 3], &VoxelRow> = cells.iter().map(|(c, r)| (*c, r)).collect();
+    let at: crate::fxhash::FxMap<[i16; 3], &VoxelRow> = cells.iter().map(|(c, r)| (*c, r)).collect();
     let lost: Vec<&[i16; 3]> = cage.skull.iter().filter(|c| !whole(&at, c)).collect();
     let n = lost.len() as i64 * 1000;
     let all = cage.skull.len() as i64;

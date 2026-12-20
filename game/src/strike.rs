@@ -98,6 +98,16 @@ fn surviving_cells(placed: &[Placed], effects: &FxMap<&VoxelKey, Effect>) -> Vec
     cells
 }
 
+// surviving_cells only filters the ordered tissue placements. Match their
+// world coordinates once in order, without rebuilding a key map for each
+// lodged arrow or severed piece.
+fn surviving_positions(placed: &[Placed], cells: &[sever::Cell]) -> Vec<[f32; 3]> {
+    let mut remaining = placed.iter();
+    cells.iter().map(|c| {
+        remaining.find(|p| p.key == c.key).expect("surviving cell was placed").world_mm
+    }).collect()
+}
+
 /// Which parts still have signal, in `PARTS` order.
 ///
 /// The signal floods from every intact Brain voxel through face-adjacent
@@ -4188,7 +4198,6 @@ fn apply_as(
                 removed += gone;
                 // (the bow: an arrow lodged in it goes with its part)
                 if !crate::shot::lodged_in(&tx.read(), *body)?.is_empty() {
-                    let world: HashMap<&VoxelKey, [f32; 3]> = placed.iter().map(|p| (&p.key, p.world_mm)).collect();
                     let mut owner: Vec<Option<BodyId>> = vec![None; cells.len()];
                     for &i in &split.kept {
                         owner[i] = Some(*body);
@@ -4200,7 +4209,8 @@ fn apply_as(
                     }
                     let at: Vec<(VoxelKey, [f32; 3])> = cells
                         .iter()
-                        .map(|c| (c.key.clone(), world.get(&c.key).copied().unwrap_or([0.0; 3])))
+                        .zip(surviving_positions(placed, cells))
+                        .map(|(c, world)| (c.key.clone(), world))
                         .collect();
                     crate::shot::follow_cut(tx, *body, &at, &owner)?;
                 }
@@ -4391,11 +4401,15 @@ fn apply_as(
                 .filter(|((b, _), _)| b == body)
                 .map(|((_, part), _)| *part)
                 .chain(broken.iter().map(|((_, part, _), _)| *part));
-            let kept: Vec<(VoxelKey, VoxelRow)> = kept
-                .iter()
-                .map(|&i| (cells[i].key.clone(), cells[i].row.clone()))
-                .collect();
-            breaks::recompute_from(tx, *body, parts, &kept, partly, keeps_signal)?;
+            // Fractures inspect only bone. The skull and ribs also
+            // distinguish a part with no bones left from a missing part.
+            let mut seen = [false; 16];
+            let skeletal: Vec<_> = kept.iter().filter_map(|&i| {
+                let c = &cells[i];
+                let first = !std::mem::replace(&mut seen[c.key.part as usize], true);
+                (first || c.row.tissue == Tissue::Bone).then(|| (c.key.clone(), c.row.clone()))
+            }).collect();
+            breaks::recompute_from(tx, *body, parts, &skeletal, partly, keeps_signal)?;
             // (creatures, slice 4, design 8.5) a blunt blow that crushed a
             // machine's frame at a joint jams the segment the joint turns
             // (one not already broken through)
@@ -7257,13 +7271,9 @@ impl Freed<'_> {
             return Ok((split, gone, Vec::new()));
         }
 
-        let world: HashMap<&VoxelKey, [f32; 3]> =
-            self.placed.iter().map(|p| (&p.key, p.world_mm)).collect();
+        let world = surviving_positions(self.placed, cells);
         let world_of = |ix: &[usize]| -> Vec<V3> {
-            ix.iter()
-                .filter_map(|&i| world.get(&cells[i].key))
-                .map(|w| w.map(f64::from))
-                .collect()
+            ix.iter().map(|&i| world[i].map(f64::from)).collect()
         };
         let rest = world_of(&split.kept);
         // the momentum the blade still had when it last met this body
@@ -7477,8 +7487,17 @@ impl Cut<'_> {
             }
         }
         let alive: Vec<bool> = owner.iter().map(Option::is_some).collect();
-        // `None` when no voxel of the wound's part is left
-        let owner_of = |w: &Wound| wounds::nearest(cells, &alive, w).and_then(|i| owner[i]);
+        // Cells stay in part order. When no piece came off, the first
+        // surviving cell of the part has the same owner as the nearest.
+        let owner_of = |w: &Wound| {
+            let start = cells.partition_point(|c| c.key.part < w.part);
+            let end = start + cells[start..].partition_point(|c| c.key.part == w.part);
+            if split.free.is_empty() {
+                return alive[start..end].iter().any(|&v| v).then_some(self.body);
+            }
+            wounds::nearest(&cells[start..end], &alive[start..end], w)
+                .and_then(|i| owner[start + i])
+        };
         for (seq, w) in ledger.wounds(r, self.body)? {
             match owner_of(&w) {
                 None => ledger.remove(r, self.body, seq)?,
@@ -7486,37 +7505,41 @@ impl Cut<'_> {
                 Some(_) => {}
             }
         }
-        let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
-        let emptied: HashSet<[i32; 3]> = opened
-            .iter()
-            .filter_map(|(k, _, _)| {
-                let o = origins.get(k.part as usize)?;
-                Some([
-                    o[0] + i32::from(k.x),
-                    o[1] + i32::from(k.y),
-                    o[2] + i32::from(k.z),
-                ])
-            })
-            .chain(split.crumbs.iter().chain(&split.torn).map(|&i| cells[i].at))
-            .collect();
-        let faces = wounds::Faces::new(cells, &alive, emptied);
-        // each freed group against what the body kept, then against
-        // every later freed group
-        let sides: Vec<(BodyId, &[usize])> = std::iter::once((self.body, &split.kept[..]))
-            .chain(
-                self.made
-                    .iter()
-                    .zip(&split.free)
-                    .map(|((id, _), g)| (*id, &g[..])),
-            )
-            .collect();
-        for (j, (id, group)) in sides.iter().enumerate().skip(1) {
-            for (other, side) in sides[..j].iter() {
-                if let Some((on_other, on_group)) = faces.between(side, group, now_ms, k) {
-                    // (the freed group holds bone: a limb or part of one came off)
-                    let limb_off = holds_bone(group);
-                    ledger.add(r, *other, named(stump(on_other, limb_off)))?;
-                    ledger.add(r, *id, named(stump(on_group, limb_off)))?;
+        // There is no pair of wound faces without a detached piece.
+        // Avoid indexing the whole body for an ordinary puncture.
+        if !split.free.is_empty() {
+            let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
+            let emptied: HashSet<[i32; 3]> = opened
+                .iter()
+                .filter_map(|(k, _, _)| {
+                    let o = origins.get(k.part as usize)?;
+                    Some([
+                        o[0] + i32::from(k.x),
+                        o[1] + i32::from(k.y),
+                        o[2] + i32::from(k.z),
+                    ])
+                })
+                .chain(split.crumbs.iter().chain(&split.torn).map(|&i| cells[i].at))
+                .collect();
+            let faces = wounds::Faces::new(cells, &alive, emptied);
+            // each freed group against what the body kept, then against
+            // every later freed group
+            let sides: Vec<(BodyId, &[usize])> = std::iter::once((self.body, &split.kept[..]))
+                .chain(
+                    self.made
+                        .iter()
+                        .zip(&split.free)
+                        .map(|((id, _), g)| (*id, &g[..])),
+                )
+                .collect();
+            for (j, (id, group)) in sides.iter().enumerate().skip(1) {
+                for (other, side) in sides[..j].iter() {
+                    if let Some((on_other, on_group)) = faces.between(side, group, now_ms, k) {
+                        // (the freed group holds bone: a limb or part of one came off)
+                        let limb_off = holds_bone(group);
+                        ledger.add(r, *other, named(stump(on_other, limb_off)))?;
+                        ledger.add(r, *id, named(stump(on_group, limb_off)))?;
+                    }
                 }
             }
         }
@@ -8508,7 +8531,11 @@ mod tests {
             };
             Some((key, row, at))
         }).collect();
-        let got: Cells = surviving_cells(&placed, &effects).into_iter().map(|c| (c.key, c.row, c.at)).collect();
+        let surviving = surviving_cells(&placed, &effects);
+        let positions: HashMap<_, _> = placed.iter().map(|p| (&p.key, p.world_mm)).collect();
+        let world = surviving_positions(&placed, &surviving);
+        assert_eq!(world, surviving.iter().map(|c| positions[&c.key]).collect::<Vec<_>>());
+        let got: Cells = surviving.into_iter().map(|c| (c.key, c.row, c.at)).collect();
         assert_eq!(got, want);
     }
 
