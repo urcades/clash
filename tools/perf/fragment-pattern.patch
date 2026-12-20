@@ -1,0 +1,38 @@
+--- a/game/src/grenade.rs
++++ b/game/src/grenade.rs
+@@ -31,3 +31,6 @@
++// Local benchmark only. Override the angular pattern, never the simulation clock.
++pub static PATTERN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++
+ /// A hand grenade's item name.
+ pub const FRAG: &str = "frag";
+ /// The belt slots worn grenades hang at, and how many.
+@@ -316,7 +319,11 @@
+ /// reflecting the damage". The bodies the blast struck.
+ fn strike_round(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, item: ItemId, at: [i32; 3], near: &crate::blast::Near, now_ms: u64) -> usize {
+     let t = std::time::Instant::now();
+-    let hits = fragments_in(batch, by, at, u64::from(item) ^ now_ms, now_ms);
++    let seed = u64::from(item) ^ PATTERN.get().copied().unwrap_or(now_ms);
++    if PATTERN.get().is_some() {
++        println!("stats: pattern_item item={item} seed={seed}");
++    }
++    let hits = fragments_in(batch, by, at, seed, now_ms);
+     let frags_ms = t.elapsed().as_millis();
+     let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch));
+     println!("grenade: {item} burst at {} {} {}: {hits} fragments struck in {frags_ms} ms, the blast {struck} bodies in {} ms more", at[0], at[1], at[2], t.elapsed().as_millis() - frags_ms);
+--- a/game/src/main.rs
++++ b/game/src/main.rs
+@@ -4,6 +4,13 @@
+     // the port first: a clash (another server already running) stops here,
+     // before anything touches the stores
+     let listener = kit::listen().expect("listen");
++    if let Ok(value) = std::env::var("CLASH_BENCH_PATTERN") {
++        assert!(listener.local_addr().expect("server address").ip().is_loopback());
++        assert!(duel::benchstat::on());
++        let pattern = value.parse::<u64>().expect("CLASH_BENCH_PATTERN");
++        duel::grenade::PATTERN.set(pattern).unwrap();
++        println!("stats: pattern value={pattern}");
++    }
+     let data = kit::data_dir().expect("data directory");
+     // (the ladder, slice 1) the place: the ring unless DUEL_PLACE names
+     // another (`field`, the ruin's, on ice; deathmatch, slice 1: `hall`)
