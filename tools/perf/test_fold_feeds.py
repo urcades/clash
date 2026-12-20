@@ -49,6 +49,22 @@ class FeedsTest(unittest.TestCase):
         for row in rows:
             self.assertEqual(row[2:], ["chain", "9", "3", "7"])
 
+    def test_four_builds_balance_positions_and_predecessors(self):
+        import itertools
+        builds = dict(a=3, b=4, c=7, d=5)
+        out = io.StringIO()
+        compare(builds, lambda value, _: [(("chain",), [], (value,))],
+                "chain", 4, csv.writer(out))
+        rows = list(csv.reader(io.StringIO(out.getvalue())))
+        orders = [row[1].split("/") for row in rows]
+        self.assertEqual(len(orders), 4)
+        for position in zip(*orders, strict=True):
+            self.assertCountEqual(position, builds.keys())
+        self.assertCountEqual([pair for order in orders for pair in itertools.pairwise(order)],
+                              itertools.permutations(builds, 2))
+        for row in rows:
+            self.assertEqual(row[3:], ["3", "4", "7", "5"])
+
     def test_custom_labels_preserve_directory_order(self):
         builds = {"base": 19, "reuse": 11, "both": 15}
         out = io.StringIO()
