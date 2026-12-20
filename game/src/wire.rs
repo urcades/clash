@@ -2774,7 +2774,9 @@ mod tests {
         // (slice 3: the skeleton has a row; slice 4: the automaton)
         assert_eq!(parse("kind 2 3"), Ok(ClientMsg::Kind(CLONE, 3)));
         assert_eq!(parse("kind 2 4"), Ok(ClientMsg::Kind(CLONE, 4)));
-        assert!(parse("kind 2 5").is_err(), "no fifth kind");
+        assert_eq!(parse("kind 2 5"), Ok(ClientMsg::Kind(CLONE, crate::creature::DOG)));
+        assert_eq!(parse("kind 2 6"), Ok(ClientMsg::Kind(CLONE, crate::creature::DEER)));
+        assert!(parse("kind 2 255").is_err(), "no row for this kind");
         assert!(parse("kind 2 x").is_err());
         assert_eq!(parse("undead 2 1"), Ok(ClientMsg::Undead(CLONE, true)));
     }
@@ -4549,7 +4551,7 @@ mod tests {
                 "transform beyond i32",
                 ok("1 1000 R 3000000000 0 0 0 0 0 1"),
             ),
-            ("piece too far", ok("1 1000 R 6000000 0 0 0 0 0 1")),
+            ("piece too far", ok(&format!("1 1000 R {} 0 0 0 0 0 1", crate::pose::MAX_POS_MM + 1))),
             (
                 "bad body",
                 line(
