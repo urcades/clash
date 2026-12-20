@@ -1,0 +1,4 @@
+file,replay,runs,feeds,handles_opened,nonempty
+chain-counts.log,1,376,25568,7493,650
+nearby-counts.log,1,434,29512,17500,1391
+crossfire-counts.log,1,826,56168,28890,2626

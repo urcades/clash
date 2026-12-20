@@ -1,0 +1,255 @@
+empty, 2 players, 3 bots, trial 2. Selected fields from client result.json
+{
+  "triggerGapMs": {
+    "n": 11,
+    "p50": 89.4,
+    "p95": 90.3,
+    "max": 90.3
+  },
+  "secondTriggerGapMs": 88.6497159999999,
+  "errors": [
+    "error\nfire: body 1: round 9438678: retching",
+    "error\nshot: arrow 9438678 is not in flight from body 1",
+    "error\nfire: body 1: round 9438679: retching",
+    "error\nshot: arrow 9438679 is not in flight from body 1"
+  ],
+  "fired": [
+    0.5543390000002546,
+    0.5733569999997599,
+    0.5253350000002683
+  ],
+  "confirmation": [
+    45.11132400000042,
+    58.82788699999992,
+    40.39419300000009
+  ]
+}
+
+Successful fire records from server.log for body 1
+stats: fire body=1 round=9438687 dispatch_us=21 reply_us=399
+stats: fire body=1 round=9438688 dispatch_us=47 reply_us=399
+stats: fire body=1 round=9438689 dispatch_us=22 reply_us=254
+
+reference, 2 players, 0 bots, trial 3. Selected fields from client result.json
+{
+  "triggerGapMs": {
+    "n": 11,
+    "p50": 89.4,
+    "p95": 91.9,
+    "max": 91.9
+  },
+  "secondTriggerGapMs": 90.24519400000008,
+  "errors": [
+    "error\nfire: body 1: round 9438955: the gun fires again in 37 ms",
+    "error\nshot: arrow 9438955 is not in flight from body 1",
+    "out-of-order fired",
+    "out-of-order shot"
+  ],
+  "fired": [
+    0.8170010000001184,
+    77.24006999999983,
+    3.523392999999942,
+    61.23902500000031,
+    0.7065150000003086,
+    0.6399559999999838,
+    0.5912630000002537,
+    6.930753999999979,
+    0.5792550000001029,
+    0.8883379999997487,
+    0.7028500000001259
+  ],
+  "confirmation": [
+    51.00100100000009,
+    77.52894199999992,
+    57.69468599999982,
+    71.00554600000032,
+    37.476406000000225,
+    37.9269290000002,
+    40.48242300000038,
+    38.572535000000244,
+    37.21915200000012,
+    38.069732999999815,
+    39.037342999999964
+  ]
+}
+
+Successful fire records from server.log for body 1
+stats: fire body=1 round=9438951 dispatch_us=26 reply_us=433
+stats: fire body=1 round=9438952 dispatch_us=68353 reply_us=332
+stats: fire body=1 round=9438953 dispatch_us=77 reply_us=1818
+stats: fire body=1 round=9438954 dispatch_us=15511 reply_us=2868
+stats: fire body=1 round=9438956 dispatch_us=18 reply_us=588
+stats: fire body=1 round=9438957 dispatch_us=20 reply_us=600
+stats: fire body=1 round=9438958 dispatch_us=19 reply_us=494
+stats: fire body=1 round=9438959 dispatch_us=110 reply_us=712
+stats: fire body=1 round=9438960 dispatch_us=36 reply_us=416
+stats: fire body=1 round=9438961 dispatch_us=101 reply_us=497
+stats: fire body=1 round=9438962 dispatch_us=40 reply_us=515
+
+reference, 3 players, 0 bots, trial 3. Selected fields from client result.json
+{
+  "triggerGapMs": {
+    "n": 11,
+    "p50": 89.4,
+    "p95": 131,
+    "max": 131
+  },
+  "secondTriggerGapMs": 89.75020600000016,
+  "errors": [
+    "error\nfire: body 1: round 9438784: the gun fires again in 33 ms",
+    "error\nshot: arrow 9438784 is not in flight from body 1",
+    "out-of-order fired",
+    "out-of-order shot"
+  ],
+  "fired": [
+    4.782255999999961,
+    480.4663559999999,
+    350.308125,
+    188.18779200000017,
+    100.89284899999984,
+    13.3060660000001,
+    2.6467740000002777,
+    0.8798679999999877,
+    1.2933349999998427,
+    1.163375999999971,
+    0.8923219999996945
+  ],
+  "confirmation": [
+    123.5890330000002,
+    481.25666599999977,
+    351.4927029999999,
+    189.57415100000026,
+    103.15012800000022,
+    38.37669400000004,
+    39.43226800000002,
+    39.22483999999986,
+    37.610709999999926,
+    36.650678999999855,
+    37.35382299999992
+  ]
+}
+
+Successful fire records from server.log for body 1
+stats: fire body=1 round=9438781 dispatch_us=237 reply_us=2998
+stats: fire body=1 round=9438782 dispatch_us=453379 reply_us=321
+stats: fire body=1 round=9438783 dispatch_us=325360 reply_us=188
+stats: fire body=1 round=9438785 dispatch_us=187710 reply_us=234
+stats: fire body=1 round=9438786 dispatch_us=100553 reply_us=234
+stats: fire body=1 round=9438787 dispatch_us=12356 reply_us=174
+stats: fire body=1 round=9438788 dispatch_us=27 reply_us=2394
+stats: fire body=1 round=9438789 dispatch_us=26 reply_us=550
+stats: fire body=1 round=9438790 dispatch_us=23 reply_us=755
+stats: fire body=1 round=9438791 dispatch_us=24 reply_us=762
+stats: fire body=1 round=9438792 dispatch_us=26 reply_us=638
+
+empty, 2 players, 3 bots, trial 5. Selected fields from client result.json
+{
+  "triggerGapMs": {
+    "n": 11,
+    "p50": 89.3,
+    "p95": 90,
+    "max": 90
+  },
+  "secondTriggerGapMs": 89.57385599999998,
+  "errors": [
+    "error\nfire: body 1: round 9438939: the gun fires again in 28 ms",
+    "error\nshot: arrow 9438939 is not in flight from body 1",
+    "out-of-order fired",
+    "out-of-order shot"
+  ],
+  "fired": [
+    1.6341489999999794,
+    36.006366999999955,
+    0.5791049999997995,
+    0.5999449999999342,
+    0.7677360000002409,
+    0.7695290000001478,
+    0.5277579999997215,
+    36.38699499999984,
+    0.6896500000002561,
+    0.5680680000000393,
+    0.525604999999814
+  ],
+  "confirmation": [
+    49.68243000000007,
+    84.09320500000013,
+    37.49095299999999,
+    38.800866999999926,
+    37.8444300000001,
+    37.510441999999784,
+    41.17640399999982,
+    38.25761700000021,
+    38.93806200000017,
+    38.156015000000025,
+    37.51377700000012
+  ]
+}
+
+Successful fire records from server.log for body 1
+stats: fire body=1 round=9438931 dispatch_us=19 reply_us=481
+stats: fire body=1 round=9438932 dispatch_us=35094 reply_us=152
+stats: fire body=1 round=9438933 dispatch_us=18 reply_us=309
+stats: fire body=1 round=9438934 dispatch_us=40 reply_us=352
+stats: fire body=1 round=9438935 dispatch_us=123 reply_us=487
+stats: fire body=1 round=9438936 dispatch_us=42 reply_us=534
+stats: fire body=1 round=9438937 dispatch_us=52 reply_us=364
+stats: fire body=1 round=9438938 dispatch_us=146 reply_us=479
+stats: fire body=1 round=9438940 dispatch_us=39 reply_us=522
+stats: fire body=1 round=9438941 dispatch_us=35 reply_us=387
+stats: fire body=1 round=9438942 dispatch_us=50 reply_us=363
+
+reference, 3 players, 0 bots, trial 5. Selected fields from client result.json
+{
+  "triggerGapMs": {
+    "n": 11,
+    "p50": 89.2,
+    "p95": 90.2,
+    "max": 90.2
+  },
+  "secondTriggerGapMs": 87.82514300000003,
+  "errors": [
+    "error\nfire: body 1: round 9438926: the gun fires again in 42 ms",
+    "error\nshot: arrow 9438926 is not in flight from body 1",
+    "out-of-order fired",
+    "out-of-order shot"
+  ],
+  "fired": [
+    54.18263300000012,
+    101.74555800000007,
+    15.90429099999983,
+    0.6898800000003575,
+    0.6978610000001026,
+    0.8549560000001293,
+    0.7350070000002233,
+    0.8734039999999368,
+    0.8053620000000592,
+    1.3532010000003538,
+    1.0249750000002678
+  ],
+  "confirmation": [
+    78.22549400000003,
+    105.23442599999998,
+    36.12001899999996,
+    36.9450810000003,
+    35.98502700000017,
+    39.18651100000034,
+    37.09965200000033,
+    37.63946699999997,
+    36.985571000000164,
+    38.51019300000007,
+    36.8821210000001
+  ]
+}
+
+Successful fire records from server.log for body 1
+stats: fire body=1 round=9438925 dispatch_us=242 reply_us=4424
+stats: fire body=1 round=9438927 dispatch_us=100779 reply_us=188
+stats: fire body=1 round=9438928 dispatch_us=14050 reply_us=205
+stats: fire body=1 round=9438929 dispatch_us=23 reply_us=456
+stats: fire body=1 round=9438930 dispatch_us=21 reply_us=463
+stats: fire body=1 round=9438931 dispatch_us=27 reply_us=457
+stats: fire body=1 round=9438932 dispatch_us=27 reply_us=475
+stats: fire body=1 round=9438933 dispatch_us=20 reply_us=639
+stats: fire body=1 round=9438934 dispatch_us=15 reply_us=460
+stats: fire body=1 round=9438935 dispatch_us=30 reply_us=1092
+stats: fire body=1 round=9438936 dispatch_us=27 reply_us=787

@@ -10,6 +10,8 @@ The [next experiment and raw timings](https://github.com/urcades/clash/blob/perf
 
 The [collision and armour experiment](https://github.com/urcades/clash/blob/perf/clash-deflection/docs/performance-deflection.md) compared this server with new fragment optimizations. The candidate met 50 ms on all eight matched two-grenade second shots, up from five. With an armoured bystander the median rose from 173.1 to 190.3 ms. Those gameplay changes remain separate. This branch includes the [timed seed comparison](../tools/perf/sweep.py) and [second-shot CPU budget](../tools/perf/volley-summary.py) used to check the result.
 
+The [Fold3 experiment](performance-fold-feeds.md) tests two ways to avoid unnecessary table work during an explosion. It includes 54 local match attempts and traces a distinct cause of missing shots. Both engine changes remain optional.
+
 ## Queued shots against moving targets
 
 The [session](../game/src/session.rs) records when the command arrived. If the attacker is still resolving a detonation, the target's session can continue committing movement. The [hit validator](../game/src/dm.rs) checks the path up to the original receipt time. Previously the movement store discarded all but the newest half second. At a 450 ms rewind, just 50 ms of queueing could start erasing the evidence. With enough delay the entire stored path lay in the future. Clamping to the earliest surviving pose could reject a location the target had occupied or accept one it had only reached **after** the shot.
