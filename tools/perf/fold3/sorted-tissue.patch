@@ -1,0 +1,17 @@
+--- a/game/src/strike.rs
++++ b/game/src/strike.rs
+@@ -7646,13 +7646,7 @@
+     mut edits: Vec<(VoxelKey, Option<VoxelRow>)>,
+ ) -> fold3::Result<()> {
+     edits.sort_by(|a, b| a.0.cmp(&b.0));
+-    for (key, row) in edits {
+-        match row {
+-            Some(row) => tx.voxels.upsert(key, row)?,
+-            None => { tx.voxels.remove(&key)?; }
+-        }
+-    }
+-    Ok(())
++    tx.voxels.apply_edits(edits)
+ }
+
+ impl Freed<'_> {

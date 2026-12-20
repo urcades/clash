@@ -1,0 +1,200 @@
+--- a/src/store/txn.rs
++++ b/src/store/txn.rs
+@@ -700,6 +700,34 @@
+     {
+         assert!(!M::ADDITIVE, "an additive keyspace takes amounts: use add");
+         let old = self.get(&key)?.map(Cow::into_owned);
++        self.apply_set(key, old, value)
++    }
++
++    /// Caller guarantees nondecreasing keys. Keep a forward reader only
++    /// for the immutable snapshot. The overlay changes with every edit,
++    /// including repeated keys, and must still win over that snapshot.
++    pub(crate) fn set_sorted(&mut self, edits: Vec<(K, Option<M::Value>)>) -> Result<()>
++    where
++        M::Value: PartialEq,
++    {
++        assert!(!M::ADDITIVE, "an additive keyspace takes amounts: use add");
++        debug_assert!(edits.windows(2).all(|pair| pair[0].0 <= pair[1].0));
++        let mut lookup = self.snap.lookup(self.id);
++        for (key, value) in edits {
++            self.settle();
++            let old = match Self::find(self.runs, &key) {
++                Some(c) => c.new_value().cloned(),
++                None => self.state.read(|| lookup.get(&key))?.map(Cow::into_owned),
++            };
++            self.apply_set(key, old, value)?;
++        }
++        Ok(())
++    }
++
++    fn apply_set(&mut self, key: K, old: Option<M::Value>, value: Option<M::Value>) -> Result<()>
++    where
++        M::Value: PartialEq,
++    {
+         let change = match (old, value) {
+             (None, None) => return Ok(()),
+             (Some(o), Some(n)) if o == n => return Ok(()),
+--- a/src/schema/source.rs
++++ b/src/schema/source.rs
+@@ -139,6 +139,28 @@
+         self.h.raw.remove(&mut tx, key)
+     }
+
++    /// Apply upserts and deletions in input order. An unconstrained table
++    /// can use one forward snapshot cursor for a nondecreasing batch.
++    pub fn apply_edits(&self, edits: Vec<(K, Option<V>)>) -> Result<()> {
++        if edits.len() >= 8
++            && self.h.checks.is_empty()
++            && self.h.alts.is_empty()
++            && edits.windows(2).all(|pair| pair[0].0 <= pair[1].0)
++        {
++            let mut tx = self.tx.borrow_mut();
++            return tx.table(self.h.raw.id()).set_sorted(edits);
++        }
++        for (key, value) in edits {
++            match value {
++                Some(value) => self.upsert(key, value)?,
++                None => {
++                    self.remove(&key)?;
++                }
++            }
++        }
++        Ok(())
++    }
++
+     /// Change `key`'s value in place. Returns whether it was there.
+     pub fn update(&self, key: &K, f: impl FnOnce(&mut V)) -> Result<bool> {
+         let mut tx = self.tx.borrow_mut();
+--- /dev/null
++++ b/tests/sorted_edits.rs
+@@ -0,0 +1,129 @@
++use fold3::schema::{Declare, MapView, Schema, Table, ValueView};
++
++#[derive(Schema)]
++struct Edit {
++    rows: Table<u32, i64>,
++    checked: Table<u32, i64>,
++    indexed: Table<u32, i64>,
++    #[view]
++    by_value: MapView<i64, i64>,
++    #[view]
++    count: ValueView<i64>,
++}
++
++impl Declare for Edit {
++    fn declare(b: &mut EditBuilder) {
++        b.checked.reject(|v| *v < 0);
++        b.by_value.define(&b.indexed.unique_key(|v| *v));
++        b.count.define(&b.rows.count());
++    }
++}
++
++#[test]
++fn sorted_edits_match_scalar_overlay_changes_and_checkpoint() {
++    let run = |batch| {
++        let dir =
++            std::env::temp_dir().join(format!("fold3-sorted-edits-{}-{batch}", std::process::id()));
++        std::fs::create_dir(&dir).unwrap();
++        let db = Edit::open(&dir).build().unwrap();
++        db.write(|tx| tx.rows.extend((0..3000).map(|k| (k, i64::from(k)))))
++            .unwrap();
++        assert!(db.checkpoint().unwrap().is_some());
++        db.write(|tx| {
++            tx.rows.remove(&100)?;
++            tx.rows.upsert(201, -5)
++        })
++        .unwrap();
++        let feed = db.read(|r| r.rows.subscribe());
++        db.write(|tx| {
++            // A dirty overlay predates this batch, with live rows and tombstones.
++            tx.rows.upsert(2111, -7)?;
++            tx.rows.remove(&1)?;
++            tx.rows.upsert(2, -8)?;
++            let mut edits = vec![
++                (1, Some(10)),
++                (1, Some(11)),
++                (1, None),
++                (2, None),
++                (2, Some(2)),
++                (3, Some(3)),
++                (100, None),
++                (100, Some(22)),
++                (201, None),
++                (201, None),
++                (201, Some(55)),
++            ];
++            edits.extend((202..3100).step_by(3).map(|k| (k, Some(-10))));
++            edits.extend([(4000, Some(1)), (4000, None), (4000, Some(2))]);
++            if batch {
++                tx.rows.apply_edits(edits)?;
++            } else {
++                for (key, value) in edits {
++                    if let Some(v) = value {
++                        tx.rows.upsert(key, v)?;
++                    } else {
++                        tx.rows.remove(&key)?;
++                    }
++                }
++            }
++            assert_eq!(tx.rows.get(&1)?, None);
++            assert_eq!(tx.rows.get(&2)?, Some(2));
++            assert_eq!(tx.rows.get(&100)?, Some(22));
++            assert_eq!(tx.rows.get(&201)?, Some(55));
++            assert_eq!(tx.rows.get(&4000)?, Some(2));
++            Ok(())
++        })
++        .unwrap();
++        let changes = feed.try_recv().unwrap().unwrap().changes;
++        let snapshot = || {
++            db.read(|r| {
++                let rows = r.rows.iter().collect::<fold3::Result<Vec<_>>>().unwrap();
++                assert_eq!(r.count.get().unwrap(), Some(rows.len() as i64));
++                rows
++            })
++        };
++        let rows = snapshot();
++        db.checkpoint().unwrap();
++        assert_eq!(snapshot(), rows);
++        drop(feed);
++        drop(db);
++        std::fs::remove_dir_all(dir).unwrap();
++        (rows, changes)
++    };
++    assert_eq!(run(true), run(false));
++}
++
++#[test]
++fn constraints_unsorted_edits_and_small_batches_use_scalar_behavior() {
++    let db = Edit::memory().build().unwrap();
++    db.write(|tx| {
++        tx.rows.apply_edits(vec![(1, Some(3)), (1, None)])?;
++        tx.rows
++            .apply_edits((1..=10).rev().map(|k| (k, Some(i64::from(k)))).collect())?;
++        assert_eq!(tx.rows.get(&1)?, Some(1));
++        tx.indexed
++            .apply_edits((1..=10).map(|k| (k, Some(i64::from(k)))).collect())
++    })
++    .unwrap();
++    db.read(|r| assert_eq!(r.by_value.get(&5).unwrap(), Some(5)));
++    let mut edits: Vec<_> = (11..=20).map(|k| (k, Some(i64::from(k)))).collect();
++    edits.push((21, Some(5)));
++    let error = db
++        .write(|tx| tx.indexed.apply_edits(edits.clone()))
++        .unwrap_err();
++    assert!(error.to_string().contains("unique key"), "{error}");
++    edits.push((22, Some(-1)));
++    assert!(
++        db.write(|tx| {
++            tx.rows.apply_edits(edits.clone())?;
++            tx.checked.apply_edits(edits.clone())
++        })
++        .is_err()
++    );
++    db.read(|r| {
++        assert_eq!(r.rows.get(&11).unwrap(), None);
++        assert_eq!(r.checked.get(&11).unwrap(), None);
++        assert_eq!(r.indexed.get(&11).unwrap(), None);
++        assert_eq!(r.count.get().unwrap(), Some(10));
++    });
++}

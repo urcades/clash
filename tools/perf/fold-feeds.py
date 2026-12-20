@@ -50,14 +50,23 @@ def varied(root, name):
             for signature, blows, times in sweep.run(root / "perf-chain", flag)]
 
 
-def disk(root, name):
+def disk(root, name, *, storage=False):
     records = []
     for mode in ("wal", "default"):
         key, log, metrics = checkpoint.run(root / "perf-chain", name, mode)
-        if records and (key, log) != (records[0][0][1:], records[0][1]):
+        if records and (key, log) != (records[0][0][1:1 + len(key)], records[0][1]):
             raise ValueError(f"{name} changed after a checkpoint")
-        records.append(((mode, *key), log, metrics[:3]))
+        # WAL bytes must agree between builds in the same store mode.
+        # Include them in the signature only when storage is requested.
+        if storage:
+            records.append(((mode, *key, *metrics[3:7], metrics[8]), log, (*metrics[:3], metrics[7])))
+        else:
+            records.append(((mode, *key), log, metrics[:3]))
     return records
+
+
+def store(root, name):
+    return disk(root, name, storage=True)
 
 
 def writes(root, _):
@@ -118,10 +127,14 @@ def live(roots, seed, repeats, stream):
 
 if __name__ == "__main__":
     programs = {
+        "primary": (fixed, ["primary"], ["case", "hits", "shattered", "order", "state"]),
         "fixed": (fixed, ["primary", "fragments", "chain", "nearby", "crossfire"],
                   ["case", "hits", "shattered", "order", "state"]),
         "varied": (varied, ["nearby", "moving"], ["case", "seed", "bursts", "hits", "order", "state"]),
         "disk": (disk, checkpoint.HITS, ["store", "case", "hits", "order", "state"]),
+        "store": (store, checkpoint.HITS,
+                  ["store", "case", "hits", "order", "state", "tables", "block_bytes",
+                   "index_bytes", "seed_wal_bytes", "final_wal_bytes"]),
         "writes": (writes, ["writes"], ["changed_tables", "tables_with_children"]),
     }
     parser = argparse.ArgumentParser(description=__doc__)
@@ -157,6 +170,8 @@ if __name__ == "__main__":
     writer = csv.writer(sys.stdout, lineterminator="\n")
     program, cases, fields = programs[args.mode]
     metrics = ["ns_per_write"] if program is writes else ["us", "cpu_us", "runnable_us"]
+    if program is store:
+        metrics.append("cache_bytes")
     writer.writerow(["trial", "execution_order", *fields, *(f"{b}_{k}" for b in roots for k in metrics)])
     for case in cases:
         compare(roots, program, case, args.repeats, writer)

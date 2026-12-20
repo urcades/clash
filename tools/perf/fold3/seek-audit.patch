@@ -1,0 +1,46 @@
+--- a/src/store/table.rs
++++ b/src/store/table.rs
+@@ -510,17 +510,32 @@
+             return Ok(None);
+         };
+         let block = self.block(handle, Some(cache))?;
+-        let mut at = block.start_for(key);
+-        while let Some((k, v, next)) =
+-            entry_at(&block, at).map_err(|o| self.bad_entry(handle, o))?
+-        {
+-            match block[k].cmp(key) {
+-                std::cmp::Ordering::Less => at = next,
+-                std::cmp::Ordering::Equal => return Ok(Some((block, v))),
+-                std::cmp::Ordering::Greater => break,
+-            }
+-        }
+-        Ok(None)
++        // Untimed diagnostic. Compare the same physical block in the
++        // same snapshot. Include misses and tombstones in both searches.
++        let scan = |mut at| -> Result<(usize, Option<Range<usize>>)> {
++            let mut visits = 0;
++            while let Some((k, v, next)) =
++                entry_at(&block, at).map_err(|o| self.bad_entry(handle, o))?
++            {
++                visits += 1;
++                match block[k].cmp(key) {
++                    std::cmp::Ordering::Less => at = next,
++                    std::cmp::Ordering::Equal => return Ok((visits, Some(v))),
++                    std::cmp::Ordering::Greater => break,
++                }
++            }
++            Ok((visits, None))
++        };
++        let (base, old) = scan(0)?;
++        let (fast, value) = scan(block.start_for(key))?;
++        assert_eq!(old, value);
++        let mut tests = 0;
++        let _ = block.anchors.partition_point(|k| {
++            tests += 1;
++            &block.data[k.start as usize..k.end as usize] <= key
++        });
++        eprintln!("probe {} {} {base} {fast} {tests} {}", self.number, handle.offset, value.is_some() as usize);
++        Ok(value.map(|v| (block, v)))
+     }
+
+     fn bad_entry(&self, handle: &BlockHandle, at: usize) -> Error {
