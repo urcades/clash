@@ -1,0 +1,30 @@
+stats: fire body=1 round=9439013 dispatch_us=51 reply_us=2664
+stats: fragments n=60 begin=416µs setup=8669µs contact=12216µs damage=11920µs tail=10951µs max=5768µs armour=5277µs
+stats: fragments n=12 begin=27µs setup=12136µs contact=10929µs damage=48123µs tail=12444µs max=15653µs armour=7627µs
+stats: fragments n=10 begin=21µs setup=8345µs contact=6623µs damage=15254µs tail=8925µs max=9861µs armour=6394µs
+stats: fragments n=60 begin=297µs setup=5194µs contact=9574µs damage=6365µs tail=10983µs max=3183µs armour=1658µs
+stats: fragments n=12 begin=42µs setup=8860µs contact=4168µs damage=10181µs tail=7560µs max=8084µs armour=6790µs
+stats: fragments n=60 begin=142µs setup=10463µs contact=9706µs damage=9217µs tail=9686µs max=8687µs armour=6915µs
+stats: fragments n=60 begin=46µs setup=2224µs contact=4251µs damage=5490µs tail=5277µs max=1494µs armour=584µs
+stats: fragments n=4 begin=4µs setup=3064µs contact=756µs damage=1076µs tail=529µs max=3494µs armour=2435µs
+stats: shot body=1 round=9439013 dispatch_us=114 reply_us=19612 followup_us=411810 followup_cpu_us=378891 followup_runnable_us=22096 primary_cpu_us=15347 primary_runnable_us=3138
+stats: fire body=1 round=9439014 dispatch_us=384256 reply_us=662
+stats: shot body=1 round=9439014 dispatch_us=346892 reply_us=3233 followup_us=40 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=3584 primary_runnable_us=0
+stats: fire body=1 round=9439015 dispatch_us=294280 reply_us=342
+stats: shot body=1 round=9439015 dispatch_us=257600 reply_us=2164 followup_us=31 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=2364 primary_runnable_us=8
+stats: fire body=1 round=9439016 dispatch_us=201828 reply_us=215
+stats: shot body=1 round=9439016 dispatch_us=166901 reply_us=1949 followup_us=25 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=613 primary_runnable_us=0
+stats: fire body=1 round=9439017 dispatch_us=17067 reply_us=249
+stats: shot body=1 round=9439017 dispatch_us=17401 reply_us=2305 followup_us=22 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=3998 primary_runnable_us=0
+stats: fire body=1 round=9439019 dispatch_us=58 reply_us=1003
+stats: shot body=1 round=9439019 dispatch_us=226 reply_us=3194 followup_us=32 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=3059 primary_runnable_us=30
+stats: fire body=1 round=9439020 dispatch_us=43 reply_us=736
+stats: shot body=1 round=9439020 dispatch_us=88 reply_us=3130 followup_us=59 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=3136 primary_runnable_us=31
+stats: fire body=1 round=9439021 dispatch_us=28 reply_us=544
+stats: shot body=1 round=9439021 dispatch_us=142 reply_us=3514 followup_us=46 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=3552 primary_runnable_us=36
+stats: fire body=1 round=9439022 dispatch_us=25 reply_us=573
+stats: shot body=1 round=9439022 dispatch_us=140 reply_us=3705 followup_us=46 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=3767 primary_runnable_us=0
+stats: fire body=1 round=9439023 dispatch_us=35 reply_us=865
+stats: shot body=1 round=9439023 dispatch_us=195 reply_us=3398 followup_us=36 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=3400 primary_runnable_us=134
+stats: fire body=1 round=9439024 dispatch_us=34 reply_us=754
+stats: shot body=1 round=9439024 dispatch_us=92 reply_us=2954 followup_us=39 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=2973 primary_runnable_us=67
