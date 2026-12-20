@@ -2,13 +2,16 @@
 //! Run `cargo run --locked --release -p duel --example perf-fragments -- 5`.
 //! Compare the ordered row fingerprints on the same platform and Rust toolchain.
 //! The timer excludes world construction, fixture setup and verification.
+//! On Linux, CLASH_REPLAY_SCHED=1 also reports thread CPU and runnable wait.
+#[path = "perf/timer.rs"]
+mod timer;
+
 use duel::{
     armour, arms,
     bodies::{self, CLONE, PLAYER},
     grenade, place, schema,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::time::Instant;
 
 const SEED: u64 = 0x5eed;
 const NOW: u64 = 1_000_000;
@@ -48,9 +51,9 @@ fn run(suit: u8, name: &str) -> (u64, u64) {
         Ok(())
     })
     .unwrap();
-    let start = Instant::now();
+    let start = timer::Timer::start();
     let hits = grenade::fragments(&db, PLAYER, [0, 1200, 3000], SEED, NOW);
-    let us = start.elapsed().as_micros();
+    let us = start.finish();
     assert_eq!(hits, 60);
     db.read(|r| {
         let (n, order) = fingerprint(r.strikes.iter().map(Result::unwrap));

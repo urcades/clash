@@ -154,6 +154,21 @@ pub struct Placed {
     pub world_mm: [f32; 3],
 }
 
+// Refresh the same bone-local cells after a stance change. Always start
+// from the integer cell key, never transform the previous world position.
+pub(crate) fn reposition(placed: &mut [Placed], bones: &[[f32; 16]; BONES]) {
+    for p in placed {
+        p.world_mm = cell_world(&bones[p.bone as usize], p.key.x, p.key.y, p.key.z);
+    }
+}
+
+#[inline]
+pub(crate) fn cell_world(m: &[f32; 16], x: i16, y: i16, z: i16) -> [f32; 3] {
+    let v = VOXEL_MM as f32;
+    let l = [x as f32 * v, y as f32 * v, z as f32 * v];
+    [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i])
+}
+
 /// Every voxel of `body` posed by `pose` (angles used as given), in
 /// `VoxelKey` order. A stored voxel whose part is not in `PARTS` has no
 /// bone and is skipped.
@@ -222,11 +237,7 @@ pub fn place_with(
         .map(|row| {
             let (key, row) = row?;
             let bone = rig::bone_of(key.part, key.y);
-            let m = &bones[bone];
-            let v = VOXEL_MM as f32;
-            let l = [key.x as f32 * v, key.y as f32 * v, key.z as f32 * v];
-            let world_mm =
-                [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i]);
+            let world_mm = cell_world(&bones[bone], key.x, key.y, key.z);
             Ok(Placed {
                 key,
                 row,
@@ -237,7 +248,7 @@ pub fn place_with(
         .collect()
 }
 
-/// The short-lived placement of one grenade's target. Each fragment
+/// The short-lived placement of one target during a grenade chain. Each fragment
 /// remains a separate strike and can change the tissue the next one hits.
 pub(crate) struct FragmentPlacement<'db> {
     db: &'db fold3::schema::Db<crate::schema::Arena>,
@@ -277,10 +288,13 @@ impl<'db> FragmentPlacement<'db> {
         }
         if let Some(target) = &mut self.target
             && target.body == body
-            && target.pose == *pose
             && let Some(mut voxels) = target.voxels.take()
             && target.refresh(&mut voxels)
         {
+            if target.pose != *pose {
+                reposition(&mut voxels, bones);
+                target.pose = *pose;
+            }
             return Ok(voxels);
         }
         self.target = None;
@@ -451,6 +465,13 @@ mod tests {
         db.write(|tx| compare(tx, &mut cache, PLAYER, &pose))
             .unwrap();
         assert_eq!(previous, buffer(&cache));
+        // Blast pressure uses a rest pose between two moving poses.
+        let mut moved = Pose::rest([-19, 800, 235], 1524);
+        moved.angles_cdeg[0] = 2100;
+        for next in [&moved, &pose] {
+            db.write(|tx| compare(tx, &mut cache, PLAYER, next)).unwrap();
+            assert_eq!(previous, buffer(&cache));
+        }
         // A larger commit follows the linear compaction path.
         db.write(|tx| {
             for p in &initial[1..17] {

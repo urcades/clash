@@ -1,0 +1,56 @@
+stats: fire body=1 round=9439019 dispatch_us=41 reply_us=452
+blow: first -> second | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | armour: ceramic cut 13 marked 31, second's armour took 10 of 4375 | cut skin 2, fat 4, intestine 4, bone 2; crushed skin 91, fat 82, intestine 92, bone 13, nerve 10; blade 160 mm into it | not stopped, left 4356 | hit hips | CUT OFF left-leg+right-leg+hips+left-foot+right-foot (3267 voxels)
+stats: fragments n=60 begin=272µs setup=5381µs contact=7148µs damage=8856µs tail=7996µs max=2545µs armour=3441µs
+grenade: 60 fragments selected for body 2
+stats: fragments n=12 begin=46µs setup=3428µs contact=7392µs damage=10690µs tail=8325µs max=4854µs armour=2671µs
+grenade: 12 fragments selected for body 2
+stats: fragments n=12 begin=24µs setup=7233µs contact=12555µs damage=28904µs tail=25524µs max=18049µs armour=4910µs
+grenade: 12 fragments selected for body 2
+stats: fragments n=60 begin=145µs setup=7685µs contact=9370µs damage=39049µs tail=31391µs max=29798µs armour=5120µs
+grenade: 60 fragments selected for body 3
+grenade: 134217733 burst at 73120 3910 14630: 72 fragments struck in 170 ms, the blast 2 bodies in 24 ms more
+stats: fragments n=60 begin=57µs setup=8817µs contact=10050µs damage=35577µs tail=11771µs max=12108µs armour=6213µs
+grenade: 60 fragments selected for body 3
+grenade: 134217732 burst at 73139 3970 14470: 72 fragments struck in 297 ms, the blast 2 bodies in 20 ms more
+stats: fragments n=12 begin=11µs setup=4811µs contact=3167µs damage=8048µs tail=5169µs max=10859µs armour=3466µs
+grenade: 12 fragments selected for body 3
+grenade: 134217730 burst at 71038 3990 14085: 72 fragments struck in 374 ms, the blast 2 bodies in 17 ms more
+stats: fragments n=60 begin=45µs setup=5105µs contact=4598µs damage=3271µs tail=6349µs max=1993µs armour=3278µs
+grenade: 60 fragments selected for body 2
+stats: fragments n=2 begin=1µs setup=908µs contact=157µs damage=216µs tail=239µs max=1241µs armour=781µs
+grenade: 2 fragments selected for body 3
+grenade: 134217731 burst at 71099 3990 14233: 62 fragments struck in 22 ms, the blast 2 bodies in 5 ms more
+stats: shot body=1 round=9439019 dispatch_us=79 reply_us=12674 followup_us=420451 followup_cpu_us=319096 followup_runnable_us=100853 primary_cpu_us=11050 primary_runnable_us=1656
+stats: fire body=1 round=9439020 dispatch_us=378714 reply_us=242
+blow: first -> second | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | armour: aramid cut 1, second's armour took 6 of 3097 | took nothing | met no flesh, left 3091
+stats: shot body=1 round=9439020 dispatch_us=345111 reply_us=1538 followup_us=24 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=1466 primary_runnable_us=101
+stats: fire body=1 round=9439021 dispatch_us=290968 reply_us=234
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439021 dispatch_us=256777 reply_us=1347 followup_us=21 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=1231 primary_runnable_us=143
+stats: fire body=1 round=9439022 dispatch_us=204002 reply_us=272
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439022 dispatch_us=169754 reply_us=950 followup_us=21 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=916 primary_runnable_us=58
+stats: fire body=1 round=9439023 dispatch_us=116480 reply_us=229
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439023 dispatch_us=82767 reply_us=1076 followup_us=18 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=1025 primary_runnable_us=77
+stats: fire body=1 round=9439024 dispatch_us=28246 reply_us=214
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439024 dispatch_us=34 reply_us=978 followup_us=16 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=942 primary_runnable_us=66
+stats: fire body=1 round=9439025 dispatch_us=17 reply_us=559
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439025 dispatch_us=65 reply_us=1575 followup_us=27 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=1552 primary_runnable_us=75
+stats: fire body=1 round=9439026 dispatch_us=17 reply_us=809
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439026 dispatch_us=92 reply_us=1952 followup_us=31 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=1841 primary_runnable_us=181
+stats: fire body=1 round=9439027 dispatch_us=42 reply_us=513
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439027 dispatch_us=84 reply_us=1965 followup_us=39 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=1765 primary_runnable_us=0
+stats: fire body=1 round=9439028 dispatch_us=43 reply_us=560
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439028 dispatch_us=112 reply_us=1836 followup_us=164 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=1857 primary_runnable_us=200
+stats: fire body=1 round=9439029 dispatch_us=214 reply_us=689
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439029 dispatch_us=152 reply_us=1735 followup_us=33 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=1728 primary_runnable_us=93
+stats: fire body=1 round=9439030 dispatch_us=65 reply_us=637
+blow: first -> second (nothing met) | rifle-round shot point (round) thrust | momentum 6171 (base 6171) | took nothing | met no flesh, left 6171
+stats: shot body=1 round=9439030 dispatch_us=139 reply_us=1660 followup_us=45 followup_cpu_us=0 followup_runnable_us=0 primary_cpu_us=1763 primary_runnable_us=0

@@ -1665,8 +1665,34 @@ fn meetings_with_grids(
     weapon: &Weapon,
     thrust_cos: i64,
     arm: Option<&Arm>,
+    cached: Option<&mut [ContactGrid; 2]>,
+    worn: Option<&Worn>,
+) -> (Vec<Met>, Vec<Instant>) {
+    // Decide once per strike. Ordinary thin projectiles keep the simple
+    // box scan with no overlap bookkeeping in their inner loop.
+    let size = f64::from(VOXEL_MM);
+    let grow = weapon.zones.iter().map(zone_grow).fold(size / 2.0, f64::max);
+    if grow >= 4.0 * size {
+        scan_meetings::<true>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+    } else {
+        scan_meetings::<false>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+    }
+}
+
+fn zone_grow(z: &crate::schema::Zone) -> f64 {
+    f64::from(VOXEL_MM) / 2.0 + f64::from(z.half_thickness_mm.max(0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_meetings<const PRUNE: bool>(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+    thrust_cos: i64,
+    arm: Option<&Arm>,
     mut cached: Option<&mut [ContactGrid; 2]>,
     worn: Option<&Worn>,
+    grow: f64,
 ) -> (Vec<Met>, Vec<Instant>) {
     let length = f64::from(weapon.length_mm);
     // (solid bodies, slice 3: whatever meets first) zones behind the base,
@@ -1732,13 +1758,6 @@ fn meetings_with_grids(
     }
 
     let size = f64::from(VOXEL_MM);
-    let zone_grow = |z: &crate::schema::Zone| size / 2.0 + f64::from(z.half_thickness_mm.max(0));
-    // candidates are searched with the thickest zone's growth
-    let grow = weapon
-        .zones
-        .iter()
-        .map(zone_grow)
-        .fold(size / 2.0, f64::max);
     let thrust = thrust_cos as f64 / 1000.0;
     // a point that travels less than a quarter voxel around an instant has
     // no direction worth trusting (near the pivot of a swing)
@@ -1906,6 +1925,11 @@ fn meetings_with_grids(
                     let at = |t: f64| [0, 1, 2].map(|i| la[i] + (lb[i] - la[i]) * t);
                     let len = distance2(la, lb, lb).sqrt() * (t1 - t0);
                     let pieces = ((len / size).ceil() as usize).max(1);
+                    // Pieces only bound the search. The exact test below uses
+                    // the whole segment (la, lb), so a cell in the preceding
+                    // piece has the same answer, even a miss. Never carry the
+                    // box to a new instant, bone, layer or pass.
+                    let mut previous = None;
                     for k in 0..pieces {
                         let p = at(t0 + (t1 - t0) * k as f64 / pieces as f64);
                         let q = at(t0 + (t1 - t0) * (k + 1) as f64 / pieces as f64);
@@ -1913,54 +1937,49 @@ fn meetings_with_grids(
                         let range = |i: usize| {
                             let from = ((p[i].min(q[i]) - grow) / size).ceil() as i32;
                             let to = ((p[i].max(q[i]) + grow) / size).floor() as i32;
-                            from.max(grid.lo[i])..=to.min(grid.lo[i] + grid.dim[i] as i32 - 1)
+                            (from.max(grid.lo[i]), to.min(grid.lo[i] + grid.dim[i] as i32 - 1))
                         };
-                        let [xs, ys, zs] = [0, 1, 2].map(range);
-                        if zs.is_empty() {
-                            continue;
-                        }
-                        let z0 = *zs.start();
-                        let nz = (*zs.end() - z0 + 1) as usize;
-                        for x in xs {
-                            for y in ys.clone() {
-                                // The three ranges have already been clipped to this grid.
-                                let row = grid.index([x, y, z0]).expect("clipped to bone");
-                                for (z, &cell) in zs.clone().zip(&grid.cells[row..row + nz]) {
-                                    if cell == 0 {
+                        let cells = [0, 1, 2].map(range);
+                        let prior = if PRUNE { previous.replace(cells) } else { None };
+                        exposed_rows(cells, prior, |x, y, z0, z1| {
+                            let nz = (z1 - z0 + 1) as usize;
+                            // The three ranges have already been clipped to this grid.
+                            let row = grid.index([x, y, z0]).expect("clipped to bone");
+                            for (z, &cell) in (z0..=z1).zip(&grid.cells[row..row + nz]) {
+                                if cell == 0 {
+                                    continue;
+                                }
+                                let i = cell as usize - 1 + offset;
+                                let slot = if bits {
+                                    if seen[i / 64] & (1 << (i % 64)) != 0 {
                                         continue;
                                     }
-                                    let i = cell as usize - 1 + offset;
-                                    let slot = if bits {
-                                        if seen[i / 64] & (1 << (i % 64)) != 0 {
-                                            continue;
-                                        }
-                                        usize::MAX
-                                    } else {
-                                        let slot = first[i];
-                                        if slot != usize::MAX && met[slot].0 <= instant {
-                                            continue;
-                                        }
-                                        slot
-                                    };
-                                    let c = [x, y, z].map(|c| f64::from(c) * size);
-                                    if let Some((zone, contact, dent, along, thrusting)) =
-                                        meet(segments, on_arm, instant, &bones[bone], la, lb, c)
-                                    {
-                                        let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
-                                        if slot == usize::MAX {
-                                            if bits {
-                                                seen[i / 64] |= 1 << (i % 64);
-                                            } else {
-                                                first[i] = met.len();
-                                            }
-                                            met.push(hit);
+                                    usize::MAX
+                                } else {
+                                    let slot = first[i];
+                                    if slot != usize::MAX && met[slot].0 <= instant {
+                                        continue;
+                                    }
+                                    slot
+                                };
+                                let c = [x, y, z].map(|c| f64::from(c) * size);
+                                if let Some((zone, contact, dent, along, thrusting)) =
+                                    meet(segments, on_arm, instant, &bones[bone], la, lb, c)
+                                {
+                                    let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
+                                    if slot == usize::MAX {
+                                        if bits {
+                                            seen[i / 64] |= 1 << (i % 64);
                                         } else {
-                                            met[slot] = hit;
+                                            first[i] = met.len();
                                         }
+                                        met.push(hit);
+                                    } else {
+                                        met[slot] = hit;
                                     }
                                 }
                             }
-                        }
+                        });
                     }
                 }
             }
@@ -2255,6 +2274,48 @@ pub fn flat_at(path: &[Sample], weapon: &Weapon, edge: [i32; 3], flat_deg: i32, 
 }
 
 type V3 = [f64; 3];
+
+/// Walk a piece's clipped cell box in x/y/z order, omitting its overlap
+/// with the previous box. Bounds are inclusive. Wide pressure slabs can
+/// overlap for every row of a bone, often for many pieces in a row.
+#[inline(always)]
+fn exposed_rows(
+    cells: [(i32, i32); 3],
+    previous: Option<[(i32, i32); 3]>,
+    mut visit: impl FnMut(i32, i32, i32, i32),
+) {
+    let [(x0, x1), (y0, y1), (z0, z1)] = cells;
+    if z0 > z1 {
+        return;
+    }
+    let previous = previous.filter(|p| p[2].0 <= p[2].1);
+    let full_yz = previous.is_some_and(|[_, (a, b), (c, d)]| {
+        a <= y0 && b >= y1 && c <= z0 && d >= z1
+    });
+    if full_yz && previous.is_some_and(|p| p[0].0 <= x0 && p[0].1 >= x1) {
+        return;
+    }
+    for x in x0..=x1 {
+        let overlap = previous.filter(|p| p[0].0 <= x && x <= p[0].1);
+        if full_yz && overlap.is_some() {
+            continue;
+        }
+        for y in y0..=y1 {
+            if let Some([_, (a, b), (lo, hi)]) = overlap
+                && a <= y && y <= b
+            {
+                if z0 < lo {
+                    visit(x, y, z0, z1.min(lo - 1));
+                }
+                if z1 > hi {
+                    visit(x, y, z0.max(hi + 1), z1);
+                }
+            } else {
+                visit(x, y, z0, z1);
+            }
+        }
+    }
+}
 
 /// One bone's voxels on a dense grid of their part-local cells.
 struct BoneGrid {
@@ -3042,29 +3103,58 @@ pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms
     apply_as(db, req, &Winds::full(), now_ms, 1000, false, shot, None, None, true, None, None)
 }
 
-/// A single burst against one target. Each fragment still sees the latest
-/// committed body and runs all the same checks as apply_give_in.
+/// A synchronous chain of grenade detonations. A nested burst can strike
+/// another fighter and then come back to the first. Keep their projections
+/// separate, and only until the outermost call returns. No transaction or
+/// lock spans two strikes.
 pub(crate) struct FragmentBatch<'db> {
     db: &'db Db<Arena>,
-    placement: pose::FragmentPlacement<'db>,
-    layers: Option<fragment_armour::Layers>,
+    targets: Vec<(BodyId, Box<FragmentGeometry<'db>>)>,
     debris: Option<fragment_debris::Count>,
     rules: Option<fragment_rules::Rules>,
-    grids: [ContactGrid; 2],
     cost: crate::benchstat::StrikeCost,
+}
+
+struct FragmentGeometry<'db> {
+    placement: pose::FragmentPlacement<'db>,
+    layers: Option<fragment_armour::Layers>,
+    grids: [ContactGrid; 2],
 }
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, placement: pose::FragmentPlacement::new(db), layers: None, debris: None, rules: None, grids: Default::default(), cost: Default::default() }
+        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default() }
+    }
+
+    pub(crate) fn db(&self) -> &'db Db<Arena> {
+        self.db
+    }
+
+    // Both the blast and fragment loops visit only FIGHTERS (at most six).
+    // The caller has exactly one posed target. Each cache validates its
+    // inputs and drains intervening committed changes under the writer.
+    fn target(&mut self, body: BodyId) -> &mut FragmentGeometry<'db> {
+        if let Some(i) = self.targets.iter().position(|(id, _)| *id == body) {
+            return &mut self.targets[i].1;
+        }
+        self.targets.push((body, Box::new(FragmentGeometry {
+            placement: pose::FragmentPlacement::new(self.db),
+            layers: None,
+            grids: Default::default(),
+        })));
+        &mut self.targets.last_mut().unwrap().1
     }
 
     pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<(), String> {
         apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self)).map(|_| ())
     }
 
-    pub(crate) fn finish(self) {
-        self.cost.report("fragments");
+    // Keep the existing one line per burst and target. A nested burst
+    // reports its own costs before the outer loop resumes.
+    pub(crate) fn series(&mut self, run: impl FnOnce(&mut Self)) {
+        let outer = std::mem::take(&mut self.cost);
+        run(self);
+        std::mem::replace(&mut self.cost, outer).report("fragments");
     }
 }
 
@@ -3121,6 +3211,20 @@ pub fn apply_landing_at(
     ground: &Ground,
     now_ms: u64,
 ) -> Result<Struck, String> {
+    landing_in(db, body, at, path, span_ms, ground, now_ms, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn landing_in(
+    db: &Db<Arena>,
+    body: BodyId,
+    at: Placement,
+    path: Vec<Sample>,
+    span_ms: i32,
+    ground: &Ground,
+    now_ms: u64,
+    batch: Option<&mut FragmentBatch<'_>>,
+) -> Result<Struck, String> {
     let req = Request {
         attacker: body,
         weapon: FALL.into(),
@@ -3135,7 +3239,7 @@ pub fn apply_landing_at(
         weapons: Vec::new(),
         hand: None,
     };
-    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, None)
+    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, batch)
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
@@ -3270,7 +3374,7 @@ fn apply_as(
                     posed.push((t.body, pose));
                     let bones = rig::matrices(&pose);
                     let placed = match batch.as_deref_mut() {
-                        Some(b) => b.placement.place(db, tx, t.body, &pose, &bones)?,
+                        Some(b) => b.target(t.body).placement.place(db, tx, t.body, &pose, &bones)?,
                         None => pose::place_with(&r, t.body, &bones)?,
                     };
                     placed_bodies.push((
@@ -3649,7 +3753,7 @@ fn apply_as(
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
         if let Some(t) = &mut timer { t.before_armour(); }
-        let layers = batch.as_deref_mut().map(|b| &mut b.layers);
+        let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
         let inventories = target_items(&r, &placed_bodies)?;
         let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
         if let Some(t) = &mut timer { t.placed(); }
@@ -3698,7 +3802,11 @@ fn apply_as(
         // (a landing meets no weapon: the body's own are not in its way)
         // (the flail, slice 3: nor a head come back at its own wielder)
         let own_head = flail.is_some() && req.targets.iter().any(|t| t.body == req.attacker);
-        let met = if fall.is_some() || own_head { None } else { first_weapon_met(tx, req, &posed, &weapon)? };
+        let met = if fall.is_some() || own_head {
+            None
+        } else {
+            first_weapon_met(tx, req, &posed, &weapon, batch.is_some().then_some(&inventories))?
+        };
         // (the flail, slice 4: the wrap. A link of the chain that meets a
         // held weapon or a shield before the head does wraps it: the head
         // goes on round, meeting no weapon, and lands with the speed its
@@ -3774,7 +3882,7 @@ fn apply_as(
                 keen,
                 worn.as_ref(),
                 arm.as_ref(),
-                batch.as_deref_mut().map(|b| &mut b.grids),
+                batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).grids),
             )
         };
         // (the force model, slice 3: a live path that meets a held weapon
@@ -4210,7 +4318,10 @@ fn apply_as(
                     *torn.entry(key.0).or_insert(0) += 1;
                 }
             }
-            if let (Some(item), Some(own)) = (striking.item, r.weapons.get(&req.weapon)?) {
+            if !outcome.turned.is_empty()
+                && let Some(item) = striking.item
+                && let Some(own) = r.weapons.get(&req.weapon)?
+            {
                 for &(_, _, along, lead, m) in &outcome.turned {
                     armour_sides.push(crate::damage::Side {
                         item,
@@ -4378,7 +4489,7 @@ fn apply_as(
                     let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
                     // (by the piece's size: a bigger piece is held by more
                     // straps and more of the body under it)
-                    let size = armour_cell_count(&tx.read(), cell.item)? as i64;
+                    let size = crate::items::voxel_count(&tx.read(), cell.item)? as i64;
                     if m / 1000 >= units * size / 1000 {
                         heavy.push(cell.item);
                     }
@@ -5211,14 +5322,15 @@ fn apply_as(
             .line(&tx.read())?);
         }
         if let Some(batch) = batch.as_deref_mut() {
-            if let Some(layers) = &mut batch.layers {
+            let geometry = batch.target(req.targets[0].body);
+            if let Some(layers) = &mut geometry.layers {
                 layers.recycle(armoured, worn);
             }
             if placed_bodies.len() == 1
                 && let Some((_, pose)) = posed.first()
                 && let Some((body, placed, ..)) = placed_bodies.pop()
             {
-                batch.placement.recycle(body, pose, placed);
+                geometry.placement.recycle(body, pose, placed);
             }
         }
         if let Some(t) = &mut timer { t.leaving(); }
@@ -5250,12 +5362,16 @@ fn apply_as(
         if let Some(reply) = reply {
             reply(struck);
         }
-        if let Some(cost) = cost { cost.record(batch.map(|b| &mut b.cost)); }
+        if let Some(cost) = cost {
+            // Blast pressure uses the geometry cache too, but isn't a fragment.
+            cost.record(if fall.is_some() { None } else { batch.as_deref_mut().map(|b| &mut b.cost) });
+        }
         if let Some(line) = line {
             crate::blowlog::write(&line);
         }
-        for (item, at) in set_off.into_inner() {
-            let _ = crate::grenade::set_off(db, item, at, now_ms);
+        let grenades = set_off.into_inner();
+        if !grenades.is_empty() {
+            crate::grenade::chain(db, batch, grenades, now_ms);
         }
     }
     done
@@ -6862,6 +6978,7 @@ fn parried_opening(
 /// still use the transaction, and a nested explosion starts a fresh read.
 #[derive(Default)]
 struct TargetItems {
+    stowed: bool,
     armour: Vec<ItemId>,
     heavy: HashSet<ItemId>,
     rolls: Vec<(u8, ItemId)>,
@@ -6887,6 +7004,7 @@ fn target_items(
         // visited in slot order, breaking ties by ID as in bandage::belt_of.
         for (id, row) in held {
             match row.at {
+                Place::Stowed { body: b } if b == *body => mine.stowed = true,
                 Place::Armour { body: b, .. } if b == *body => {
                     mine.armour.push(id);
                     if row.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
@@ -6968,10 +7086,7 @@ fn place_armour(
                 }
                 let Some(ArmourMaterial { value: Some(material), plate, soft }) = &mats[i] else { continue };
                 let bone = rig::bone_of(v.part, v.y);
-                let m = &bones[bone];
-                let s = VOXEL_MM as f32;
-                let l = [f32::from(v.x) * s, f32::from(v.y) * s, f32::from(v.z) * s];
-                let world_mm = [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i]);
+                let world_mm = pose::cell_world(&bones[bone], v.x, v.y, v.z);
                 let list = all.get_or_insert_with(|| placed.clone());
                 list.push(Placed {
                     key: VoxelKey { body: *body, part: v.part, x: v.x, y: v.y, z: v.z },
@@ -7227,13 +7342,22 @@ fn first_weapon_met(
     req: &Request,
     posed: &[(BodyId, Pose)],
     weapon: &Weapon,
+    fragment_items: Option<&FxMap<BodyId, TargetItems>>,
 ) -> fold3::Result<Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)>> {
+    // Only for one fragment target, using this strike's inventory. Blood
+    // and breath settlement can drop held items, but nothing before this
+    // meeting can stow one. A new fragment always takes a fresh inventory.
+    // Keep live reads for the hands and for any possible stowed item.
+    let unstowed = match req.targets.as_slice() {
+        [t] if fragment_items.and_then(|m| m.get(&t.body)).is_some_and(|i| !i.stowed) => Some(t.body),
+        _ => None,
+    };
     let blade: Vec<(i32, i32, i32)> = weapon
         .zones
         .iter()
         .map(|z| (z.from_mm, z.to_mm, z.half_thickness_mm))
         .collect();
-    first_met_along(tx, req.attacker, posed, &req.path, req.span_ms, &blade)
+    first_met_along(tx, req.attacker, posed, &req.path, req.span_ms, &blade, unstowed)
 }
 
 /// (The flail, slice 4) The first held (or stowed) weapon or shield of
@@ -7254,7 +7378,7 @@ fn chain_met(
     let mut first: Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)> = None;
     for j in 0..points.saturating_sub(1) {
         let path: Vec<Sample> = claim.chains.iter().map(|c| Sample { base: c[j], tip: c[j + 1] }).collect();
-        if let Some(met) = first_met_along(tx, req.attacker, &others, &path, req.span_ms, &blade)?
+        if let Some(met) = first_met_along(tx, req.attacker, &others, &path, req.span_ms, &blade, None)?
             && first.as_ref().is_none_or(|f| met.3.sample_pm < f.3.sample_pm)
         {
             first = Some(met);
@@ -7273,25 +7397,24 @@ fn first_met_along(
     path: &[Sample],
     span_ms: i32,
     blade: &[(i32, i32, i32)],
+    unstowed: Option<BodyId>,
 ) -> fold3::Result<Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)>> {
     let mut first: Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)> = None;
     for (body, pose) in posed {
         let holding = wield::held_by(tx, *body)?;
         let held: Vec<wield::Held<'_>> = holding.iter().map(wield::Holding::held).collect();
-        let mut placed: Vec<(wield::Holding, wield::Solid)> = holding
-            .iter()
-            .cloned()
-            .zip(wield::solids(pose, &held))
-            .collect();
+        let solids = wield::solids(pose, &held);
         // (stage 3D-4: its stowed item too, where it rests, after what it
         // holds; never the striker's own)
-        if *body != attacker
+        let stowed = if *body != attacker && unstowed != Some(*body)
             && let Some(h) = wield::stowed_by(tx, *body)?
             && let Some(solid) = wield::stow_place(pose, &h.weapon)
         {
-            placed.push((h, solid));
-        }
-        for (h, solid) in placed {
+            Some((h, solid))
+        } else {
+            None
+        };
+        for (h, solid) in holding.into_iter().zip(solids).chain(stowed) {
             let Some(m) = clash::meeting(path, span_ms, blade, &solid) else {
                 continue;
             };
@@ -7967,17 +8090,6 @@ impl Blunt<'_> {
     }
 }
 
-/// Both strap checks use the size before this strike, including damaged
-/// cells. The material counts cover every cell once, even in mixed armour.
-fn armour_cell_count(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<usize> {
-    let mut size = 0;
-    for row in r.material_cells.range((item, 0)..=(item, u8::MAX)) {
-        let (_, count) = row?;
-        size += count as usize;
-    }
-    Ok(size)
-}
-
 /// (Creatures, slice 4, design 8.4) Each worn works plate of `torn` (item
 /// → how many of its voxels this blow took off or pushed in) that lost
 /// more than `auto.knock_pm` of the voxels it had (as committed, before
@@ -8008,7 +8120,7 @@ fn knock_off(tx: &mut ArenaWrite<'_>, torn: &HashMap<ItemId, usize>, heavy: &[It
     for (item, n) in items {
         let Some(row) = tx.items.get(&item)? else { continue };
         let Place::Armour { body, piece } = row.at else { continue };
-        let had = armour_cell_count(&tx.read(), item)?;
+        let had = crate::items::voxel_count(&tx.read(), item)?;
         if had == 0 {
             continue;
         }
@@ -11713,6 +11825,82 @@ mod carve_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn thick_slab_rows_are_the_ordered_box_difference() {
+        // Include clipped and empty ranges, touching faces, a previous
+        // row strictly inside the new one and both directions of motion.
+        let boxes = [
+            [(-2, 2), (-1, 1), (-3, 3)],
+            [(-3, 1), (0, 2), (-4, -1)],
+            [(2, 3), (-1, 2), (3, 4)],
+            [(0, 0), (0, 0), (0, 0)],
+            [(-2, 2), (-1, 1), (-1, 1)],
+            [(-2, 2), (-1, 1), (5, 7)],
+            [(1, 0), (-1, 1), (-3, 3)],
+            [(-2, 2), (1, 0), (-3, 3)],
+            [(-2, 2), (-1, 1), (1, 0)],
+        ];
+        for cells @ [(x0, x1), (y0, y1), (z0, z1)] in boxes {
+            for previous in [None].into_iter().chain(boxes.map(Some)) {
+                let mut expected = Vec::new();
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        for z in z0..=z1 {
+                            let inside = previous.is_some_and(|p| {
+                                p.into_iter().zip([x, y, z]).all(|((a, b), c)| a <= c && c <= b)
+                            });
+                            if !inside {
+                                expected.push([x, y, z]);
+                            }
+                        }
+                    }
+                }
+                let mut got = Vec::new();
+                exposed_rows(cells, previous, |x, y, a, b| {
+                    assert!(a <= b);
+                    got.extend((a..=b).map(|z| [x, y, z]));
+                });
+                assert_eq!(got, expected, "{cells:?} minus {previous:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn thick_slab_matches_full_scan_across_angles_and_clipped_faces() {
+        let bones = flat();
+        let mut placed = limb(true);
+        placed.sort_by_key(|p| p.row.tissue == Tissue::Armor);
+        let groups = [(placed.as_slice(), &bones)];
+        let weapon = crate::fall::ground(600, 400);
+        let grow = zone_grow(&weapon.zones[0]);
+        // The top layer is at y=390 mm. Check contact exactly at the
+        // grown face and a miss just beyond, in addition to centre hits.
+        let top = f32::from(ROWS - 1) * 20.0 + 10.0 + grow as f32;
+        for (axis, height) in [
+            ([300.0, 0.0, 0.0], MID_MM),
+            ([0.0, 0.0, -300.0], MID_MM),
+            ([0.0, 300.0, 0.0], MID_MM),
+            ([-180.0, 0.0, 240.0], MID_MM),
+            ([100.0, -200.0, -200.0], MID_MM),
+            ([0.0, 0.0, 300.0], top),
+            ([0.0, 0.0, 300.0], top + 0.25),
+        ] {
+            let path = [-200.0, 200.0, -200.0].map(|x| {
+                let mid = [x, height, 0.0];
+                Sample {
+                    base: [0, 1, 2].map(|i| mid[i] - axis[i]),
+                    tip: [0, 1, 2].map(|i| mid[i] + axis[i]),
+                }
+            });
+            let full = scan_meetings::<false>(
+                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, None, None, grow,
+            );
+            let pruned = meetings_in(&groups, &path, &weapon, THRUST_COS_DEFAULT, None);
+            assert_eq!(full.0.is_empty(), height > top, "{axis:?}, {height}");
+            assert_eq!(pruned.0, full.0, "{axis:?}, {height}");
+        }
     }
 
     #[test]
@@ -24044,6 +24232,52 @@ mod apply_tests {
         ))
     }
 
+    // Compare the fragment shortcut to the full live search on the same
+    // path and transaction, including the identity and instant of contact.
+    fn fragment_meeting(tx: &ArenaWrite<'_>, req: &Request) -> fold3::Result<Option<u8>> {
+        let pose = clone_pose();
+        let origin = Origin { frozen: pose.ints(), at: STILL, anchor: Anchor::Part(TORSO) };
+        let placed = [(CLONE, Vec::new(), rig::matrices(&pose), origin)];
+        let inventories = target_items(&tx.read(), &placed)?;
+        let posed = [(CLONE, pose)];
+        let weapon = tx.weapons.get(&req.weapon)?.unwrap();
+        let fast = first_weapon_met(tx, req, &posed, &weapon, Some(&inventories))?;
+        assert_eq!(fast, first_weapon_met(tx, req, &posed, &weapon, None)?);
+        Ok(fast.map(|(_, h, _, _)| h.grip))
+    }
+
+    #[test]
+    fn fragment_meeting_sees_a_newly_stowed_shield_and_its_removal() {
+        let db = stowing(None);
+        clone_holding(&db, None);
+        let req = at_the_back(&stowing(Some(8)));
+        let meet = || db.write(|tx| fragment_meeting(tx, &req)).unwrap();
+        assert_eq!(meet(), None);
+        db.write(|tx| bodies::move_item(tx, 8, Place::Stowed { body: CLONE })).unwrap();
+        assert_eq!(meet(), Some(0));
+        db.write(|tx| {
+            bodies::move_item(tx, 8, Place::Rack(6))?;
+            // The committed inventory still includes it. Check it live.
+            assert_eq!(fragment_meeting(tx, &req)?, None);
+            Ok(())
+        }).unwrap();
+        assert_eq!(meet(), None);
+    }
+
+    #[test]
+    fn fragment_meeting_observes_a_sword_dropped_during_settlement() {
+        let db = stowing(None);
+        let req = heavy(into_the_sword(190.0));
+        db.write(|tx| {
+            assert_eq!(fragment_meeting(tx, &req)?, Some(1));
+            crate::blood::let_go(tx, CLONE, T0)?;
+            // The strike's inventory was read before the drop. Both
+            // hands must come from the live holds table.
+            assert_eq!(fragment_meeting(tx, &req)?, None);
+            Ok(())
+        }).unwrap();
+    }
+
     /// A shield stowed on the back meets a heavy cut from behind at each
     /// roll, at its full weight (the owner's call): the round shield and
     /// the kite stop it (or both stop) and nothing behind them is cut; the
@@ -24189,7 +24423,7 @@ mod apply_tests {
             .write(|tx| {
                 let posed = vec![(CLONE, clone_pose())];
                 let sword = tx.weapons.get(&"broadsword".to_string())?.unwrap();
-                first_weapon_met(tx, &req, &posed, &sword)
+                first_weapon_met(tx, &req, &posed, &sword, None)
             })
             .unwrap();
         assert!(
@@ -25308,7 +25542,7 @@ mod apply_tests {
                 })
                 .collect();
             let (_, holding, _, m) =
-                first_weapon_met(tx, req, &posed, &weapon)?.expect("met a plate");
+                first_weapon_met(tx, req, &posed, &weapon, None)?.expect("met a plate");
             assert!(holding.weapon.plate().is_some());
             let ck = clash::Knobs::read(&r)?;
             Ok(faced(&r, &weapon, &holding.weapon, &m, &ck)?.map(|(lead, _)| lead))
@@ -27383,7 +27617,7 @@ mod apply_tests {
                     Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
-            Ok(first_weapon_met(tx, req, &posed, &w)?.map(|(_, h, s, m)| (h, s, m)))
+            Ok(first_weapon_met(tx, req, &posed, &w, None)?.map(|(_, h, s, m)| (h, s, m)))
         })
         .unwrap()
         .expect("met a weapon")
@@ -28050,7 +28284,7 @@ mod apply_tests {
                         let wk = WindKnobs::read(&r)?;
                         let knobs = knobs_in(&r)?;
                         let Some((body, holding, solid, m)) =
-                            first_weapon_met(tx, &req, &posed, &weapon)?
+                            first_weapon_met(tx, &req, &posed, &weapon, None)?
                         else {
                             return Ok(None);
                         };
@@ -28152,7 +28386,7 @@ mod apply_tests {
                     })
                     .collect();
                 let ck = clash::Knobs::read(&r)?;
-                let Some((body, holding, solid, m)) = first_weapon_met(tx, &req, &posed, &weapon)? else {
+                let Some((body, holding, solid, m)) = first_weapon_met(tx, &req, &posed, &weapon, None)? else {
                     println!("{key}: none");
                     return Ok(());
                 };
@@ -28330,7 +28564,7 @@ mod apply_tests {
                     req.charge_pm.clamp(0, 1000),
                     &knobs,
                 );
-                let met = first_weapon_met(tx, req, &posed, &weapon)?;
+                let met = first_weapon_met(tx, req, &posed, &weapon, None)?;
                 // what `apply` puts against the blow, by the same code
                 let d = match met {
                     None => None,
@@ -28488,7 +28722,7 @@ mod apply_tests {
                         Placement::Rigid(_) | Placement::Folded(..) => None,
                     })
                     .collect();
-                Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, _, _, m)| m.along_pm))
+                Ok(first_weapon_met(tx, &req, &posed, &weapon, None)?.map(|(_, _, _, m)| m.along_pm))
             })
             .unwrap();
         let s = apply(&db, &req, T0, roll_pm).unwrap_or_else(|e| panic!("{key}: {e}"));
@@ -29304,7 +29538,7 @@ mod apply_tests {
                 })
                 .collect();
             let knobs = knobs_in(&r)?;
-            let Some((body, holding, solid, m)) = first_weapon_met(tx, req, &posed, &weapon)?
+            let Some((body, holding, solid, m)) = first_weapon_met(tx, req, &posed, &weapon, None)?
             else {
                 return Ok(None);
             };
@@ -29775,7 +30009,7 @@ mod apply_tests {
             let h = wield::held_by(tx, struck)?;
             let held: Vec<_> = h.iter().map(wield::Holding::held).collect();
             let solids = wield::solids(&pose, &held);
-            let met = first_weapon_met(tx, req, &posed, &weapon)?
+            let met = first_weapon_met(tx, req, &posed, &weapon, None)?
                 .map(|(_, holding, _, _)| (holding.hand, holding.name));
             Ok((met, solids))
         })
@@ -32467,7 +32701,7 @@ mod apply_tests {
                 let r = tx.read();
                 let weapon = r.weapons.get(&req.weapon)?.unwrap();
                 let posed = vec![(CLONE, clone_pose().clamped())];
-                Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, h, _, _)| h.hand))
+                Ok(first_weapon_met(tx, &req, &posed, &weapon, None)?.map(|(_, h, _, _)| h.hand))
             })
             .unwrap();
         assert_eq!(met, Some(wield::Hand::of(ix as u8)), "solid {ix}");
@@ -32696,7 +32930,7 @@ mod apply_tests {
                     let r = tx.read();
                     let weapon = r.weapons.get(&req.weapon)?.unwrap();
                     let posed = vec![(CLONE, clone_pose().clamped())];
-                    Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, h, _, _)| h.hand))
+                    Ok(first_weapon_met(tx, &req, &posed, &weapon, None)?.map(|(_, h, _, _)| h.hand))
                 })
                 .unwrap();
             assert_eq!(met, Some(wield::Hand::of(ix as u8)), "glove {ix}");
@@ -37410,7 +37644,7 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
                     recover_ms: 0,
                 };
                 let posed = vec![(CLONE, clone_pose().clamped())];
-                let (body, holding, solid, m) = first_weapon_met(tx, req, &posed, &weapon)?.unwrap();
+                let (body, holding, solid, m) = first_weapon_met(tx, req, &posed, &weapon, None)?.unwrap();
                 let held = wield::held_by(tx, body)?;
                 let striker = Striker {
                     weapon: &weapon,

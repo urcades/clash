@@ -1,4 +1,4 @@
-//! A single target's worn layers for one grenade. Only the armour suffix
+//! A single target's worn layers for a grenade chain. Only the armour suffix
 //! is reusable. Its offset changes when tissue is removed between strikes.
 use super::{ArmourCell, ArmourKnobs, Bones, Placed, Worn};
 use crate::schema::{ArenaRead, BodyId, ItemId, ItemMaterial, ItemVoxel, VoxelState};
@@ -85,7 +85,6 @@ impl Layers {
         tissue: &[Placed],
     ) -> Option<(Vec<Placed>, Vec<ArmourCell>)> {
         if body != self.body
-            || *bones != self.bones
             || items != self.items
             || heavy != &self.heavy
             || knobs != self.knobs
@@ -132,6 +131,12 @@ impl Layers {
             // Both vectors must lose exactly the same suffix entries.
             compact(&mut cells, 0, &removed);
             compact(&mut all, start, &removed);
+        }
+        // Pressure uses a resting pose, while fragments can use the most
+        // recent moving pose. Material and cell addresses are pose-independent.
+        if *bones != self.bones {
+            crate::pose::reposition(&mut all[start..], bones);
+            self.bones = *bones;
         }
         // The body can shrink (severing), grow (respawn) or change state
         // without changing length. Always use the current tissue projection.
@@ -303,8 +308,13 @@ mod tests {
         .unwrap();
         compare(&mut cache, pose);
         assert!(present(&cache));
-        let rotated = Pose::rest([14, 500, 19], 1130);
-        compare(&mut cache, rotated);
+        let mut rotated = Pose::rest([-23, 452, 117], 1130);
+        rotated.angles_cdeg[0] = 2100;
+        let previous = buffers(&cache);
+        for next in [rotated, pose, rotated] {
+            compare(&mut cache, next);
+            assert_eq!(buffers(&cache), previous);
+        }
         dress(armour::HEAVY_PLATE);
         compare(&mut cache, rotated);
         db.write(|tx| tx.tuning.upsert("armour.heavy_pm".to_owned(), 1729))

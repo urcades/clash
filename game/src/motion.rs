@@ -7,9 +7,9 @@
 //! database of its own, in memory ([`Motion`]), where a commit costs
 //! microseconds and no disk. A restart starts it empty.
 //!
-//! - `poses`: every body's pose from the last half second ([`WINDOW_MS`]),
-//!   keyed by (body, server ms). Each new pose retracts that body's poses
-//!   older than the window in the same commit (Blocks' `recent`). A body
+//! - `poses`: each body's half-second window ([`WINDOW_MS`]), plus a
+//!   bounded history for queued blows, keyed by (body, server ms). Each
+//!   new pose retracts that body's expired rows in the same commit. A body
 //!   that stops moving keeps its last pose.
 //! - `latest`: a view, each body's newest pose.
 //!
@@ -47,9 +47,14 @@ use fold3::schema::{Codec, Db, Declare, MapView, Schema, Table};
 use crate::pose::Pose;
 use crate::schema::{Arena, BodyId, Stance};
 
-/// How long a body's poses are kept (ms): the rewind of a blow
+/// The ordinary motion and velocity window (ms): the rewind of a blow
 /// (`dm.rewind_ms`, 450) fits inside it.
 pub const WINDOW_MS: u64 = 500;
+
+/// A target can keep moving while the attacker's session resolves a
+/// grenade chain. Allow one second of dispatch delay without extending
+/// the window of poses a blow can claim.
+const RETAIN_MS: u64 = WINDOW_MS + 1_000;
 
 /// The most jobs one transaction takes.
 const BATCH: usize = 4096;
@@ -94,7 +99,7 @@ pub const FROM_SERVER: u8 = 2;
 
 #[derive(Schema)]
 pub struct Motion {
-    /// (Body, server ms) -> its pose: the last half second of each body.
+    /// (Body, server ms) -> its pose, retained for the window and queued blows.
     pub poses: Table<(BodyId, u64), Moved>,
     /// Body -> (server ms, pose) of its newest.
     #[view]
@@ -207,7 +212,35 @@ impl Store {
 
     /// Body `body`'s poses in the window, oldest first.
     pub fn poses(&self, body: BodyId) -> Vec<(u64, Moved)> {
-        self.db.read(|r| r.poses.range((body, 0)..=(body, u64::MAX)).filter_map(Result::ok).map(|((_, t), p)| (t, p)).collect())
+        self.window_at(body, u64::MAX).unwrap_or_default()
+    }
+
+    /// The window at receipt, with at most one later pose for
+    /// [`crate::dm::passed_near`] to interpolate the final point. An unseen
+    /// body keeps its empty path. If all poses postdate the line, return None:
+    /// clamping to a future pose or allowing an unchecked hit is unsafe.
+    pub(crate) fn window_at(&self, body: BodyId, arrived: u64) -> Option<Vec<(u64, Moved)>> {
+        self.db.read(|r| {
+            let Some((latest, _)) = r.latest.get(&body).ok()? else { return Some(Vec::new()) };
+            let (end, through) = if latest <= arrived {
+                (latest, latest)
+            } else {
+                let ((_, before), _) = r.poses.range_rev((body, 0)..=(body, arrived)).next()?.ok()?;
+                // Hold the last known pose across an idle gap or server
+                // correction. Neither is a stretch the fighter travelled.
+                if before == arrived {
+                    (before, before)
+                } else {
+                    let ((_, after), p) = r.poses.range((body, arrived)..=(body, latest)).next()?.ok()?;
+                    // Anchor the window at the last pose that was available
+                    // at receipt. A later sample must not shift its left edge
+                    // and discard the bracket used to interpolate the start.
+                    if after - before > WINDOW_MS || p.from == FROM_SERVER { (before, before) } else { (before, after) }
+                }
+            };
+            let start = end.saturating_sub(WINDOW_MS);
+            r.poses.range((body, start)..=(body, through)).map(|row| row.ok().map(|((_, t), p)| (t, p))).collect()
+        })
     }
 
     /// Where body `body` was at server time `t` (ms): between its two
@@ -417,7 +450,7 @@ fn run(db: &Db<Motion>, jobs: &Receiver<Job>) {
                 }
                 for body in &moved {
                     let Some((t, _)) = newest.get(body) else { continue };
-                    let cut = t.saturating_sub(WINDOW_MS);
+                    let cut = t.saturating_sub(RETAIN_MS);
                     for row in r.poses.range((*body, 0)..(*body, cut)) {
                         stale.insert(row?.0);
                     }
@@ -427,7 +460,7 @@ fn run(db: &Db<Motion>, jobs: &Receiver<Job>) {
                     tx.poses.remove(k)?;
                 }
                 for (k, m) in &rows {
-                    if k.1 + WINDOW_MS >= newest.get(&k.0).map_or(0, |(t, _)| *t) {
+                    if k.1 >= newest.get(&k.0).map_or(0, |(t, _)| t.saturating_sub(RETAIN_MS)) {
                         tx.poses.upsert(*k, *m)?;
                     }
                 }
@@ -535,6 +568,70 @@ mod tests {
     }
 
     #[test]
+    fn queued_window_interpolates_only_up_to_receipt() {
+        let s = Store::open();
+        for i in 0..=20 {
+            s.pose(1, 1_000 + i * 100, &pose_at(i as i32 * 1_400, 0, 0));
+        }
+        s.sync();
+        // At exactly one second of delay the entire 500 ms window
+        // survives. Even a longer configured rewind gets no older poses.
+        let exact = s.window_at(1, 2_000).unwrap();
+        assert_eq!((exact[0].0, exact.last().unwrap().0), (1_500, 2_000));
+        assert!(!crate::dm::passed_near(&exact, [5_600, 0, 0], 1_000, 2_000, 500));
+        // Halfway to the next report, x=14.7 m has been reached, x=15.4 m
+        // has not. The report after that cannot affect either decision.
+        let path = s.window_at(1, 2_050).unwrap();
+        assert_eq!(path.last().unwrap().0, 2_100);
+        assert!(crate::dm::passed_near(&path, [14_700, 0, 0], 1_600, 2_050, 500));
+        assert!(!crate::dm::passed_near(&path, [15_400, 0, 0], 1_600, 2_050, 500));
+        assert!(s.window_at(1, 1_499).is_none(), "all retained poses are newer");
+        assert_eq!(s.window_at(2, 2_000), Some(Vec::new()), "never seen");
+    }
+
+    #[test]
+    fn a_new_sample_preserves_the_start_of_an_uneven_rewind() {
+        let s = Store::open();
+        let report = |t: u64| s.pose(1, t, &pose_at((t - 1_490) as i32 * 10, 0, 0));
+        for t in [1_490, 1_590, 1_960] {
+            report(t);
+        }
+        let check = || {
+            s.sync();
+            let path = s.window_at(1, 2_000).unwrap();
+            // At 1,550 ms the target has reached 600 mm. At 500 mm
+            // slack, 100 mm is just in reach and 99 mm is not.
+            assert!(crate::dm::passed_near(&path, [100, 0, 0], 1_550, 2_000, 500));
+            assert!(!crate::dm::passed_near(&path, [99, 0, 0], 1_550, 2_000, 500));
+        };
+        check();
+        report(2_060);
+        check();
+    }
+
+    #[test]
+    fn queued_window_holds_idle_poses_and_respects_respawn() {
+        let s = Store::open();
+        s.pose(1, 1_000, &pose_at(0, 0, 0));
+        s.pose(1, 1_800, &pose_at(8_000, 0, 0));
+        s.sync();
+        assert_eq!(s.latest(1).unwrap().1.vel_mm_s, [0; 3], "800 ms is too old for velocity");
+        assert_eq!(s.poses(1).len(), 1);
+        assert_eq!(s.window_at(1, 1_700).unwrap().last().unwrap().0, 1_000);
+        assert_eq!(s.window_at(1, 20_000), Some(s.poses(1)), "stationary");
+        s.put(1, 1_900, &pose_at(9_000, 0, 0));
+        s.sync();
+        assert_eq!(s.window_at(1, 1_850).unwrap().last().unwrap().0, 1_800, "no path to a pullback");
+        s.forget(1);
+        s.put(1, 2_000, &pose_at(-7_000, 0, 0));
+        s.sync();
+        assert!(s.window_at(1, 1_900).is_none(), "the previous life is gone");
+        let fresh = s.window_at(1, 2_000).unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].1.pos_mm, [-7_000, 0, 0]);
+    }
+
+    #[test]
     fn a_still_body_keeps_its_last_pose_and_a_late_one_is_left_out() {
         let s = Store::open();
         s.pose(1, 10_000, &pose_at(1, 2, 3));
@@ -592,8 +689,8 @@ mod tests {
     }
 
     /// A match's minute at six bodies, 30 poses a second each, committed
-    /// a few at a time as the thread would: the rows stay half a second's
-    /// and the store's memory stays small (it does not grow with time).
+    /// a few at a time as the thread would: the window stays half a
+    /// second, the extra history and the store's memory stay bounded.
     #[test]
     fn a_minute_of_six_bodies_stays_small() {
         let s = Store::open();
@@ -610,7 +707,8 @@ mod tests {
             }
         }
         s.sync();
-        assert_eq!(s.db().read(|r| r.poses.len().unwrap()), 6 * 16);
+        assert_eq!(s.poses(1).len(), 16);
+        assert_eq!(s.db().read(|r| r.poses.len().unwrap()), 6 * (1 + RETAIN_MS as usize / 33));
         let (first, last) = (mem[0], *mem.last().unwrap());
         eprintln!("motion memtable bytes every 10 s: {mem:?}");
         assert!(last <= first.max(1) * 3 && last < 4 << 20, "memory grows with time: {mem:?}");

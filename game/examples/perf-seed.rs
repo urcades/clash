@@ -19,6 +19,10 @@ fn main() {
         // Moving from anchor 5 to the adjacent bay at 2 turns the line
         // of fire by 589 mrad. Rotate both fighters to keep the same aspect.
         let close = std::env::var("CLOSE_SEATS").as_deref() == Ok("1");
+        let nearby = std::env::var("NEARBY_SEAT").as_deref() == Ok("1");
+        if nearby {
+            assert!(close && count == 3 && bots == 0);
+        }
         let seats = [
             ("first", if close { 2 } else { 5 }),
             ("second", 1),
@@ -30,7 +34,13 @@ fn main() {
         assert!((2..=seats.len()).contains(&count) && count + bots as usize <= seats.len());
         for &(who, number) in &seats[..count] {
             let (body, mut stance) = m.join(who, who, "slight", 0, 5).unwrap();
-            let [x, y, z, mut yaw] = place::get().anchor(&format!("gun-spawn-{number}")).unwrap();
+            // A stationary rifleman beside the target, as in perf-chain
+            // --nearby. The other two seats and rifle path stay unchanged.
+            let [x, y, z, mut yaw] = if nearby && who == "third" {
+                [73_200, 3000, 14_550, 1571]
+            } else {
+                place::get().anchor(&format!("gun-spawn-{number}")).unwrap()
+            };
             if close {
                 match number {
                     2 => yaw = place::get().anchor("gun-spawn-5").unwrap()[3] + 589,

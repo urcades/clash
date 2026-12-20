@@ -3,6 +3,10 @@
 //! Compare the fingerprints across builds on the same platform and toolchain.
 //! The timer covers apply_shot through commit. It excludes flight, networking,
 //! setup and verification. There are no grenades to trigger secondary strikes.
+//! On Linux, CLASH_REPLAY_SCHED=1 also reports thread CPU and runnable wait.
+#[path = "perf/timer.rs"]
+mod timer;
+
 use duel::{
     anatomy, armour, arms,
     bodies::{self, CLONE, PLAYER},
@@ -13,10 +17,7 @@ use duel::{
     shot,
     strike::{self, Placement, Request, Sample, Target, Winds},
 };
-use std::{
-    hash::{DefaultHasher, Hash, Hasher},
-    time::Instant,
-};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 const ROUND: u32 = gun::KIT_FIRST + 1;
 const SPEED: i32 = 850_000;
@@ -103,9 +104,9 @@ fn run(name: &str, pose: Pose, part: u8, height_mm: f32, piece: u8) -> (u64, u64
         hand: None,
     };
     let winds = Winds::full();
-    let start = Instant::now();
+    let start = timer::Timer::start();
     let struck = strike::apply_shot(&db, ROUND, &req, &winds, NOW).unwrap();
-    let us = start.elapsed().as_micros();
+    let us = start.finish();
     assert!(grenade::take_booms().is_empty());
     db.read(|r| {
         let rows: Vec<_> = r.strikes.iter().map(Result::unwrap).collect();
