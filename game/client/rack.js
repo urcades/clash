@@ -184,7 +184,10 @@ window.Rack = (() => {
   const wallOf = (place) => (rackOf(place) ? -WALL_Z : WALL_Z);
   const inward = (place) => (rackOf(place) ? -1 : 1);
   // Where a body stands `keep` m off the wall in front of `place`: [x, z].
-  const stand = (place, keep) => [PLACES[place].pos[0], wallOf(place) + inward(place) * keep];
+  // (a shop's peg, and the Pit's: `keep` m out the way the peg faces, yaw 0 looking −z)
+  const stand = (place, keep) => (PLACES[place].shop
+    ? [PLACES[place].pos[0] - Math.sin(PLACES[place].yaw) * keep, PLACES[place].pos[2] - Math.cos(PLACES[place].yaw) * keep]
+    : [PLACES[place].pos[0], wallOf(place) + inward(place) * keep]);
   // The racks' walls (z).
   const WALLS = [WALL_Z, -WALL_Z];
   // (the arena, slice 1) the racks laid out on the place's `rack` anchor's
@@ -643,7 +646,9 @@ window.Rack = (() => {
     if (p.shop) {
       // (the shop: the player's rack's hang (facing +z, yaw π) turned to the
       // peg's facing; a spear on the shop's floor)
-      if (style === "spear") out[13] += SHOP_FLOOR;
+      // (the Pit, 2026-12-20: pegs on a floor below the street; the
+      // spear's butt on whatever floor is under its peg)
+      if (style === "spear") { const P = window.Place, g = P && P.groundAt && P.current() ? P.groundAt(P.current(), p.pos[0], p.pos[2], p.pos[1]) : null; out[13] += g === null || g === undefined ? SHOP_FLOOR : g; }
       const t = p.yaw - Math.PI, c = Math.cos(t), sn = Math.sin(t);
       for (const j of [0, 4, 8]) { const x = out[j], z = out[j + 2]; out[j] = c * x + sn * z; out[j + 2] = -sn * x + c * z; }
     } else if (rackOf(place)) for (const i of [0, 1, 2, 8, 9, 10]) out[i] = -out[i] || 0;
