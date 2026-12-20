@@ -934,6 +934,17 @@ fn next_ready_ms(g: &GunRow, due: u64, now: u64) -> Option<u64> {
 /// `f.body` fires `f.round` at `now_ms`, as the module says. Returns the
 /// round's speed as it leaves, mm/s.
 pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
+    fire_observed(db, f, now_ms, None)
+}
+
+// Capture the deadline actually checked inside this transaction. A separate
+// read could observe a different draw. No logging while holding the writer.
+pub(crate) fn fire_observed(
+    db: &Db<Arena>,
+    f: &Fire,
+    now_ms: u64,
+    deadline: Option<&mut Option<u64>>,
+) -> Result<i32, String> {
     let dl = f.dir.map(f64::from);
     let len = (dl[0] * dl[0] + dl[1] * dl[1] + dl[2] * dl[2]).sqrt();
     if !(900.0..=1100.0).contains(&len) {
@@ -960,6 +971,9 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         let had = r.draws.get(&f.body)?.unwrap_or(Draw { since_ms: 0, ready_ms: 0 });
         if had.since_ms != 0 {
             return refuse("reloading".into());
+        }
+        if let Some(slot) = deadline {
+            *slot = Some(had.ready_ms);
         }
         let Some(ready_ms) = next_ready_ms(&g, had.ready_ms, now_ms) else {
             return refuse(format!("the gun fires again in {} ms", had.ready_ms - now_ms));
