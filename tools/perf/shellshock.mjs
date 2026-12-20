@@ -73,6 +73,12 @@ let initialFloorBytes, initialArrows, floorBytes = 0, floorCount = 0, ammoBytes 
 const cadence = Number(process.env.CADENCE_MS || 0);
 assert.ok(Number.isInteger(cadence) && (cadence === 0 || cadence >= 83));
 
+// Positive control for a refused second trigger. Only the disposable
+// tracing client can introduce a one-off pause before the first send.
+const firstDelay = Number(process.env.CLASH_FIRST_SEND_PAUSE_MS || 0);
+assert.ok(Number.isInteger(firstDelay) && (firstDelay === 0 ||
+  (trace && firstDelay > 0 && firstDelay < cadence)));
+
 async function seat(name) {
   const who = process.env.FIXED_SEATS === "1" ? name : name + Date.now();
   const url = "http://" + host + Dm.joinUrl({ name, gunsKit: 5 }, who, true);
@@ -206,6 +212,7 @@ async function shoot(round, i) {
   triggerTimes.set(round, sent);
   const fire = ["fire", shooter.id, round, ...from, ...unit.map(v => Math.round(v * 1000)), 0, 0, 0].join(" ");
   if (trace) {
+    if (i === 0 && firstDelay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, firstDelay);
     const bufferedBefore = shooter.ws.bufferedAmount;
     const send = now();
     shooter.ws.send(fire);
@@ -286,6 +293,7 @@ try {
   console.log(JSON.stringify({
     humans, bots, kind, weather, cpuPct, botMs, wallMs: elapsed, height: +process.env.HEIGHT_MM,
     triggerGapMs: summary(gaps), secondTriggerGapMs: gaps[0],
+    firstSendPauseMs: firstDelay || undefined,
     roundTrace: trace ? [...trace.values()] : undefined,
     throttleCount: after === undefined || throttled === undefined ? undefined : after - throttled,
     runQueue: { totalMs: queueMs.reduce((a, b) => a + b, 0), ...summary(queueMs) },
