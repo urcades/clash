@@ -799,18 +799,20 @@ pub fn held(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, 
     Ok(None)
 }
 
+fn round_slot(gun: ItemId, id: ItemId, at: &Place) -> Option<u8> {
+    match *at {
+        Place::Quiver { bow, slot } if bow == gun && (FIRST..crate::hurl::FIRST).contains(&id) => Some(slot),
+        _ => None,
+    }
+}
+
 /// The rounds in `gun`, (slot, round), by slot, as committed in `r`: the
 /// loaded ones are those under its `mag`.
 pub fn rounds(r: &ArenaRead<'_>, gun: ItemId) -> fold3::Result<Vec<(u8, ItemId)>> {
     let mut out = Vec::new();
     // (performance pass, slice 4: the items in it, not every item)
     for (id, i) in crate::items::held(r, crate::schema::Holder::Item(gun))? {
-        if !(FIRST..crate::hurl::FIRST).contains(&id) {
-            continue;
-        }
-        if let Place::Quiver { bow, slot } = i.at
-            && bow == gun
-        {
+        if let Some(slot) = round_slot(gun, id, &i.at) {
             out.push((slot, id));
         }
     }
@@ -962,12 +964,44 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         let Some(ready_ms) = next_ready_ms(&g, had.ready_ms, now_ms) else {
             return refuse(format!("the gun fires again in {} ms", had.ready_ms - now_ms));
         };
-        let have = rounds(&r, gun)?;
-        if !have.iter().any(|&(slot, id)| id == f.round && slot < g.mag) {
-            return refuse(format!("round {} is not loaded", f.round));
-        }
-        let loaded = have.iter().filter(|&&(slot, _)| slot < g.mag).count();
-        let shell_done = g.pellets <= 1 || (loaded - 1) % usize::from(g.pellets) == 0;
+        // A single round only needs its own slot. Pellets need the loaded
+        // count to finish a shell, and overcharge spends other cells in order.
+        let overcharge = f.charged && g.battery && g.charge_cells > 1;
+        let shell_done = if g.pellets <= 1 && !overcharge {
+            let slot = r.items.get(&f.round)?.and_then(|i| round_slot(gun, f.round, &i.at));
+            if slot.is_none_or(|slot| slot >= g.mag) {
+                return refuse(format!("round {} is not loaded", f.round));
+            }
+            true
+        } else {
+            let have = rounds(&r, gun)?;
+            if !have.iter().any(|&(slot, id)| id == f.round && slot < g.mag) {
+                return refuse(format!("round {} is not loaded", f.round));
+            }
+            let loaded = have.iter().filter(|&&(slot, _)| slot < g.mag).count();
+            // (modern guns, slice 2a: an overcharge spends its cells: the
+            // round goes as the overcharged bolt, the others are drained, out
+            // of the battery until it recharges them)
+            if overcharge {
+                if loaded < usize::from(g.charge_cells) {
+                    return refuse("the battery is too low to overcharge".into());
+                }
+                let others = have.into_iter()
+                    .filter(|&(slot, id)| slot < g.mag && id != f.round)
+                    .map(|(_, id)| id)
+                    .take(usize::from(g.charge_cells) - 1);
+                drop(r);
+                for id in others {
+                    if let Some(row) = tx.items.get(&id)? {
+                        tx.items.upsert(id, ItemRow { at: Place::Stuck { at: [f.from[0], f.from[1], f.from[2], 10000, 0, 0, 0] }, ..row })?;
+                    }
+                }
+                if let Some(row) = tx.items.get(&f.round)? {
+                    tx.items.upsert(f.round, ItemRow { weapon: OVERCHARGE.into(), ..row })?;
+                }
+            }
+            g.pellets <= 1 || (loaded - 1) % usize::from(g.pellets) == 0
+        };
         let speed = f64::from(g.speed_mm_s);
         let mut own = f.body_mm_s.map(f64::from);
         let ol = (own[0] * own[0] + own[1] * own[1] + own[2] * own[2]).sqrt();
@@ -977,24 +1011,6 @@ pub fn fire(db: &Db<Arena>, f: &Fire, now_ms: u64) -> Result<i32, String> {
         let vel: [i32; 3] = std::array::from_fn(|i| (dl[i] / len * speed + own[i]).round() as i32);
         let fv = vel.map(f64::from);
         let total = (fv[0] * fv[0] + fv[1] * fv[1] + fv[2] * fv[2]).sqrt().round() as i32;
-        // (modern guns, slice 2a: an overcharge spends its cells: the
-        // round goes as the overcharged bolt, the others are drained, out
-        // of the battery until it recharges them)
-        if f.charged && g.battery && g.charge_cells > 1 {
-            if loaded < usize::from(g.charge_cells) {
-                return refuse("the battery is too low to overcharge".into());
-            }
-            let others: Vec<ItemId> = have.iter().filter(|&&(slot, id)| slot < g.mag && id != f.round).map(|&(_, id)| id).take(usize::from(g.charge_cells) - 1).collect();
-            drop(r);
-            for id in others {
-                if let Some(row) = tx.items.get(&id)? {
-                    tx.items.upsert(id, ItemRow { at: Place::Stuck { at: [f.from[0], f.from[1], f.from[2], 10000, 0, 0, 0] }, ..row })?;
-                }
-            }
-            if let Some(row) = tx.items.get(&f.round)? {
-                tx.items.upsert(f.round, ItemRow { weapon: OVERCHARGE.into(), ..row })?;
-            }
-        }
         tx.loosed.upsert(f.round, Loosed { by: f.body, at_ms: now_ms, speed_mm_s: total, from: f.from, vel })?;
         bodies::move_item(tx, f.round, Place::Flying { by: f.body })?;
         if shell_done {
