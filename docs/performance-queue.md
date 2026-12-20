@@ -1,5 +1,7 @@
 # Where the next Shellshock shot waits
 
+[Continue to the grenade burst study](performance-burst.md) for the latest follow-up measurements, including the two-CPU comparison and the 50 ms budget.
+
 **After a shot detonated two grenades, the median wait for the next hit reply fell from 424 to 245 ms (42%)** in the local Shellshock comparison with two clients, three bots and 120 fragment strikes. From the second trigger through confirmation, including flight, it fell from 547 to 367 ms. That is still a long wait in a shooter. The biggest remaining delay is the session finishing the previous explosion before it processes the next input.
 
 Only two baseline and four final matches met that workload filter. A separate comparison of the three pairs with the same two grenade bursts between the first two rifle hits gave a 34% improvement. Neither number is a production latency estimate.
