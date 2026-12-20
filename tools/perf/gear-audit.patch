@@ -1,0 +1,56 @@
+diff --git a/game/src/grenade.rs b/game/src/grenade.rs
+index 0039361..63279d8 100644
+--- a/game/src/grenade.rs
++++ b/game/src/grenade.rs
+@@ -80,3 +80,3 @@ pub fn worn(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId)>>
+ #[derive(Default)]
+-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
++#[derive(Debug, PartialEq, Eq)]
+ pub(crate) struct Belt {
+diff --git a/game/src/strike.rs b/game/src/strike.rs
+index 4c0e7c3..91198cc 100644
+--- a/game/src/strike.rs
++++ b/game/src/strike.rs
+@@ -3769,2 +3769,4 @@ fn apply_as(
+         };
++        assert_eq!(ArmourKnobs::read(&r)?, rules.armour.knobs);
++        eprintln!("gear tuning 10");
+         let (armoured, mut worn) = place_armour(&r, &placed_bodies, inventories, &rules.armour, layers)?;
+@@ -6992,3 +6994,3 @@ fn parried_opening(
+ #[derive(Default)]
+-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
++#[derive(Debug, PartialEq, Eq)]
+ struct TargetItems {
+@@ -7099,2 +7101,3 @@ fn place_armour(
+                     let name = crate::items::MATERIALS.get(i).copied().unwrap_or("");
++                    eprintln!("gear cold 1");
+                     mats[i] = Some(ArmourMaterial {
+diff --git a/game/src/strike/fragment_armour.rs b/game/src/strike/fragment_armour.rs
+index 2fb51ae..5217fba 100644
+--- a/game/src/strike/fragment_armour.rs
++++ b/game/src/strike/fragment_armour.rs
+@@ -94,5 +94,8 @@ impl Layers {
+             || rules.knobs != self.knobs
+-            || (self.materials_since != rules.since && self.materials.iter().any(|(name, previous)| {
+-                !matches!(r.item_materials.get(name), Ok(current) if current == *previous)
+-            }))
++            || self.materials.iter().any(|(name, previous)| {
++                eprintln!("gear material {}", (self.materials_since != rules.since) as u8);
++                let changed = !matches!(r.item_materials.get(name), Ok(current) if current == *previous);
++                assert!(!changed || self.materials_since != rules.since);
++                changed
++            })
+         {
+diff --git a/game/src/strike/fragment_inventory.rs b/game/src/strike/fragment_inventory.rs
+index c945bb0..7a8e3b5 100644
+--- a/game/src/strike/fragment_inventory.rs
++++ b/game/src/strike/fragment_inventory.rs
+@@ -25,2 +25,3 @@ impl Cache {
+         let cache = slot.as_mut().expect("subscribed for this batch");
++        let miss = !cache.bodies.contains_key(&body);
+         if let std::collections::hash_map::Entry::Vacant(entry) = cache.bodies.entry(body) {
+@@ -28,2 +29,4 @@ impl Cache {
+         }
++        assert_eq!(cache.bodies[&body], read_inventory(r, body)?);
++        eprintln!("gear inventory {} {}", r.held_by.values(&Holder::Body(body)).count(), miss as u8);
+         Ok(&cache.bodies)

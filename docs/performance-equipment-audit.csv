@@ -1,0 +1,4 @@
+case,inventory_scans,inventory_misses,old_item_reads,new_item_reads,old_material_checks,new_material_checks,cold_material_reads,old_armour_tuning_reads
+chain,122,11,9125,831,240,2,6,1230
+nearby,284,10,20551,732,554,10,16,2850
+crossfire,488,34,35772,2533,962,16,16,4890

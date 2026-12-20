@@ -1,7 +1,7 @@
-//! Only the global rules can be shared between adjacent fragments. A strike
+//! Global rules shared between consecutive committed strikes. A strike
 //! may write body.* growth entries in tuning, but never the knob overrides
 //! selected by snapshot_in, materials, kind_materials or item_materials.
-//! Read each body's build, kind, equipment and injuries from its transaction.
+//! The inventory cache separately tracks committed equipment changes.
 
 use super::{ArmourKnobs, Knobs, SeverKnobs, WindKnobs, knobs_from, max_wounds};
 use crate::schema::{ArenaRead, ArenaWrite, Material, Tissue};
