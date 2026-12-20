@@ -428,12 +428,33 @@ pub fn split_with(
             .or_else(|| pick(&|_| 1, &sizes, conducting_groups));
     }
 
-    // A single FIFO queue gives the same level order as alternating
-    // frontiers. Stop as soon as every cell belongs to a group.
+    // With one core, assignment depends on reachability alone. If the
+    // core holds most cells, start from its unlabelled neighbours and
+    // skip the interior. A cell reached earlier in this scan can also
+    // give its label to the next one.
     if labelled > 0 && labelled < n {
-        queue.extend((0..n as u32).filter(|&i| label[i as usize] != NONE));
+        let outside_queue = if conducting_groups == 1 && labelled > n / 2 {
+            for i in 0..n {
+                if label[i] != NONE || !owns(i) {
+                    continue;
+                }
+                let s = slot[i] as isize;
+                if faces.iter().any(|&d| {
+                    let g = grid[(s + d) as usize];
+                    g != NONE && label[g as usize] != NONE
+                }) {
+                    label[i] = 0;
+                    queue.push(i as u32);
+                }
+            }
+            labelled
+        } else {
+            // Include all seeds in input order to settle ties between cores.
+            queue.extend((0..n as u32).filter(|&i| label[i as usize] != NONE));
+            0
+        };
         let mut head = 0;
-        while head < queue.len() && queue.len() < n {
+        while head < queue.len() && outside_queue + queue.len() < n {
             let v = queue[head] as usize;
             head += 1;
             let s = slot[v] as isize;
@@ -445,7 +466,7 @@ pub fn split_with(
                 }
             }
         }
-        labelled = queue.len();
+        labelled = outside_queue + queue.len();
         queue.clear();
     }
     if labelled == n && conducting_groups == 1 {
@@ -744,6 +765,28 @@ mod tests {
         v.extend(muscle([10, 0, 0], [14, 4, 4], 5));
         v.extend(link);
         v
+    }
+
+    #[test]
+    fn single_core_reaches_soft_chains_but_leaves_duplicates_and_islands() {
+        let mut cells = muscle([0, 0, 0], [1, 1, 2], TORSO);
+        // One strand runs against the scan order. Its far end needs
+        // several face steps after the scan has reached the near end.
+        for x in [-4, -3, -2, -1, 2, 3, 4] {
+            cells.push(solid([x, 0, 0], Tissue::Skin, TORSO));
+        }
+        let kept = (0..cells.len()).collect::<Vec<_>>();
+        assert_eq!(split(&cells, Anchor::Largest, 3, 2).kept, kept);
+
+        cells.push(cells[15].clone()); // Same place as x = -1, never the owner.
+        cells.push(solid([4, 1, 1], Tissue::Skin, TORSO)); // Diagonal only.
+        cells.push(solid([7, 0, 0], Tissue::Skin, TORSO));
+        cells.push(solid([8, 0, 0], Tissue::Skin, TORSO));
+        let result = split(&cells, Anchor::Largest, 3, 2);
+        assert_eq!(result.kept, kept);
+        assert_eq!(result.crumbs, [19, 20]);
+        assert_eq!(result.free, [vec![21, 22]]);
+        everyone_once(&result, cells.len());
     }
 
     #[test]
