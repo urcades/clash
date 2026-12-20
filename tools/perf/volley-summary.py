@@ -52,7 +52,9 @@ def metrics(rows):
             middle("shot1_primary_cpu_us"), middle("shot1_primary_runnable_us"),
             middle("bot_nice"), middle("bot_pose_gaps"), middle("bot_pose_gap_p95_ms"),
             middle("bot_pose_gap_max_ms"), p95(acks), sum(t <= 50 for t in acks),
-            round(median(handlers)) if handlers else "-", middle("trigger_gap_p50_ms")]
+            round(median(handlers)) if handlers else "-", middle("trigger_gap_p50_ms"),
+            sum(float(r["confirmation_1_ms"]) <= 50 for r in rows),
+            middle("shot1_pieces"), middle("shot1_reused"), middle("shot1_place_us")]
 
 
 def summarize(file, paired):
@@ -73,7 +75,8 @@ def summarize(file, paired):
                      "initial_floor_bytes", "initial_arrows", "floor_bytes",
                      "primary1_cpu_ms", "primary1_runnable_ms", "bot_nice", "bot_pose_gaps",
                      "bot_pose_gap_p95_ms", "bot_pose_gap_max_ms", "pooled_fire_ack_p95_ms",
-                     "fire_acks_within_50ms", "pooled_fire_handler_median_us", "trigger_gap_p50_ms"])
+                     "fire_acks_within_50ms", "pooled_fire_handler_median_us", "trigger_gap_p50_ms",
+                     "confirmation1_within_50ms", "armour1_pieces", "armour1_reused", "armour1_place_ms"])
     for key, trials in sorted(groups.items()):
         for label in ["all", "double", "single", "none", "other"]:
             selected = [r for r in trials if workload(r) != "invalid" and
