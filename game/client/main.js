@@ -3115,7 +3115,14 @@ const duelMain = (DM) => {
     if (message.startsWith("loose: ")) { for (const [id, f] of flying) if (!f.confirmed) flying.delete(id); return true; }
     if (message.startsWith("nock: ")) { bowDraw = null; return true; }
     // (firearms, slice 1: a refused shot is not flown here; a refused reload ends it here)
-    if (message.startsWith("fire: ")) { Gun.refused(flying, message); return true; }
+    if (message.startsWith("fire: ")) {
+      const text = Gun.refused(flying, message, PLAYER);
+      if (text) {
+        const now = performance.now();
+        if (!swapError || swapError.until <= now) swapError = { text, until: now + Rack.SWAP_ERROR_MS };
+      }
+      return true;
+    }
     if (message.startsWith("reload: ")) { gunReload.since = null; heldSound(`loading:${PLAYER}`, "loading", null, null); return true; }
     // (slice 3: a refused pull ends it here; a refused pull from the fallen is harmless)
     if (/^pull(-done)?: /.test(message)) { pullState.since = null; console.warn(message); return true; }
