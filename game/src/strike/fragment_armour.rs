@@ -1,6 +1,6 @@
 //! A single target's worn layers for one grenade. Only the armour suffix
 //! is reusable. Its offset changes when tissue is removed between strikes.
-use super::{ArmourCell, ArmourKnobs, Bones, Placed};
+use super::{ArmourCell, ArmourKnobs, Bones, Placed, Worn};
 use crate::schema::{ArenaRead, BodyId, ItemId, ItemMaterial, ItemVoxel, VoxelState};
 use fold3::schema::{Change, Subscription};
 use std::collections::HashSet;
@@ -11,7 +11,9 @@ pub(super) struct Layers {
     items: Vec<ItemId>,
     heavy: HashSet<ItemId>,
     knobs: ArmourKnobs,
-    rows: Vec<(Placed, ArmourCell)>,
+    // Reclaim the two exact vectors read by the previous strike. The first
+    // contains the body and the armour suffix, the second only armour.
+    assembly: Option<(Vec<Placed>, Vec<ArmourCell>)>,
     updates: Subscription<((ItemId, u16), Change<ItemVoxel>)>,
     materials: Vec<(String, Option<ItemMaterial>)>,
 }
@@ -27,22 +29,19 @@ impl Layers {
         heavy: &HashSet<ItemId>,
         knobs: ArmourKnobs,
         materials: &std::collections::HashMap<u8, Option<ItemMaterial>>,
-        armour: &[Placed],
-        cells: &[ArmourCell],
     ) -> Option<Self> {
         // held_by and item_voxels supply increasing item and cell keys.
         // Use the ordinary path if a different ordering ever reaches us.
-        if cells.is_empty() || items.windows(2).any(|pair| pair[0] >= pair[1]) {
+        if items.windows(2).any(|pair| pair[0] >= pair[1]) {
             return None;
         }
-        debug_assert_eq!(armour.len(), cells.len());
         Some(Self {
             body,
             bones: *bones,
             items: items.to_vec(),
             heavy: heavy.clone(),
             knobs,
-            rows: armour.iter().cloned().zip(cells.iter().cloned()).collect(),
+            assembly: None,
             updates: r.item_voxels.subscribe(),
             // Material tables seldom change. Checking the handful used here
             // avoids leaving a sender per burst until their next publication.
@@ -59,6 +58,19 @@ impl Layers {
         })
     }
 
+    // A rejected strike can return without recycling. In that case refresh
+    // misses and the next strike starts with an authoritative range scan.
+    pub(super) fn recycle(&mut self, mut armoured: Vec<Option<Vec<Placed>>>, worn: Option<Worn>) {
+        if armoured.len() == 1
+            && let Some(mut w) = worn
+            && let Some(Some(all)) = armoured.pop()
+            && let Some(cells) = w.cells.pop()
+        {
+            debug_assert_eq!(all.len(), w.start[0] + cells.len());
+            self.assembly = Some((all, cells));
+        }
+    }
+
     // The caller re-reads ownership, piece type and tuning on every hit.
     // Fold3 publishes in key order before another writer can start. Drain
     // *all* commits, including any made by an inner explosion. On a miss
@@ -71,7 +83,8 @@ impl Layers {
         items: &[ItemId],
         heavy: &HashSet<ItemId>,
         knobs: ArmourKnobs,
-    ) -> bool {
+        tissue: &[Placed],
+    ) -> Option<(Vec<Placed>, Vec<ArmourCell>)> {
         if body != self.body
             || *bones != self.bones
             || items != self.items
@@ -81,75 +94,74 @@ impl Layers {
                 !matches!(r.item_materials.get(name), Ok(current) if current == *previous)
             })
         {
-            return false;
+            return None;
         }
-        loop {
-            let commit = match self.updates.try_recv() {
-                Ok(Some(commit)) => commit,
-                Ok(None) => return true,
-                Err(_) => return false,
-            };
-            let mut changes = commit
-                .changes
-                .into_iter()
-                .filter(|((id, _), _)| items.binary_search(id).is_ok())
-                .peekable();
-            if changes.peek().is_none() {
-                continue;
-            }
-            // Compact missing cells in a single pass even for shattered
-            // ceramic. A new or unrecognised key remains unconsumed and
-            // forces a fresh placement, as does a change of geometry.
-            let mut valid = true;
-            self.rows.retain_mut(|(placed, cell)| {
-                if !changes
-                    .peek()
-                    .is_some_and(|(key, _)| *key == (cell.item, cell.index))
-                {
-                    return true;
+        let (mut all, mut cells) = self.assembly.take()?;
+        let start = all.len() - cells.len();
+        while let Some(commit) = self.updates.try_recv().ok()? {
+            // Most fragments mark or remove just a couple of cells. Update
+            // in place by item and voxel index, compacting only on removal.
+            let mut removed = Vec::new();
+            for (key, change) in commit.changes {
+                if items.binary_search(&key.0).is_err() {
+                    continue;
                 }
-                let (_, change) = changes.next().unwrap();
-                let Some(old) = change.before() else {
-                    valid = false;
-                    return true;
-                };
+                let i = cells
+                    .binary_search_by_key(&key, |c| (c.item, c.index))
+                    .ok()?;
+                let old = change.before()?;
                 let Some(new) = change.after() else {
-                    return false;
+                    removed.push(i);
+                    continue;
                 };
                 if (old.part, old.x, old.y, old.z, old.material)
                     != (new.part, new.x, new.y, new.z, new.material)
                 {
-                    valid = false;
-                    return true;
+                    return None;
                 }
+                let cell = &mut cells[i];
                 cell.mark = new.mark;
                 cell.pushed = new.state == crate::items::PUSHED;
+                let placed = &mut all[start + i];
                 placed.row.mark = new.mark;
                 placed.row.state = if cell.pushed {
                     VoxelState::Crushed
                 } else {
                     VoxelState::Intact
                 };
-                true
-            });
-            if !valid || changes.next().is_some() {
-                return false;
             }
+            // Both vectors must lose exactly the same suffix entries.
+            compact(&mut cells, 0, &removed);
+            compact(&mut all, start, &removed);
         }
+        // The body can shrink (severing), grow (respawn) or change state
+        // without changing length. Always use the current tissue projection.
+        if start == tissue.len() {
+            all[..start].clone_from_slice(tissue);
+        } else {
+            all.splice(..start, tissue.iter().cloned());
+        }
+        Some((all, cells))
     }
+}
 
-    pub(super) fn assemble(&self, body: &[Placed]) -> (Option<Vec<Placed>>, Vec<ArmourCell>) {
-        if self.rows.is_empty() {
-            return (None, Vec::new());
+/// Fold3 publishes a commit in increasing key order. Handle an isolated
+/// hole with one memmove and a shattered plate in a single linear pass.
+fn compact<T>(rows: &mut Vec<T>, start: usize, removed: &[usize]) {
+    match removed {
+        [] => {}
+        &[i] => {
+            rows.remove(start + i);
         }
-        let mut all = Vec::with_capacity(body.len() + self.rows.len());
-        all.extend_from_slice(body);
-        let mut cells = Vec::with_capacity(self.rows.len());
-        for (p, cell) in &self.rows {
-            all.push(p.clone());
-            cells.push(cell.clone());
+        indices => {
+            let mut i = 0;
+            let mut next = indices.iter().map(|k| start + k).peekable();
+            rows.retain(|_| {
+                let keep = next.next_if_eq(&i).is_none();
+                i += 1;
+                keep
+            });
         }
-        (Some(all), cells)
     }
 }
 
@@ -187,10 +199,13 @@ mod tests {
                 assert_eq!(actual.is_some(), expected.is_some());
                 assert_eq!(got, want);
                 if let Some(expected) = expected {
-                    let actual = actual.unwrap();
+                    let actual = actual.as_ref().unwrap();
                     assert_eq!(actual.start, expected.start);
                     assert_eq!(actual.knobs, expected.knobs);
                     assert_eq!(actual.cells, expected.cells);
+                }
+                if let Some(layers) = slot {
+                    layers.recycle(got, actual);
                 }
                 Ok(())
             })
@@ -198,30 +213,43 @@ mod tests {
         };
         let pose = Pose::rest([14, 500, 19], 581);
         compare(&mut cache, pose);
+        // Simulate an early return after placement. The cache misses
+        // once, then both buffers should be reused on the following hit.
+        cache.as_mut().unwrap().assembly = None;
+        compare(&mut cache, pose);
+        fn buffers(slot: &Option<Layers>) -> (*const Placed, *const ArmourCell) {
+            let (all, cells) = slot.as_ref().unwrap().assembly.as_ref().unwrap();
+            (all.as_ptr(), cells.as_ptr())
+        }
+        let previous = buffers(&cache);
+        compare(&mut cache, pose);
+        assert_eq!(buffers(&cache), previous);
         let id = |i: usize| {
-            let c = &cache.as_ref().unwrap().rows[i].1;
+            let c = &cache.as_ref().unwrap().assembly.as_ref().unwrap().1[i];
             (c.item, c.index)
         };
-        let (a, b, c) = (id(0), id(70), id(137));
+        let (a, b, c, d) = (id(0), id(70), id(137), id(152));
         let saved = db.read(|r| r.item_voxels.get(&a).unwrap().unwrap());
         // Multiple commits, including lost tissue, before the next hit.
-        db.write(|tx| {
-            let first = tx
-                .read()
-                .voxels
-                .iter()
-                .map(Result::unwrap)
-                .find(|(k, _)| k.body == CLONE)
-                .unwrap()
-                .0;
-            tx.voxels.remove(&first)?;
-            tx.item_voxels.remove(&a)?;
-            let mut v = tx.item_voxels.get(&b)?.unwrap();
-            v.state = items::PUSHED;
-            v.mark = 2;
-            tx.item_voxels.upsert(b, v)
-        })
-        .unwrap();
+        let (first, tissue) = db
+            .write(|tx| {
+                let (first, tissue) = tx
+                    .read()
+                    .voxels
+                    .iter()
+                    .map(Result::unwrap)
+                    .find(|(k, _)| k.body == CLONE)
+                    .unwrap();
+                tx.voxels.remove(&first)?;
+                tx.item_voxels.remove(&a)?;
+                tx.item_voxels.remove(&d)?;
+                let mut v = tx.item_voxels.get(&b)?.unwrap();
+                v.state = items::PUSHED;
+                v.mark = 2;
+                tx.item_voxels.upsert(b, v)?;
+                Ok((first, tissue))
+            })
+            .unwrap();
         db.write(|tx| tx.item_voxels.remove(&c)).unwrap();
         let rejected = db.write(|tx| {
             tx.item_voxels.remove(&b)?;
@@ -230,6 +258,10 @@ mod tests {
             )))
         });
         assert!(rejected.is_err());
+        compare(&mut cache, pose);
+        // A growing body must also move the armour suffix.
+        db.write(|tx| tx.voxels.upsert(first.clone(), tissue.clone()))
+            .unwrap();
         compare(&mut cache, pose);
         // A reinserted voxel, geometry edit, changed material table, a new
         // pose and changed suit must each invalidate the previous projection.

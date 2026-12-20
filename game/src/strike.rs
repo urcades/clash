@@ -4992,6 +4992,9 @@ fn apply_as(
             }
             .line(&tx.read())?);
         }
+        if let Some(layers) = batch.as_deref_mut().and_then(|b| b.layers.as_mut()) {
+            layers.recycle(armoured, worn);
+        }
         if let Some(t) = &mut timer { t.leaving(); }
         Ok(Struck {
             id: id.raw(),
@@ -6630,10 +6633,9 @@ fn place_armour(
             && let Some(slot) = cache.as_deref_mut()
             && let Some(layers) = slot
         {
-            if layers.refresh(r, *body, bones, items, &heavy, knobs) {
-                let (all, mine) = layers.assemble(placed);
-                any |= all.is_some();
-                out.push(all);
+            if let Some((all, mine)) = layers.refresh(r, *body, bones, items, &heavy, knobs, placed) {
+                any = !mine.is_empty();
+                out.push(any.then_some(all));
                 cells.push(mine);
                 continue;
             }
@@ -6675,11 +6677,9 @@ fn place_armour(
         }
         if placed_bodies.len() == 1
             && let Some(slot) = cache.as_deref_mut()
-            && let Some(list) = &all
+            && all.is_some()
         {
-            *slot = fragment_armour::Layers::capture(
-                r, *body, bones, items, &heavy, knobs, &mats, &list[placed.len()..], &mine,
-            );
+            *slot = fragment_armour::Layers::capture(r, *body, bones, items, &heavy, knobs, &mats);
         }
         out.push(all);
         cells.push(mine);
@@ -7121,15 +7121,15 @@ fn most_frequent(counts: &[usize; 3]) -> Option<Contact> {
 /// has not been appended yet.
 fn lives_before(
     r: &ArenaRead<'_>,
-    targets: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    targets: &[PlacedBody],
 ) -> fold3::Result<HashMap<BodyId, usize>> {
     let mut lives = HashMap::new();
     for &(body, ref placed, ..) in targets {
         if crate::schema::is_loose(body) || caps::read(r, body)?.1 & (1 << caps::ALIVE) == 0 {
             continue;
         }
-        let first = placed.partition_point(|p| p.key.part < HEAD);
-        let head = placed[first..].partition_point(|p| p.key.part == HEAD);
+        const { assert!(HEAD == 0) };
+        let head = placed.partition_point(|p| p.key.part == HEAD);
         lives.insert(body, head);
     }
     Ok(lives)
