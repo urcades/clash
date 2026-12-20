@@ -448,6 +448,7 @@ const duelMain = (DM) => {
   // (the tower greybox: its fly and floor keys, its readout; its far view)
   const tower = TOWER && !HEADLESS ? Tower.create() : null;
   if (tower) Tower.attach(tower, document);
+  const MEADOW_AT = { x: 5312, z: -2200 }; // (the meadow: where it lies from the Tower, m: 5.75 km out to the east-south-east, on a high down 330 m up over the plain the town stands on)
   const vistaOpts = () => ({ clouds: new URLSearchParams(location.search).get("clouds") !== "0", div: Number(new URLSearchParams(location.search).get("cloudres")) || 2 });
   let vista = TOWER && !HEADLESS ? Vista.create(vistaOpts()) : null;
   // (the Tower's world, Ed 2026-12-18) a place that is a floor of the Tower
@@ -460,7 +461,13 @@ const duelMain = (DM) => {
     const asked = typeof location !== "undefined" ? Number(new URLSearchParams(location.search).get("floor")) : 0; // (`&floor=20`: try another height up the Tower)
     towerFloor = a ? { lift: asked > 0 ? asked * 96 + 4 : a[1] / 1000, r: a[2] / 1000 } : null;
     if (TOWER || HEADLESS) return;
-    vista = towerFloor ? Vista.create({ ...vistaOpts(), lift: towerFloor.lift, drum: { r: towerFloor.r, below: 3, above: 100 } }) : null;
+    // (the meadow, Ed 2026-12-19/20: "a long and dramatic distance from the
+    // tower and the town ... rolling green hills ... fields stretching out and
+    // the tower looming in the distance, piercing the clouds") out in the
+    // country on a high down, MEADOW_AT m from the Tower's axis: the land, the
+    // Tower and its town drawn far off round it
+    vista = towerFloor ? Vista.create({ ...vistaOpts(), lift: towerFloor.lift, drum: { r: towerFloor.r, below: 3, above: 100 } })
+      : MEADOW ? Vista.create({ ...vistaOpts(), at: MEADOW_AT }) : null;
   });
   // (the hub's townsfolk, town.js) page-local figures that keep the shops,
   // browse in them and walk the square, the quay and the road: never sent,

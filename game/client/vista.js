@@ -26,6 +26,12 @@
 //     ({ r, below, above } m): the Tower's drum round that floor, drawn
 //     from the land up to the top but for the floor's own band (from
 //     `below` under the place's 0 to `above` over it).
+//     (the meadow, 2026-12-20) opts.at ({ x, z } m): the place stands this
+//     far from the Tower's axis on the land, out in the country: the land
+//     there smoothed under the place's ground (its 0 the land's height
+//     there, `Vista.groundAt`), and the Tower and its town drawn whole far
+//     off, as from the ground (its floor band filled), the clouds stopping
+//     at it.
 //   Vista.DECK: [bottom, top] m, the deck's slab; Vista.weather(y) → the
 //     conditions at height y m ({ tempC, windMs, pressure (kPa) }: the real
 //     lapse rate from a 16 °C day at the foot, the wind rising with height).
@@ -80,7 +86,49 @@ window.Vista = (() => {
   // 240 km whose rows crowd toward the middle; what lies inside the field
   // (FIELD m round the middle) sunk under the place's own ground
   const FIELD = 640;
-  function land(lifted = false) {
+  // (the meadow) the land's height (m) at land point x, z (m)
+  const groundAt = (x, z) => { const t = heightAt(x / 4, z / 4); return t.water ? -1.6 : t.h * 4; };
+  // (the meadow) a place out in the country at `at`: its patch, 4 km
+  // across at 20 m, rolling hills of grass and straw (Ed: "rolling green
+  // hills, or maybe yellow-green hills") laid over the land, smoothed flat
+  // under the place's ground (PATCH_IN m round it), kept low toward the
+  // Tower (the view the place is for) and fading into the land's own by the
+  // patch's edge; the big grids sunk out of sight under it
+  const PATCH = 2000, PATCH_IN = 40, PATCH_ROLL = 220;
+  // the meadow's down: its top RAISE m over the land there, square under
+  // the place (its field, PATCH_IN m each way) and falling away from its
+  // edge, steep first, to the rolling land DOME m out: from the field's edge
+  // the town is seen far below past the brow
+  const RAISE = 180, DOME = 1100;
+  function rollAt(at, wx, wz) {
+    const dx = wx - at.x, dz = wz - at.z, r = Math.hypot(dx, dz);
+    const near = Math.min(1, Math.max(0, (r - PATCH_IN) / (PATCH_ROLL - PATCH_IN)));
+    const edge = Math.min(1, Math.max(0, (PATCH - 80 - Math.max(Math.abs(dx), Math.abs(dz))) / 500));
+    // toward the Tower (from the place to the axis) the hills kept low
+    const tx = -at.x, tz = -at.z, tl = Math.hypot(tx, tz) || 1, along = (dx * tx + dz * tz) / tl, across = Math.abs(dx * tz - dz * tx) / tl;
+    const view = along > 0 ? Math.min(1, Math.max(0, (across - along * 0.12 - 60) / 300)) : 1;
+    const roll = (fbm2(wx / 400, wz / 400, 31) - 0.42) * 130 + (fbm2(wx / 150, wz / 150, 32) - 0.5) * 26;
+    const sm = (k) => k * k * (3 - 2 * k);
+    return { lift: roll * sm(near) * sm(edge) * (0.25 + 0.75 * view), flat: sm(near), edge: sm(edge) };
+  }
+  // the fields round the meadow: a patchwork of plots (leaning off the
+  // grid), each its own green, yellow-green, straw or fallow, hedged with
+  // dark lines, over a slow wash that yellows whole slopes
+  const FIELDS_R = 9000;
+  const FIELD_KINDS = [[84, 122, 50], [100, 136, 58], [124, 146, 64], [150, 152, 74], [176, 162, 88], [70, 104, 44], [128, 108, 70]];
+  function meadowColour(wx, wz) {
+    const a = 0.35, u = wx * Math.cos(a) + wz * Math.sin(a), v = -wx * Math.sin(a) + wz * Math.cos(a);
+    const cu = Math.floor(u / 170), cv = Math.floor((v + (hash(cu, 0, 35, 9) * 60)) / 120);
+    const h = hash(cu, cv, 36, 9), g = fbm2(wx / 900, wz / 900, 33);
+    let c = FIELD_KINDS[Math.min(FIELD_KINDS.length - 1, Math.floor(h * 6.2 + (g - 0.5) * 2))] || FIELD_KINDS[0];
+    if (h > 0.96) c = FIELD_KINDS[6]; // (fallow, ploughed)
+    const fu = u / 170 - cu, fv = (v + hash(cu, 0, 35, 9) * 60) / 120 - cv;
+    const hedge = Math.min(fu, 1 - fu) * 170 < 7 || Math.min(fv, 1 - fv) * 120 < 6;
+    const k = 0.92 + 0.16 * hash(Math.floor(wx / 23), Math.floor(wz / 23), 37, 9);
+    if (hedge && hash(cu, cv, 38, 9) > 0.15) c = [52, 74, 38];
+    return [Math.round(c[0] * k), Math.round(c[1] * k), Math.round(c[2] * k)];
+  }
+  function land(lifted = false, at = null) {
     const pos = [], col = [], ix = [];
     function grid(n, map, inner) {
       const base = pos.length / 3;
@@ -89,9 +137,14 @@ window.Vista = (() => {
           const x = map((i / (n - 1)) * 2 - 1), y = map((j / (n - 1)) * 2 - 1);
           const t = heightAt(x, y), wx = x * 4, wz = y * 4;
           const sunk = !lifted && Math.abs(wx) < FIELD + 30 && Math.abs(wz) < FIELD + 30; // (a Tower floor: the town stands on the land there)
-          const hole = !inner && Math.abs(x) < 3000 && Math.abs(y) < 3000; // the fine grid's (under it)
+          const hole = (!inner && Math.abs(x) < 3000 && Math.abs(y) < 3000) || (at && Math.abs(wx - at.x) < PATCH - 200 && Math.abs(wz - at.z) < PATCH - 200); // the finer grid's (under it)
           pos.push(wx, (t.water ? -1.6 : t.h * 4) - (sunk ? 6 : 0) - (hole ? 30 : 0), wz);
-          const c = colourAt(x, y, t.h, t.water);
+          let c = colourAt(x, y, t.h, t.water);
+          if (at && !t.water) {
+            // (the meadow) the fields carried on out over the land round it, fading
+            const k = Math.min(1, Math.max(0, (FIELDS_R - Math.hypot(wx - at.x, wz - at.z)) / 2500)) * Math.min(1, Math.max(0, (Math.hypot(wx, wz) - 1500) / 800));
+            if (k > 0) { const m = meadowColour(wx, wz); c = c.map((v, q) => Math.round(v + (m[q] - v) * k)); }
+          }
           col.push(c[0], c[1], c[2], t.water ? 255 : 0);
         }
       }
@@ -99,6 +152,26 @@ window.Vista = (() => {
     }
     grid(260, (u) => Math.sign(u) * Math.pow(Math.abs(u), 2.2) * 60000, false);
     grid(241, (u) => u * 3000, true);
+    if (at) gridAt(301);
+    function gridAt(n) {
+      const base = pos.length / 3;
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        const wx = at.x + ((i / (n - 1)) * 2 - 1) * PATCH, wz = at.z + ((j / (n - 1)) * 2 - 1) * PATCH;
+        const t = heightAt(wx / 4, wz / 4);
+        const ground = t.water ? -1.6 : t.h * 4, R = rollAt(at, wx, wz);
+        // flat at the place's own height under it, the land's (and the hills on it) beyond
+        const ax = Math.abs(wx - at.x), az = Math.abs(wz - at.z), r = Math.hypot(ax, az), sq = Math.min(1, Math.max(0, (r - 40) / 400));
+        const rr = Math.max(ax, az) + (r - Math.max(ax, az)) * sq * sq * (3 - 2 * sq), w = Math.min(1, Math.max(0, (rr - PATCH_IN) / (DOME - PATCH_IN)));
+        const gy = at.y - 0.2 + (ground + R.lift - at.y + 0.2) * (1 - (1 - w) * (1 - w));
+        pos.push(wx, gy, wz);
+        let c = t.water ? colourAt(wx / 4, wz / 4, t.h, true) : meadowColour(wx, wz);
+        // (the down's own slopes, under the field's edge: its grass, rough, before the fields below)
+        const gk = Math.min(1, Math.max(0, (rr - 260) / 400));
+        if (!t.water && gk < 1) { const n = 0.9 + 0.2 * hash(Math.floor(wx / 11), Math.floor(wz / 11), 39, 9), G = [90 * n, 128 * n, 54 * n]; c = c.map((v, q) => Math.round(G[q] + (v - G[q]) * gk)); }
+        col.push(c[0], c[1], c[2], t.water ? 255 : 0);
+      }
+      for (let j = 0; j < n - 1; j++) for (let i = 0; i < n - 1; i++) { const a = base + j * n + i; ix.push(a, a + n, a + 1, a + 1, a + n, a + n + 1); }
+    }
     return { pos: new Float32Array(pos), col: new Uint8Array(col), ix: new Uint32Array(ix) };
   }
 
@@ -112,12 +185,13 @@ void main() { vCol = aCol.rgb; vWater = aCol.a; vWorld = aPos; gl_Position = uVP
 precision highp float;
 in vec3 vCol; in vec3 vWorld; flat in float vWater;
 uniform vec3 uEye, uSun, uKey, uSky, uHor, uZen;
+uniform float uGain, uHaze; // (the meadow: the land near, lit as the place's own ground is, and hazed)
 out vec4 o;
 void main() {
   vec3 n = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
   if (n.y < 0.0) n = -n;
   vec3 c = vCol;
-  vec3 lit = c * (uKey * max(dot(n, uSun), 0.0) * 0.9 + uSky * 0.55);
+  vec3 lit = c * (uKey * max(dot(n, uSun), 0.0) * 0.9 + uSky * 0.55) * uGain;
   vec3 v = vWorld - uEye; float d = length(v);
   if (vWater > 0.5) {
     vec3 r = reflect(normalize(v), vec3(0, 1, 0));
@@ -125,7 +199,7 @@ void main() {
   }
   // the air's haze, thinner the higher the eye and the land
   float hAvg = max(0.0, (uEye.y + vWorld.y) * 0.5);
-  float fo = 1.0 - exp(-d * 0.0000125 * exp(-hAvg / 9600.0) * 3.0);
+  float fo = 1.0 - exp(-d * 0.0000125 * exp(-hAvg / 9600.0) * 3.0 * uHaze);
   o = vec4(mix(lit, uHor, clamp(fo, 0.0, 1.0)), 1.0);
 }`;
   const FULL_VS = `#version 300 es
@@ -137,7 +211,7 @@ precision highp float;
 in vec2 q;
 uniform mat4 uIV; uniform vec3 uEye, uSun, uKey, uHor, uZen;
 uniform sampler2D uDepth;
-uniform float uCover, uTime, uY0, uY1, uLift, uDrum, uLow;
+uniform float uCover, uTime, uY0, uY1, uLift, uDrum, uLow, uRise, uBand;
 out vec4 o;
 float hash3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float n3(vec3 x) { vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
@@ -178,7 +252,7 @@ float towerR(float y) {
   if (y < 388.0) return 202.0;
   if (y < 1156.0) return 172.0;
   if (y < uLift - 59.0) return 142.0;
-  if (y < uLift + 100.0) return 0.0; // (the floor itself: the place's)
+  if (y < uLift + 100.0) return uBand; // (the floor itself: the place's; seen from far off, the drum)
   return uDrum;
 }
 // where the ray first meets the Tower's outside (its stacked drums and
@@ -197,13 +271,14 @@ float towerHit(vec3 ro, vec3 rd) {
   t = min(t, drumHit(ro, rd, 142.0, 1156.0, uLift - 59.0));
   t = min(t, drumHit(ro, rd, uDrum, uLift - 59.0, uLift - 3.0));
   t = min(t, drumHit(ro, rd, uDrum, uLift + 100.0, 3940.0));
+  if (uBand > 0.0) t = min(t, drumHit(ro, rd, uBand, uLift - 3.0, uLift + 100.0));
   return t;
 }
 float h2(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main() {
   vec2 uv = q * 0.5 + 0.5;
   vec4 a = uIV * vec4(q, -1.0, 1.0), b = uIV * vec4(q, 1.0, 1.0);
-  vec3 ro = uEye + vec3(0.0, uLift, 0.0), rd = normalize(b.xyz / b.w - a.xyz / a.w); // (the Tower's world: the eye as high as the floor)
+  vec3 ro = uEye + vec3(0.0, uRise, 0.0), rd = normalize(b.xyz / b.w - a.xyz / a.w); // (the Tower's world: the eye as high as the floor)
   float dz = texture(uDepth, uv).r, tS = 1e9;
   if (dz < 1.0) { vec4 w = uIV * vec4(q, dz * 2.0 - 1.0, 1.0); tS = length(w.xyz / w.w - uEye); }
   float jit = h2(gl_FragCoord.xy);
@@ -515,6 +590,7 @@ void main() { vCol = aCol.rgb; vFlag = floor(aCol.a * 255.0 + 0.5); vN = aNrm; v
 precision highp float;
 in vec3 vCol; in vec3 vWorld; in vec3 vN; flat in float vFlag;
 uniform vec3 uEye, uSun, uKey, uSky, uHor, uZen;
+uniform float uHaze;
 out vec4 o;
 void main() {
   vec3 n = normalize(vN), c = vCol;
@@ -533,7 +609,7 @@ void main() {
   }
   vec3 v = vWorld - uEye; float d = length(v);
   float hAvg = max(0.0, (uEye.y + vWorld.y) * 0.5);
-  float fo = 1.0 - exp(-d * 0.0000125 * exp(-hAvg / 9600.0) * 3.0);
+  float fo = 1.0 - exp(-d * 0.0000125 * exp(-hAvg / 9600.0) * 3.0 * uHaze);
   o = vec4(mix(lit, uHor, clamp(fo, 0.0, 1.0)), 1.0);
 }`;
 
@@ -544,10 +620,10 @@ void main() {
       V.land = compile(gl, LAND_VS, LAND_FS, ["aPos", "aCol"]);
       V.cloud = compile(gl, FULL_VS, CLOUD_FS);
       V.join = compile(gl, FULL_VS, JOIN_FS);
-      const m = land(!!V.lift);
-      if (V.drum) {
+      const m = land(!!V.lift, V.at);
+      if (V.drum || V.at) {
         V.tower = compile(gl, TOWER_VS, TOWER_FS, ["aPos", "aNrm", "aCol"]);
-        const t = towerMesh(V.drum, V.lift);
+        const t = V.drum ? towerMesh(V.drum, V.lift) : towerMesh(FAR_DRUM, FAR_LIFT);
         V.towerVao = gl.createVertexArray();
         gl.bindVertexArray(V.towerVao);
         [[t.pos, 3, gl.FLOAT, false], [t.nrm, 3, gl.FLOAT, false], [t.col, 4, gl.UNSIGNED_BYTE, true]].forEach(([data, n, type, norm], i) => {
@@ -588,8 +664,13 @@ void main() {
     return !V.failed;
   }
 
+  // (the meadow) the Tower seen whole from far off: drawn as from a floor
+  // of its (FAR_LIFT) with that floor's band filled in
+  const LAND_GAIN = 1.45;
+  const FAR_LIFT = 20 * FLOOR + 4, FAR_DRUM = { r: 82, below: -100, above: 100 };
   function create(opts = {}) {
-    return { gl: null, failed: false, cover: opts.cover ?? HEAVY, clouds: opts.clouds !== false, div: Math.max(1, Math.min(4, opts.div || 2)), low: null, lift: opts.lift || 0, drum: opts.drum || null };
+    const at = opts.at ? { x: opts.at.x, z: opts.at.z, y: groundAt(opts.at.x, opts.at.z) + RAISE } : null;
+    return { gl: null, failed: false, cover: opts.cover ?? HEAVY, clouds: opts.clouds !== false, div: Math.max(1, Math.min(4, opts.div || 2)), low: null, lift: opts.lift || 0, drum: opts.drum || null, at };
   }
 
   const lightOf = (light) => ({ sun: light.sun, key: light.color, sky: light.sky, hor: light.horizon, zen: light.zenith });
@@ -602,12 +683,17 @@ void main() {
     P[10] = (farM + near) / (near - farM);
     P[14] = (2 * farM * near) / (near - farM);
     // (the Tower's world) the eye lifted: the land moved down under it
-    const T = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -V.lift, 0, 1]);
-    const vp = window.Mat.multiply(P, V.lift ? window.Mat.multiply(f.view, T) : f.view);
+    // (the meadow) and moved out to where the place stands on it
+    const O = V.at ? [V.at.x, V.at.y, V.at.z] : [0, 0, 0];
+    const T = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -O[0], -V.lift - O[1], -O[2], 1]);
+    const vp = window.Mat.multiply(P, V.lift || V.at ? window.Mat.multiply(f.view, T) : f.view);
+    const eyeL = [f.eye[0] + O[0], f.eye[1] + V.lift + O[1], f.eye[2] + O[2]];
     const L = lightOf(f.light), u = V.land.u;
     gl.useProgram(V.land.prog);
     gl.uniformMatrix4fv(u.uVP, false, vp);
-    gl.uniform3fv(u.uEye, [f.eye[0], f.eye[1] + V.lift, f.eye[2]]);
+    gl.uniform3fv(u.uEye, eyeL);
+    gl.uniform1f(u.uGain, V.at ? LAND_GAIN : 1);
+    gl.uniform1f(u.uHaze, V.at ? 3.5 : 1);
     gl.uniform3fv(u.uSun, L.sun);
     gl.uniform3fv(u.uKey, L.key);
     gl.uniform3fv(u.uSky, L.sky);
@@ -623,12 +709,13 @@ void main() {
       const t = V.tower.u;
       gl.useProgram(V.tower.prog);
       gl.uniformMatrix4fv(t.uVP, false, vp);
-      gl.uniform3fv(t.uEye, [f.eye[0], f.eye[1] + V.lift, f.eye[2]]);
+      gl.uniform3fv(t.uEye, eyeL);
       gl.uniform3fv(t.uSun, L.sun);
       gl.uniform3fv(t.uKey, L.key);
       gl.uniform3fv(t.uSky, L.sky);
       gl.uniform3fv(t.uHor, L.hor);
       gl.uniform3fv(t.uZen, L.zen);
+      gl.uniform1f(t.uHaze, V.at ? 1.6 : 1);
       gl.bindVertexArray(V.towerVao);
       gl.drawElements(gl.TRIANGLES, V.towerCount, gl.UNSIGNED_INT, 0);
     }
@@ -660,8 +747,10 @@ void main() {
     gl.bindFramebuffer(gl.FRAMEBUFFER, low.fb);
     gl.viewport(0, 0, low.w, low.h);
     gl.useProgram(V.cloud.prog);
-    gl.uniformMatrix4fv(u.uIV, false, f.invViewProj);
-    gl.uniform3fv(u.uEye, f.eye);
+    // (the meadow: out where the place stands, the rays in the land's frame)
+    const O = V.at ? [V.at.x, V.at.y, V.at.z] : null;
+    gl.uniformMatrix4fv(u.uIV, false, O ? window.Mat.multiply(new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, O[0], O[1], O[2], 1]), f.invViewProj) : f.invViewProj);
+    gl.uniform3fv(u.uEye, O ? [f.eye[0] + O[0], f.eye[1] + O[1], f.eye[2] + O[2]] : f.eye);
     gl.uniform3fv(u.uSun, L.sun);
     gl.uniform3fv(u.uKey, L.key);
     gl.uniform3fv(u.uHor, L.hor);
@@ -670,10 +759,12 @@ void main() {
     gl.uniform1f(u.uCover, V.cover);
     gl.uniform1f(u.uTime, f.t || 0);
     gl.uniform1f(u.uY0, V.drum ? V.lift + DECK_OVER : DECK[0]); // (a floor of the Tower: the deck's foot just over its ceiling)
-    gl.uniform1f(u.uLow, V.drum ? 1 : 0);
+    gl.uniform1f(u.uLow, V.drum || V.at ? 1 : 0);
     gl.uniform1f(u.uY1, DECK[1]);
-    gl.uniform1f(u.uLift, V.lift);
-    gl.uniform1f(u.uDrum, V.drum ? V.drum.r : 0);
+    gl.uniform1f(u.uLift, V.drum ? V.lift : V.at ? FAR_LIFT : V.lift);
+    gl.uniform1f(u.uRise, V.lift);
+    gl.uniform1f(u.uBand, V.at && !V.drum ? FAR_DRUM.r : 0);
+    gl.uniform1f(u.uDrum, V.drum ? V.drum.r : V.at ? FAR_DRUM.r : 0);
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.disable(gl.BLEND);
@@ -710,5 +801,5 @@ void main() {
     return { tempC, windMs, pressure };
   }
 
-  return { create, far, near, weather, DECK, HEAVY, heightAt };
+  return { create, far, near, weather, DECK, HEAVY, heightAt, groundAt };
 })();
