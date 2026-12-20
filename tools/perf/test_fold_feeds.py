@@ -147,6 +147,31 @@ class LiveTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed after a checkpoint"):
                 disk(Path("root"), "nearby")
 
+    def test_store_allows_cache_changes_but_checks_write_volume(self):
+        from unittest.mock import patch
+
+        store = runpy.run_path(str(Path(__file__).with_name("fold-feeds.py")))["store"]
+        key = ("nearby", "285", "order", "state")
+        builds = dict(base=Path("a"), sample=Path("b"), run=Path("c"), cursor=Path("d"))
+
+        def measurements(d, case, mode):
+            cache = str(ord(d.parent.name))
+            wal = "501" if mismatch and d.parent.name == "b" else "500"
+            return key, ["log"], ("11", "12", "1", str(int(mode == "default")), "4096",
+                                  "20", "100", cache, wal)
+
+        with patch.object(store.__globals__["checkpoint"], "run", measurements):
+            mismatch = False
+            out = io.StringIO()
+            compare(builds, store, "nearby", 4, csv.writer(out))
+            rows = list(csv.reader(io.StringIO(out.getvalue())))
+            self.assertEqual(len(rows), 8)
+            self.assertEqual(rows[0][12::4], ["11"] * 4)
+            self.assertEqual(rows[0][15::4], ["97", "98", "99", "100"])
+            mismatch = True
+            with self.assertRaisesRegex(ValueError, "changed output"):
+                compare(builds, store, "nearby", 4, csv.writer(io.StringIO()))
+
     def test_live_pairs_do_not_mix_checkpointed_and_fresh_saves(self):
         from contextlib import redirect_stdout
         from unittest.mock import patch
