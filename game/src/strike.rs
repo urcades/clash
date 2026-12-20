@@ -4421,7 +4421,7 @@ fn apply_as(
                     let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
                     // (by the piece's size: a bigger piece is held by more
                     // straps and more of the body under it)
-                    let size = armour_cell_count(&tx.read(), cell.item)? as i64;
+                    let size = crate::items::voxel_count(&tx.read(), cell.item)? as i64;
                     if m / 1000 >= units * size / 1000 {
                         heavy.push(cell.item);
                     }
@@ -8012,17 +8012,6 @@ impl Blunt<'_> {
     }
 }
 
-/// Both strap checks use the size before this strike, including damaged
-/// cells. The material counts cover every cell once, even in mixed armour.
-fn armour_cell_count(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<usize> {
-    let mut size = 0;
-    for row in r.material_cells.range((item, 0)..=(item, u8::MAX)) {
-        let (_, count) = row?;
-        size += count as usize;
-    }
-    Ok(size)
-}
-
 /// (Creatures, slice 4, design 8.4) Each worn works plate of `torn` (item
 /// → how many of its voxels this blow took off or pushed in) that lost
 /// more than `auto.knock_pm` of the voxels it had (as committed, before
@@ -8053,7 +8042,7 @@ fn knock_off(tx: &mut ArenaWrite<'_>, torn: &HashMap<ItemId, usize>, heavy: &[It
     for (item, n) in items {
         let Some(row) = tx.items.get(&item)? else { continue };
         let Place::Armour { body, piece } = row.at else { continue };
-        let had = armour_cell_count(&tx.read(), item)?;
+        let had = crate::items::voxel_count(&tx.read(), item)?;
         if had == 0 {
             continue;
         }
