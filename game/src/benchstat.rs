@@ -237,6 +237,51 @@ fn judged_in(melee: bool, took: Duration) {
     println!("{line}");
 }
 
+/// Exclusive intervals within damage. Repeated bodies add to each interval.
+/// Keep these local to the write. Only committed costs reach the log.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Damage {
+    Gear,
+    Cells,
+    Parts,
+    Split,
+    Follow,
+    Wounds,
+    Kept,
+    Signal,
+    Bones,
+    Tissue,
+    Release,
+    Extras,
+    Pain,
+    Debris,
+    Vitals,
+    Ledger,
+    Harm,
+    Finish,
+}
+
+const PHASES: [Damage; 18] = [
+    Damage::Gear,
+    Damage::Cells,
+    Damage::Parts,
+    Damage::Split,
+    Damage::Follow,
+    Damage::Wounds,
+    Damage::Kept,
+    Damage::Signal,
+    Damage::Bones,
+    Damage::Tissue,
+    Damage::Release,
+    Damage::Extras,
+    Damage::Pain,
+    Damage::Debris,
+    Damage::Vitals,
+    Damage::Ledger,
+    Damage::Harm,
+    Damage::Finish,
+];
+
 /// Wall time between transaction boundaries. Entry includes Fold3 setup
 /// and lock acquisition. The tail includes local drops and commit hooks.
 /// Neither interval implies time on CPU or time spent on a particular lock.
@@ -247,6 +292,7 @@ pub(crate) struct StrikeCost {
     armour: Duration,
     contact: Duration,
     damage: Duration,
+    phases: [Duration; PHASES.len()],
     tail: Duration,
     count: usize,
     max: Duration,
@@ -259,6 +305,9 @@ impl StrikeCost {
         self.armour += cost.armour;
         self.contact += cost.contact;
         self.damage += cost.damage;
+        for (total, sample) in self.phases.iter_mut().zip(cost.phases) {
+            *total += sample;
+        }
         self.tail += cost.tail;
         self.count += cost.count;
         self.max = self.max.max(cost.max);
@@ -274,8 +323,13 @@ impl StrikeCost {
 
     pub fn report(&self, what: &str) {
         if self.count != 0 {
+            use std::fmt::Write;
+            let mut detail = String::new();
+            for (name, duration) in PHASES.into_iter().zip(self.phases) {
+                let _ = write!(detail, " {name:?}={}µs", us(duration));
+            }
             println!(
-                "stats: {what} n={} begin={}µs setup={}µs contact={}µs damage={}µs tail={}µs max={}µs armour={}µs",
+                "stats: {what} n={} begin={}µs setup={}µs contact={}µs damage={}µs tail={}µs max={}µs armour={}µs{detail}",
                 self.count, us(self.begin), us(self.setup), us(self.contact), us(self.damage), us(self.tail), us(self.max), us(self.armour)
             );
         }
@@ -288,6 +342,7 @@ pub(crate) struct StrikeTimer {
     before_armour: Instant,
     placed: Instant,
     carved: Instant,
+    phases: [Duration; PHASES.len()],
     leaving: Instant,
 }
 
@@ -295,14 +350,25 @@ impl StrikeTimer {
     pub fn start() -> Option<Self> {
         on().then(|| {
             let start = Instant::now();
-            Self { start, entered: start, before_armour: start, placed: start, carved: start, leaving: start }
+            Self { start, entered: start, before_armour: start, placed: start, carved: start, leaving: start, phases: [Duration::ZERO; PHASES.len()] }
         })
     }
     pub fn entered(&mut self) { self.entered = Instant::now(); }
     pub fn before_armour(&mut self) { self.before_armour = Instant::now(); }
     pub fn placed(&mut self) { self.placed = Instant::now(); }
-    pub fn carved(&mut self) { self.carved = Instant::now(); }
-    pub fn leaving(&mut self) { self.leaving = Instant::now(); }
+    pub fn carved(&mut self) {
+        self.carved = Instant::now();
+        self.leaving = self.carved;
+        self.phases.fill(Duration::ZERO);
+    }
+
+    pub fn end(&mut self, phase: Damage) {
+        let now = Instant::now();
+        self.phases[phase as usize] += now - self.leaving;
+        self.leaving = now;
+    }
+
+    pub fn leaving(&mut self) { self.end(Damage::Finish); }
 
     /// Successful writes only. Print outside the writer and combine an
     /// entire fragment series into one line to avoid perturbing its timing.
@@ -315,6 +381,7 @@ impl StrikeTimer {
             armour: self.placed - self.before_armour,
             contact: self.carved - self.placed,
             damage: self.leaving - self.carved,
+            phases: self.phases,
             tail: end - self.leaving,
             count: 1,
             max: end - self.start,
@@ -481,4 +548,27 @@ fn detonation_phases_exclude_nested_fragments_and_pressure() {
         }
     }
     assert!(chain.0.is_empty());
+}
+
+#[test]
+fn damage_intervals_cover_each_committed_strike_once() {
+    let mut total = StrikeCost::default();
+    for _ in 0..2 {
+        let start = Instant::now();
+        let mut timer = StrikeTimer {
+            start, entered: start, before_armour: start, placed: start, carved: start,
+            leaving: start, phases: [Duration::ZERO; PHASES.len()],
+        };
+        timer.carved();
+        for phase in [Damage::Split, Damage::Signal, Damage::Split] {
+            timer.end(phase);
+        }
+        timer.leaving();
+        timer.committed().record(Some(&mut total));
+    }
+    assert_eq!(total.count, 2);
+    assert_eq!(total.phases.iter().sum::<Duration>(), total.damage);
+    for (i, phase) in PHASES.iter().enumerate() {
+        assert_eq!(i, *phase as usize);
+    }
 }

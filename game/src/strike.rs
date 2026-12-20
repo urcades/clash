@@ -3294,6 +3294,7 @@ fn apply_as(
     let mut line: Option<String> = None;
     // (crippling, round 2: the hand grenades the blow sets off, once written)
     let set_off: std::cell::RefCell<Vec<(ItemId, [i32; 3])>> = std::cell::RefCell::new(Vec::new());
+    use crate::benchstat::Damage;
     let mut timer = crate::benchstat::StrikeTimer::start();
     // An aborted write does not spend its epoch. Return the rules to this
     // batch only after Fold3 confirms the strike event committed.
@@ -4394,6 +4395,7 @@ fn apply_as(
                 }
             }
         }
+        if let Some(t) = &mut timer { t.end(Damage::Gear); }
         let effects: FxMap<&VoxelKey, Effect> =
             outcome.effects.iter().map(|(k, e)| (k, *e)).collect();
         // Most rounds touch a few cells. The later wound, harm and log
@@ -4498,6 +4500,7 @@ fn apply_as(
             }
         }
         knock_off(tx, &torn, &heavy, now_ms)?;
+        if let Some(t) = &mut timer { t.end(Damage::Cells); }
         let mut pieces = Vec::new();
         // per struck body, how many voxels of each part it keeps
         let mut kept_parts: HashMap<BodyId, [usize; 16]> = HashMap::new();
@@ -4525,7 +4528,9 @@ fn apply_as(
                     origin,
                     cells,
                 };
+                if let Some(t) = &mut timer { t.end(Damage::Parts); }
                 let (split, gone, made) = freed.commit(tx, req, &outcome, sever_knobs, now_ms, &mut tissue)?;
+                if let Some(t) = &mut timer { t.end(Damage::Split); }
                 removed += gone;
                 // (the bow: an arrow lodged in it goes with its part)
                 let lodged = &inventories[body].lodged;
@@ -4581,6 +4586,7 @@ fn apply_as(
                         .or(body_first)
                         .map_or([0.0; 3], |k| blade_velocity(&req.path, req.span_ms, k))
                 };
+                if let Some(t) = &mut timer { t.end(Damage::Follow); }
                 let cut = Cut {
                     body: *body,
                     bones,
@@ -4600,6 +4606,7 @@ fn apply_as(
                     (req.attacker, &req.weapon),
                 )?;
                 }
+                if let Some(t) = &mut timer { t.end(Damage::Wounds); }
                 // a stored piece that was cut lies where the strike saw it
                 // and may topple: the browser reports its rest again
                 if origin.anchor == Anchor::Largest
@@ -4685,6 +4692,7 @@ fn apply_as(
             } else {
                 (0..cells.len()).collect()
             };
+            if let Some(t) = &mut timer { t.end(Damage::Parts); }
             let through = if keeps_signal { Some(crate::creature::row_in(tx, *body)?.signal) } else { None };
             let kept_tissue = KeptTissue::collect(cells, &kept, through);
             kept_parts.insert(*body, kept_tissue.per_part);
@@ -4698,9 +4706,11 @@ fn apply_as(
                     }
                 }
             }
+            if let Some(t) = &mut timer { t.end(Damage::Kept); }
             if let Some(through) = through {
                 write_signal(tx, *body, signal_through(&kept_tissue.signal, through))?;
             }
+            if let Some(t) = &mut timer { t.end(Damage::Signal); }
             // broken bones, before `release` reads what the hands can do:
             // every part the strike touched or that had a break; a loose
             // piece only keeps the breaks it carries current
@@ -4751,6 +4761,7 @@ fn apply_as(
         }
         // swell and release consult live views of the body. Every
         // removal, transfer and replacement must be visible by now.
+        if let Some(t) = &mut timer { t.end(Damage::Bones); }
         write_tissue(tx, tissue)?;
         let struck_bodies: Vec<BodyId> = placed_bodies
             .iter()
@@ -4758,7 +4769,9 @@ fn apply_as(
             .filter(|body| !crate::schema::is_loose(*body))
             .collect();
         swell(tx, &struck_bodies, &outcome.shut, values, now_ms)?;
+        if let Some(t) = &mut timer { t.end(Damage::Tissue); }
         let mut items = release(tx, req, &pieces, &kept_parts, now_ms)?;
+        if let Some(t) = &mut timer { t.end(Damage::Release); }
         if let Some((item, at)) = thrown_lies {
             crate::throw::land_in(tx, item, at, false, now_ms)?;
         }
@@ -4906,6 +4919,7 @@ fn apply_as(
                 )?);
             }
         }
+        if let Some(t) = &mut timer { t.end(Damage::Extras); }
         let blow = Blow {
             req,
             weapon: &weapon,
@@ -4999,6 +5013,7 @@ fn apply_as(
                 crate::fire::shatter(tx, item, now_ms)?;
             }
         }
+        if let Some(t) = &mut timer { t.end(Damage::Pain); }
         // pieces evicted here take their voxels with them; those are not
         // counted in `removed`, which is what this strike's blade and walk
         // took
@@ -5018,6 +5033,7 @@ fn apply_as(
         for id in &evicted {
             ledger.forget(*id);
         }
+        if let Some(t) = &mut timer { t.end(Damage::Debris); }
         // (blood, slice 4) the gut's organs: a wound to the stomach or the
         // intestines retches the body; a deep cut through the intestines
         // spills them (any blow that takes them away, Ed 2026-12-17); both lungs gone or the cord cut in the neck stops
@@ -5096,6 +5112,7 @@ fn apply_as(
                 }
             }
         }
+        if let Some(t) = &mut timer { t.end(Damage::Vitals); }
         ledger.write(tx)?;
         // (the bow, slice 3) each torn wound, as this strike left it
         for (body, a) in &torn {
@@ -5112,6 +5129,7 @@ fn apply_as(
                 tx.wounds.upsert((*body, seq), w)?;
             }
         }
+        if let Some(t) = &mut timer { t.end(Damage::Ledger); }
         // (bodies, slice 4) what this blow did to each fighter it struck,
         // a harm per part it reached
         let harm = Harmed {
@@ -5127,6 +5145,7 @@ fn apply_as(
         for body in &struck_bodies {
             harm.write(tx, *body)?;
         }
+        if let Some(t) = &mut timer { t.end(Damage::Harm); }
         let id = tx.strikes.push(Strike {
             attacker: req.attacker,
             targets: req.targets.iter().map(|t| t.body).collect(),
@@ -5372,6 +5391,9 @@ fn apply_as(
                     "impact body={} round={round} strike={} removed={} crushed={} pieces={}",
                     req.attacker, struck.id, struck.removed, struck.crushed, struck.pieces.len()
                 ));
+            }
+            if batch.is_some() && fall.is_some() {
+                cost.report("pressure");
             }
             // Blast pressure uses the geometry cache too, but isn't a fragment.
             cost.record(if fall.is_some() { None } else { batch.as_deref_mut().map(|b| &mut b.cost) });
