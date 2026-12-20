@@ -10,7 +10,11 @@ send, send_end, contact and client replies are offsets from the client start.
 received_us starts at server session setup and marks a complete decoded frame.
 Compare gaps on each clock, never offsets across clocks. A positive early_ms
 means time left until the deadline, before the weapon's early allowance.
-handler_us includes broadcast work. buffered_* are WebSocket bytes pending,
+handler_us includes broadcast work. impact_dispatch_us is the server queue
+wait for the later contact message. impact_reply_us ends at enqueue. The
+follow-up runs after enqueue and may overlap the next round's wait.
+contact_latency_us measures submission to client receipt on one clock.
+buffered_* are WebSocket bytes pending,
 not network transit times. Missing samples stay blank, including on errors.
 """
 import argparse
@@ -32,15 +36,20 @@ def timeline(result, log):
     if not attempts:
         raise ValueError("no client rounds captured (set CLASH_TRACE_ROUNDS=1)")
     wanted = {(entry["body"], entry["round"]) for entry in attempts}
-    events = {}
-    for event in stats(log, "trigger"):
-        key = event["body"], event["round"]
-        if key not in wanted:
-            continue
-        if key in events:
-            raise ValueError(f"ambiguous server event for {key}")
-        events[key] = event
 
+    def indexed(name):
+        by_id = {}
+        for event in stats(log, name):
+            key = event["body"], event["round"]
+            if key not in wanted:
+                continue
+            if key in by_id:
+                raise ValueError(f"ambiguous server event for {key} ({name})")
+            by_id[key] = event
+        return by_id
+
+    events = indexed("trigger")
+    impacts = indexed("shot")
     seen, previous = set(), {}
     for client in attempts:
         body, item = key = client["body"], client["round"]
@@ -64,6 +73,13 @@ def timeline(result, log):
         row["early_ms"] = difference(row["due_ms"], row["at_ms"]) if row["due_ms"] else None
         row["ack_latency_us"] = difference(row["fired_us"], row["trigger_us"])
         row["confirmation_us"] = difference(row["shot_us"], row["trigger_us"])
+        # A trigger can be rejected or the projectile may never reach a
+        # target. Match committed contacts directly, even in a partial volley.
+        impact = impacts.get(key, {})
+        row["contact_latency_us"] = difference(row["shot_us"], row["contact_us"])
+        for field in ("dispatch_us", "reply_us", "primary_cpu_us", "primary_runnable_us",
+                      "followup_us", "followup_cpu_us", "followup_runnable_us"):
+            row["impact_" + field] = impact.get(field)
         previous[body] = row
         yield row
 
