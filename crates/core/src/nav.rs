@@ -99,6 +99,7 @@ impl Nav {
             return true;
         }
         let n = self.w * self.d;
+        let batch = self.regular_grid(p);
         let mut steps: u32 = 0;
         while self.phase <= 2 {
             while self.cursor < n {
@@ -107,7 +108,7 @@ impl Nav {
                     self.surfaces(p, k);
                     self.dirty[k] = 1;
                 } else if self.phase == 2 && self.dirty[k] == 1 {
-                    self.links_of(p, k);
+                    self.links_of(p, k, batch);
                     self.dirty[k] = 0;
                 } else {
                     self.cursor += 1;
@@ -178,18 +179,51 @@ impl Nav {
         out.sort_by(|a, c| c.total_cmp(a));
     }
 
+    // On the shipped maps cell boundaries and walk samples are exact
+    // multiples of 1/16 m. The 0.39 m corner offsets stay strictly away
+    // from these boundaries. On a custom grid the rounding in ground_at's
+    // index calculation can matter, so retain its individual point queries.
+    fn regular_grid(&self, p: &Place) -> bool {
+        let g = &p.ground;
+        self.o.hull == 0.4
+            && self.x0 * 4.0 == (self.x0 * 4.0).round()
+            && self.z0 * 4.0 == (self.z0 * 4.0).round()
+            && g.x0 % 250.0 == 0.0 && g.z0 % 250.0 == 0.0
+            && g.cell % 250.0 == 0.0 && ((g.cell / 250.0) as u32).is_power_of_two()
+    }
+
     /// The highest top under a hull at (x, z) at or under `below` (its
     /// middle and its corners).
-    fn ground_under(p: &Place, x: f64, z: f64, below: f64, hull: f64) -> Option<f64> {
-        let mut g: Option<f64> = None;
-        for (dx, dz) in [(0.0, 0.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            if let Some(t) = p.ground_at(x + dx * (hull - 0.01), z + dz * (hull - 0.01), below, 0.0) {
-                if g.is_none_or(|g| t > g) {
-                    g = Some(t);
+    fn ground_under(p: &Place, x: f64, z: f64, below: f64, hull: f64, batch: bool) -> Option<f64> {
+        if !batch {
+            let r = hull - 0.01;
+            return [(x, z), (x - r, z - r), (x + r, z - r), (x - r, z + r), (x + r, z + r)]
+                .into_iter()
+                .filter_map(|(u, v)| p.ground_at(u, v, below, 0.0))
+                .max_by(f64::total_cmp);
+        }
+
+        // A single broad-phase lookup for all five samples. The four
+        // corners are the Cartesian product of the two ranges' endpoints.
+        let r = (hull - 0.01).abs();
+        let (x0, x1, z0, z1) = (x - r, x + r, z - r, z + r);
+        let mut best = None;
+        let mut test = |id: usize| {
+            let t = p.hi(id, 1);
+            if t <= below + 1e-9 && best.is_none_or(|b| t > b) {
+                let x_in = |v| v >= p.lo(id, 0) && v < p.hi(id, 0);
+                let z_in = |v| v >= p.lo(id, 2) && v < p.hi(id, 2);
+                if (x_in(x) && z_in(z))
+                    || ((x_in(x0) || x_in(x1)) && (z_in(z0) || z_in(z1)))
+                {
+                    best = Some(t);
                 }
             }
-        }
-        g
+            false
+        };
+        p.near_ground(x0, z0, x1, z1, f64::NEG_INFINITY, &mut test);
+        p.near(x0, z0, x1, z1, f64::NEG_INFINITY, &mut test);
+        best
     }
 
     fn surfaces(&mut self, p: &Place, k: usize) {
@@ -214,7 +248,7 @@ impl Nav {
         self.count[k] = n as u8;
     }
 
-    fn link(&self, p: &Place, k: usize, l: usize, k2: usize, dx: i32, dz: i32) -> u8 {
+    fn link(&self, p: &Place, k: usize, l: usize, k2: usize, dx: i32, dz: i32, batch: bool) -> u8 {
         let o = &self.o;
         let y = self.ny(k * LEVELS + l);
         let (i, j) = (k % self.w, k / self.w);
@@ -229,7 +263,7 @@ impl Nav {
                 if walk >= 0 {
                     continue;
                 }
-                let mut prev = Self::ground_under(p, self.cx(i), self.cz(j), y + o.step, o.hull).unwrap_or(y);
+                let mut prev = Self::ground_under(p, self.cx(i), self.cz(j), y + o.step, o.hull, batch).unwrap_or(y);
                 let mut ok = true;
                 let mut t = 1;
                 while t <= 8 && ok {
@@ -239,7 +273,7 @@ impl Nav {
                         ok = false;
                         break;
                     }
-                    let Some(g) = Self::ground_under(p, x, z, prev + o.step, o.hull) else {
+                    let Some(g) = Self::ground_under(p, x, z, prev + o.step, o.hull, batch) else {
                         ok = false;
                         break;
                     };
@@ -280,14 +314,80 @@ impl Nav {
         }
     }
 
-    fn links_of(&mut self, p: &Place, k: usize) {
+    /// Fast path for a level floor. All nine points on every walk have a
+    /// centre in [x-CELL, x+CELL] × [z-CELL, z+CELL]. Prove support for
+    /// the entire square, plus its far edges (block tops are half-open),
+    /// and clearance for the whole swept hull. Any uncertainty falls back
+    /// to the individual five-point probes in link.
+    fn flat(&self, p: &Place, x: f64, y: f64, z: f64) -> bool {
+        let o = &self.o;
+        if !(o.hull >= 0.01 && o.step >= 0.0 && o.height >= o.step) {
+            return false;
+        }
+        let (x0, x1) = (x - CELL - o.hull, x + CELL + o.hull);
+        let (z0, z1) = (z - CELL - o.hull, z + CELL + o.hull);
+        if x0 < p.field[0] || x1 > p.field[3] || z0 < p.field[2] || z1 > p.field[5] {
+            return false;
+        }
+        let head = y + o.step + (o.height - o.step);
+        // Five quarter-metre strips per axis, testing whole strips only.
+        let strips = |c: f64, lo: f64, hi: f64| {
+            let mut bits = 0u32;
+            for i in 0..5 {
+                let a = c - CELL + f64::from(i) * (CELL / 2.0);
+                if a >= lo && a + CELL / 2.0 <= hi {
+                    bits |= 1 << i;
+                }
+            }
+            bits
+        };
+        let mut floor = 0u32;
+        let mut test = |id: usize| {
+            let top = p.hi(id, 1);
+            if top < y {
+                return false;
+            }
+            if top > y {
+                // A low lip could change the height under a corner even
+                // when the hull fits above it.
+                return (top <= y + o.step + 1e-9 || p.lo(id, 1) < head)
+                    && p.lo(id, 0) < x1 && p.hi(id, 0) > x0
+                    && p.lo(id, 2) < z1 && p.hi(id, 2) > z0;
+            }
+            let xs = strips(x, p.lo(id, 0), p.hi(id, 0));
+            let zs = strips(z, p.lo(id, 2), p.hi(id, 2));
+            for j in 0..5 {
+                if zs & (1 << j) != 0 {
+                    floor |= xs << (j * 5);
+                }
+            }
+            false
+        };
+        !p.near_ground(x0, z0, x1, z1, f64::NEG_INFINITY, &mut test)
+            && !p.near(x0, z0, x1, z1, f64::NEG_INFINITY, &mut test)
+            && floor == (1 << 25) - 1
+    }
+
+    fn links_of(&mut self, p: &Place, k: usize, batch: bool) {
         let (i, j) = ((k % self.w) as i32, (k / self.w) as i32);
         for l in 0..LEVELS {
+            let y = self.ny(k * LEVELS + l);
+            let flat = batch && l < usize::from(self.count[k]) && self.flat(p, self.cx(i as usize), y, self.cz(j as usize));
             for (d, dir) in DIRS.iter().enumerate() {
                 let (i2, j2) = (i + dir[0], j + dir[1]);
                 let mut v = 0;
                 if l < usize::from(self.count[k]) && i2 >= 0 && j2 >= 0 && (i2 as usize) < self.w && (j2 as usize) < self.d {
-                    v = self.link(p, k, l, j2 as usize * self.w + i2 as usize, dir[0], dir[1]);
+                    let k2 = j2 as usize * self.w + i2 as usize;
+                    // With every sample supported at y, link chooses the
+                    // first walk ending within one step, ahead of jumps
+                    // and drops. Keep their full checks if none qualifies.
+                    if flat && let Some(q) = (0..usize::from(self.count[k2])).find(|&q| {
+                        (self.ny(k2 * LEVELS + q) - y).abs() <= self.o.step + 1e-6
+                    }) {
+                        v = (q + 1) as u8;
+                    } else {
+                        v = self.link(p, k, l, k2, dir[0], dir[1], batch);
+                    }
                 }
                 self.links[(k * LEVELS + l) * 8 + d] = v;
             }
@@ -634,4 +734,47 @@ pub fn clear(
         q += 1.0;
     }
     (y - if c[1].is_finite() { c[1] } else { y }).abs() <= step + 0.05 || !c[1].is_finite()
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    #[test]
+    fn flat_ground_and_batched_probes_match_individual_walk_samples() {
+        // A tiled floor with a movable lip, then a gap, an overhang and a step.
+        const N: usize = 16;
+        const LIP: usize = N * N;
+        let mut p = Place::new(LIP + 1, N as i32, N as i32, 4, 4, 16);
+        p.field = [0., -1., 0., 4., 4., 4.];
+        p.ground.cell = 250.;
+        for k in 0..LIP {
+            let x = (k % N) as i32 * 250;
+            let z = (k / N) as i32 * 250;
+            p.ground.index[k] = k as i32;
+            p.ground.top[k] = 0.;
+            p.blocks[7 * k..7 * k + 7].copy_from_slice(&[x, -500, z, x + 250, 0, z + 250, 0]);
+        }
+        p.cols.start = (0..=16).collect();
+        p.cols.ids.fill(LIP as i32);
+        p.cols.top.fill(4.);
+        let body = Body { hull: 0.4, height: 1.8, step: 0.3, jump: 0.9 };
+        let mut nav = Nav::new(&p, body);
+        assert!(nav.regular_grid(&p));
+        for (i, (base, top)) in [(0, 110), (0, 110), (1600, 2050), (0, 620)].into_iter().enumerate() {
+            p.blocks[7 * LIP..].copy_from_slice(&[2000, base, 2000, 2500, top, 2500, 0]);
+            p.off[LIP] = u8::from(i == 0);
+            p.level[6 * N + 7] = if i == 2 { crate::place::GONE } else { 0 };
+            assert_eq!(nav.flat(&p, 1.75, 0., 1.75), i == 0);
+            nav.touch(1., 1., 3., 3.);
+            while !nav.grow(&p, || false) {}
+            let links = nav.links.clone();
+            for k in 0..nav.w * nav.d {
+                nav.links_of(&p, k, false);
+            }
+            assert_eq!(links, nav.links, "layout {i}");
+        }
+        p.ground.cell = 300.;
+        assert!(!nav.regular_grid(&p));
+    }
 }
