@@ -637,6 +637,7 @@ impl Floors {
 /// The one deathmatch: its store and its pages.
 pub struct Match {
     db: Arc<Db<Arena>>,
+    pub(crate) armour_rows: std::sync::OnceLock<crate::strike::ReadyArmour>,
     hall: usize,
     opened_ms: u64,
     inner: Mutex<Inner>,
@@ -756,7 +757,7 @@ impl Match {
         let mut s = seed ^ 0x5eed;
         let key = format!("{:016x}{:016x}", splitmix(&mut s), splitmix(&mut s));
         let dir = path.parent().map_or_else(|| path.to_path_buf(), Path::to_path_buf);
-        Ok(Arc::new(Match { db, hall, opened_ms, inner: Mutex::new(inner), dir, port: std::sync::atomic::AtomicU16::new(0), key, guns }))
+        Ok(Arc::new(Match { db, armour_rows: Default::default(), hall, opened_ms, inner: Mutex::new(inner), dir, port: std::sync::atomic::AtomicU16::new(0), key, guns }))
     }
 
     /// (Slice 4) The server listens on `port`: the bots' helper may start
@@ -829,6 +830,9 @@ impl Match {
         crate::falls::of(&self.db).forget(id);
         if let Some(s) = s {
             motion.put(id, now, &Pose::rest(s.pos_mm, s.yaw_mrad));
+            if let Some(ready) = self.armour_rows.get() {
+                ready.request(id);
+            }
         }
     }
 
@@ -1183,6 +1187,12 @@ impl Match {
     /// Every pose and the pings out, the leavers laid down, for as long as
     /// the server runs: on a thread of its own, in the match's place.
     pub fn keep(self: &Arc<Self>) {
+        if self.guns {
+            let ready = self.armour_rows.get_or_init(|| crate::strike::ReadyArmour::start(&self.db));
+            for &body in self.lock().slots.keys() {
+                ready.request(body);
+            }
+        }
         let m = self.clone();
         let _here = self.here();
         crate::place::spawn(move || {

@@ -97,7 +97,7 @@ fn shot_reply_follows_commit_and_precedes_belt_explosion() {
         assert!(db.read(|r| r.items.get(&belt)).unwrap().is_some());
         replies.borrow_mut().push(crate::wire::shot(round, s));
     };
-    let shoot = || strike::apply_shot_with_reply(&db, round, &req, &Winds::full(), T0, Some(&reply));
+    let shoot = || strike::apply_shot_with_reply(&db, round, &req, &Winds::full(), T0, Some(&reply), None);
     let struck = shoot().unwrap();
     assert!(db.read(|r| r.items.get(&belt)).unwrap().is_none());
     // The same round cannot score twice, nor can a refusal emit a reply.

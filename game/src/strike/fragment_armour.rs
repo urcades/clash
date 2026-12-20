@@ -194,8 +194,8 @@ mod tests {
                 };
                 let target = [(CLONE, tissue, rig::matrices(&pose), origin)];
                 let inventories = target_items(&r, &target)?;
-                let (want, expected) = place_armour(&r, &target, &inventories, None)?;
-                let (got, actual) = place_armour(&r, &target, &inventories, Some(slot))?;
+                let (want, expected) = place_armour(&r, &target, &inventories, None, None)?;
+                let (got, actual) = place_armour(&r, &target, &inventories, Some(slot), None)?;
                 assert_eq!(actual.is_some(), expected.is_some());
                 assert_eq!(got, want);
                 if let Some(expected) = expected {

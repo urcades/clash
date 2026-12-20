@@ -2141,7 +2141,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                         crate::benchstat::shot_replied(elapsed);
                     }
                 };
-                let judged = strike::apply_shot_with_reply(&db, arrow, &req, &winds, now_ms(), Some(&reply));
+                let ready = seat.as_ref().and_then(|s| s.m.armour_rows.get());
+                let judged = strike::apply_shot_with_reply(&db, arrow, &req, &winds, now_ms(), Some(&reply), ready);
                 let elapsed = start.elapsed();
                 let schedule_end = Schedule::sample();
                 crate::benchstat::shot_judged(elapsed);
