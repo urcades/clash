@@ -6608,7 +6608,7 @@ fn place_armour(
             && let Some(slot) = cache.as_deref_mut()
             && let Some(layers) = slot
         {
-            if layers.refresh(*body, bones, items, &heavy, knobs) {
+            if layers.refresh(r, *body, bones, items, &heavy, knobs) {
                 let (all, mine) = layers.assemble(placed);
                 any |= all.is_some();
                 out.push(all);
@@ -6656,7 +6656,7 @@ fn place_armour(
             && let Some(list) = &all
         {
             *slot = fragment_armour::Layers::capture(
-                r, *body, bones, items, &heavy, knobs, &list[placed.len()..], &mine,
+                r, *body, bones, items, &heavy, knobs, &mats, &list[placed.len()..], &mine,
             );
         }
         out.push(all);
