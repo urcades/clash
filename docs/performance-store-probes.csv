@@ -1,0 +1,4 @@
+case,probes,found,distinct_blocks,most_probes_one_block,linear_entries,indexed_entries,anchor_comparisons
+chain,26877,21075,105,7380,1541163,113779,127277
+nearby,62471,46611,191,15660,4388045,252421,285982
+crossfire,85485,68197,219,27253,5199431,339927,397839

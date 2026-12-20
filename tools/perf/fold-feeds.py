@@ -127,6 +127,7 @@ def live(roots, seed, repeats, stream):
 
 if __name__ == "__main__":
     programs = {
+        "primary": (fixed, ["primary"], ["case", "hits", "shattered", "order", "state"]),
         "fixed": (fixed, ["primary", "fragments", "chain", "nearby", "crossfire"],
                   ["case", "hits", "shattered", "order", "state"]),
         "varied": (varied, ["nearby", "moving"], ["case", "seed", "bursts", "hits", "order", "state"]),
