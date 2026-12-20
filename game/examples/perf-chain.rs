@@ -239,9 +239,17 @@ fn run(now: u64, case: Case, posed: bool) -> (u64, u64) {
     // Subscribe only for the larger workload. Leave the original
     // single-target timing and event IDs unchanged.
     let history = yard.then(|| db.read(|r| r.strikes.subscribe()));
+    // Bound the optional Fold3 counter trace to the same work as the timer.
+    let feeds = std::env::var_os("CLASH_REPLAY_FEEDS").is_some();
+    if feeds {
+        eprintln!("feeds: start");
+    }
     let start = timer::Timer::start();
     strike::apply_shot(&db, ROUND, &req, &Winds::full(), now).unwrap();
     let us = start.finish();
+    if feeds {
+        eprintln!("feeds: end");
+    }
     let booms = grenade::take_booms();
     db.read(|r| {
         let retained: Vec<_> = r.strikes.iter().map(Result::unwrap).collect();

@@ -1,0 +1,200 @@
+--- a/src/store/txn.rs
++++ b/src/store/txn.rs
+@@ -948,14 +948,24 @@
+
+     /// A graph run only needs changes written by this transaction.
+     /// Preserve previously staged output, including during a rebuild.
+-    pub(crate) fn pull_changes<K, M>(&mut self, id: KeyspaceId<K, M>, out: &mut Register<K, M>)
+-    where
++    pub(crate) fn pull_changes<K, M>(
++        &mut self,
++        id: KeyspaceId<K, M>,
++        out: Option<&mut Register<K, M>>,
++    ) where
+         K: OrderedCodec + Clone + Send + Sync + 'static,
+         M: Merge,
+         M::Value: Codec + Sync + PartialEq,
+     {
+         if let Some(mut ks) = self.open_keyspace(id, false) {
+-            ks.run_changes(out);
++            if let Some(out) = out {
++                ks.run_changes(out);
++            } else {
++                // A source without graph children still has to settle its
++                // writes here for memory accounting and same-run reads.
++                // Subscribers consume the transaction, not this buffer.
++                ks.settle();
++            }
+         }
+     }
+
+@@ -1006,6 +1016,81 @@
+     use crate::store::{DurabilityPolicy, StoreBuilder};
+
+     const KS: KeyspaceId<u8, i64> = KeyspaceId::new(1);
++
++    #[test]
++    fn a_leaf_pull_accounts_for_unsorted_cancellations_before_operators_run() {
++        let store = StoreBuilder::new(DurabilityPolicy::NONE)
++            .keyspace(KS)
++            .build()
++            .unwrap();
++        let mut tx = store.begin().unwrap();
++        tx.keyspace(KS).absorb(2, Change::Insert(20)).unwrap();
++        let one = tx.memory_used();
++        assert!(one > 0);
++        let mut ks = tx.keyspace(KS);
++        ks.absorb(1, Change::Insert(10)).unwrap();
++        ks.absorb(2, Change::Delete(20)).unwrap();
++        assert!(tx.memory_used() > one);
++
++        // A read or end_run would settle the tail too late to free the
++        // cancelled entries' budget for operators in this same run.
++        tx.pull_changes(KS, None);
++        assert_eq!(tx.memory_used(), one);
++        assert_eq!(store.stats().tx_bytes, one);
++        assert_eq!(tx.keyspace(KS).get(&1).unwrap().as_deref(), Some(&10));
++        assert!(tx.keyspace(KS).get(&2).unwrap().is_none());
++    }
++
++    #[test]
++    fn leaf_tables_and_counts_publish_and_recover_their_net_changes() {
++        use crate::{OpDag, Tally};
++
++        const COUNTS: KeyspaceId<u8, Tally> = KeyspaceId::new(2);
++        let dir = std::env::temp_dir().join(format!("fold3-leaf-{}", std::process::id()));
++        std::fs::create_dir(&dir).unwrap();
++        let open = || {
++            let mut graph = OpDag::new();
++            graph.table(KS);
++            graph.multiset(COUNTS);
++            let store = graph
++                .declare(StoreBuilder::new(DurabilityPolicy::STRICT).dir(&dir))
++                .build()
++                .unwrap();
++            (graph, store)
++        };
++        {
++            let (mut graph, store) = open();
++            let (_, rows) = store.subscribe(KS);
++            let (_, counts) = store.subscribe(COUNTS);
++            let mut tx = store.begin().unwrap();
++            tx.keyspace(KS).set(1, Some(10)).unwrap();
++            tx.keyspace(COUNTS).add(1, 5).unwrap();
++            graph.run(&mut tx);
++            assert_eq!(tx.keyspace(KS).get_old(&1).unwrap().as_deref(), Some(&10));
++            assert!(rows.try_recv().unwrap().is_none());
++            assert!(counts.try_recv().unwrap().is_none());
++
++            tx.keyspace(KS).set(1, Some(11)).unwrap();
++            tx.keyspace(COUNTS).add(1, -2).unwrap();
++            graph.run(&mut tx);
++            assert_eq!(graph.held(), 0, "no multiset delta buffer is needed");
++            let epoch = store.finish(tx).unwrap().unwrap();
++            let row = rows.try_recv().unwrap().unwrap();
++            let count = counts.try_recv().unwrap().unwrap();
++            assert_eq!((row.epoch, count.epoch), (epoch, epoch));
++            assert!(matches!(row.changes.as_slice(), [(1, Change::Insert(11))]));
++            assert!(matches!(count.changes.as_slice(), [(1, Change::Insert(3))]));
++            assert!(rows.try_recv().unwrap().is_none());
++            assert!(counts.try_recv().unwrap().is_none());
++        }
++        {
++            let (_, store) = open();
++            let snap = store.snapshot();
++            assert_eq!(snap.get(KS, &1).unwrap().as_deref(), Some(&11));
++            assert_eq!(snap.get(COUNTS, &1).unwrap().as_deref(), Some(&3));
++        }
++        std::fs::remove_dir_all(&dir).unwrap();
++    }
+
+     #[test]
+     fn table_and_multiset_feeds_only_open_written_sources() {
+@@ -1065,7 +1150,7 @@
+         let mut tx = store.begin().unwrap();
+         let mut staged = Register::new();
+         staged.absorb_one(1, Change::Insert(10));
+-        tx.pull_changes(KS, &mut staged);
++        tx.pull_changes(KS, Some(&mut staged));
+         assert!(tx.overlay.is_empty());
+         assert!(matches!(
+             staged.drain().next(),
+@@ -1074,7 +1159,7 @@
+
+         tx.keyspace(KS).set(2, Some(20)).unwrap();
+         tx.reject(std::io::Error::other("abort"));
+-        tx.pull_changes(KS, &mut staged);
++        tx.pull_changes(KS, Some(&mut staged));
+         assert!(tx.overlay.is_empty());
+         assert!(staged.iter().next().is_none());
+         assert!(matches!(store.finish(tx), Err(Error::Rejected(_))));
+@@ -1087,7 +1172,7 @@
+         store
+             .begin()
+             .unwrap()
+-            .pull_changes(KS, &mut Register::new());
++            .pull_changes(KS, Some(&mut Register::new()));
+     }
+
+     #[test]
+@@ -1101,7 +1186,7 @@
+         store
+             .begin()
+             .unwrap()
+-            .pull_changes(wrong, &mut Register::new());
++            .pull_changes(wrong, Some(&mut Register::new()));
+     }
+
+     #[test]
+--- a/src/dataflow/graph.rs
++++ b/src/dataflow/graph.rs
+@@ -82,7 +82,7 @@
+ /// rebuild, its next chunk.
+ trait TableFeed: Send {
+     /// This run's changes to the table, into `out`.
+-    fn pull(&mut self, tx: &mut WriteTx, out: &mut dyn Any);
++    fn pull(&mut self, tx: &mut WriteTx, out: &mut dyn Any, emit: bool);
+     /// Start a rebuild: the table shows nothing until delivered.
+     fn hide(&mut self);
+     /// The next `n` rows as inserts, into `out`, showing them. Returns
+@@ -114,9 +114,9 @@
+     M::Value: Codec + Sync + Send + PartialEq,
+     M::Diff: Send,
+ {
+-    fn pull(&mut self, tx: &mut WriteTx, out: &mut dyn Any) {
++    fn pull(&mut self, tx: &mut WriteTx, out: &mut dyn Any, emit: bool) {
+         let out: &mut Register<K, M> = out.downcast_mut().expect("table delta type");
+-        tx.pull_changes(self.id, out);
++        tx.pull_changes(self.id, emit.then_some(out));
+     }
+
+     fn hide(&mut self) {
+@@ -173,9 +173,9 @@
+ where
+     T: OrderedCodec + Clone + Send + Sync + 'static,
+ {
+-    fn pull(&mut self, tx: &mut WriteTx, out: &mut dyn Any) {
++    fn pull(&mut self, tx: &mut WriteTx, out: &mut dyn Any, emit: bool) {
+         let out: &mut Bag<T> = out.downcast_mut().expect("multiset delta type");
+-        tx.pull_changes(self.id, &mut self.changes);
++        tx.pull_changes(self.id, emit.then_some(&mut self.changes));
+         for (row, change) in self.changes.drain() {
+             // a tally's change is the amount added
+             let Change::Insert(by) = change else {
+@@ -726,12 +726,15 @@
+     ///   takes no inputs but can output.
+     pub fn run(&mut self, tx: &mut WriteTx) {
+         for &t in &self.tables {
++            // Rebuilds can independently stage rows, including on a leaf.
++            // Omit only the creation of a new delta with no consumers.
++            let emit = !self.nodes[t].children.is_empty();
+             if let Kind::Source {
+                 staging,
+                 table: Some(feed),
+             } = &mut self.nodes[t].kind
+             {
+-                feed.pull(tx, staging.as_any_mut());
++                feed.pull(tx, staging.as_any_mut(), emit);
+                 if !staging.is_empty() {
+                     self.pending.insert(t);
+                 }

@@ -1,0 +1,197 @@
+--- a/src/store/txn.rs
++++ b/src/store/txn.rs
+@@ -943,28 +943,60 @@
+         M: Merge,
+         M::Value: Codec + Sync,
+     {
++        self.open_keyspace(id, true).expect("create if absent")
++    }
++
++    /// A graph run only needs changes written by this transaction.
++    /// Preserve previously staged output, including during a rebuild.
++    pub(crate) fn pull_changes<K, M>(&mut self, id: KeyspaceId<K, M>, out: &mut Register<K, M>)
++    where
++        K: OrderedCodec + Clone + Send + Sync + 'static,
++        M: Merge,
++        M::Value: Codec + Sync + PartialEq,
++    {
++        if let Some(mut ks) = self.open_keyspace(id, false) {
++            ks.run_changes(out);
++        }
++    }
++
++    fn open_keyspace<K, M>(
++        &mut self,
++        id: KeyspaceId<K, M>,
++        create: bool,
++    ) -> Option<Keyspace<'_, 'tx, K, M>>
++    where
++        K: OrderedCodec + Send + Sync + 'static,
++        M: Merge,
++        M::Value: Codec + Sync,
++    {
++        use std::collections::hash_map::Entry;
++
+         if self.state.check().is_err() {
+             // a failed tx will not commit, so its writes are dead weight
+             self.overlay.clear();
+         }
+-        let store = self.snapshot.store();
+-        let handle: &mut KeyspaceHandle<K, M> = self
+-            .overlay
+-            .entry(id.raw())
+-            .or_insert_with(|| {
+-                store.assert_declared::<K, M>(id.raw());
+-                Box::new(KeyspaceHandle::<K, M>::default())
+-            })
++        let handle = match self.overlay.entry(id.raw()) {
++            Entry::Occupied(e) => e.into_mut(),
++            Entry::Vacant(e) => {
++                // Even an empty feed must be declared with the right types.
++                self.snapshot.store().assert_declared::<K, M>(id.raw());
++                if !create {
++                    return None;
++                }
++                e.insert(Box::new(KeyspaceHandle::<K, M>::default()))
++            }
++        };
++        let handle: &mut KeyspaceHandle<K, M> = handle
+             .as_any_mut()
+             .downcast_mut()
+             .expect("keyspace id reused with a different type");
+-        Keyspace {
++        Some(Keyspace {
+             id,
+             runs: &mut handle.runs,
+             run: self.run,
+             state: &self.state,
+             snap: &self.snapshot,
+-        }
++        })
+     }
+ }
+
+@@ -974,6 +1006,103 @@
+     use crate::store::{DurabilityPolicy, StoreBuilder};
+
+     const KS: KeyspaceId<u8, i64> = KeyspaceId::new(1);
++
++    #[test]
++    fn table_and_multiset_feeds_only_open_written_sources() {
++        use crate::{OpDag, Sum, Tally, ops::Flatten};
++
++        const TAGS: KeyspaceId<(u8, i64), Tally> = KeyspaceId::new(2);
++        const TOTALS: KeyspaceId<u8, (i64, i64)> = KeyspaceId::new(3);
++        let mut g = OpDag::new();
++        let table = g.table(KS);
++        let rows = g.unary(table, Flatten::default());
++        let tags = g.multiset(TAGS);
++        g.nary(&[rows, tags], Sum::new(TOTALS));
++        let store = g
++            .declare(StoreBuilder::new(DurabilityPolicy::NONE))
++            .build()
++            .unwrap();
++        let mut tx = store.begin().unwrap();
++        g.run(&mut tx);
++        assert!(tx.overlay.is_empty());
++
++        // Out-of-order rows and a cancellation must settle before the pull.
++        let mut ks = tx.keyspace(KS);
++        ks.absorb(2, Change::Insert(8)).unwrap();
++        ks.absorb(1, Change::Insert(5)).unwrap();
++        ks.absorb(2, Change::Delete(8)).unwrap();
++        g.run(&mut tx);
++        assert!(!tx.overlay.contains_key(&TAGS.raw()));
++        assert!(tx.keyspace(TOTALS).get(&2).unwrap().is_none());
++
++        // A later run can open the untouched source. Earlier deltas must
++        // not be counted again, even when a sibling emits new rows.
++        tx.keyspace(TAGS).add((1, 3), 2).unwrap();
++        g.run(&mut tx);
++        g.run(&mut tx);
++        assert_eq!(
++            tx.keyspace(TOTALS).get(&1).unwrap().as_deref(),
++            Some(&(3, 11))
++        );
++        store.finish(tx).unwrap();
++
++        let mut tx = store.begin().unwrap();
++        tx.keyspace(TAGS).add((1, 3), -1).unwrap();
++        g.run(&mut tx);
++        assert!(!tx.overlay.contains_key(&KS.raw()));
++        assert_eq!(
++            tx.keyspace(TOTALS).get(&1).unwrap().as_deref(),
++            Some(&(2, 8))
++        );
++    }
++
++    #[test]
++    fn pulling_changes_preserves_staged_rows_and_discards_rejected_writes() {
++        let store = StoreBuilder::new(DurabilityPolicy::NONE)
++            .keyspace(KS)
++            .build()
++            .unwrap();
++        let mut tx = store.begin().unwrap();
++        let mut staged = Register::new();
++        staged.absorb_one(1, Change::Insert(10));
++        tx.pull_changes(KS, &mut staged);
++        assert!(tx.overlay.is_empty());
++        assert!(matches!(
++            staged.drain().next(),
++            Some((1, Change::Insert(10)))
++        ));
++
++        tx.keyspace(KS).set(2, Some(20)).unwrap();
++        tx.reject(std::io::Error::other("abort"));
++        tx.pull_changes(KS, &mut staged);
++        assert!(tx.overlay.is_empty());
++        assert!(staged.iter().next().is_none());
++        assert!(matches!(store.finish(tx), Err(Error::Rejected(_))));
++    }
++
++    #[test]
++    #[should_panic(expected = "keyspace 1 not declared")]
++    fn an_empty_feed_must_still_be_declared() {
++        let store = StoreBuilder::new(DurabilityPolicy::NONE).build().unwrap();
++        store
++            .begin()
++            .unwrap()
++            .pull_changes(KS, &mut Register::new());
++    }
++
++    #[test]
++    #[should_panic(expected = "keyspace 1 declared as")]
++    fn an_empty_feed_must_still_match_the_declared_types() {
++        let store = StoreBuilder::new(DurabilityPolicy::NONE)
++            .keyspace(KS)
++            .build()
++            .unwrap();
++        let wrong = KeyspaceId::<u16, i64>::new(KS.raw());
++        store
++            .begin()
++            .unwrap()
++            .pull_changes(wrong, &mut Register::new());
++    }
+
+     #[test]
+     fn reads_fall_through_to_snapshot_and_overlay_shadows() {
+--- a/src/dataflow/graph.rs
++++ b/src/dataflow/graph.rs
+@@ -116,7 +116,7 @@
+ {
+     fn pull(&mut self, tx: &mut WriteTx, out: &mut dyn Any) {
+         let out: &mut Register<K, M> = out.downcast_mut().expect("table delta type");
+-        tx.keyspace(self.id).run_changes(out);
++        tx.pull_changes(self.id, out);
+     }
+
+     fn hide(&mut self) {
+@@ -175,7 +175,7 @@
+ {
+     fn pull(&mut self, tx: &mut WriteTx, out: &mut dyn Any) {
+         let out: &mut Bag<T> = out.downcast_mut().expect("multiset delta type");
+-        tx.keyspace(self.id).run_changes(&mut self.changes);
++        tx.pull_changes(self.id, &mut self.changes);
+         for (row, change) in self.changes.drain() {
+             // a tally's change is the amount added
+             let Change::Insert(by) = change else {
