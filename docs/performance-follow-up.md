@@ -1,5 +1,7 @@
 # Clash performance fixes
 
+**Follow-up** — The next pass covers [grenade chains, Fold3 writes and grid persistence](performance-contention.md). The measurements on this page describe the branch through [c3ee6d8](https://github.com/urcades/clash/commit/c3ee6d8).
+
 The comparison point is [bb21a10](https://github.com/urcades/clash/commit/bb21a10adbe17dbad34d4476b450158ef750b67b). The complete set lives on [perf/clash-frame-time](https://github.com/urcades/clash/tree/perf/clash-frame-time). Use that branch to test the changes together. Nothing in this pass changes the save schema, the hit model, the simulation rate or the available maps.
 
 **Biggest wins in local tests.** On the shots that set off grenade chains, the first authoritative contact reply fell from 710–1,455 ms to 34–47 ms. The largest subsequent contact still took 566 ms in those trials. In clear non-explosive matches with zero bot fighters, skipping the unused helper brought median server CPU from 95.9% to 6.9% of one core. The three-bot runs below show why that saving cannot be extrapolated to a populated arena.
