@@ -7306,7 +7306,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, MEADOW ? "meadow" : TOWER ? "tower" : RANGE), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1&quivers=1" : Room.wsUrl(location, arenaId, MEADOW ? "meadow" : TOWER ? "tower" : RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's

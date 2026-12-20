@@ -529,6 +529,7 @@ struct IListener {
     all: Arc<AtomicBool>,
     phase: IPhase,
     deltas: bool,
+    quivers: bool,
     floor_epoch: u64,
     packed: bool,
     // Last keyed snapshot or patch per armour piece, and surviving cells.
@@ -548,8 +549,9 @@ pub(crate) struct ItemsMemo {
     stands: Option<Arc<FreshSent>>,
     fresh: HashMap<ItemId, Arc<Vec<ItemVoxel>>>,
     builds: HashMap<BodyId, crate::build::Build>,
-    floor: Option<Arc<String>>,
-    floor_frame: Option<Arc<Prepared>>,
+    floor_rows: Option<s::FloorRows>,
+    floor: [Option<Arc<String>>; 2],
+    floor_frame: [Option<Arc<Prepared>>; 2],
     worn: HashMap<ItemId, Option<Arc<Prepared>>>,
     keys: HashMap<ItemId, Vec<u16>>,
     armour: BTreeSet<ItemId>,
@@ -640,19 +642,22 @@ impl ItemsMemo {
         self.stored(r, item)
     }
 
-    fn floor(&mut self, r: &ArenaRead<'_>) -> fold3::Result<Arc<String>> {
-        if self.floor.is_none() {
-            let (frame, armour) = s::floor_with_armour(r)?;
-            self.floor = Some(Arc::new(frame));
-            self.armour = armour;
-        }
-        Ok(self.floor.clone().unwrap_or_default())
+    fn floor(&mut self, r: &ArenaRead<'_>, ranges: bool) -> fold3::Result<Arc<String>> {
+        let rows = match &self.floor_rows {
+            Some(rows) => rows,
+            None => {
+                let (rows, armour) = s::floor_with_armour(r)?;
+                self.armour = armour;
+                self.floor_rows.insert(rows)
+            }
+        };
+        Ok(self.floor[usize::from(ranges)].get_or_insert_with(|| Arc::new(rows.frame(ranges))).clone())
     }
 
     fn armour(&mut self, r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<bool> {
         // The head and a weapon can both use part zero. Only a worn
         // piece backed by table rows can receive sparse updates.
-        if self.floor.is_some() || self.armour.contains(&item) {
+        if self.floor_rows.is_some() || self.armour.contains(&item) {
             return Ok(self.armour.contains(&item));
         }
         let armour = r.items.get(&item)?.is_some_and(|row| matches!(row.at, crate::schema::Place::Armour { .. }));
@@ -739,11 +744,16 @@ impl ArmourEdits {
     }
 }
 
-/// What one round sends a page.
-enum ItemOut {
-    Bulk(Arc<Prepared>),
-    Bytes(Arc<Prepared>),
-    Text(Arc<Prepared>),
+// Hand off frames already drained in this round together. Each remains
+// independently encoded and compressed. Bound the number in a handoff so a
+// large inventory does not hold up the first writes of a full resync.
+const INVENTORY_BATCH: usize = 16;
+
+fn send_inventory(out: &Outbox, frames: &[Arc<Prepared>]) -> bool {
+    frames.chunks(INVENTORY_BATCH).all(|group| match group {
+        [one] => out.prepared(one),
+        _ => out.prepared_batch(&PreparedBatch::new(group.iter().map(AsRef::as_ref).collect())),
+    })
 }
 
 // A Fold3 commit containing only ammunition transitions cannot change
@@ -778,7 +788,7 @@ impl Items {
     fn pend(&self, id: u64, out: &Outbox, want: Arc<AtomicBool>, all: Arc<AtomicBool>) {
         lock(&self.listeners).push(IListener {
             id, out: out.clone(), want, all, phase: IPhase::Pending(Vec::new()),
-            deltas: false, floor_epoch: 0, packed: false, baselines: HashMap::new(),
+            deltas: false, quivers: false, floor_epoch: 0, packed: false, baselines: HashMap::new(),
         });
     }
 
@@ -875,6 +885,9 @@ impl Items {
     /// the last, then, for each page that wants items, what it is sent.
     fn round(&self, db: &Db<Arena>, seen: Vec<(u64, Vec<ItemId>, bool)>, ammo: &[(u64, Prepared)], edits: HashMap<ItemId, ArmourEdits>) {
         let mut g = lock(&self.listeners);
+        // Most listeners have the same starting epoch or need every
+        // delta. Share frame references for those on the same boundary.
+        let mut batches = HashMap::new();
         let mut any = false;
         for l in g.iter_mut() {
             match &mut l.phase {
@@ -892,19 +905,27 @@ impl Items {
                     // A snapshot may already include later commits still
                     // queued in the subscription. Never replay them over it.
                     let all = l.all.load(Ordering::Acquire);
-                    for (epoch, frame) in ammo {
-                        if *epoch <= l.floor_epoch {
-                            continue;
-                        }
+                    let first = ammo.partition_point(|(epoch, _)| *epoch <= l.floor_epoch);
+                    if first < ammo.len() {
                         if !l.deltas || *moved || all || last_floor.is_none() {
                             *moved = true;
-                            break;
+                        } else {
+                            for start in (first..ammo.len()).step_by(INVENTORY_BATCH) {
+                                let end = (start + INVENTORY_BATCH).min(ammo.len());
+                                if end == start + 1 {
+                                    l.out.prepared(&ammo[start].1);
+                                } else {
+                                    let group = batches.entry(start).or_insert_with(|| {
+                                        PreparedBatch::new(ammo[start..end].iter().map(|(_, frame)| frame).collect())
+                                    });
+                                    l.out.prepared_batch(group);
+                                }
+                            }
+                            l.floor_epoch = ammo[ammo.len() - 1].0;
+                            // A reload can restore the last full inventory
+                            // exactly. Invalidate equality once per drain.
+                            *last_floor = Some(Arc::new(String::new()));
                         }
-                        l.out.prepared(frame);
-                        l.floor_epoch = *epoch;
-                        // Invalidate equality with the previous full frame:
-                        // a reload may restore exactly that inventory.
-                        *last_floor = Some(Arc::new(String::new()));
                     }
                     any |= all || *moved || !touched.is_empty() || last_floor.is_none();
                 }
@@ -933,10 +954,7 @@ impl Items {
             let o = &outs[i];
             i += 1;
             match o {
-                Ok(list) => list.iter().all(|m| match m {
-                    ItemOut::Bulk(p) => l.out.prepared(p),
-                    ItemOut::Bytes(p) | ItemOut::Text(p) => l.out.prepared(p),
-                }),
+                Ok(list) => send_inventory(&l.out, list),
                 Err(e) => {
                     error(&l.out, &format!("could not read the items: {e}"));
                     false
@@ -947,7 +965,7 @@ impl Items {
 
     /// One page's round (the old per-page thread's body, its reads kept
     /// in `memo`).
-    fn page(r: &ArenaRead<'_>, memo: &mut ItemsMemo, l: &mut IListener, epoch: u64) -> Result<Vec<ItemOut>, String> {
+    fn page(r: &ArenaRead<'_>, memo: &mut ItemsMemo, l: &mut IListener, epoch: u64) -> Result<Vec<Arc<Prepared>>, String> {
         let IPhase::Live { touched, moved, last_floor, fresh_sent, .. } = &mut l.phase else {
             return Ok(Vec::new());
         };
@@ -970,7 +988,7 @@ impl Items {
                         && let Some(edits) = memo.edits.get_mut(item)
                         && let Some(frame) = edits.patch(*item, base)
                     {
-                        out.push(ItemOut::Bulk(frame));
+                        out.push(frame);
                         continue;
                     }
                     v.push((*item, memo.stored(r, *item)?));
@@ -983,7 +1001,7 @@ impl Items {
             if everything || moved || !touched.is_empty() {
                 s::fresh_sends_in(r, &mut sends, fresh_sent, &touched, memo)?;
             }
-            let floor = if everything || moved || last_floor.is_none() { Some(memo.floor(r)?) } else { None };
+            let floor = if everything || moved || last_floor.is_none() { Some(memo.floor(r, l.quivers)?) } else { None };
             // A full resync can race the commit removing the last row.
             // An empty worn piece has no group in item_voxels.iter().
             if everything && l.packed {
@@ -1008,19 +1026,17 @@ impl Items {
         let (sends, floor, worn) = read.map_err(|e| e.to_string())?;
         for (item, voxels) in &sends {
             let frame = memo.encoded(l.packed, &mut l.baselines, epoch, *item, voxels);
-            out.push(if everything { ItemOut::Bytes(frame) } else { ItemOut::Bulk(frame) });
+            out.push(frame);
         }
-        for w in worn {
-            out.push(ItemOut::Text(w));
-        }
+        out.extend(worn);
         if floor.is_some() { l.floor_epoch = epoch; }
         if let Some(f) = floor
             && (everything || last_floor.as_deref() != Some(&*f))
         {
             // All pages in this round share one read. Reuse both the
             // bytes and the lazy deflate result across interested pages.
-            let frame = memo.floor_frame.get_or_insert_with(|| Arc::new(Prepared::text(&f)));
-            out.push(ItemOut::Text(frame.clone()));
+            let frame = memo.floor_frame[usize::from(l.quivers)].get_or_insert_with(|| Arc::new(Prepared::text(&f)));
+            out.push(frame.clone());
             *last_floor = Some(f);
         }
         Ok(out)
@@ -1535,6 +1551,12 @@ impl Conn {
         self.hub.texts[kind as usize].start(self.id, since, first);
     }
 
+    pub(crate) fn enable_quiver_ranges(&self) {
+        if let Some(l) = lock(&self.hub.items.listeners).iter_mut().find(|l| l.id == self.id) {
+            l.quivers = true;
+        }
+    }
+
     pub(crate) fn enable_ammo_deltas(&self) {
         if let Some(l) = lock(&self.hub.items.listeners).iter_mut().find(|l| l.id == self.id) {
             l.deltas = true;
@@ -1760,6 +1782,55 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), encode(&Frame::Text(full)));
         db.write(|tx| tx.items.remove(&71)).unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), encode(&Frame::Text(empty)));
+    }
+
+    #[test]
+    fn mixed_quiver_layouts_and_mid_burst_ammo_epochs() {
+        use crate::schema::{ItemRow, Place};
+        let db = crate::schema::memory();
+        db.write(|tx| {
+            for slot in 0..4 {
+                tx.items.upsert(100 + u32::from(slot), ItemRow {
+                    weapon: crate::gun::RIFLE_ROUND.into(), home: -1, at: Place::Quiver { bow: 9, slot },
+                })?;
+            }
+            Ok(())
+        }).unwrap();
+        let items = Items { listeners: Mutex::new(Vec::new()) };
+        let add = |id| {
+            let (tx, rx) = channel();
+            items.pend(id, &Outbox::test(tx), Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+            items.start(id, 0);
+            rx
+        };
+        let old = add(1);
+        let new = add(2);
+        lock(&items.listeners)[1].quivers = true;
+        items.round(&db, vec![], &[], HashMap::new());
+        let plain = db.read(s::floor_frame).unwrap();
+        let compact = plain.replace("0 100 9 0\n0 101 9 1\n0 102 9 2\n0 103 9 3\n", "6 100 9 0 4\n");
+        assert_ne!(plain, compact);
+        assert_eq!(old.try_recv().unwrap(), encode(&Frame::Text(plain)));
+        assert_eq!(new.try_recv().unwrap(), encode(&Frame::Text(compact)));
+        {
+            let mut listeners = lock(&items.listeners);
+            listeners[0].deltas = true;
+            listeners[1].deltas = true;
+            listeners[0].floor_epoch = 7;
+            listeners[1].floor_epoch = 12;
+        }
+        let line = |i| format!("arrows~\narrows\n-1 {i}\n");
+        let ammo: Vec<_> = (1..=45).map(|i| (i, Prepared::text(&line(i)))).collect();
+        // Drain twice. Covered deltas must never be replayed.
+        for _ in 0..2 {
+            items.round(&db, vec![], &ammo, HashMap::new());
+        }
+        for (rx, from) in [(old, 8), (new, 13)] {
+            for i in from..=45 {
+                assert_eq!(rx.try_recv().unwrap(), encode(&Frame::Text(line(i))));
+            }
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]
