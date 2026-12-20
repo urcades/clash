@@ -321,3 +321,164 @@ impl StrikeTimer {
         }
     }
 }
+
+/// One stack per synchronous grenade chain. Push only after the place
+/// breaks successfully, so a refused nested grenade leaves no frame.
+#[derive(Default)]
+pub(crate) struct Detonations(Vec<Detonation>);
+
+#[derive(Clone, Copy)]
+pub(crate) struct Boundary {
+    wall: Instant,
+    cpu_ns: Option<u64>,
+}
+
+impl Boundary {
+    fn sample() -> Self {
+        Self { wall: Instant::now(), cpu_ns: Schedule::sample().map(|s| s.cpu_ns) }
+    }
+
+    fn since(self, start: Self) -> Span {
+        Span {
+            wall: self.wall.saturating_duration_since(start.wall),
+            cpu_ns: self.cpu_ns.zip(start.cpu_ns).map(|(end, begin)| end.saturating_sub(begin)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Span {
+    wall: Duration,
+    cpu_ns: Option<u64>,
+}
+
+impl Span {
+    const ZERO: Self = Self { wall: Duration::ZERO, cpu_ns: Some(0) };
+
+    fn without(self, children: Self) -> Self {
+        Self {
+            wall: self.wall.saturating_sub(children.wall),
+            cpu_ns: self.cpu_ns.zip(children.cpu_ns).map(|(all, nested)| all.saturating_sub(nested)),
+        }
+    }
+
+    fn add(&mut self, child: Self) {
+        self.wall += child.wall;
+        self.cpu_ns = self.cpu_ns.zip(child.cpu_ns).map(|(a, b)| a + b);
+    }
+}
+
+struct Detonation {
+    item: crate::schema::ItemId,
+    start: Boundary,
+    phase: Boundary,
+    broken: Span,
+    fragments: Span,
+    children: Span,
+}
+
+impl Detonation {
+    fn pressure_at(&mut self, now: Boundary) {
+        self.fragments = now.since(self.phase).without(self.children);
+        self.phase = now;
+        self.children = Span::ZERO;
+    }
+}
+
+struct DetonationCost {
+    item: crate::schema::ItemId,
+    parent: crate::schema::ItemId,
+    broken: Span,
+    fragments: Span,
+    pressure: Span,
+    inclusive: Span,
+}
+
+impl DetonationCost {
+    fn report(&self) {
+        use std::fmt::Write;
+        let mut line = format!("stats: detonation item={} parent={}", self.item, self.parent);
+        for (name, span) in [("break", self.broken), ("fragments", self.fragments), ("pressure", self.pressure), ("inclusive", self.inclusive)] {
+            let _ = write!(line, " {name}_us={}", us(span.wall));
+            if let Some(ns) = span.cpu_ns {
+                let _ = write!(line, " {name}_cpu_us={}", ns / 1000);
+            }
+        }
+        println!("{line}");
+    }
+}
+
+impl Detonations {
+    pub(crate) fn start() -> Option<Boundary> {
+        on().then(Boundary::sample)
+    }
+
+    pub(crate) fn fragments(&mut self, item: crate::schema::ItemId, start: Option<Boundary>) {
+        if let Some(start) = start {
+            self.push(item, start, Boundary::sample());
+        }
+    }
+
+    fn push(&mut self, item: crate::schema::ItemId, start: Boundary, now: Boundary) {
+        self.0.push(Detonation { item, start, phase: now, broken: now.since(start), fragments: Span::ZERO, children: Span::ZERO });
+    }
+
+    pub(crate) fn pressure(&mut self) {
+        if let Some(frame) = self.0.last_mut() {
+            frame.pressure_at(Boundary::sample());
+        }
+    }
+
+    pub(crate) fn finish(&mut self) {
+        if !self.0.is_empty() {
+            self.finish_at(Boundary::sample()).report();
+        }
+    }
+
+    fn finish_at(&mut self, now: Boundary) -> DetonationCost {
+        let frame = self.0.pop().expect("a detonation in progress");
+        let inclusive = now.since(frame.start);
+        // A child's inclusive interval already covers its descendants.
+        // Debit it once, to the phase in which its parent is suspended.
+        let parent = self.0.last_mut().map_or(0, |outer| {
+            outer.children.add(inclusive);
+            outer.item
+        });
+        DetonationCost {
+            item: frame.item, parent, broken: frame.broken, fragments: frame.fragments,
+            pressure: now.since(frame.phase).without(frame.children), inclusive,
+        }
+    }
+}
+
+#[test]
+fn detonation_phases_exclude_nested_fragments_and_pressure() {
+    let base = Instant::now();
+    let at = |n| Boundary { wall: base + Duration::from_micros(n), cpu_ns: Some(n * 700) };
+    let mut chain = Detonations::default();
+    chain.push(1, at(0), at(5));
+    chain.push(2, at(10), at(12));
+    chain.0.last_mut().unwrap().pressure_at(at(15));
+    chain.push(3, at(16), at(17));
+    chain.0.last_mut().unwrap().pressure_at(at(18));
+    let grandchild = chain.finish_at(at(20));
+    let child = chain.finish_at(at(25));
+    chain.0.last_mut().unwrap().pressure_at(at(35));
+    chain.push(4, at(40), at(42));
+    chain.0.last_mut().unwrap().pressure_at(at(44));
+    let sibling = chain.finish_at(at(50));
+    let root = chain.finish_at(at(60));
+    for (row, parent, times) in [
+        (grandchild, 2, [1, 1, 2, 4]),
+        (child, 1, [2, 3, 6, 15]),
+        (sibling, 1, [2, 2, 6, 10]),
+        (root, 0, [5, 15, 15, 60]),
+    ] {
+        assert_eq!(row.parent, parent);
+        for (phase, expected) in [row.broken, row.fragments, row.pressure, row.inclusive].into_iter().zip(times) {
+            assert_eq!(us(phase.wall), expected);
+            assert_eq!(phase.cpu_ns, Some(expected * 700));
+        }
+    }
+    assert!(chain.0.is_empty());
+}
