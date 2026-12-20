@@ -1,6 +1,6 @@
 --- a/src/store/table.rs
 +++ b/src/store/table.rs
-@@ -252,6 +252,66 @@
+@@ -252,6 +252,75 @@
      let (key, at) = field(at)?;
      let (value, next) = field(at)?;
      Ok(Some((key, value, next)))
@@ -28,6 +28,7 @@
 +        if cached && data.len() >= 256 {
 +            let mut at = 0;
 +            let mut count = 0;
++            let mut previous: Option<&[u8]> = None;
 +            while at < data.len() {
 +                let Ok(Some((key, _, next))) = entry_at(&data, at) else {
 +                    // Fall back to the original scan. A malformed entry
@@ -35,6 +36,14 @@
 +                    anchors.clear();
 +                    break;
 +                };
++                // A checksum alone cannot establish strict key order.
++                // Do not jump over an earlier match in a malformed run.
++                let current = &data[key.clone()];
++                if previous.is_some_and(|last| last >= current) {
++                    anchors.clear();
++                    break;
++                }
++                previous = Some(current);
 +                if count % 8 == 0 && at != 0 {
 +                    // BlockHandle::len includes the CRC and fits in u32.
 +                    anchors.push(key.start as u32..key.end as u32);
@@ -67,7 +76,7 @@
  }
 
  impl Table {
-@@ -430,7 +490,7 @@
+@@ -430,7 +499,7 @@
          ks: u64,
          key: &[u8],
          cache: &BlockCache,
@@ -76,7 +85,7 @@
          let Some(blocks) = self.index.get(&ks) else {
              return Ok(None);
          };
-@@ -441,13 +501,13 @@
+@@ -441,13 +510,13 @@
              return Ok(None);
          };
          let block = self.block(handle, Some(cache))?;
@@ -92,7 +101,7 @@
                  std::cmp::Ordering::Greater => break,
              }
          }
-@@ -459,7 +519,7 @@
+@@ -459,7 +528,7 @@
      }
 
      /// A block's entries, from the cache if one is given, else from disk.
@@ -101,7 +110,7 @@
          let read = || {
              let mut buf = vec![0u8; handle.len as usize];
              self.file
-@@ -470,7 +530,7 @@
+@@ -470,7 +539,7 @@
                  return Err(self.corrupt(handle.offset, "block checksum mismatch"));
              }
              buf.truncate(buf.len() - 4);
@@ -110,7 +119,7 @@
          };
          match cache {
              Some(cache) => cache.get_or_load((self.number, handle.offset), read),
-@@ -503,7 +563,7 @@
+@@ -503,7 +572,7 @@
      cache: Option<&'a BlockCache>,
      /// The loaded block's index; `blocks.len()` once exhausted.
      bi: usize,
@@ -119,7 +128,7 @@
      /// The current entry: key range, value range, next entry's offset.
      cur: Option<(Range<usize>, Range<usize>, usize)>,
      started: bool,
-@@ -559,6 +619,16 @@
+@@ -559,6 +628,16 @@
              .max(self.bi);
          if target != self.bi {
              self.load(target)?;
@@ -136,7 +145,7 @@
          }
          while self.current().is_some_and(|(k, _)| k < probe) {
              self.advance()?;
-@@ -683,7 +753,7 @@
+@@ -683,7 +762,7 @@
      used: usize,
      tick: u64,
      /// (table number, block offset) -> (block, last use)
@@ -145,7 +154,7 @@
      /// last use -> block key, oldest first
      lru: BTreeMap<u64, (u64, u64)>,
      /// Blocks read from disk, for tests.
-@@ -707,8 +777,8 @@
+@@ -707,8 +786,8 @@
      fn get_or_load(
          &self,
          key: (u64, u64),
@@ -156,7 +165,7 @@
          {
              let mut inner = self.lock();
              let inner = &mut *inner;
-@@ -731,9 +801,9 @@
+@@ -731,9 +810,9 @@
          inner.tick += 1;
          if let Some((old, used)) = inner.blocks.remove(&key) {
              inner.lru.remove(&used);
@@ -169,7 +178,7 @@
          inner.blocks.insert(key, (block.clone(), inner.tick));
          inner.lru.insert(inner.tick, key);
          while inner.used > self.capacity {
-@@ -741,7 +811,7 @@
+@@ -741,7 +820,7 @@
                  break;
              };
              let (evicted, _) = inner.blocks.remove(&oldest).expect("lru tracks blocks");
@@ -178,7 +187,7 @@
          }
          Ok(block)
      }
-@@ -754,7 +824,7 @@
+@@ -754,7 +833,7 @@
              .blocks
              .iter()
              .filter(|((n, _), _)| *n == number)
@@ -187,7 +196,7 @@
              .collect();
          for (key, len, used) in dead {
              inner.blocks.remove(&key);
-@@ -763,7 +833,7 @@
+@@ -763,7 +842,7 @@
          }
      }
 
@@ -196,7 +205,7 @@
      pub fn used(&self) -> usize {
          self.lock().used
      }
-@@ -800,6 +870,73 @@
+@@ -800,6 +879,89 @@
          b.begin_keyspace(5).unwrap();
          b.push(&key(7), TOMBSTONE).unwrap();
          b.finish(42).unwrap();
@@ -249,6 +258,22 @@
 +        cache.forget(2);
 +        assert_eq!(cache.used(), 0);
 +        std::fs::remove_file(&path).unwrap();
++    }
++
++    #[test]
++    fn duplicate_or_decreasing_keys_disable_sparse_seeks() {
++        for replacement in [14, 15] {
++            let mut bytes = Vec::new();
++            for i in 0..32 {
++                bytes.extend(4u32.to_le_bytes());
++                bytes.extend(key(if i == 16 { replacement } else { i }));
++                bytes.extend(1u32.to_le_bytes());
++                bytes.push(0);
++            }
++            let block = Block::new(bytes, true);
++            assert!(block.anchors.is_empty());
++            assert_eq!(block.start_for(&key(15)), 0);
++        }
 +    }
 +
 +    #[test]
