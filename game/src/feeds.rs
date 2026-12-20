@@ -1,7 +1,7 @@
 //! (Performance pass, slice 3) Each update built once: one broadcaster per
 //! store. Every page on a store used to run its own forwarding threads, each
 //! re-reading and re-formatting the same frame on every commit; now one
-//! thread per frame kind per store builds it once and hands the same bytes
+//! worker per source or related group of sources hands the same bytes
 //! to every page that needs them.
 //!
 //! Each negotiated format is encoded once per shared baseline. Nothing
@@ -115,15 +115,10 @@ impl<A: Send + 'static, B: Send + 'static, C: Send + 'static> Wake for (Subscrip
 
 type ItemChange = (ItemId, Change<crate::schema::ItemRow>);
 
-// Firing a round doesn't touch the rack or the carried/worn item
-// projection. In particular, don't weigh every armour voxel per pellet.
-struct RackWake(Subscription<ItemChange>);
-impl Wake for RackWake {
-    fn wait(&self) -> Result<Option<u64>, ()> {
-        collect(&self.0, POLL, |(_, c)| {
-            c.before().into_iter().chain(c.after()).any(|r| matches!(r.at, crate::schema::Place::Rack(_)))
-        })
-    }
+// Check both sides of a move. Taking the last weapon off the rack is
+// just as visible as putting one on it.
+fn touches_rack(change: &Change<crate::schema::ItemRow>) -> bool {
+    change.before().into_iter().chain(change.after()).any(|r| matches!(r.at, crate::schema::Place::Rack(_)))
 }
 
 // The wound frame only consults items to find a plugged wound. Keep
@@ -274,7 +269,7 @@ impl<S: Send + Sync + 'static> Feed<S> {
     }
 
     fn forward(self: Arc<Self>, sub: impl Wake, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>, mut pace: Option<SnapshotPacer>) {
-        crate::place::spawn(move || {
+        crate::place::spawn_named(self.what, move || {
             let mut covered = None;
             while !stop.load(Ordering::Relaxed) {
                 let epoch = match sub.wait() {
@@ -780,11 +775,12 @@ impl Items {
     fn run(
         self: Arc<Self>,
         voxels_sub: Subscription<((ItemId, u16), Change<ItemVoxel>)>,
-        items_sub: Subscription<(ItemId, Change<crate::schema::ItemRow>)>,
+        items_sub: Subscription<ItemChange>,
+        rack: Arc<Feed<String>>,
         db: Weak<Db<Arena>>,
         stop: Arc<AtomicBool>,
     ) {
-        crate::place::spawn(move || {
+        crate::place::spawn_named("inventory", move || {
             let mut pace = SnapshotPacer::default();
             while !stop.load(Ordering::Relaxed) {
                 let mut seen: Vec<(u64, Vec<ItemId>, bool)> = Vec::new();
@@ -815,9 +811,11 @@ impl Items {
                         Err(_) => return,
                     }
                 }
+                let mut rack_changed = false;
                 let mut ammo = Vec::new();
                 let mut next = first;
                 while let Some(c) = next {
+                    rack_changed |= c.changes.iter().any(|(_, change)| touches_rack(change));
                     if let Some(line) = ammo_delta(&c.changes) {
                         ammo.push((c.epoch, Prepared::text(&line)));
                     } else {
@@ -829,6 +827,15 @@ impl Items {
                     };
                 }
                 let Some(db) = db.upgrade() else { break };
+                // The inventory worker already consumes every item move,
+                // including when nobody wants the full inventory.
+                if rack_changed {
+                    let (epoch, built) = {
+                        let snap = db.snapshot();
+                        (snap.epoch(), (rack.read)(&db.at(&snap)))
+                    };
+                    rack.publish(epoch, built);
+                }
                 self.round(&db, seen, &ammo, edits);
             }
         });
@@ -1223,13 +1230,107 @@ fn pieces_diff(last: &Lines, now: &Lines) -> Option<String> {
     s::pieces_delta(last, now)
 }
 
-// Damage increments growth tallies stored alongside the global knobs.
-// Leave the figures and look subscriptions intact. Only rebuild the full
-// tuning frame if a declared knob changed (including a removed override).
-struct KnobWake(Subscription<(String, Change<i64>)>);
-impl Wake for KnobWake {
-    fn wait(&self) -> Result<Option<u64>, ()> {
-        collect(&self.0, POLL, |(key, _)| crate::tuning::is_knob(key))
+// A fragment can increment muscle growth on every strike. The three
+// consumers of `tuning` need only the latest figures, looks and actual
+// knobs. Drain the commit stream once, then build the affected frames
+// together. Do not apply this to ordered injury or item deltas.
+#[derive(Default)]
+struct CharacterChanges {
+    figures: bool,
+    looks: bool,
+    knobs: bool,
+}
+
+impl CharacterChanges {
+    fn tuning(&mut self, key: &str) {
+        if crate::tuning::is_knob(key) {
+            self.knobs = true;
+        } else if let Some((_, field)) = key.strip_prefix("body.").and_then(|s| s.split_once('.')) {
+            self.figures |= crate::build::NAMES.contains(&field);
+            self.looks |= field == "look";
+        }
+    }
+}
+
+type TableUpdates<K, V> = Subscription<(K, Change<V>)>;
+
+struct Characters {
+    tuning: TableUpdates<String, i64>,
+    baseline: TableUpdates<(BodyId, crate::schema::PartIx, crate::schema::Tissue), u32>,
+    bodies: TableUpdates<BodyId, crate::schema::BodyRow>,
+    profiles: TableUpdates<BodyId, crate::schema::Profile>,
+    figures: Arc<Feed<String>>,
+    kinds: Arc<Feed<String>>,
+    knobs: Arc<Feed<String>>,
+}
+
+impl Characters {
+    fn subscribe(r: &ArenaRead<'_>, texts: &[Arc<Feed<String>>]) -> Self {
+        Self {
+            tuning: r.tuning.subscribe(),
+            baseline: r.baseline.subscribe(),
+            bodies: r.bodies.subscribe(),
+            profiles: r.profiles.subscribe(),
+            figures: texts[Text::Figures as usize].clone(),
+            kinds: texts[Text::Kind as usize].clone(),
+            knobs: texts[Text::Tuning as usize].clone(),
+        }
+    }
+
+    fn changes(&self, timeout: Duration) -> Result<CharacterChanges, ()> {
+        let mut dirty = CharacterChanges::default();
+        let mut next = self.tuning.recv_timeout(timeout).map_err(|_| ())?;
+        while let Some(c) = next {
+            for (key, _) in c.changes {
+                dirty.tuning(&key);
+            }
+            next = self.tuning.try_recv().map_err(|_| ())?;
+        }
+        // Both reads use the body list and profiles. Always drain both,
+        // including when a tuning change already selected the same frame.
+        let bodies = collect(&self.bodies, Duration::ZERO, |_| true)?;
+        let profiles = collect(&self.profiles, Duration::ZERO, |_| true)?;
+        let baseline = collect(&self.baseline, Duration::ZERO, |_| true)?;
+        dirty.looks |= bodies.is_some() || profiles.is_some();
+        dirty.figures |= bodies.is_some() || profiles.is_some() || baseline.is_some();
+        Ok(dirty)
+    }
+
+    fn run(self, db: Weak<Db<Arena>>, stop: Arc<AtomicBool>) {
+        crate::place::spawn_named("characters", move || {
+            let mut pace = SnapshotPacer::default();
+            while !stop.load(Ordering::Relaxed) {
+                // Sleep before the next wait so a long burst cannot wake
+                // this worker once for each per-hit growth tally. After
+                // idle, a tuning change wakes the worker immediately.
+                let wait = pace.remaining(Instant::now());
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
+                let Ok(dirty) = self.changes((FRAME / 2).saturating_sub(wait)) else { break };
+                if !dirty.figures && !dirty.looks && !dirty.knobs {
+                    continue;
+                }
+                pace.0 = Some(Instant::now());
+                let Some(db) = db.upgrade() else { break };
+                let feeds = [
+                    (dirty.figures, &self.figures),
+                    (dirty.looks, &self.kinds),
+                    (dirty.knobs, &self.knobs),
+                ];
+                let (epoch, frames) = {
+                    let snap = db.snapshot();
+                    let r = db.at(&snap);
+                    (snap.epoch(), feeds.map(|(changed, feed)| changed.then(|| (feed.read)(&r))))
+                };
+                drop(db);
+                for ((_, feed), frame) in feeds.into_iter().zip(frames) {
+                    if let Some(frame) = frame {
+                        feed.publish(epoch, frame);
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -1293,7 +1394,6 @@ impl Hub {
             hub.pieces.clone().run(r.pieces.subscribe(), w.clone(), st.clone());
             // `holds` names each item's weapon, so it follows `items` too
             t(Text::Holds).run(EquipmentWake(r.holds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
-            t(Text::Rack).run(RackWake(r.items.subscribe()), w.clone(), st.clone());
             t(Text::Blocks).run(r.place_changes.subscribe(), w.clone(), st.clone());
             t(Text::Water).run((r.water.subscribe(), r.sluice.subscribe()), w.clone(), st.clone());
             t(Text::Float).snapshots(EquipmentWake(r.intact.subscribe(), r.items.subscribe()), w.clone(), st.clone());
@@ -1302,13 +1402,7 @@ impl Hub {
             t(Text::Breaks).run(r.breaks.subscribe(), w.clone(), st.clone());
             t(Text::Eyes).run(r.shut.subscribe(), w.clone(), st.clone());
             t(Text::Deaths).run(r.deaths.subscribe(), w.clone(), st.clone());
-            // a body's figures are kept in `tuning`, its weight in `baseline`
-            t(Text::Figures).run((r.tuning.subscribe(), r.baseline.subscribe()), w.clone(), st.clone());
-            // (creatures 1a: each body's make, from `profiles`; a corpse's
-            // comes and goes with its body row)
-            // (outfits: and `tuning`, where a body's chosen look is kept: without
-            // it a look chosen on the new-game screens reached no page)
-            t(Text::Kind).run((r.profiles.subscribe(), r.bodies.subscribe(), r.tuning.subscribe()), w.clone(), st.clone());
+            Characters::subscribe(r, &hub.texts).run(w.clone(), st.clone());
             // (blood, slice 1) the frame names who is undead, from `profiles`
             t(Text::Blood).snapshots((r.blood.subscribe(), r.profiles.subscribe()), w.clone(), st.clone());
             // (slice 4) retching and breath follow their rows and the wounds
@@ -1321,11 +1415,10 @@ impl Hub {
             // (the bow, slice 3: and `items`: an arrow lodged in a wound,
             // or pulled from it, changes its line)
             t(Text::Wounds).snapshots(WoundsWake(r.wounds.subscribe(), r.items.subscribe()), w.clone(), st.clone());
-            t(Text::Tuning).run(KnobWake(r.tuning.subscribe()), w.clone(), st.clone());
             // the caps frame carries `part_works`, `caps` and the lung
             // share (from `intact`)
             t(Text::Caps).snapshots((r.caps.subscribe(), r.part_works.subscribe(), r.intact.subscribe()), w.clone(), st.clone());
-            hub.items.clone().run(r.item_voxels.subscribe(), r.items.subscribe(), w.clone(), st.clone());
+            hub.items.clone().run(r.item_voxels.subscribe(), r.items.subscribe(), t(Text::Rack), w.clone(), st.clone());
             Ok(())
         })?;
         hub.fire.clone().run(weak.clone(), stop.clone());
@@ -1564,22 +1657,69 @@ mod tests {
     }
 
     #[test]
-    fn tuning_wakes_for_a_knob_in_a_growth_commit_and_for_removal() {
-        let db = crate::schema::memory();
-        let wake = db.read(|r| KnobWake(r.tuning.subscribe()));
-        db.write(|tx| tx.tuning.upsert("body.2.tally.speed".into(), 10)).unwrap();
-        assert_eq!(wake.wait(), Ok(None));
+    fn character_changes_keep_figures_looks_and_knobs_separate() {
+        let mut d = CharacterChanges::default();
+        for k in ["body.2.tally.speed", "body.2.base.muscle", "body.3.formed.muscle", "body.1.chosen"] {
+            d.tuning(k);
+        }
+        assert!(!d.figures && !d.looks && !d.knobs);
+        d.tuning("body.2.muscle");
+        assert!(d.figures && !d.looks && !d.knobs);
         // Some knob names also start with "body.".
+        d.tuning("body.radius_mm");
+        assert!(d.figures && !d.looks && d.knobs);
+        d.tuning("body.1.look");
+        assert!(d.looks);
+    }
+
+    #[test]
+    fn character_subscription_drains_mixed_changes_and_removals() {
+        let db = crate::schema::memory();
+        let texts = vec![Feed::new("test", s::kind_frame, whole); TEXTS];
+        let worker = db.read(|r| Characters::subscribe(r, &texts));
         let knob = "body.radius_mm".to_owned();
         db.write(|tx| {
             tx.tuning.upsert("body.2.muscle".into(), 1005)?;
             tx.tuning.upsert(knob.clone(), 260)
         }).unwrap();
-        let changed = db.snapshot().epoch();
         db.write(|tx| tx.tuning.upsert("body.2.look".into(), 11)).unwrap();
-        assert_eq!(wake.wait(), Ok(Some(changed)));
+        let d = worker.changes(Duration::ZERO).unwrap();
+        assert!(d.figures && d.looks && d.knobs);
         db.write(|tx| tx.tuning.remove(&knob)).unwrap();
-        assert_eq!(wake.wait(), Ok(Some(db.snapshot().epoch())));
+        let d = worker.changes(Duration::ZERO).unwrap();
+        assert!(!d.figures && !d.looks && d.knobs);
+        db.write(|tx| tx.profiles.upsert(2, Default::default())).unwrap();
+        let d = worker.changes(Duration::ZERO).unwrap();
+        assert!(d.figures && d.looks && !d.knobs);
+        let d = worker.changes(Duration::ZERO).unwrap();
+        assert!(!d.figures && !d.looks && !d.knobs);
+    }
+
+    #[test]
+    fn rack_wakes_on_both_sides_of_an_item_move() {
+        use crate::schema::{ItemRow, Place};
+        let row = |at| ItemRow { weapon: "sword".into(), home: 0, at };
+        let rack = row(Place::Rack(2));
+        let dropped = row(Place::Floor(2));
+        assert!(touches_rack(&Change::Replace(rack.clone(), dropped.clone())));
+        assert!(touches_rack(&Change::Replace(dropped.clone(), rack)));
+        assert!(!touches_rack(&Change::Delete(dropped)));
+    }
+
+    #[test]
+    fn rack_updates_without_an_inventory_request_including_after_last_pickup() {
+        use crate::schema::{ItemRow, Place};
+        let db = Arc::new(crate::schema::memory());
+        let (conn, _out, rx) = page(&db);
+        let empty = db.read(s::rack_frame).unwrap();
+        conn.start_text(Text::Rack, db.snapshot().epoch(), empty.clone());
+        let item = ItemRow { weapon: "sword".into(), home: 0, at: Place::Rack(1) };
+        db.write(|tx| tx.items.upsert(71, item.clone())).unwrap();
+        let full = db.read(s::rack_frame).unwrap();
+        assert_ne!(full, empty);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), encode(&Frame::Text(full)));
+        db.write(|tx| tx.items.remove(&71)).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), encode(&Frame::Text(empty)));
     }
 
     #[test]
