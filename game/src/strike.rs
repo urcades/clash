@@ -4953,10 +4953,23 @@ fn apply_as(
         blow.record_deaths(tx)?;
         // (blood, slice 3) each struck body's pain, flinch and surge
         let pk3 = &rules.pain;
+        let mut for_harm = Vec::new();
         for body in &struck_bodies {
-            // pain::take ignores the dead. Check after record_deaths so a
-            // killing blow also skips the nerve, break and rib queries.
-            if tx.deaths.get(body)?.is_some() {
+            // Pain skips the dead, but the killing blow still counts for
+            // harms. keeps() consults only the pre-strike snapshot.
+            let dead = tx.deaths.get(body)?.is_some();
+            let keep = crate::harms::keeps(tx, *body)?;
+            if dead && !keep {
+                continue;
+            }
+            // Fighter breaks are final here. Later eviction only removes
+            // loose pieces. Preserve target order until the harm writes.
+            let changes = BreakChanges::read(tx, *body, breaks_before.get(body).map(Vec::as_slice))?;
+            let record = keep && (!outcome.effects.is_empty() || changes.ribs > 0 || !changes.segments.is_empty());
+            if dead {
+                if record {
+                    for_harm.push((*body, changes));
+                }
                 continue;
             }
             // tx.read() is the start-of-strike snapshot. A blow cutting a
@@ -4989,31 +5002,20 @@ fn apply_as(
             }
             // (fix-ups, call 5: the skull as a limb's bone; each rib newly
             // broken `pain.rib`, not serious)
-            for part in 0..16 as PartIx {
-                let segments: &[u8] = if part == HEAD { &[0] } else { breaks::segments(part) };
-                for &segment in segments {
-                    let now = tx.breaks.get(&(*body, part, segment))?.map_or(0, |x| x.level);
-                    let was = breaks_before
-                        .get(body)
-                        .and_then(|v| v.iter().find(|((_, p, s), _)| *p == part && *s == segment))
-                        .map_or(0, |(_, x)| x.level);
-                    if now > was {
-                        b.pain += pk3.broken * i64::from(now - was);
-                        b.bone = true;
-                        b.serious |= now >= 2;
-                    }
-                }
+            for &(_, _, was, now) in &changes.segments {
+                b.pain += pk3.broken * i64::from(now - was);
+                b.bone = true;
+                b.serious |= now >= 2;
             }
-            let ribs_was = breaks_before
-                .get(body)
-                .map_or(0, |v| v.iter().filter(|((_, p, _), x)| *p == TORSO && x.level >= breaks::FULLY).count());
-            let ribs_now = breaks::ribs_broken_in(tx, *body)?;
-            if ribs_now > ribs_was {
-                b.pain += pk3.rib * (ribs_now - ribs_was) as i64;
+            if changes.ribs > 0 {
+                b.pain += pk3.rib * changes.ribs as i64;
                 b.bone = true;
             }
             b.serious |= limb_off.contains(body);
             crate::pain::take(tx, *body, b, now_ms, pk3)?;
+            if record {
+                for_harm.push((*body, changes));
+            }
         }
         // (hazards, slice 3) a burning thing that struck (a lit torch, a hot
         // weapon, a lit arrow or a thrown torch) burns each body where it
@@ -5153,13 +5155,12 @@ fn apply_as(
             outcome: &outcome,
             rows: &rows,
             pieces: &pieces,
-            breaks_before: &breaks_before,
             knocked: &knocked,
             fall: fall.is_some(),
             now_ms,
         };
-        for body in &struck_bodies {
-            harm.write(tx, *body)?;
+        for (body, changes) in for_harm {
+            harm.write(tx, body, &changes)?;
         }
         let id = tx.strikes.push(Strike {
             attacker: req.attacker,
@@ -5412,6 +5413,51 @@ fn apply_as(
     done
 }
 
+/// Pain and the harm log use the same increased breaks. Preserve the
+/// part/segment traversal order, including ties between leg segments.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct BreakChanges {
+    ribs: usize,
+    // (part, segment, old level, new level)
+    segments: Vec<(PartIx, u8, u8, u8)>,
+}
+
+impl BreakChanges {
+    fn read(tx: &ArenaWrite<'_>, body: BodyId, before: Option<&[(breaks::BreakKey, crate::schema::Break)]>) -> fold3::Result<Self> {
+        let mut changes = Self::default();
+        let Some(before) = before else {
+            // Only fighters in the break recomputation loop have a
+            // before entry. For the others no break could have changed,
+            // but both consumers historically compare against zero.
+            // Read the sparse snapshot in key order, including only the
+            // same keys as the live probes below.
+            for ((_, part, segment), b) in breaks::rows_of(&tx.read(), body)? {
+                if part == TORSO {
+                    if segment < 2 * breaks::RIGHT_RIBS && b.level >= breaks::FULLY {
+                        changes.ribs += 1;
+                    }
+                } else if b.level > 0 && (part == HEAD && segment == 0 || breaks::segments(part).contains(&segment)) {
+                    changes.segments.push((part, segment, 0, b.level));
+                }
+            }
+            return Ok(changes);
+        };
+        let ribs_was = before.iter().filter(|((_, p, _), b)| *p == TORSO && b.level >= breaks::FULLY).count();
+        changes.ribs = breaks::ribs_broken_in(tx, body)?.saturating_sub(ribs_was);
+        for part in 0..16 as PartIx {
+            let segments: &[u8] = if part == HEAD { &[0] } else { breaks::segments(part) };
+            for &segment in segments {
+                let now = tx.breaks.get(&(body, part, segment))?.map_or(0, |b| b.level);
+                let was = before.iter().find(|((_, p, s), _)| *p == part && *s == segment).map_or(0, |(_, b)| b.level);
+                if now > was {
+                    changes.segments.push((part, segment, was, now));
+                }
+            }
+        }
+        Ok(changes)
+    }
+}
+
 /// (Bodies, slice 4) What one strike did, for the harms it writes: one
 /// [`crate::schema::Harm`] per part of a fighter it reached (as
 /// [`reached`] counts them: the parts it removed, crushed or dented, else
@@ -5421,20 +5467,14 @@ struct Harmed<'a> {
     outcome: &'a Outcome,
     rows: &'a crate::fxhash::FxMap<&'a VoxelKey, &'a VoxelRow>,
     pieces: &'a [(BodyId, Vec<VoxelKey>)],
-    breaks_before: &'a HashMap<BodyId, Vec<(breaks::BreakKey, crate::schema::Break)>>,
     knocked: &'a HashSet<BodyId>,
     fall: bool,
     now_ms: u64,
 }
 
 impl Harmed<'_> {
-    fn write(&self, tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+    fn write(&self, tx: &mut ArenaWrite<'_>, body: BodyId, changes: &BreakChanges) -> fold3::Result<()> {
         use crate::harms;
-        // A burst may continue well after its target dies. The strike
-        // that kills it still counts, using the pre-strike death row.
-        if !harms::keeps(tx, body)? {
-            return Ok(());
-        }
         let mine: Vec<(&VoxelKey, &Effect, &Contact)> = self
             .outcome
             .effects
@@ -5453,35 +5493,23 @@ impl Harmed<'_> {
                 parts.push(k.part);
             }
         }
-        let before = self.breaks_before.get(&body);
         let mut broke: HashMap<PartIx, u8> = HashMap::new();
         // (fix-ups, call 5) the ribs this blow broke: their count in the
         // segment's place; the skull as a limb's segment 0
-        let ribs_was = before.map_or(0, |v| v.iter().filter(|((_, p, _), b)| *p == TORSO && b.level >= breaks::FULLY).count());
-        let ribs_now = breaks::ribs_broken_in(tx, body)?;
-        if ribs_now > ribs_was {
-            broke.insert(TORSO, (((ribs_now - ribs_was).min(15) as u8) << 4) | breaks::FULLY);
+        if changes.ribs > 0 {
+            broke.insert(TORSO, ((changes.ribs.min(15) as u8) << 4) | breaks::FULLY);
             if !parts.contains(&TORSO) {
                 parts.push(TORSO);
             }
         }
-        for part in 0..16 as PartIx {
-            let segments: &[u8] = if part == HEAD { &[0] } else { breaks::segments(part) };
-            for &segment in segments {
-                let now = tx.breaks.get(&(body, part, segment))?.map_or(0, |b| b.level);
-                let was = before
-                    .and_then(|v| v.iter().find(|((_, p, s), _)| *p == part && *s == segment))
-                    .map_or(0, |(_, b)| b.level);
-                if now > was {
-                    let code = (segment << 4) | now;
-                    let e = broke.entry(part).or_insert(0);
-                    if code & 0xf > *e & 0xf {
-                        *e = code;
-                    }
-                    if !parts.contains(&part) {
-                        parts.push(part);
-                    }
-                }
+        for &(part, segment, _, now) in &changes.segments {
+            let code = (segment << 4) | now;
+            let e = broke.entry(part).or_insert(0);
+            if code & 0xf > *e & 0xf {
+                *e = code;
+            }
+            if !parts.contains(&part) {
+                parts.push(part);
             }
         }
         if parts.is_empty() {
@@ -8894,6 +8922,48 @@ mod tests {
         assert_eq!(driven_contacts(&effects, PLAYER), (true, false));
         effects.push(hit(PLAYER, HEAD, Effect::Removed));
         assert_eq!(driven_contacts(&effects, PLAYER), (true, true));
+    }
+
+    #[test]
+    fn sparse_break_reads_match_live_probes_and_recomputed_bones_see_pending_writes() {
+        use breaks::{FULLY, JAMMED, PARTLY};
+        let db = schema::memory();
+        let bone = |level| schema::Break { level, y: 0 };
+        db.write(|tx| {
+            for (part, segment, level) in [
+                (LEFT_LEG, 1, PARTLY), (LEFT_LEG, 0, PARTLY), (HEAD, 0, PARTLY),
+                (UPPER_LEFT_ARM, 0, JAMMED), (TORSO, 31, FULLY), (TORSO, 2, PARTLY),
+                (HEAD, 1, FULLY), (RIGHT_LEG, 2, FULLY), (TORSO, 32, FULLY),
+            ] {
+                tx.breaks.upsert((CLONE, part, segment), bone(level))?;
+            }
+            Ok(())
+        }).unwrap();
+        db.write(|tx| {
+            // No recomputation: the previous two consumers probed every
+            // live key using zero as the comparison, even on a miss.
+            for body in [PLAYER, CLONE] {
+                assert_eq!(BreakChanges::read(tx, body, None)?, BreakChanges::read(tx, body, Some(&[]))?);
+            }
+            assert_eq!(BreakChanges::read(tx, CLONE, None)?, BreakChanges {
+                ribs: 1,
+                segments: vec![(HEAD, 0, 0, PARTLY), (UPPER_LEFT_ARM, 0, 0, JAMMED), (LEFT_LEG, 0, 0, PARTLY), (LEFT_LEG, 1, 0, PARTLY)],
+            });
+            let before = breaks::rows_of(&tx.read(), CLONE)?;
+            tx.breaks.remove(&(CLONE, HEAD, 0))?;
+            tx.breaks.upsert((CLONE, LEFT_LEG, 1), bone(FULLY))?;
+            tx.breaks.upsert((CLONE, RIGHT_LEG, 1), bone(JAMMED))?;
+            for segment in 0..3 {
+                tx.breaks.upsert((CLONE, TORSO, segment), bone(FULLY))?;
+            }
+            // Both old full ribs (including the out-of-range one)
+            // count toward "was", and only four valid ones toward "now".
+            assert_eq!(BreakChanges::read(tx, CLONE, Some(&before))?, BreakChanges {
+                ribs: 2,
+                segments: vec![(LEFT_LEG, 1, PARTLY, FULLY), (RIGHT_LEG, 1, 0, JAMMED)],
+            });
+            Ok(())
+        }).unwrap();
     }
 
     #[test]
@@ -14279,6 +14349,30 @@ mod apply_tests {
         assert_eq!(after.signal, before.signal);
         assert_eq!(after.strikes.len(), 1);
         assert_eq!((after.strikes[0].removed, after.strikes[0].crushed), (0, 0));
+    }
+
+    #[test]
+    fn a_miss_preserves_prior_break_pain_and_harm_order() {
+        let db = arena();
+        db.write(|tx| {
+            for (part, segment, level) in [
+                (LEFT_LEG, 1, breaks::FULLY), (LEFT_LEG, 0, breaks::FULLY),
+                (HEAD, 0, breaks::PARTLY), (TORSO, 4, breaks::FULLY),
+            ] {
+                tx.breaks.upsert((CLONE, part, segment), schema::Break { level, y: 0 })?;
+            }
+            Ok(())
+        }).unwrap();
+        let strike = apply(&db, &miss(), T0, 1000).unwrap();
+        assert_eq!((strike.removed, strike.crushed), (0, 0));
+        db.read(|r| {
+            let pain = r.pains.get(&CLONE)?.unwrap();
+            assert!(pain.level > 0 && pain.flinch_until > T0);
+            let harms = r.harms.range((CLONE, 0)..=(CLONE, u32::MAX))
+                .map(|row| row.map(|(_, h)| (h.part, h.broke))).collect::<fold3::Result<Vec<_>>>()?;
+            assert_eq!(harms, [(TORSO, 0x12), (HEAD, breaks::PARTLY), (LEFT_LEG, breaks::FULLY)]);
+            Ok::<_, fold3::Error>(())
+        }).unwrap();
     }
 
     #[test]
