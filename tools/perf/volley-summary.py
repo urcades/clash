@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Summarize volley.py logs. Keep controls, workloads and CPU affinities separate."""
+
+import argparse
+import csv
+import math
+import sys
+from collections import defaultdict
+from statistics import median
+
+
+def workload(row):
+    """Classify by both the timed fragment count and the completed burst log."""
+    if row["valid"] != "1":
+        return "invalid"
+    if row["fragments"] == row["completed_burst_hits"] == "120" and row["first_bursts"] == "60 60":
+        return "double"
+    if row["fragments"] == row["completed_burst_hits"] == "0":
+        return "none"
+    return "other"
+
+
+def metrics(rows):
+    def middle(key):
+        samples = [float(r[key]) for r in rows if r[key]]
+        return round(median(samples) / (1000 if key.endswith("_us") else 1), 1) if samples else "-"
+
+    contacts = sorted(float(r[f"shot_{i}_ms"]) for r in rows for i in range(1, 13))
+    return [len(rows), middle("shot_1_ms"), middle("first_change_ms"),
+            middle("shot_2_ms"), middle("confirmation_2_ms"), middle("shot1_followup_us"),
+            middle("shot2_dispatch_us"), middle("shot2_reply_us"),
+            round(contacts[math.ceil(.95 * len(contacts)) - 1], 1) if contacts else "-",
+            sum(t <= 50 for t in contacts), len(contacts)]
+
+
+def summarize(file, paired):
+    groups = defaultdict(list)
+    for row in csv.DictReader(file):
+        key = tuple(row[k] for k in ("server_cpus", "humans", "bots", "height", "warmup_ms"))
+        groups[key].append(row)
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "build",
+                     "attempts", "valid", "workload", "used", "contact1_ms", "change_ms",
+                     "contact2_ms", "confirmation2_ms", "followup1_ms", "dispatch2_ms",
+                     "reply2_ms", "pooled_contact_p95_ms", "within_50ms", "contacts"])
+    for key, trials in sorted(groups.items()):
+        for label in ["all", "double", "none", "other"]:
+            selected = [r for r in trials if workload(r) != "invalid" and
+                        (label == "all" or workload(r) == label)]
+            if paired:
+                before = {r["pair"] for r in selected if r["build"] == "before"}
+                after = {r["pair"] for r in selected if r["build"] == "after"}
+                selected = [r for r in selected if r["pair"] in before and r["pair"] in after]
+            if not selected and label != "all":
+                continue
+            for build in ("before", "after"):
+                attempted = [r for r in trials if r["build"] == build]
+                valid = sum(workload(r) != "invalid" for r in attempted)
+                used = [r for r in selected if r["build"] == build]
+                writer.writerow([*key, build, len(attempted), valid, label, *metrics(used)])
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", type=argparse.FileType("r"))
+    parser.add_argument("--paired", action="store_true",
+                        help="only include pairs where both builds qualify for that row")
+    args = parser.parse_args()
+    summarize(args.file, args.paired)

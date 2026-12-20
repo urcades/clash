@@ -65,8 +65,8 @@ def run(build, pair, binary, seed, scenario):
     for key in ("setup", "contact", "damage", "tail", "armour"):
         row[f"{key}_us"] = sum(f[key] for f in fragments)
     for i in range(2):
-        for key in ("dispatch_us", "reply_us", "followup_us"):
-            row[f"shot{i+1}_{key}"] = shots[i][key] if valid else ""
+        for key in ("dispatch_us", "reply_us", "followup_us", "followup_cpu_us", "followup_runnable_us"):
+            row[f"shot{i+1}_{key}"] = shots[i].get(key, "") if valid else ""
     for key in ("fired", "shot", "confirmation"):
         for i in range(12):
             samples = result.get(key, [])

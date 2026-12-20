@@ -2109,24 +2109,28 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 _ => crate::gun::reload_stop(&db, body, at_ms),
             },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
+                use crate::benchstat::Schedule;
                 let start = std::time::Instant::now();
                 let replied = std::cell::Cell::new(None);
                 let reply = |s: &strike::Struck| {
                     if out.text(&wire::shot(arrow, s)) {
                         let elapsed = start.elapsed();
-                        replied.set(Some(elapsed));
+                        replied.set(Some((elapsed, Schedule::sample())));
                         crate::benchstat::shot_replied(elapsed);
                     }
                 };
                 let judged = strike::apply_shot_with_reply(&db, arrow, &req, &winds, now_ms(), Some(&reply));
                 let elapsed = start.elapsed();
+                let schedule_end = Schedule::sample();
                 crate::benchstat::shot_judged(elapsed);
                 // The primary result is already enqueued. Secondary strikes
                 // still occupy this session before it can dispatch new input.
-                if crate::benchstat::on() && let Some(reply) = replied.get() {
-                    println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}",
+                if crate::benchstat::on() && let Some((reply, scheduled)) = replied.get() {
+                    let cost = scheduled.zip(schedule_end)
+                        .map(|(begin, end)| end.since(begin)).unwrap_or_default();
+                    println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}{}",
                         req.attacker, start.saturating_duration_since(came).as_micros(), reply.as_micros(),
-                        elapsed.saturating_sub(reply).as_micros());
+                        elapsed.saturating_sub(reply).as_micros(), cost);
                 }
                 judged.map(|s| shove(&s))
             }
