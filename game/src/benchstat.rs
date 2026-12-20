@@ -145,6 +145,7 @@ struct Timings {
     waited_us: Vec<u64>,
     checked_us: Vec<u64>,
     judged_us: Vec<u64>,
+    replied_us: Vec<u64>,
     since: Instant,
 }
 
@@ -152,12 +153,18 @@ fn timings(melee: bool) -> std::sync::MutexGuard<'static, Timings> {
     static S: OnceLock<Mutex<Timings>> = OnceLock::new();
     static B: OnceLock<Mutex<Timings>> = OnceLock::new();
     let (cell, name) = if melee { (&B, "blows") } else { (&S, "shots") };
-    cell.get_or_init(|| Mutex::new(Timings { name, waited_us: Vec::new(), checked_us: Vec::new(), judged_us: Vec::new(), since: Instant::now() })).lock().unwrap_or_else(|e| e.into_inner())
+    cell.get_or_init(|| Mutex::new(Timings { name, waited_us: Vec::new(), checked_us: Vec::new(), judged_us: Vec::new(), replied_us: Vec::new(), since: Instant::now() })).lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A `shot` line waited `waited` in its queue and was checked in `checked`.
 pub fn shot_checked(waited: Duration, checked: Duration) {
     checked_in(false, waited, checked);
+}
+
+/// Time to enqueue the committed primary hit. Judgment below includes
+/// the remaining work on the session, including secondary explosions.
+pub fn shot_replied(took: Duration) {
+    timings(false).replied_us.push(us(took));
 }
 
 /// A `shot` line was judged in `took`.
@@ -188,7 +195,11 @@ fn judged_in(melee: bool, took: Duration) {
         return;
     }
     let name = s.name;
-    let line = format!("{name}: waited {} · checked {} · judged {}", summary(&mut s.waited_us), summary(&mut s.checked_us), summary(&mut s.judged_us));
+    let mut line = format!("{name}: waited {} · checked {} · judged {}", summary(&mut s.waited_us), summary(&mut s.checked_us), summary(&mut s.judged_us));
+    if !s.replied_us.is_empty() {
+        line.push_str(&format!(" · replied {}", summary(&mut s.replied_us)));
+        s.replied_us.clear();
+    }
     s.waited_us.clear();
     s.checked_us.clear();
     s.judged_us.clear();

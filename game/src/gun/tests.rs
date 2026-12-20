@@ -72,6 +72,39 @@ fn shot_req(entry: [f64; 3], axis: [f64; 3], speed: i64, before: f64, after: f64
     }
 }
 
+#[test]
+fn shot_reply_follows_commit_and_precedes_belt_explosion() {
+    use crate::{grenade, strike};
+    let db = arena();
+    db.write(|tx| grenade::stock(tx, CLONE, 1)).unwrap();
+    let belt = db.read(|r| grenade::worn(r, CLONE)).unwrap()[0].1;
+
+    // Trace the actual slot of the first grenade on the posed body.
+    let bones = crate::rig::matrices(&clone_pose().clamped());
+    let m = bones[crate::rig::bone_of(crate::anatomy::HIPS, 0)];
+    let slot = grenade::SLOT_MM[0].map(f64::from);
+    let at = [0, 1, 2].map(|i| {
+        f64::from(m[i]) * slot[0] + f64::from(m[4 + i]) * slot[1]
+            + f64::from(m[8 + i]) * slot[2] + f64::from(m[12 + i])
+    });
+    let from = [0, 1, 2].map(|k| at[k] - FORE[k] * 10_000.0);
+    let round = fired(&db, from, FORE, AT_10, 40);
+    let req = shot_req(at, FORE, AT_10, 150.0, 550.0);
+    let replies = std::cell::RefCell::new(Vec::new());
+    let reply = |s: &strike::Struck| {
+        // This read would still find the round if the write had not committed.
+        assert!(db.read(|r| r.loosed.get(&round)).unwrap().is_none());
+        assert!(db.read(|r| r.items.get(&belt)).unwrap().is_some());
+        replies.borrow_mut().push(crate::wire::shot(round, s));
+    };
+    let shoot = || strike::apply_shot_with_reply(&db, round, &req, &Winds::full(), T0, Some(&reply));
+    let struck = shoot().unwrap();
+    assert!(db.read(|r| r.items.get(&belt)).unwrap().is_none());
+    // The same round cannot score twice, nor can a refusal emit a reply.
+    assert!(shoot().is_err());
+    assert_eq!(replies.into_inner(), vec![crate::wire::shot(round, &struck)]);
+}
+
 fn voxels(db: &Db<Arena>) -> BTreeMap<VoxelKey, VoxelRow> {
     db.read(|r| {
         let lo = VoxelKey { body: CLONE, part: 0, x: i16::MIN, y: i16::MIN, z: i16::MIN };

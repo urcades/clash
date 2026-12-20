@@ -2604,7 +2604,7 @@ pub fn apply_winded(
     now_ms: u64,
     roll_pm: i32,
 ) -> Result<Struck, String> {
-    apply_as(db, req, winds, now_ms, roll_pm, false, None, None, None, false)
+    apply_as(db, req, winds, now_ms, roll_pm, false, None, None, None, false, None)
 }
 
 /// A live contact (the force model, slice 1; see [`crate::live`]): the
@@ -2644,7 +2644,7 @@ pub fn apply_live(db: &Db<Arena>, req: &Request, winds: &Winds, now_ms: u64) -> 
     if req.charge_pm != 0 {
         return Err("a live contact has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, true, None, None, None, false)
+    apply_as(db, req, winds, now_ms, 1000, true, None, None, None, false, None)
 }
 
 /// (The flail, slice 3) A flail line's claim beside the head's path: the
@@ -2705,7 +2705,7 @@ pub fn apply_flail(
     }
     let mut head = req.clone();
     head.path = crate::flail::head_path(claim);
-    apply_as(db, &head, winds, now_ms, 1000, true, None, None, Some(FlailBlow { haft: &req.path, claim }), false)
+    apply_as(db, &head, winds, now_ms, 1000, true, None, None, Some(FlailBlow { haft: &req.path, claim }), false, None)
 }
 
 /// The bow (ranged, part 1, slice 1): the arrow `arrow`, loosed by
@@ -2743,6 +2743,20 @@ pub fn apply_flail(
 /// its line stops an edge or a blunt face; it stays in a body as an arrow
 /// does (a point), else falls to the floor as a dropped item.
 pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, now_ms: u64) -> Result<Struck, String> {
+    apply_shot_with_reply(db, arrow, req, winds, now_ms, None)
+}
+
+/// The reply describes only this projectile. Queue it once its transaction
+/// commits, before any grenade it struck. Resolve the secondary strikes in
+/// order on the same thread, including when the shooter's socket is gone.
+pub(crate) fn apply_shot_with_reply(
+    db: &Db<Arena>,
+    arrow: ItemId,
+    req: &Request,
+    winds: &Winds,
+    now_ms: u64,
+    reply: Option<&dyn Fn(&Struck)>,
+) -> Result<Struck, String> {
     if req.weapon != crate::shot::ARROW && !crate::gun::is_round(&req.weapon) {
         if req.attack != crate::throw::ATTACK || !crate::throw::VARIANTS.contains(&req.variant.as_str()) {
             return Err(format!(
@@ -2754,15 +2768,15 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
         if req.charge_pm != 0 {
             return Err("a throw has no charge".into());
         }
-        return apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false);
+    } else {
+        if req.attack != crate::shot::ATTACK || req.variant != crate::shot::VARIANT {
+            return Err(format!("a shot's attack is {:?}, its variant {:?}", crate::shot::ATTACK, crate::shot::VARIANT));
+        }
+        if req.charge_pm != 0 {
+            return Err("a shot has no charge".into());
+        }
     }
-    if req.attack != crate::shot::ATTACK || req.variant != crate::shot::VARIANT {
-        return Err(format!("a shot's attack is {:?}, its variant {:?}", crate::shot::ATTACK, crate::shot::VARIANT));
-    }
-    if req.charge_pm != 0 {
-        return Err("a shot has no charge".into());
-    }
-    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false)
+    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false, reply)
 }
 
 /// (Crippling) A body gives in (`crate::givein`): its own round (`shot`)
@@ -2770,7 +2784,7 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
 /// shot it is quiet, and none of a striker's own checks are made (a
 /// flinched, retching or knocked-open body may still give in).
 pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms: u64) -> Result<Struck, String> {
-    apply_as(db, req, &Winds::full(), now_ms, 1000, false, shot, None, None, true)
+    apply_as(db, req, &Winds::full(), now_ms, 1000, false, shot, None, None, true, None)
 }
 
 /// The arena, slice 2: the word a landing's `strikes` row (and a death
@@ -2840,7 +2854,7 @@ pub fn apply_landing_at(
         weapons: Vec::new(),
         hand: None,
     };
-    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false)
+    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None)
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
@@ -2857,6 +2871,7 @@ fn apply_as(
     fall: Option<&Ground>,
     flail: Option<FlailBlow<'_>>,
     give_in: bool,
+    reply: Option<&dyn Fn(&Struck)>,
 ) -> Result<Struck, String> {
     // (the flail, slice 3: a head may come back at its own wielder)
     // (crippling: and a body giving in strikes itself)
@@ -4406,11 +4421,18 @@ fn apply_as(
             if crate::schema::is_loose(*body) {
                 continue;
             }
+            // Only the belt and hands can meet a grenade. pose::place
+            // yields VoxelKey order, so keep the original contact order
+            // without scanning every placed voxel for each effect.
+            use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND};
             let contacts: Vec<(PartIx, [i16; 3], [f32; 3])> = outcome
                 .effects
                 .iter()
-                .filter(|(k, _)| k.body == *body)
-                .filter_map(|(k, _)| placed.iter().find(|p| p.key == *k).map(|p| (k.part, [k.x, k.y, k.z], p.world_mm)))
+                .filter(|(k, _)| k.body == *body && matches!(k.part, HIPS | LEFT_FINGERS | LEFT_HAND | RIGHT_FINGERS | RIGHT_HAND))
+                .filter_map(|(k, _)| {
+                    let i = placed.binary_search_by(|p| p.key.cmp(k)).ok()?;
+                    Some((k.part, [k.x, k.y, k.z], placed[i].world_mm))
+                })
                 .collect();
             if contacts.is_empty() {
                 continue;
@@ -4911,12 +4933,14 @@ fn apply_as(
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
     });
-    if done.is_ok()
-        && let Some(line) = line
-    {
-        crate::blowlog::write(&line);
-    }
-    if done.is_ok() {
+    // Never send inside a Fold3 write. A write can fail or be retried.
+    if let Ok(struck) = &done {
+        if let Some(reply) = reply {
+            reply(struck);
+        }
+        if let Some(line) = line {
+            crate::blowlog::write(&line);
+        }
         for (item, at) in set_off.into_inner() {
             let _ = crate::grenade::set_off(db, item, at, now_ms);
         }

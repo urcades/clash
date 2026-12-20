@@ -2093,12 +2093,13 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 let start = std::time::Instant::now();
-                let judged = strike::apply_shot(&db, arrow, &req, &winds, now_ms());
+                let reply = |s: &strike::Struck| {
+                    out.text(&wire::shot(arrow, s));
+                    crate::benchstat::shot_replied(start.elapsed());
+                };
+                let judged = strike::apply_shot_with_reply(&db, arrow, &req, &winds, now_ms(), Some(&reply));
                 crate::benchstat::shot_judged(start.elapsed());
-                judged.map(|s| {
-                    out.text(&wire::shot(arrow, &s));
-                    shove(&s);
-                })
+                judged.map(|s| shove(&s))
             }
             Ok(ClientMsg::Land(arrow, at)) => crate::throw::land(&db, arrow, at, false, now_ms()),
             // (modern guns, slice 3: a grenade bursts; counted with the meetings)
