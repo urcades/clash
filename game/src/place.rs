@@ -1629,6 +1629,11 @@ mod tests {
         let start = b.anchor("player").unwrap();
         assert_eq!(b.ground_at(start[0], start[2], 1000), Some(160), "Hall Square's paving");
         assert_eq!(b.ground_at(2300, 99500, 10000), Some(8400), "through the portal's wicket");
+        // (the Tower widened, 2026-12-20: the hub 45 m further north) the errand's parcel and the smith's first peg on the hub's ground
+        let p = crate::gear::PARCEL_AT;
+        assert_eq!(b.ground_at(p[0], p[1], 2000).map(|y| (-200..=400).contains(&y)), Some(true), "the parcel's spot by the healer");
+        let peg = b.anchor("shop-0").unwrap();
+        assert_eq!(b.ground_at(peg[0] + 1000, peg[2], 1000).map(|y| (-200..=400).contains(&y)), Some(true), "the smithy's floor under its first peg");
         assert_eq!(b.ground_at(0, 10000, 10000), Some(8400), "floor 1, on the podium");
         assert_eq!(b.ground_at(0, 0, 101000), Some(8400), "under floor 2's deck's middle opening");
         assert_eq!(b.ground_at(-8000, -30000, 100300), Some(100000), "the floor jump spot on deck 2");

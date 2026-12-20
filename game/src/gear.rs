@@ -57,7 +57,7 @@ pub const PARCEL_ITEM: &str = "parcel";
 /// The parcel's item id (after the packs by the racks).
 pub const PARCEL_ID: ItemId = PACK_FIRST + 1000;
 /// Where the parcel lies, x z mm (the healer's, `talk.js` PARCEL).
-pub const PARCEL_AT: [i32; 2] = [11_200, 115_800];
+pub const PARCEL_AT: [i32; 2] = [11_200, 160_800]; // (45 m further north since the Tower was widened, 2026-12-20)
 /// The first id of a bought pack.
 pub const BOUGHT_FIRST: ItemId = PACK_FIRST + 2000;
 /// Whether weapon `name` is a pack (worn at [`PACK`], holds things).
