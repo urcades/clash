@@ -39,12 +39,12 @@ def add_server_timings(row, log, shots, valid):
             row[f"fire{i+1}_{key}"] = fire.get(key, "")
 
 
-def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=None):
+def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=None, nearby=False):
     humans, bots, height = map(int, scenario.split(","))
     env = dict(os.environ, SERVER_BIN=str(binary.resolve()), SEED_BIN=str(seed.resolve()),
                FIXED_SEATS="1", HUMANS=str(humans), BOTS=str(bots), HEIGHT_MM=str(height),
                KIND="0", WINDOW_MS="6500" if bots else "5500", QUIET="0",
-               CLOSE_SEATS=str(int(close)), CADENCE_MS=str(cadence))
+               CLOSE_SEATS=str(int(close)), NEARBY_SEAT=str(int(nearby)), CADENCE_MS=str(cadence))
     env.pop("BOT_NICE", None)
     if after_cpus and build == "after":
         env["SERVER_CPU"] = after_cpus
@@ -70,7 +70,9 @@ def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=No
         errors.append("server panic")
     expected = ([[1, 60281, 3000, 40278, 393], [2, 71106, 3000, 14144, 1963]] if close else
                 [[1, -14144, 3000, 71106, -196], [2, 71106, 3000, 14144, 1374]])
-    if result and result["startPoses"][:2] != expected:
+    if nearby:
+        expected.append([3, 73200, 3000, 14550, 1571])
+    if result and result["startPoses"][:len(expected)] != expected:
         errors.append("different starting positions")
     # Reject incomplete volleys before using response order to identify rounds.
     shots = [s for s in stats(log, "shot") if s["body"] == 1]
@@ -108,6 +110,12 @@ def run(build, pair, binary, seed, scenario, close, cadence, nice, after_cpus=No
         for i in range(12):
             samples = result.get(key, [])
             row[f"{key}_{i+1}_ms"] = round(samples[i], 3) if i < len(samples) else ""
+    if nearby:
+        row["nearby"] = 1
+        # Both other clients are stationary and never attack. Use the end
+        # of the opening handler even if the next shot misses every cell.
+        opening = log.partition("stats: shot body=1 ")[0]
+        row["first_bursts"] = " ".join(re.findall(r"(\d+) fragments struck in ", opening))
     return row
 
 
@@ -118,6 +126,8 @@ if __name__ == "__main__":
     parser.add_argument("--case", action="append")
     parser.add_argument("--close", action="store_true",
                         help="use adjacent Yard spawns, 28.3 m apart instead of 102.5 m")
+    parser.add_argument("--nearby", action="store_true",
+                        help="close seats plus a third stationary rifleman 2.13 m from the target")
     parser.add_argument("--pairs", type=int, default=4)
     parser.add_argument("--cadence-ms", type=int, default=0,
                         help="trigger interval in ms, allowing overlapping flights (0 keeps serial flight)")
@@ -126,6 +136,11 @@ if __name__ == "__main__":
     parser.add_argument("--after-server-cpu", metavar="LIST",
                         help="override SERVER_CPU for the second build, e.g. 0,4 to compare CPU placement")
     args = parser.parse_args()
+    if args.nearby:
+        args.close = True
+        args.case = args.case or ["3,0,1040"]
+        if any(case.split(",")[:2] != ["3", "0"] for case in args.case):
+            parser.error("--nearby requires three clients and no bots")
     if args.after_bot_nice and any(int(case.split(",")[1]) == 0 for case in args.case or []):
         parser.error("the bot scheduling probe needs bots")
     if args.cadence_ms and args.cadence_ms < 83:
@@ -139,7 +154,7 @@ if __name__ == "__main__":
         for case in args.case or ["2,3,1050"]:
             for name, server in builds:
                 row = run(name, pair, server, args.seed, case, args.close, args.cadence_ms,
-                          args.after_bot_nice, args.after_server_cpu)
+                          args.after_bot_nice, args.after_server_cpu, args.nearby)
                 if writer is None:
                     writer = csv.DictWriter(sys.stdout, fieldnames=list(row), lineterminator="\n")
                     writer.writeheader()

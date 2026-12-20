@@ -13,6 +13,10 @@ def workload(row):
     """Classify by both the timed fragment count and the completed burst log."""
     if row["valid"] != "1":
         return "invalid"
+    if row.get("nearby") == "1":
+        bursts = row["first_bursts"].split()
+        if len(bursts) == 4 and str(sum(map(int, bursts))) == row["fragments"] == row["completed_burst_hits"]:
+            return "four"
     if row["fragments"] == row["completed_burst_hits"] == "120" and row["first_bursts"] == "60 60":
         return "double"
     if row["fragments"] == row["completed_burst_hits"] == "60" and row["first_bursts"] == "60":
@@ -61,9 +65,12 @@ def summarize(file, paired, compare_affinity=False):
     groups = defaultdict(list)
     affinities = {}
     seen = set()
-    for row in csv.DictReader(file):
+    reader = csv.DictReader(file)
+    layout = ["nearby"] if "nearby" in (reader.fieldnames or []) else []
+    for row in reader:
         key = tuple(row[k] for k in ("server_cpus", "humans", "bots", "height", "warmup_ms"))
         key += (row.get("range_mm", "102529"), row.get("cadence_ms", "0"))
+        key += tuple(row[k] or "0" for k in layout)
         if compare_affinity:
             # One experiment, two CPU lists. Keep the actual CPU list on
             # each output row and reject ambiguous pair IDs from other runs.
@@ -79,7 +86,7 @@ def summarize(file, paired, compare_affinity=False):
     if compare_affinity and (set(affinities) != {"before", "after"} or len(set(affinities.values())) != 2):
         raise ValueError("expected two different CPU lists, one per build")
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "range_mm", "cadence_ms", "build",
+    writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "range_mm", "cadence_ms", *layout, "build",
                      "attempts", "valid", "workload", "used", "contact1_ms", "change_ms",
                      "contact2_ms", "confirmation2_ms", "followup1_ms", "dispatch2_ms",
                      "reply2_ms", "pooled_contact_p95_ms", "within_50ms", "contacts",
@@ -93,7 +100,7 @@ def summarize(file, paired, compare_affinity=False):
                      "fire_acks_within_50ms", "pooled_fire_handler_median_us", "trigger_gap_p50_ms",
                      "confirmation1_within_50ms", "armour1_pieces", "armour1_reused", "armour1_place_ms"])
     for key, trials in sorted(groups.items()):
-        for label in ["all", "double", "single", "none", "other"]:
+        for label in ["all", "four", "double", "single", "none", "other"]:
             selected = [r for r in trials if workload(r) != "invalid" and
                         (label == "all" or workload(r) == label)]
             if paired:
