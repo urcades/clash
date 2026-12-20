@@ -28,6 +28,16 @@ window.Voxels = (() => {
   const NEIGHBOURS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   const REACH = 2; // smooth normals and AO look at the 5×5×5 cells around a voxel
   const CAP_REACH = 3; // caps further than this (Chebyshev) from the surface are skipped
+  // At reach 2 each x row fits in five bits. Tabulate the number of
+  // solids and their contribution to the normal (minus their offsets).
+  const WIDTH = 2 * REACH + 1, ROWS = WIDTH * WIDTH;
+  const countBits = new Uint8Array(1 << WIDTH), towardX = new Int8Array(1 << WIDTH);
+  for (let mask = 1; mask < countBits.length; mask++) {
+    for (let k = 0; k < WIDTH; k++) if (mask & (1 << k)) {
+      countBits[mask]++;
+      towardX[mask] += REACH - k;
+    }
+  }
   const AO_FLOOR = 0.3; // ao = 255 × (floor + (1 − floor) × open fraction)
   // (creatures, slice 3) the ao a glowing voxel is given: never an ao the
   // floor allows, so the voxel shader knows it (render.js: unlit)
@@ -437,7 +447,7 @@ window.Voxels = (() => {
     for (let z = -CAP_REACH; z <= CAP_REACH; z++) for (let y = -CAP_REACH; y <= CAP_REACH; y++) {
       for (let x = -CAP_REACH; x <= CAP_REACH; x++) {
         near.push(delta(x, y, z));
-        if ((x || y || z) && Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) <= REACH) cube.push([delta(x, y, z), x, y, z]);
+        if ((x || y || z) && Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) <= REACH) cube.push(delta(x, y, z));
       }
     }
 
@@ -447,37 +457,64 @@ window.Voxels = (() => {
       if (g === 0) return part < 0 && below !== null && below[c] === 1;
       return part < 0 || group[g - 1].part === part;
     };
-    // (slice 5: the cube as flat arrays, the same cells in the same order)
-    const CN = cube.length, cd = new Int32Array(CN), cx = new Int8Array(CN), cy = new Int8Array(CN), cz = new Int8Array(CN);
-    cube.forEach(([d, x, y, z], k) => { cd[k] = d; cx[k] = x; cy[k] = y; cz[k] = z; });
-    // Direction toward empty space: minus the sum of offsets to solid cells.
-    const normal = (c, part) => {
-      let x = 0, y = 0, z = 0;
-      for (let k = 0; k < CN; k++) if (solid(c + cd[k], part)) { x -= cx[k]; y -= cy[k]; z -= cz[k]; }
-      const len = Math.hypot(x, y, z);
-      return len === 0 ? [0, 0, 0] : [x / len, y / len, z / len];
-    };
-    // Fraction of empty cells in the outward half of the neighbourhood.
-    const openness = (c, nrm, part) => {
-      let cells = 0, empty = 0;
-      const flat = nrm[0] === 0 && nrm[1] === 0 && nrm[2] === 0;
-      const n0 = nrm[0], n1 = nrm[1], n2 = nrm[2];
-      for (let k = 0; k < CN; k++) {
-        if (!flat && cx[k] * n0 + cy[k] * n1 + cz[k] * n2 <= 0) continue;
-        cells++;
-        if (!solid(c + cd[k], part)) empty++;
+    // Sample the neighbourhood once, retaining its rows for AO. The
+    // centre contributes zero to the normal. Caps and shells keep their
+    // part and underlay rules, even where two cells overlap.
+    const occupied = new Uint8Array(ROWS);
+    const normalKeySpan = REACH * (REACH + 1) * ROWS + 1; // components in [-75,75]
+    const directions = new Map();
+    function direction(c, part) {
+      let x = 0, y = 0, z = 0, row = 0;
+      for (let dz = -REACH; dz <= REACH; dz++) for (let dy = -REACH; dy <= REACH; dy++) {
+        const start = c + delta(-REACH, dy, dz);
+        let mask = 0;
+        if (part < 0 && !below) {
+          for (let k = 0; k < WIDTH; k++) if (grid[start + k]) mask |= 1 << k;
+        } else {
+          for (let k = 0; k < WIDTH; k++) if (solid(start + k, part)) mask |= 1 << k;
+        }
+        occupied[row++] = mask;
+        x += towardX[mask];
+        y -= dy * countBits[mask];
+        z -= dz * countBits[mask];
       }
-      const open = cells === 0 ? 1 : empty / cells;
-      return Math.round(255 * (AO_FLOOR + (1 - AO_FLOOR) * open));
-    };
+      // A smooth patch often shares a normal. Cache only this rebuild's
+      // outward masks. Use the same normalized dot product as before so
+      // nearly tangent cells round to the same side of the plane.
+      const key = x + normalKeySpan * (y + normalKeySpan * z);
+      const saved = directions.get(key);
+      if (saved) return saved;
+      const len = Math.hypot(x, y, z);
+      const normal = len === 0 ? [0, 0, 0] : [x / len, y / len, z / len];
+      const outward = new Uint8Array(ROWS);
+      let cells = 0;
+      row = 0;
+      for (let dz = -REACH; dz <= REACH; dz++) for (let dy = -REACH; dy <= REACH; dy++) {
+        let mask = 0;
+        for (let dx = -REACH; dx <= REACH; dx++) {
+          if (len === 0 ? (dx || dy || dz) : dx * normal[0] + dy * normal[1] + dz * normal[2] > 0) {
+            mask |= 1 << (dx + REACH);
+          }
+        }
+        outward[row++] = mask;
+        cells += countBits[mask];
+      }
+      const result = { normal, outward, cells };
+      directions.set(key, result);
+      return result;
+    }
     const { bone, bone2, w } = weigh(group, skin, origins ? { grid, cell, faces } : null);
     // (slice 5) what is kept of each voxel from last time (null: none,
     // work everything out), and the records made this time
     const kept = memo ? recall(memo, origins, group, bx, by, bz) : null;
     const recs = memo ? new Array(n) : null;
     const shade = (i, part, cap) => {
-      const nrm = normal(cell[i], part);
-      return { voxel: group[i], i, cap, normal: nrm, ao: openness(cell[i], nrm, part), bone: bone[i], bone2: bone2[i], w: w[i], sore: 0, over: false, tone: undefined };
+      const { normal, outward, cells } = direction(cell[i], part);
+      let empty = 0;
+      for (let j = 0; j < ROWS; j++) empty += countBits[outward[j] & ~occupied[j]];
+      const open = cells === 0 ? 1 : empty / cells;
+      const ao = Math.round(255 * (AO_FLOOR + (1 - AO_FLOOR) * open));
+      return { voxel: group[i], i, cap, normal, ao, bone: bone[i], bone2: bone2[i], w: w[i], sore: 0, over: false, tone: undefined };
     };
     // (slice 5) a kept shade, its bones and weight (made afresh) put in
     const again = (i, r) => {
@@ -506,7 +543,7 @@ window.Voxels = (() => {
     // of it, so a new look needs no grid: the same arithmetic as one)
     const toneGeo = (c, nrm) => {
       let solidN = 0, boneK = 0;
-      for (const [d] of cube) if (grid[c + d] !== 0) solidN++;
+      for (const d of cube) if (grid[c + d] !== 0) solidN++;
       if (nrm[0] || nrm[1] || nrm[2]) {
         for (let k = 1; k <= BONE_MIX.length && !boneK; k++) {
           const at = delta(Math.round(-nrm[0] * k), Math.round(-nrm[1] * k), Math.round(-nrm[2] * k));
