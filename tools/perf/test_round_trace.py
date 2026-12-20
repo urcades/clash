@@ -1,0 +1,59 @@
+import unittest
+
+from round_trace import timeline
+
+
+def attempt(item, t, **extras):
+    return dict(body=1, round=item, trigger_us=t, send_us=t + 10, send_end_us=t + 20, **extras)
+
+
+def event(item, receipt, due, accepted=1, body=1):
+    return (f"stats: trigger body={body} round={item} received_us={receipt} at_ms={receipt // 1000} "
+            f"due_ms={due} dispatch_us=111 handler_us=1234 accepted={accepted}\n")
+
+
+class RoundTraceTests(unittest.TestCase):
+    def test_refusal_between_successes_stays_in_place(self):
+        result = dict(roundTrace=[
+            attempt(41, 0, fired_us=61000, shot_us=70000),
+            attempt(21, 90000, fire_error_us=95000, fire_error="37 ms early"),
+            attempt(13, 180000, fired_us=180500, shot_us=219000),
+        ])
+        log = (event(41, 1000000, 0) + event(21, 1001000, 0, body=2)
+               + event(21, 1046000, 1083, accepted=0) + event(13, 1136000, 1083))
+        first, rejected, last = timeline(result, log)
+        self.assertIsNone(first["early_ms"])
+        self.assertIsNone(first["send_gap_us"])
+        self.assertEqual(rejected["accepted"], 0)
+        self.assertEqual(rejected["early_ms"], 37)
+        self.assertEqual(rejected["send_gap_us"], 90000)
+        self.assertEqual(rejected["received_gap_us"], 46000)
+        self.assertEqual(rejected["fire_error"], "37 ms early")
+        self.assertIsNone(rejected["confirmation_us"])
+        self.assertEqual(last["ack_latency_us"], 500)
+        self.assertEqual(last["confirmation_us"], 39000)
+        self.assertEqual(last["received_gap_us"], 90000)
+        self.assertEqual(last["send_duration_us"], 10)
+
+    def test_missing_server_event_breaks_gaps_and_absent_deadline_stays_blank(self):
+        result = dict(roundTrace=[attempt(i, 90000 * i) for i in range(3)])
+        log = event(0, 34000, 0) + event(2, 214000, "-", accepted=0)
+        _, missing, last = timeline(result, log)
+        self.assertIsNone(missing["accepted"])
+        self.assertIsNone(last["received_gap_us"])
+        self.assertIsNone(last["at_gap_ms"])
+        self.assertIsNone(last["early_ms"])
+        self.assertEqual(last["send_end_gap_us"], 90000)
+
+    def test_untraced_and_ambiguous_inputs(self):
+        with self.assertRaisesRegex(ValueError, "no client rounds"):
+            list(timeline({}, ""))
+        result = dict(roundTrace=[attempt(7, 0)])
+        with self.assertRaisesRegex(ValueError, "server event"):
+            list(timeline(result, event(7, 1000, 0) * 2))
+        with self.assertRaisesRegex(ValueError, "client round"):
+            list(timeline(dict(roundTrace=result["roundTrace"] * 2), ""))
+
+
+if __name__ == "__main__":
+    unittest.main()
