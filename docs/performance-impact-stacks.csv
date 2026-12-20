@@ -1,0 +1,11 @@
+symbol,before,before_samples,after,after_samples
+F::store::,1230,3921,1067,3472
+Db::commit,730,3921,629,3472
+F::dataflow::,447,3921,369,3472
+meetings_with_grids,643,3921,572,3472
+D::strike::ContactGrid::get,172,3921,134,3472
+D::sever::split_with,273,3921,234,3472
+D::strike::place_armour,287,3921,228,3472
+D::blast::blows_in,1557,3921,1390,3472
+D::strike::FragmentBatch::series,3362,3921,2969,3472
+fragments_in outside series,61,3921,69,3472
