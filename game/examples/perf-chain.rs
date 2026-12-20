@@ -355,6 +355,9 @@ fn run(now: u64, case: Case, posed: bool) -> (u64, u64) {
                 rows.len()
             );
         } else {
+            if std::env::var("CLASH_REPLAY_SCHED").is_ok_and(|s| s == "1") {
+                println!("stats: sweep us={us}");
+            }
             println!(
                 "seed={now} bursts={} hits={} order={order:016x} state={state:016x}",
                 booms.len(),
