@@ -448,6 +448,7 @@ const duelMain = (DM) => {
   // (the tower greybox: its fly and floor keys, its readout; its far view)
   const tower = TOWER && !HEADLESS ? Tower.create() : null;
   if (tower) Tower.attach(tower, document);
+  const MEADOW_AT = { x: 4596, z: 4596 }; // (the meadow: where it lies from the Tower, m: 6.5 km out to the north-east, on a high down 330 m up over the plain; its road winds down to the North Gate)
   const vistaOpts = () => ({ clouds: new URLSearchParams(location.search).get("clouds") !== "0", div: Number(new URLSearchParams(location.search).get("cloudres")) || 2 });
   let vista = TOWER && !HEADLESS ? Vista.create(vistaOpts()) : null;
   // (the Tower's world, Ed 2026-12-18) a place that is a floor of the Tower
@@ -460,7 +461,13 @@ const duelMain = (DM) => {
     const asked = typeof location !== "undefined" ? Number(new URLSearchParams(location.search).get("floor")) : 0; // (`&floor=20`: try another height up the Tower)
     towerFloor = a ? { lift: asked > 0 ? asked * 96 + 4 : a[1] / 1000, r: a[2] / 1000 } : null;
     if (TOWER || HEADLESS) return;
-    vista = towerFloor ? Vista.create({ ...vistaOpts(), lift: towerFloor.lift, drum: { r: towerFloor.r, below: 3, above: 100 } }) : null;
+    // (the meadow, Ed 2026-12-19/20: "a long and dramatic distance from the
+    // tower and the town ... rolling green hills ... fields stretching out and
+    // the tower looming in the distance, piercing the clouds") out in the
+    // country on a high down, MEADOW_AT m from the Tower's axis: the land, the
+    // Tower and its town drawn far off round it
+    vista = towerFloor ? Vista.create({ ...vistaOpts(), lift: towerFloor.lift, drum: { r: towerFloor.r, below: 3, above: 100 } })
+      : MEADOW ? Vista.create({ ...vistaOpts(), at: MEADOW_AT }) : null;
   });
   // (the hub's townsfolk, town.js) page-local figures that keep the shops,
   // browse in them and walk the square, the quay and the road: never sent,
@@ -721,7 +728,31 @@ const duelMain = (DM) => {
   // (`&at=gallery`: a check's start, on the street before the gatehouse)
   const Q = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
   const GALLERY_START = TOWER && Q.get("at") === "gallery";
-  const NEW_GAME = TOWER && typeof location !== "undefined" && (new URLSearchParams(location.search).has("new") || PIT_START || GALLERY_START);
+  // (Ed 2026-12-20: the meadow "by exiting one of the city gates, likely
+  // the closest to the player hub") the North Gate, at the end of the street
+  // north from Hall Square: walk out of it and on up the road, and you come
+  // to the meadow on its down; walk off the meadow's field down its road and
+  // you come back in at the gate (`&at=north-gate`)
+  const GATE_START = TOWER && Q.get("at") === "north-gate";
+  const NEW_GAME = TOWER && typeof location !== "undefined" && (new URLSearchParams(location.search).has("new") || PIT_START || GALLERY_START || GATE_START);
+  const roadOut = { noteAt: -Infinity, going: false };
+  const travel = (url) => { if (roadOut.going) return; roadOut.going = true; try { document.body.style.transition = "opacity 1.2s"; document.body.style.opacity = "0"; } catch { /* */ } setTimeout(() => { location.href = url; }, 1300); };
+  function roadFrame(now) {
+    if (chooser.open || !player.p) return;
+    if (TOWER && serverPlace) {
+      const o = galleryAt("gate-north-out");
+      if (!o) return;
+      const d = Math.hypot(player.p[0] - o[0], player.p[2] - o[2]);
+      if (d < 30 && now - roadOut.noteAt > 8000) { roadOut.noteAt = now; Readout.push(seenLog, { key: "road", one: "The road north, up into the downs. The meadow is a long walk out." }, now, readoutKnobs); }
+      if (d < 8) travel("/?meadow=1&from=north-gate");
+    } else if (MEADOW) {
+      // the road's head at the field's edge, toward the North Gate (vista.js roadLine)
+      const dx = -28 - 0.0586 * 130 - MEADOW_AT.x, dz = 478 + 130 - MEADOW_AT.z, l = Math.hypot(dx, dz), hx = (dx / l) * 38, hz = (dz / l) * 38;
+      const d = Math.hypot(player.p[0] - hx, player.p[2] - hz);
+      if (d < 14 && now - roadOut.noteAt > 8000) { roadOut.noteAt = now; Readout.push(seenLog, { key: "road", one: "The road down to the town, winding to the North Gate." }, now, readoutKnobs); }
+      if (d < 3) travel("/?tower=1&at=north-gate");
+    }
+  }
   const pit = { in: false, startDue: null };
   const GALLERY_GUNS = ["pistol", "revolver", "carbine", "rifle", "shotgun"];
   const gallery = { in: false, away: false, gun: null, armAt: -Infinity, barAt: -Infinity, takeAt: -Infinity };
@@ -801,7 +832,8 @@ const duelMain = (DM) => {
       pit.startDue = null;
       // (`&at=gallery`: on the street before the Shooting Gallery's gatehouse, facing it)
       const g = GALLERY_START && a && a.get && a.get("gallery-gate");
-      const st = g ? [g[0] + 4000, g[1], g[2], 1571] : a && a.get && a.get("pit-start");
+      const ng = GATE_START && a && a.get && a.get("gate-north-out"); // (back from the meadow: on the road outside the North Gate, facing in)
+      const st = g ? [g[0] + 4000, g[1], g[2], 1571] : ng ? [ng[0], ng[1], ng[2] - 10000, ng[3]] : a && a.get && a.get("pit-start");
       if (st) { player.p = [st[0] / 1000, st[1] / 1000, st[2] / 1000]; player.v = [0, 0, 0]; input.yaw = st[3] / 1000; }
     }
     if (!mid || chooser.open) return;
@@ -1749,7 +1781,7 @@ const duelMain = (DM) => {
     for (const line of lines) net.send(line);
     net.send(`look ${PLAYER} ${Chooser.lookCode(chooser)}`);
     closeChooser(performance.now());
-    if (TOWER && (PIT_START || GALLERY_START)) pit.startDue = performance.now() + 1500; // (the Tower's world: then on to the Pit's rim)
+    if (TOWER && (PIT_START || GALLERY_START || GATE_START)) pit.startDue = performance.now() + 1500; // (the Tower's world: then on to the Pit's rim)
     // (the weapon lab, slice 2: a page opened by the lab's "try it",
     // /?lab=<design>, puts the design in the player's right hand once)
     if (labAsked) { net.send(`lab ${labAsked} 1 1`); labAsked = null; }
@@ -15647,6 +15679,17 @@ const duelMain = (DM) => {
     fogFrame(now, eye); // (weather, slice 5: before the rain, which takes its damp)
     const rainDrawn = rainFrame(now, eye); // (weather, slice 2)
     const snowDrawn = snowFrame(now, eye); // (weather, slice 3)
+    if (vista && vista.at) {
+      // (the meadow, Ed 2026-12-20: "a coarse way to simply fade the backdrop
+      // scene into a snowy (and whatever else) scene") the far land takes the
+      // weather where you stand: snow lying on it as it lies here (full at
+      // 3 cm), wet and darker in the rain, the air thicker with falling rain,
+      // snow and fog
+      const lie = snowUnder(player.p);
+      vista.snowLie = Math.min(1, Math.max((grid ? Grid.fallenOf(grid) : 0) / 3000, lie ? lie.depth / 0.03 : 0));
+      vista.wet = Math.min(1, rain.ground || 0);
+      vista.murk = Math.min(1, (rain.share || 0) * 0.5 + (snow.share || 0) * 0.6 + (grid ? Grid.fogOf(grid) / 1000 : 0));
+    }
     coldFrame(now); // (weather, slice 6: warmth, breath, shivers)
     const daylight = daylightFrame(now);
     // (perf 1) headless, of what the drawing asks for only what more than
@@ -15672,6 +15715,7 @@ const duelMain = (DM) => {
     errandFrame();
     pitFrame(now); // (the Tower's world: a bout in the Pit)
     galleryFrame(now); // (and a duel in the Shooting Gallery)
+    roadFrame(now); // (the road out of the North Gate to the meadow, and back)
     Render.draw(renderer, {
       budget: frameBudget.level,
       view: viewM, proj, bodies, drops: Gun.withDebris(Blood.drops(blood), debris, debrisOut),
