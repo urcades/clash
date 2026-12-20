@@ -2231,6 +2231,8 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
         h.sig = None;
         h.seen_ch = None;
         h.generation += 1;
+        h.since_save = 0;
+        h.saved_fallen = u32::MAX;
         h.changes.clear();
         h.hashes.clear();
         h.oiled = None;
@@ -2250,6 +2252,13 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     slow.mark("liquids");
     if h.grid.is_empty() {
         h.grid.step += steps;
+        // The last liquid may have evaporated between saves. Its deletion
+        // still has to reach the store, even if nothing else ever moves.
+        if !h.grid.dirty.is_empty() {
+            let trace = h.save_due(db, steps)?;
+            drop(h);
+            if let Some(t) = trace { t.report(); }
+        }
         return Ok(());
     }
     let (ch, levels, k) = db
@@ -2319,22 +2328,35 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
     if melts && h.grid.fallen > 0 {
         melt_round_fires(db, &mut h, &w, &k, now_ms)?;
     }
+    slow.mark("melt");
     // (slice 7) the oil aflame, for the fire's rules (`fire::sources`)
     if !h.grid.burning.is_empty() || h.flaming {
         let f = h.grid.flames();
         h.flaming = !f.is_empty();
         publish_flames(db, f);
     }
-    h.since_save += done;
-    let drift_sum = h.grid.fallen.wrapping_add(h.grid.drifted.wrapping_mul(7));
-    if h.since_save >= SAVE_EVERY && (!h.grid.dirty.is_empty() || h.grid.snow > 0 || drift_sum != h.saved_fallen) {
-        h.since_save = 0;
-        h.saved_fallen = drift_sum;
-        save(db, &mut h.grid)?;
-    }
-    slow.mark("melt, flames, save");
-    slow.report(done, ch.len(), h.grid.active.len());
+    slow.mark("flames");
+    let trace = h.save_due(db, done)?;
+    slow.mark("save");
+    let awake = h.grid.active.len();
+    drop(h); // formatting and stdout can block
+    slow.report(done, ch.len(), awake);
+    if let Some(t) = trace { t.report(); }
     Ok(())
+}
+
+impl Host {
+    fn save_due(&mut self, db: &Db<Arena>, steps: u64) -> Result<Option<SaveTrace>, String> {
+        self.since_save += steps;
+        let drift_sum = self.grid.fallen.wrapping_add(self.grid.drifted.wrapping_mul(7));
+        if self.since_save < SAVE_EVERY || (self.grid.dirty.is_empty() && self.grid.snow == 0 && drift_sum == self.saved_fallen) {
+            return Ok(None);
+        }
+        let trace = persist(db, &mut self.grid)?;
+        self.since_save = 0;
+        self.saved_fallen = drift_sum;
+        Ok(trace)
+    }
 }
 
 /// (Shellshock lag) Where a slow grid tick spent its time: a `grid: slow
@@ -2342,7 +2364,8 @@ pub fn tick(db: &Arc<Db<Arena>>, now_ms: u64) -> Result<(), String> {
 struct Slow {
     at: std::time::Instant,
     start: std::time::Instant,
-    parts: Vec<(&'static str, u128)>,
+    parts: [(&'static str, u128); 7],
+    count: usize,
 }
 
 const SLOW_TICK_MS: u128 = 250;
@@ -2350,11 +2373,12 @@ const SLOW_TICK_MS: u128 = 250;
 impl Slow {
     fn new() -> Self {
         let now = std::time::Instant::now();
-        Slow { at: now, start: now, parts: Vec::new() }
+        Slow { at: now, start: now, parts: [("", 0); 7], count: 0 }
     }
     fn mark(&mut self, part: &'static str) {
         let now = std::time::Instant::now();
-        self.parts.push((part, (now - self.at).as_millis()));
+        self.parts[self.count] = (part, (now - self.at).as_millis());
+        self.count += 1;
         self.at = now;
     }
     fn report(&self, steps: u64, changed: usize, active: usize) {
@@ -2362,7 +2386,7 @@ impl Slow {
         if all < SLOW_TICK_MS {
             return;
         }
-        let parts: Vec<String> = self.parts.iter().map(|(p, ms)| format!("{p} {ms}")).collect();
+        let parts: Vec<String> = self.parts[..self.count].iter().map(|(p, ms)| format!("{p} {ms}")).collect();
         println!("grid: slow tick {all} ms ({} ms) · {steps} steps, {changed} blocks changed, {active} chunks awake", parts.join(", "));
     }
 }
@@ -2625,8 +2649,46 @@ const CHANGES_KEPT: usize = 256;
 /// Write the chunks that changed and the clock (unless `R` cleared the
 /// store since: then nothing).
 pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
-    let dirty = std::mem::take(&mut g.dirty);
-    let rows = g.rows(&dirty);
+    persist(db, g).map(|_| ())
+}
+
+// Fold3 acquires graph and writer locks and creates the snapshot before
+// entering the closure. The tail includes graph work, commit and hooks.
+// All intervals are wall time, including any thread descheduling.
+struct SaveTrace {
+    step: u64,
+    chunks: usize,
+    cells: usize,
+    at: std::time::Instant,
+    prepare: u128,
+    begin: u128,
+    mutate: u128,
+    tail: u128,
+}
+
+impl SaveTrace {
+    fn lap(&mut self) -> u128 {
+        let now = std::time::Instant::now();
+        (now - std::mem::replace(&mut self.at, now)).as_micros()
+    }
+
+    fn report(&self) {
+        println!(
+            "stats: grid save step={} chunks={} cells={} prepare={}µs begin={}µs mutate={}µs tail={}µs",
+            self.step, self.chunks, self.cells, self.prepare, self.begin, self.mutate, self.tail
+        );
+    }
+}
+
+fn persist(db: &Db<Arena>, g: &mut Grid) -> Result<Option<SaveTrace>, String> {
+    let mut trace = crate::benchstat::on().then(|| SaveTrace {
+        step: g.step, chunks: g.dirty.len(), cells: 0, at: std::time::Instant::now(),
+        prepare: 0, begin: 0, mutate: 0, tail: 0,
+    });
+    let rows = g.rows(&g.dirty);
+    if let Some(t) = &mut trace {
+        t.cells = rows.iter().filter_map(|(_, row)| row.as_ref()).map(|row| row.cells.len()).sum();
+    }
     let clock = GridClock {
         step: g.step,
         epoch: g.epoch,
@@ -2642,22 +2704,27 @@ pub fn save(db: &Db<Arena>, g: &mut Grid) -> Result<(), String> {
         drift_oct: g.drift_oct,
         fog: g.fog,
     };
-    let epoch = g.epoch;
+    if let Some(t) = &mut trace { t.prepare = t.lap(); }
     db.write(|tx| {
-        if tx.read().grid_clock.get(&0)?.unwrap_or_default().epoch != epoch {
-            return Ok(());
-        }
-        for (ck, row) in rows {
-            match row {
-                Some(row) => tx.grid_cells.upsert(ck, row)?,
-                None => {
-                    tx.grid_cells.remove(&ck)?;
+        if let Some(t) = &mut trace { t.begin = t.lap(); }
+        if tx.read().grid_clock.get(&0)?.unwrap_or_default().epoch == clock.epoch {
+            for (ck, row) in rows {
+                match row {
+                    Some(row) => tx.grid_cells.upsert(ck, row)?,
+                    None => { tx.grid_cells.remove(&ck)?; }
                 }
             }
+            tx.grid_clock.upsert(0, clock)?;
         }
-        tx.grid_clock.upsert(0, clock)
+        if let Some(t) = &mut trace { t.mutate = t.lap(); }
+        Ok(())
     })
-    .map_err(|e| format!("could not save the grid: {e}"))
+    .map_err(|e| format!("could not save the grid: {e}"))?;
+    if let Some(t) = &mut trace { t.tail = t.lap(); }
+    // No mutation can race a save under the host lock. Keep the set's
+    // capacity for next tick and leave every key dirty on a failed write.
+    g.dirty.clear();
+    Ok(trace)
 }
 
 /// A `pour <x> <y> <z> <litres>` line (the test aid): `litres` poured at
@@ -3124,6 +3191,55 @@ mod tests {
         // the server holds a body's drowning to it: too shallow to drown in
         let mut load = crate::water::Load::default();
         assert!(crate::water::wet(&db, crate::bodies::CLONE, [0, keep, 0], true, t, &mut load).is_err());
+    }
+
+    #[test]
+    fn grid_save_retries_dirty_chunks_after_fold3_rejects_a_write() {
+        let db = Arc::new(Arena::memory().options_with(|o| o.tx_memory_limit = 32 * 1024).build().unwrap());
+        let h = host(&db).unwrap();
+        let mut h = h.lock().unwrap();
+        for ck in 0..2048 {
+            h.grid.chunks.entry(ck).or_default().insert(key(0, 0), GridCell { water: 100, ..GridCell::default() });
+            h.grid.dirty.insert(ck);
+        }
+        // A large write exceeds this test store's transaction budget.
+        assert!(h.save_due(&db, SAVE_EVERY).is_err());
+        assert_eq!(h.since_save, SAVE_EVERY);
+        assert_eq!(h.grid.dirty.len(), 2048);
+        assert!(!db.read(|r| r.grid_cells.contains(&0)).unwrap());
+        // The same batch fits a normally sized store, with no new edits.
+        let normal = schema::memory();
+        h.save_due(&normal, 1).unwrap();
+        assert_eq!(h.since_save, 0);
+        assert!(h.grid.dirty.is_empty());
+        assert_eq!(normal.read(|r| Grid::load(crate::place::get(), r)).unwrap().hash(), h.grid.hash());
+    }
+
+    #[test]
+    fn empty_grid_flushes_last_removal_and_stale_save_cannot_revive_it() {
+        let db = Arc::new(schema::memory());
+        let h = host(&db).unwrap();
+        let mut stale = {
+            let mut h = h.lock().unwrap();
+            h.grid.chunks.entry(0).or_default().insert(key(0, 0), GridCell { water: 100, ..GridCell::default() });
+            h.grid.dirty.insert(0);
+            h.save_due(&db, SAVE_EVERY).unwrap();
+            h.grid.chunks.remove(&0);
+            h.grid.dirty.insert(0);
+            db.read(|r| Grid::load(crate::place::get(), r)).unwrap()
+        };
+        for i in 0..SAVE_EVERY {
+            tick(&db, 1000 + i * STEP_MS).unwrap();
+        }
+        assert!(db.read(|r| r.grid_cells.contains(&0)).unwrap());
+        tick(&db, 1000 + SAVE_EVERY * STEP_MS).unwrap();
+        assert!(!db.read(|r| r.grid_cells.contains(&0)).unwrap());
+        db.write(|tx| clear(tx, None)).unwrap();
+        stale.dirty.insert(0);
+        save(&db, &mut stale).unwrap();
+        let back = db.read(|r| Grid::load(crate::place::get(), r)).unwrap();
+        assert!(back.chunks.is_empty());
+        assert_ne!(back.epoch, stale.epoch);
     }
 
     /// The design's third: the grid saved and read back with the run; `R`
