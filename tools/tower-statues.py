@@ -256,9 +256,21 @@ def emit(cells, gv, name="st"):
     COUNT["statues"] += 1
 
 
+# (the Tower's world) the town's carves, plan mm: the Pit's basin and the gun
+# range's yard (tools/tower-city.mjs); a statue there stood on a house that's
+# gone, so nothing of it is kept
+CARVES = [(-64000, -336000, 64000, -208000), (-360000, -56000, -224000, 56000)]
+
+
+def carved(v):
+    cx, cz = (v[0] + v[3]) / 2, (v[2] + v[5]) / 2
+    return any(a < cx < c and b < cz < d for (a, b, c, d) in CARVES)
+
+
 def box(mat, x0, y0, z0, x1, y1, z1, name="sh"):
     v = [round(a) for a in (x0, y0, z0, x1, y1, z1)]
     if v[3] - v[0] < 1 or v[4] - v[1] < 1 or v[5] - v[2] < 1: return
+    if carved(v): return
     OUT.append(f"box {name} {mat} {' '.join(map(str, v))} {min(48000, v[3] - v[0])} {v[4] - v[1]} {min(48000, v[5] - v[2])} 0 0")
     COUNT["boxes"] += 1
 

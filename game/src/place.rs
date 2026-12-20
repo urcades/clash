@@ -74,9 +74,11 @@ const MEADOW: &str = include_str!("../models/meadow.txt");
 /// written by tools/tower-city.mjs from the root city's diorama), which
 /// uses the base's materials. (The Tower's world, 2026-12-19) The Pit, the
 /// ring sunk into the town's south quarter (`tower-pit.txt`, written by
-/// tools/tower-pit.py; tools/tower-city.mjs carves its basin).
+/// tools/tower-pit.py; tools/tower-city.mjs carves its basin). (2026-12-20)
+/// The gun range in the Old Garrison, the west quarter (`tower-range.txt`,
+/// written by tools/tower-range.py; tools/tower-city.mjs carves its yard).
 pub const TOWER_FILE: &str = "game/models/tower.txt";
-const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"));
+const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-range.txt"));
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range, (Shellshock) the yard, (beasts) the
