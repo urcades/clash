@@ -2,6 +2,8 @@
 //! Time the primary strike, both bursts and both blasts. Compare the printed
 //! fingerprints across builds on the same platform and Rust toolchain.
 //! Run `cargo run --locked --release -p duel --example perf-chain -- 5`.
+//! For a parity sweep over 16 different fragment patterns, pass `--sweep`
+//! instead. Compare the `seed=` lines, which exclude elapsed time.
 //! The first burst's fragment timer includes the complete nested burst.
 //! Use the final case line for total elapsed time.
 use duel::{
@@ -27,7 +29,7 @@ const SPEED: i32 = 850_000;
 // sixteenth outer fragment sets off the second belt grenade.
 const NOW: u64 = 1_000_001;
 
-fn run() -> (u64, u64) {
+fn run(now: u64) -> (u64, u64) {
     let db = schema::memory();
     bodies::ensure_spawned(&db).unwrap();
     bodies::put_back_clone_shield(&db).unwrap();
@@ -66,7 +68,7 @@ fn run() -> (u64, u64) {
             ROUND,
             Loosed {
                 by: PLAYER,
-                at_ms: NOW - 12,
+                at_ms: now - 12,
                 speed_mm_s: SPEED,
                 from: [at[0] as i32, at[1] as i32, at[2] as i32 - 10_200],
                 vel: [0, 0, SPEED],
@@ -99,24 +101,27 @@ fn run() -> (u64, u64) {
         hand: None,
     };
     let start = Instant::now();
-    strike::apply_shot(&db, ROUND, &req, &Winds::full(), NOW).unwrap();
+    strike::apply_shot(&db, ROUND, &req, &Winds::full(), now).unwrap();
     let us = start.elapsed().as_micros();
     let booms = grenade::take_booms();
     db.read(|r| {
         let rows: Vec<_> = r.strikes.iter().map(Result::unwrap).collect();
-        assert_eq!(booms.len(), 2);
-        assert!(grenade::worn(r, CLONE).unwrap().is_empty());
-        // Blast damage uses the landing strike. Seeing the second blast
-        // before the outer fragments finish proves that the first burst
-        // resumed after the nested burst changed the same body.
-        assert_eq!(rows.len(), 123);
-        for (i, (_, s)) in rows.iter().enumerate() {
-            let weapon = match i {
-                0 => gun::RIFLE_ROUND,
-                77 | 122 => strike::FALL,
-                _ => grenade::FRAG_ROUND,
-            };
-            assert_eq!(s.weapon, weapon, "strike {i}");
+        assert!((1..=2).contains(&booms.len()));
+        if now == NOW {
+            assert_eq!(booms.len(), 2);
+            assert!(grenade::worn(r, CLONE).unwrap().is_empty());
+            // Blast damage uses the landing strike. Seeing the second blast
+            // before the outer fragments finish proves that the first burst
+            // resumed after the nested burst changed the same body.
+            assert_eq!(rows.len(), 123);
+            for (i, (_, s)) in rows.iter().enumerate() {
+                let weapon = match i {
+                    0 => gun::RIFLE_ROUND,
+                    77 | 122 => strike::FALL,
+                    _ => grenade::FRAG_ROUND,
+                };
+                assert_eq!(s.weapon, weapon, "strike {i}");
+            }
         }
         let mut ordered = DefaultHasher::new();
         rows.hash(&mut ordered);
@@ -158,10 +163,18 @@ fn run() -> (u64, u64) {
         );
         let order = ordered.finish();
         let state = state.finish();
-        println!(
-            "case=chain hits={} order={order:016x} state={state:016x} us={us}",
-            rows.len()
-        );
+        if now == NOW {
+            println!(
+                "case=chain hits={} order={order:016x} state={state:016x} us={us}",
+                rows.len()
+            );
+        } else {
+            println!(
+                "seed={now} bursts={} hits={} order={order:016x} state={state:016x}",
+                booms.len(),
+                rows.len()
+            );
+        }
         (order, state)
     })
 }
@@ -169,13 +182,21 @@ fn run() -> (u64, u64) {
 fn main() {
     let _here = place::Here::set(place::index_of("ring").unwrap());
     let _ = place::get();
+    if std::env::args().nth(1).as_deref() == Some("--sweep") {
+        // Strike time participates in grenade seeding. Depending on which
+        // cells break, the second grenade can stay on the belt.
+        for delta in 1..=16 {
+            run(NOW + delta);
+        }
+        return;
+    }
     let repeats = std::env::args()
         .nth(1)
         .map(|s| s.parse::<usize>().unwrap())
         .unwrap_or(1);
     assert!(repeats > 0);
-    let expected = run();
+    let expected = run(NOW);
     for _ in 1..repeats {
-        assert_eq!(expected, run());
+        assert_eq!(expected, run(NOW));
     }
 }
