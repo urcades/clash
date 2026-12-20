@@ -57,12 +57,27 @@ def metrics(rows):
             middle("shot1_pieces"), middle("shot1_reused"), middle("shot1_place_us")]
 
 
-def summarize(file, paired):
+def summarize(file, paired, compare_affinity=False):
     groups = defaultdict(list)
+    affinities = {}
+    seen = set()
     for row in csv.DictReader(file):
         key = tuple(row[k] for k in ("server_cpus", "humans", "bots", "height", "warmup_ms"))
         key += (row.get("range_mm", "102529"), row.get("cadence_ms", "0"))
+        if compare_affinity:
+            # One experiment, two CPU lists. Keep the actual CPU list on
+            # each output row and reject ambiguous pair IDs from other runs.
+            build = row["build"]
+            if affinities.setdefault(build, key[0]) != key[0]:
+                raise ValueError(f"multiple CPU lists for {build}")
+            key = ("", *key[1:])
+            identity = (key, build, row["pair"])
+            if identity in seen:
+                raise ValueError(f"duplicate affinity trial {identity}")
+            seen.add(identity)
         groups[key].append(row)
+    if compare_affinity and (set(affinities) != {"before", "after"} or len(set(affinities.values())) != 2):
+        raise ValueError("expected two different CPU lists, one per build")
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "range_mm", "cadence_ms", "build",
                      "attempts", "valid", "workload", "used", "contact1_ms", "change_ms",
@@ -91,7 +106,8 @@ def summarize(file, paired):
                 attempted = [r for r in trials if r["build"] == build]
                 valid = sum(workload(r) != "invalid" for r in attempted)
                 used = [r for r in selected if r["build"] == build]
-                writer.writerow([*key, build, len(attempted), valid, label, *metrics(used)])
+                writer.writerow([affinities.get(build, key[0]), *key[1:], build,
+                                 len(attempted), valid, label, *metrics(used)])
 
 
 if __name__ == "__main__":
@@ -99,5 +115,7 @@ if __name__ == "__main__":
     parser.add_argument("file", type=argparse.FileType("r"))
     parser.add_argument("--paired", action="store_true",
                         help="only include pairs where both builds qualify for that row")
+    parser.add_argument("--compare-affinity", action="store_true",
+                        help="match pairs across CPU lists in one --after-server-cpu experiment")
     args = parser.parse_args()
-    summarize(args.file, args.paired)
+    summarize(args.file, args.paired, args.compare_affinity)
