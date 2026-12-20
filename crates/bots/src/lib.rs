@@ -88,6 +88,7 @@ impl Host {
     /// A frame of the page (requestAnimationFrame's), at `now`.
     pub fn frame(&mut self, now: f64) {
         // TODO(6d): frameOnce up to here (main.js 11406-12076)
+        self.world.refresh_nav();
         self.world.burden_memo.clear();
         self.world.frame_ms = (now - self.world.last).max(0.0);
         self.world.last = now;
@@ -152,5 +153,34 @@ impl Host {
             self.world.weather_frame(now);
         }
         // TODO(6d): corpsesFrame
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn multiple_edits_before_a_frame_match_a_fresh_map() {
+        let mut host = Host::new(false, Box::new(rng::Live::new(1)));
+        let plan = "plan 1
+field -2000 -1500 -2000 2000 6000 2000
+material floor earth earth 87 92 102 0 1600
+ground 500 -1500 4000 0 1 floor floor 4000 0";
+        host.world.place = Some(page::place::parse(plan).and_then(page::place::build).unwrap());
+        host.world.nav_anew();
+        let before = host.world.nav.as_ref().unwrap().digest();
+        host.text(1., "blocks~\n27 4 0");
+        host.text(2., "blocks~\n28 4 0");
+        host.text(3., "blocks~\n27 0 0");
+        assert!(!host.world.nav.as_ref().unwrap().done);
+        assert_eq!(host.world.place.as_ref().unwrap().core.level[28], 4);
+        host.frame(50.);
+        let nav = host.world.nav.as_ref().unwrap();
+        assert!(nav.done);
+        let after = nav.digest();
+        assert_ne!(after, before);
+        host.world.nav_anew();
+        assert_eq!(host.world.nav.as_ref().unwrap().digest(), after);
     }
 }

@@ -247,8 +247,16 @@ impl World {
                 n.touch(bx[0] - 0.5, bx[1] - 0.5, bx[2] + 0.5, bx[3] + 0.5);
             }
         }
-        if let Some(n) = self.nav.as_mut() {
-            n.grow(&b.core, || true);
+    }
+
+    /// Socket messages update collision and sky immediately. Only bot frames
+    /// read the route graph, so all edits between frames can share one pass
+    /// over dirty surfaces and their neighbours' links.
+    pub(crate) fn refresh_nav(&mut self) {
+        if let (Some(n), Some(b)) = (&mut self.nav, &self.place) {
+            if !n.done {
+                n.grow(&b.core, || true);
+            }
         }
     }
 
