@@ -1,6 +1,8 @@
 //! Compare a saved version of sever.rs with the new walk on the same cells.
 //! Compile from a temporary directory alongside original.rs and trial.rs.
-//! See docs/performance-burst-cpu.md. No database or projectile is involved.
+//! See docs/performance-burst-cpu.md. Pass --cfg split_baseline to rustc
+//! when original.rs already has split_for. Run the binary with --light
+//! for the additional injuries in docs/performance-impact.md.
 #![allow(dead_code)]
 pub use duel::{anatomy, build, fxhash, schema, voxels};
 use schema::{VoxelKey, VoxelRow, VoxelState};
@@ -15,15 +17,21 @@ fn main() {
         seed >> 16
     };
     println!("case,pair,cells,kept,free_groups,crumbs,before_us,after_us");
-    for case in [
-        "whole",
-        "sparse",
-        "punctured",
-        "bisected",
-        "scattered",
-        "overlap",
-    ] {
-        let build = if case == "overlap" {
+    let light = std::env::args().nth(1).as_deref() == Some("--light");
+    let cases = if light {
+        ["surface", "crush", "tunnel", "torso", "spread", "other"]
+    } else {
+        [
+            "whole",
+            "sparse",
+            "punctured",
+            "bisected",
+            "scattered",
+            "overlap",
+        ]
+    };
+    for case in cases {
+        let build = if matches!(case, "overlap" | "other") {
             build::NAMED[1].1
         } else {
             build::DEFAULT
@@ -56,10 +64,16 @@ fn main() {
         a.sort_by(|l, r| l.key.cmp(&r.key));
         a.retain_mut(|c| {
             let r = random() % 100;
-            if case != "whole" && r >= 90 {
+            if (!light && case != "whole" && r >= 90)
+                || (matches!(case, "crush" | "spread") && r >= 95)
+                || (case == "torso" && c.at[1].abs_diff(50) < 3)
+            {
                 c.row.state = VoxelState::Crushed;
             }
             match case {
+                "surface" => !(c.at[1].abs_diff(50) < 3 && c.at[0] > 4),
+                "tunnel" | "other" => !(c.at[1].abs_diff(50) < 2 && c.at[0].abs_diff(3) < 2),
+                "spread" => !(r == 0 && c.at[1].abs_diff(50) < 4),
                 "sparse" => r >= 2,
                 "punctured" => r >= 8,
                 "bisected" => c.at[1].abs_diff(50) >= 2,
@@ -79,6 +93,9 @@ fn main() {
                 at: c.at,
             })
             .collect();
+        #[cfg(split_baseline)]
+        let before = |anchor, min, crumbs| original::split_for(&a, anchor, min, crumbs, &build);
+        #[cfg(not(split_baseline))]
         let before = |anchor, min, crumbs| {
             let whole = original::whole_rows_for(&a, &build);
             original::split_with(&a, anchor, min, crumbs, &|c| {
