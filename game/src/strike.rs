@@ -3113,6 +3113,7 @@ pub(crate) struct FragmentBatch<'db> {
     debris: Option<fragment_debris::Count>,
     rules: Option<fragment_rules::Rules>,
     cost: crate::benchstat::StrikeCost,
+    pub(crate) detonations: crate::benchstat::Detonations,
 }
 
 struct FragmentGeometry<'db> {
@@ -3123,7 +3124,7 @@ struct FragmentGeometry<'db> {
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default() }
+        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default(), detonations: Default::default() }
     }
 
     pub(crate) fn db(&self) -> &'db Db<Arena> {

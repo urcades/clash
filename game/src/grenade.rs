@@ -295,12 +295,14 @@ fn set_off_in(batch: &mut crate::strike::FragmentBatch<'_>, item: ItemId, at: [i
         })
     });
     let by = by.unwrap_or(0);
+    let start = crate::benchstat::Detonations::start();
     let (blocks, near) = crate::blast::break_place(db, item, at, now_ms, |r| {
         Ok(match r.items.get(&item)? {
             Some(row) if row.weapon == FRAG => None,
             _ => Some(format!("item {item} is no hand grenade")),
         })
     })?;
+    batch.detonations.fragments(item, start);
     if let Ok(mut b) = BOOMS.lock()
         && b.len() < 64
     {
@@ -318,8 +320,11 @@ fn strike_round(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, item: 
     let t = std::time::Instant::now();
     let hits = fragments_in(batch, by, at, u64::from(item) ^ now_ms, now_ms);
     let frags_ms = t.elapsed().as_millis();
+    batch.detonations.pressure();
     let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch));
-    println!("grenade: {item} burst at {} {} {}: {hits} fragments struck in {frags_ms} ms, the blast {struck} bodies in {} ms more", at[0], at[1], at[2], t.elapsed().as_millis() - frags_ms);
+    let blast_ms = t.elapsed().as_millis() - frags_ms;
+    batch.detonations.finish();
+    println!("grenade: {item} burst at {} {} {}: {hits} fragments struck in {frags_ms} ms, the blast {struck} bodies in {blast_ms} ms more", at[0], at[1], at[2]);
     struck
 }
 
@@ -331,11 +336,14 @@ pub fn burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<
     let Some((by, _)) = THROWN.lock().ok().and_then(|t| t.get(&item).copied()) else {
         return crate::blast::burst(db, item, at, now_ms);
     };
+    let mut batch = crate::strike::FragmentBatch::new(db);
+    let start = crate::benchstat::Detonations::start();
     let (blocks, near) = crate::blast::burst_place(db, item, at, now_ms)?;
+    batch.detonations.fragments(item, start);
     if let Ok(mut t) = THROWN.lock() {
         t.remove(&item);
     }
-    Ok((blocks, strike_round(&mut crate::strike::FragmentBatch::new(db), by, item, at, &near, now_ms)))
+    Ok((blocks, strike_round(&mut batch, by, item, at, &near, now_ms)))
 }
 
 /// (Ed, 2026-12-18: a thrown hand grenade bounces and rolls, and bursts
