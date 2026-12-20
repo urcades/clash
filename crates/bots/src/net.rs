@@ -967,6 +967,14 @@ pub fn decode_text(text: &str) -> Option<Msg> {
                             removed.push(n[1]);
                             continue;
                         }
+                        (6, 5) if kind == "floor" && n[1] >= 0 && n[1] + n[4] <= 1 << 32
+                            && (0..=i64::from(u32::MAX)).contains(&n[2])
+                            && n[3] >= 0 && n[4] >= 2 && n[3] + n[4] <= 256 => {
+                            for i in 0..n[4] {
+                                f.arrows.insert(n[1] + i, Arrow::Quiver { bow: n[2], slot: n[3] + i });
+                            }
+                            continue;
+                        }
                         (0, 4) => Arrow::Quiver { bow: n[2], slot: n[3] },
                         (1, 3) => Arrow::Flying { by: n[2] },
                         (2, 9) => Arrow::Stuck { at: n[2..].to_vec() },

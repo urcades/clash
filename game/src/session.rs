@@ -339,10 +339,24 @@ pub(crate) fn blocks_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 /// Items as matter, slice 1: the `floor` frame (each item lying loose).
 #[cfg(test)]
 pub(crate) fn floor_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
-    floor_with_armour(r).map(|(frame, _)| frame)
+    floor_with_armour(r).map(|(rows, _)| rows.frame(false))
 }
 
-pub(crate) fn floor_with_armour(r: &ArenaRead<'_>) -> fold3::Result<(String, std::collections::BTreeSet<ItemId>)> {
+pub(crate) struct FloorRows {
+    equipment: String,
+    arrows: Vec<(ItemId, Place)>,
+}
+
+impl FloorRows {
+    pub(crate) fn frame(&self, ranges: bool) -> String {
+        let mut frame = self.equipment.clone();
+        wire::append_arrows(&mut frame, &self.arrows, ranges);
+        frame
+    }
+}
+
+pub(crate) fn floor_with_armour(r: &ArenaRead<'_>) -> fold3::Result<(FloorRows, std::collections::BTreeSet<ItemId>)> {
+    let mut arrows = Vec::new();
     let mut rows = Vec::new();
     let mut worn = Vec::new();
     let mut hung = Vec::new();
@@ -358,18 +372,17 @@ pub(crate) fn floor_with_armour(r: &ArenaRead<'_>) -> fold3::Result<(String, std
             }
             // (the armour stand, 6d: what hangs on each stand, after the armour)
             Place::Stand { body, suit, piece } => hung.push((body, item, suit, piece)),
+            _ if crate::shot::in_arrows(&i) => arrows.push((item, i.at)),
             _ => {}
         }
     }
     rows.sort_unstable();
     worn.sort_unstable();
     hung.sort_unstable();
-    // (the bow, ranged slice 1: every arrow, last)
-    let arrows = crate::shot::arrows(r)?;
     // (bodies, slice 5: each loose armour piece's piece, before the arrows)
     let shed = r.shed.iter().collect::<fold3::Result<Vec<_>>>()?;
-    let frame = format!("{}{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::shed(&shed), wire::arrows(&arrows));
-    Ok((frame, worn.into_iter().map(|(_, item, _, _)| item).collect()))
+    let equipment = format!("{}{}{}{}", wire::floor(&rows), wire::armour(&worn), wire::stand(&hung), wire::shed(&shed));
+    Ok((FloorRows { equipment, arrows }, worn.into_iter().map(|(_, item, _, _)| item).collect()))
 }
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
@@ -719,7 +732,7 @@ pub(crate) fn death_frame(r: &ArenaRead<'_>) -> fold3::Result<String> {
 
 /// Serve one WebSocket until it closes. Blocks the calling thread.
 pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
-    run_in(db, stream, offer, false, None);
+    run_in(db, stream, offer, false, false, None);
 }
 
 /// (Deathmatch, slice 3) A page of the match, `who` (which joined): the
@@ -730,11 +743,18 @@ pub fn run(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer) {
 /// (Slice 4) `key`: the bots' helper's socket, which plays every bot body.
 /// (Bots over both cores) `key` comes with the helper's `part`.
 pub fn run_dm(m: Arc<crate::dm::Match>, who: &str, key: Option<(&str, u8)>, stream: TcpStream, offer: &Offer, packed: bool) {
-    let _here = m.here();
-    run_in(m.db().clone(), stream, offer, packed, Some((m, who.to_string(), key.map(|(k, p)| (k.to_string(), p)))));
+    run_dm_with_quivers(m, who, key, stream, offer, packed, false);
 }
 
-fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm: Option<(Arc<crate::dm::Match>, String, Option<(String, u8)>)>) {
+pub(crate) fn run_dm_with_quivers(
+    m: Arc<crate::dm::Match>, who: &str, key: Option<(&str, u8)>, stream: TcpStream,
+    offer: &Offer, packed: bool, quivers: bool,
+) {
+    let _here = m.here();
+    run_in(m.db().clone(), stream, offer, packed, quivers, Some((m, who.to_string(), key.map(|(k, p)| (k.to_string(), p)))));
+}
+
+fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, quivers: bool, dm: Option<(Arc<crate::dm::Match>, String, Option<(String, u8)>)>) {
     let Ok(sock) = Socket::accept(stream, offer) else {
         return;
     };
@@ -794,6 +814,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
         Err(e) => return error(&out, &format!("could not read the arena: {e}")),
     };
     if packed { feeds.enable_packed_voxels(); }
+    if quivers { feeds.enable_quiver_ranges(); }
     let setup = {
         let snap = db.snapshot();
         let since = snap.epoch();
@@ -2111,6 +2132,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 use crate::benchstat::Schedule;
                 let start = std::time::Instant::now();
+                let schedule_start = Schedule::sample();
                 let replied = std::cell::Cell::new(None);
                 let reply = |s: &strike::Struck| {
                     if out.text(&wire::shot(arrow, s)) {
@@ -2126,9 +2148,11 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, dm
                 // The primary result is already enqueued. Secondary strikes
                 // still occupy this session before it can dispatch new input.
                 if crate::benchstat::on() && let Some((reply, scheduled)) = replied.get() {
+                    let primary = schedule_start.zip(scheduled)
+                        .map(|(begin, end)| end.since(begin, "primary")).unwrap_or_default();
                     let cost = scheduled.zip(schedule_end)
-                        .map(|(begin, end)| end.since(begin)).unwrap_or_default();
-                    println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}{}",
+                        .map(|(begin, end)| end.since(begin, "followup")).unwrap_or_default();
+                    println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}{}{primary}",
                         req.attacker, start.saturating_duration_since(came).as_micros(), reply.as_micros(),
                         elapsed.saturating_sub(reply).as_micros(), cost);
                 }

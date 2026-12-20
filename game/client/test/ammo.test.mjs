@@ -34,3 +34,14 @@ test("interpolation ignores one late packet but adapts to repeated jitter", () =
   Dm.at(tr, 700, 100, 40);
   assert.equal(tr.lag, 50);
 });
+
+test("grouped quiver slots expand in order and accept individual updates", () => {
+  const floor = Net.decode("floor\narrows\n6 70 9 0 3\n1 73 1\n6 74 9 4 2\n");
+  const plain = Net.decode("floor\narrows\n0 70 9 0\n0 71 9 1\n0 72 9 2\n1 73 1\n0 74 9 4\n0 75 9 5\n");
+  assert.deepEqual([...floor.arrows], [...plain.arrows]);
+  Gun.applyAmmo(floor.arrows, new Map(), Net.decode("arrows~\narrows\n1 72 1\n-1 75\n"));
+  assert.equal(floor.arrows.get(72).kind, "flying");
+  assert.equal(floor.arrows.get(74).slot, 4);
+  assert.equal(floor.arrows.has(75), false);
+  assert.equal(Net.decode("floor\narrows\n6 71 9 0 999999\n6 71 9 255 2\n6 4294967295 9 0 2\n").arrows.size, 0);
+});

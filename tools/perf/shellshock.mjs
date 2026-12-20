@@ -1,6 +1,7 @@
 // Two to six stationary clients against a disposable Linux server. Run via shellshock.sh.
 // CPU and bot thread counters come from the server process, excluding this client.
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { getPriority, setPriority } from "node:os";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -21,6 +22,31 @@ function usage() {
   }
   return { cpu: Number(ticks[13]) + Number(ticks[14]), bot, runQueue, at: performance.now() };
 }
+// Optional loopback scheduling probe. Lower only the dedicated bot simulation
+// threads, never the server handling their inputs or the reader threads.
+function botPriority(nice, apply = false) {
+  const hosts = readdirSync(directory).filter(id => {
+    try { return /^bots [0-9]+$/.test(readFileSync(directory + id + "/comm", "utf8").trim()); }
+    catch (e) { if (e.code !== "ENOENT") throw e; return false; }
+  }).map(Number);
+  assert.ok(hosts.length > 0);
+  for (const tid of hosts) {
+    if (apply && nice) setPriority(tid, nice);
+    assert.equal(getPriority(tid), nice);
+  }
+  return hosts.join(",");
+}
+// Optional shared cgroup v2 counter. It includes other tasks in this
+// environment, so do not attribute the whole interval to this match.
+function throttleCount() {
+  try {
+    const text = readFileSync("/sys/fs/cgroup/cpu.stat", "utf8");
+    const count = /^nr_throttled (\d+)$/m.exec(text);
+    if (count) return +count[1];
+  } catch (e) {
+    if (e.code !== "ENOENT" && e.code !== "EACCES") throw e;
+  }
+}
 let weather;
 globalThis.window = globalThis;
 await import("../../game/client/dm.js");
@@ -38,7 +64,11 @@ const players = [], errors = [], poses = [], fired = [], shot = [];
 const triggers = new Map(), contacts = new Map();
 const triggerTimes = new Map(), confirmation = [];
 let start, lastPose, changed = 0;
+const botIds = new Set(), lastBotPose = new Map(), botGaps = [];
 let firstContact, firstChangeMs;
+let initialFloorBytes, initialArrows, floorBytes = 0, floorCount = 0, ammoBytes = 0, ammoCount = 0;
+const cadence = Number(process.env.CADENCE_MS || 0);
+assert.ok(Number.isInteger(cadence) && (cadence === 0 || cadence >= 83));
 
 async function seat(name) {
   const who = process.env.FIXED_SEATS === "1" ? name : name + Date.now();
@@ -65,9 +95,13 @@ async function seat(name) {
 const names = ["first", "second", "third", "fourth", "fifth", "sixth"];
 const initial = await Promise.all(names.slice(0, humans).map(name => seat(name)));
 const [shooter, target] = initial;
+// For a quiet compatibility check, collect both negotiated formats from
+// one match. Leave the timed launcher on the normal client path.
+const checkFloor = process.env.CHECK_FLOOR === "1";
 function connect(p) {
   players.push(p);
-  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + "&mode=guns&vox=1");
+  const layout = checkFloor && p === target ? "" : "&quivers=1";
+  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + "&mode=guns&vox=1" + layout);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     ws.send("arrows~");
@@ -85,6 +119,11 @@ function connect(p) {
       if (p === shooter && view.getUint8(0) === 7) {
         if (lastPose !== undefined) poses.push(t - lastPose);
         lastPose = t;
+        if (bots) for (const { body } of Dm.decode(view).bodies) {
+          if (!botIds.has(body)) continue;
+          if (lastBotPose.has(body)) botGaps.push(t - lastBotPose.get(body));
+          lastBotPose.set(body, t);
+        }
       }
       if ((view.getUint8(0) & 127) === 2 && view.getUint32(1, true) === target.id) {
         if (p === target) changed++;
@@ -98,10 +137,25 @@ function connect(p) {
     if (p === shooter && kind === "weather") weather = line;
     if (kind === "dm-ping") ws.send("dm-pong " + line);
     if (kind === "error") errors.push(data.trim());
-    if (kind === "floor") p.ready ??= t;
+    if (kind === "floor") {
+      p.ready ??= t;
+      if (checkFloor && start === undefined) p.floor = data;
+    }
     if (p !== shooter) return;
-    if (kind === "dm") p.roster = [...Net.decode(data).roster.values()];
-    if (kind === "floor" && start === undefined) p.arrows = Net.decode(data).arrows;
+    if (kind === "dm") {
+      const { roster } = Net.decode(data);
+      p.roster = [...roster.values()];
+      botIds.clear();
+      for (const [id, name] of roster) if (/^Bot \d+$/.test(name)) botIds.add(id);
+    }
+    // Count application bytes on one connection, before WebSocket compression.
+    if (kind === "floor" && start === undefined) {
+      p.arrows = Net.decode(data).arrows;
+      initialFloorBytes ??= Buffer.byteLength(data);
+      initialArrows ??= p.arrows.size;
+    }
+    if (measuring && kind === "floor") { floorBytes += Buffer.byteLength(data); floorCount++; }
+    if (measuring && kind === "arrows~") { ammoBytes += Buffer.byteLength(data); ammoCount++; }
     if (kind === "holds") {
       p.gun = data.split("\n").map(s => s.split(" ")).find(a => +a[0] === p.id && a[3] === "rifle")?.[2];
     }
@@ -109,6 +163,7 @@ function connect(p) {
       const id = +line.split(" ", 1)[0];
       const sent = kind === "fired" ? triggers : contacts;
       if (sent.has(id)) {
+        if (sent.keys().next().value !== id) errors.push("out-of-order " + kind);
         (kind === "fired" ? fired : shot).push(t - sent.get(id));
         if (kind === "shot") confirmation.push(t - triggerTimes.get(id));
         sent.delete(id);
@@ -151,21 +206,41 @@ try {
     assert.ok(now() - warmup < 30000, "waiting for inventories and roster " + JSON.stringify(shooter.roster));
     await sleep(25);
   }
+  if (checkFloor) {
+    assert.ok(!bots && process.env.QUIET === "1", "check inventories in a quiet match without bots");
+    assert.deepEqual(Net.decode(shooter.floor), Net.decode(target.floor));
+    assert.ok(shooter.floor.length < target.floor.length, "compact inventory expected");
+    for (const [p, name] of [[shooter, "compact"], [target, "legacy"]]) {
+      writeFileSync(process.env.FLOOR_DIR + "/" + name + ".txt", p.floor, { flag: "wx" });
+    }
+  }
   const roster = shooter.roster;
   assert.equal(roster.filter(name => /^Bot \d+$/.test(name)).length, expected - humans);
   const rounds = [...shooter.arrows].filter(([, a]) => a.kind === "quiver" && a.bow === +shooter.gun && a.slot < 30)
     .sort((a, b) => a[1].slot - b[1].slot).slice(0, 12);
   assert.equal(rounds.length, 12);
   assert.equal(Number(weather.split(" ")[0]),kind,weather);
-  const u=usage();
+  const nice = process.env.BOT_NICE;
+  const hosts = nice === undefined ? null : botPriority(+nice, true);
+  const throttled = throttleCount();
+  const u = usage();
   start = now();
+  const pending = [];
   for (const [i, [round]] of (process.env.QUIET === "1" ? [] : rounds).entries()) {
     const t = now();
-    await shoot(round, i);
-    await sleep(Math.max(0, 110 - (now() - t)));
+    // Preserve the historical serial flight by default. An explicit cadence
+    // can put a second round in the air before the first has landed.
+    if (cadence) pending.push(shoot(round, i));
+    else await shoot(round, i);
+    await sleep(Math.max(0, (cadence || 110) - (now() - t)));
   }
+  await Promise.all(pending);
   await sleep(Math.max(0, windowMs - (now() - start)));
   const v = usage(), elapsed = v.at - u.at;
+  if (hosts !== null) assert.equal(botPriority(+nice), hosts);
+  const after = throttleCount();
+  const triggersAt = [...triggerTimes.values()];
+  const gaps = triggersAt.slice(1).map((t, i) => t - triggersAt[i]);
   const botMs = Object.keys(v.bot).map(t => v.bot[t] - (u.bot[t] || 0));
   // Linux counts time runnable but waiting for a CPU, separately for
   // each task. Only compare threads present at both observation points.
@@ -174,8 +249,12 @@ try {
   const cpuPct = (v.cpu - u.cpu) * 100000 / (+process.env.HZ * elapsed);
   console.log(JSON.stringify({
     humans, bots, kind, weather, cpuPct, botMs, wallMs: elapsed, height: +process.env.HEIGHT_MM,
+    triggerGapMs: summary(gaps), secondTriggerGapMs: gaps[0],
+    throttleCount: after === undefined || throttled === undefined ? undefined : after - throttled,
     runQueue: { totalMs: queueMs.reduce((a, b) => a + b, 0), ...summary(queueMs) },
     startPoses: initial.map(p => [p.id, ...p.pose.slice(0, 4)]),
+    botPoseGapMs: summary(botGaps), botBodies: lastBotPose.size,
+    initialFloorBytes, initialArrows, floorBytes, floorCount, ammoBytes, ammoCount,
     roster, errors: errors.slice(0, 4), changed, firstChangeMs, fired, shot, confirmation,
     shotMs: summary(shot), confirmationMs: summary(confirmation), firedMs: summary(fired), poseGapMs: summary(poses),
   }));

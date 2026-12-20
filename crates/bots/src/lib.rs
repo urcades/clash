@@ -73,6 +73,12 @@ impl Host {
             }
             return;
         }
+        // The first pieces message starts the host's life. Subsequent
+        // messages carry detached-piece rendering data only. The host
+        // still handles body voxel edits and collision geometry normally.
+        if self.world.pieces_connected && matches!(kind, "pieces" | "pieces~") {
+            return;
+        }
         if let Some(msg) = net::decode_text(text) {
             self.world.heard(now, msg);
         }
@@ -80,6 +86,10 @@ impl Host {
 
     /// A binary frame heard.
     pub fn binary(&mut self, now: f64, bytes: &[u8]) {
+        // Blood paint is visual only. Do not build a Paint vector to drop it.
+        if bytes.first() == Some(&3) {
+            return;
+        }
         if let Some(msg) = net::decode_binary(bytes) {
             self.world.heard(now, msg);
         }

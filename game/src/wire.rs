@@ -233,13 +233,40 @@ pub fn shed(rows: &[(ItemId, u8)]) -> String {
 /// <slot>` carried by a body with no bow (throwing, slice 3); sent last in
 /// the `floor` frame's text.
 pub fn arrows(rows: &[(ItemId, crate::schema::Place)]) -> String {
+    let mut out = String::new();
+    append_arrows(&mut out, rows, false);
+    out
+}
+
+/// Full inventories with `quivers=1` can carry consecutive item IDs
+/// and consecutive slots as one line. Holes, bow changes and individual
+/// projectiles retain their exact positions in the ordered stream.
+pub(crate) fn append_arrows(out: &mut String, rows: &[(ItemId, crate::schema::Place)], ranges: bool) {
     use crate::schema::Place;
-    let mut out = String::from("arrows
-");
-    for (arrow, at) in rows {
+    use std::fmt::Write;
+    out.push_str("arrows\n");
+    let mut rows = rows.iter().peekable();
+    while let Some((arrow, at)) = rows.next() {
         match at {
-            Place::Quiver { bow, slot } => out.push_str(&format!("0 {arrow} {bow} {slot}
-")),
+            Place::Quiver { bow, slot } => {
+                let mut count = 1u32;
+                if ranges {
+                    while let Some((id, Place::Quiver { bow: b, slot: s })) = rows.peek() {
+                        if b != bow || arrow.checked_add(count) != Some(*id)
+                            || u32::from(*slot) + count != u32::from(*s)
+                        {
+                            break;
+                        }
+                        count += 1;
+                        rows.next();
+                    }
+                }
+                if count == 1 {
+                    writeln!(out, "0 {arrow} {bow} {slot}").unwrap();
+                } else {
+                    writeln!(out, "6 {arrow} {bow} {slot} {count}").unwrap();
+                }
+            }
             Place::Flying { by } => out.push_str(&format!("1 {arrow} {by}
 ")),
             Place::Stuck { at } => {
@@ -261,7 +288,6 @@ pub fn arrows(rows: &[(ItemId, crate::schema::Place)]) -> String {
             _ => {}
         }
     }
-    out
 }
 
 /// The bow: the `shot` text frame, the reply to a shot: `<arrow>` and then
@@ -2714,6 +2740,25 @@ mod tests {
 
     use crate::pose::Pose;
 
+    #[test]
+    fn compact_quivers_split_at_every_gap_and_flight() {
+        use crate::schema::Place;
+        let round = |id, bow, slot| (id, Place::Quiver { bow, slot });
+        let rows = [
+            round(10, 3, 0), round(11, 3, 1), round(13, 3, 2), round(14, 3, 5),
+            round(15, 4, 6), (16, Place::Flying { by: 7 }), round(17, 4, 7),
+            round(u32::MAX - 1, 5, 254), round(u32::MAX, 5, 255),
+        ];
+        let mut text = String::new();
+        append_arrows(&mut text, &rows, true);
+        assert_eq!(text, "arrows\n6 10 3 0 2\n0 13 3 2\n0 14 3 5\n0 15 4 6\n1 16 7\n0 17 4 7\n6 4294967294 5 254 2\n");
+        assert!(arrows(&rows).starts_with("arrows\n0 10 3 0\n0 11 3 1\n"));
+        let full = |block: String| clash_bots::net::decode_text(&format!("floor\n{block}"));
+        let Some(clash_bots::net::Msg::Floor(old)) = full(arrows(&rows)) else { panic!() };
+        let Some(clash_bots::net::Msg::Floor(new)) = full(text) else { panic!() };
+        assert_eq!(new, old);
+    }
+
     /// Creatures, slice 2: the kind pin per body, and the old undead
     /// switch as the kind.
     #[test]
@@ -2729,7 +2774,9 @@ mod tests {
         // (slice 3: the skeleton has a row; slice 4: the automaton)
         assert_eq!(parse("kind 2 3"), Ok(ClientMsg::Kind(CLONE, 3)));
         assert_eq!(parse("kind 2 4"), Ok(ClientMsg::Kind(CLONE, 4)));
-        assert!(parse("kind 2 5").is_err(), "no fifth kind");
+        assert_eq!(parse("kind 2 5"), Ok(ClientMsg::Kind(CLONE, crate::creature::DOG)));
+        assert_eq!(parse("kind 2 6"), Ok(ClientMsg::Kind(CLONE, crate::creature::DEER)));
+        assert!(parse("kind 2 255").is_err(), "no row for this kind");
         assert!(parse("kind 2 x").is_err());
         assert_eq!(parse("undead 2 1"), Ok(ClientMsg::Undead(CLONE, true)));
     }
@@ -4504,7 +4551,7 @@ mod tests {
                 "transform beyond i32",
                 ok("1 1000 R 3000000000 0 0 0 0 0 1"),
             ),
-            ("piece too far", ok("1 1000 R 6000000 0 0 0 0 0 1")),
+            ("piece too far", ok(&format!("1 1000 R {} 0 0 0 0 0 1", crate::pose::MAX_POS_MM + 1))),
             (
                 "bad body",
                 line(

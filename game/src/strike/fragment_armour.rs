@@ -28,7 +28,7 @@ impl Layers {
         items: &[ItemId],
         heavy: &HashSet<ItemId>,
         knobs: ArmourKnobs,
-        materials: &std::collections::HashMap<u8, Option<ItemMaterial>>,
+        materials: &[Option<super::ArmourMaterial>],
     ) -> Option<Self> {
         // held_by and item_voxels supply increasing item and cell keys.
         // Use the ordinary path if a different ordering ever reaches us.
@@ -47,12 +47,11 @@ impl Layers {
             // avoids leaving a sender per burst until their next publication.
             materials: materials
                 .iter()
-                .map(|(&i, value)| {
-                    let name = crate::items::MATERIALS
-                        .get(usize::from(i))
-                        .copied()
-                        .unwrap_or("");
-                    (name.to_owned(), value.clone())
+                .enumerate()
+                .filter_map(|(i, material)| {
+                    let entry = material.as_ref()?;
+                    let name = crate::items::MATERIALS.get(i).copied().unwrap_or("");
+                    Some((name.to_owned(), entry.value.clone()))
                 })
                 .collect(),
         })
@@ -284,6 +283,26 @@ mod tests {
         })
         .unwrap();
         compare(&mut cache, pose);
+        // Unknown material IDs share the empty key. A missing row skips the
+        // cell, but adding that row must still invalidate the cached layers.
+        let mut unknown = saved.clone();
+        unknown.material = u8::MAX;
+        db.write(|tx| tx.item_voxels.upsert(a, unknown.clone()))
+            .unwrap();
+        compare(&mut cache, pose);
+        let present = |slot: &Option<Layers>| {
+            let (_, cells) = slot.as_ref().unwrap().assembly.as_ref().unwrap();
+            cells.iter().any(|c| (c.item, c.index) == a)
+        };
+        assert!(!present(&cache));
+        db.write(|tx| {
+            let key = items::MATERIALS[saved.material as usize].to_owned();
+            let mat = tx.item_materials.get(&key)?.unwrap();
+            tx.item_materials.upsert(String::new(), mat)
+        })
+        .unwrap();
+        compare(&mut cache, pose);
+        assert!(present(&cache));
         let rotated = Pose::rest([14, 500, 19], 1130);
         compare(&mut cache, rotated);
         dress(armour::HEAVY_PLATE);

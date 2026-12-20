@@ -899,21 +899,22 @@ pub fn arrows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Place)>> {
     let mut out = Vec::new();
     for row in r.items.iter() {
         let (id, i) = row?;
-        if i.weapon != ARROW {
-            // (firearms, slice 1: and a gun's rounds, loaded or spare, as
-            // a quiver's arrows)
-            if matches!(i.at, Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. })
-                || (matches!(i.at, Place::Quiver { .. }) && crate::gun::is_round(&i.weapon))
-            {
-                out.push((id, i.at));
-            }
-            continue;
-        }
-        if matches!(i.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. } | Place::Carried { .. }) {
+        if in_arrows(&i) {
             out.push((id, i.at));
         }
     }
     Ok(out)
+}
+
+// The floor projection already walks every item for gear and stands.
+// Keep the rules for thrown items, arrows and spent bullets in one place.
+pub(crate) fn in_arrows(i: &ItemRow) -> bool {
+    match i.at {
+        Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. } => true,
+        Place::Quiver { .. } => i.weapon == ARROW || crate::gun::is_round(&i.weapon),
+        Place::Stuck { .. } | Place::Carried { .. } => i.weapon == ARROW,
+        _ => false,
+    }
 }
 
 /// The `shot.*` knobs' arrow mass, g, of the arrow row as committed (its

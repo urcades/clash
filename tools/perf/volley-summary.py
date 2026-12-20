@@ -30,6 +30,11 @@ def metrics(rows):
     def p95(samples):
         return round(samples[math.ceil(.95 * len(samples)) - 1], 1) if samples else "-"
 
+    # An accepted trigger is distinct from a confirmed hit. Older captures
+    # contain client acknowledgments without a matching server breakdown.
+    acks = sorted(float(r[f"fired_{i}_ms"]) for r in rows for i in range(1, 13))
+    handlers = [int(v) for r in rows for i in range(1, 13)
+                if (v := r.get(f"fire{i}_reply_us"))]
     contacts = sorted(float(r[f"shot_{i}_ms"]) for r in rows for i in range(1, 13))
     confirmations = sorted(float(r[f"confirmation_{i}_ms"]) for r in rows for i in range(1, 13))
     return [len(rows), middle("shot_1_ms"), middle("first_change_ms"),
@@ -42,24 +47,33 @@ def metrics(rows):
             middle("tail_us"), middle("fired_2_ms"), middle("bot_cpu_ms"),
             middle("confirmation_1_ms"), sum(float(r["confirmation_2_ms"]) <= 50 for r in rows),
             middle("server_cpu_ms"), middle("runnable_ms"),
-            p95(confirmations), sum(t <= 50 for t in confirmations)]
+            p95(confirmations), sum(t <= 50 for t in confirmations),
+            middle("initialFloorBytes"), middle("initialArrows"), middle("floorBytes"),
+            middle("shot1_primary_cpu_us"), middle("shot1_primary_runnable_us"),
+            middle("bot_nice"), middle("bot_pose_gaps"), middle("bot_pose_gap_p95_ms"),
+            middle("bot_pose_gap_max_ms"), p95(acks), sum(t <= 50 for t in acks),
+            round(median(handlers)) if handlers else "-", middle("trigger_gap_p50_ms")]
 
 
 def summarize(file, paired):
     groups = defaultdict(list)
     for row in csv.DictReader(file):
         key = tuple(row[k] for k in ("server_cpus", "humans", "bots", "height", "warmup_ms"))
-        key += (row.get("range_mm", "102529"),)
+        key += (row.get("range_mm", "102529"), row.get("cadence_ms", "0"))
         groups[key].append(row)
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "range_mm", "build",
+    writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "range_mm", "cadence_ms", "build",
                      "attempts", "valid", "workload", "used", "contact1_ms", "change_ms",
                      "contact2_ms", "confirmation2_ms", "followup1_ms", "dispatch2_ms",
                      "reply2_ms", "pooled_contact_p95_ms", "within_50ms", "contacts",
                      "contact2_within_50ms", "followup1_cpu_ms", "followup1_runnable_ms",
                      "fragment_tails_ms", "fire_ack2_ms", "bot_cpu_ms", "confirmation1_ms",
                      "confirmation2_within_50ms", "server_cpu_ms", "runnable_ms",
-                     "pooled_confirmation_p95_ms", "confirmations_within_50ms"])
+                     "pooled_confirmation_p95_ms", "confirmations_within_50ms",
+                     "initial_floor_bytes", "initial_arrows", "floor_bytes",
+                     "primary1_cpu_ms", "primary1_runnable_ms", "bot_nice", "bot_pose_gaps",
+                     "bot_pose_gap_p95_ms", "bot_pose_gap_max_ms", "pooled_fire_ack_p95_ms",
+                     "fire_acks_within_50ms", "pooled_fire_handler_median_us", "trigger_gap_p50_ms"])
     for key, trials in sorted(groups.items()):
         for label in ["all", "double", "single", "none", "other"]:
             selected = [r for r in trials if workload(r) != "invalid" and

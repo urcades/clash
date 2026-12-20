@@ -10,6 +10,19 @@ fn frame(kind: u8, count: u8) -> Vec<u8> {
 }
 
 #[test]
+fn visual_frames_leave_the_one_time_life_handshake_intact() {
+    let _host = HOST.lock().unwrap();
+    let mut host = Host::new(true, Box::new(rng::Live::new(1)));
+    host.opened(0.);
+    host.text(1., "pieces\n");
+    host.text(2., "pieces~\n-1001\n");
+    host.binary(3., &[3, 0, 0, 0, 0]);
+    host.text(4., "pieces\n");
+    assert!(host.world.pieces_connected);
+    assert_eq!(host.take_lines(), ["life"]);
+}
+
+#[test]
 fn columnar_frames_use_the_same_body_and_item_records() {
     for (kind, width) in [(1, 7), (2, 7), (5, ITEM_RECORD)] {
         let mut plain = frame(kind, 3);
