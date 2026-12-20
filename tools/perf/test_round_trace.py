@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -37,6 +39,16 @@ class RoundTraceTests(unittest.TestCase):
                 list(from_logs([duel, duel]))
             with self.assertRaisesRegex(ValueError, "no matches"):
                 list(from_logs([(log, "3,0,1040", "nearby")]))
+            result = match / "result.json"
+            result.write_text("")
+            with self.assertRaises(ValueError):
+                list(from_logs([duel]))
+            with redirect_stderr(io.StringIO()) as warnings:
+                self.assertEqual(list(from_logs([duel], skip_empty=True)), [])
+                self.assertIn("Empty client result", warnings.getvalue())
+            result.write_text("{")
+            with self.assertRaises(ValueError):
+                list(from_logs([duel], skip_empty=True))
 
     def test_refusal_between_successes_stays_in_place(self):
         result = dict(roundTrace=[
