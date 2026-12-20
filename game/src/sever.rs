@@ -3,40 +3,76 @@
 //! Pure: it reads a list of cells and returns index groups. It knows nothing
 //! of the database or of strikes.
 
-use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::anatomy::PARTS;
 use crate::schema::{PartIx, Tissue, VoxelKey, VoxelRow, VoxelState};
 use crate::voxels;
 
-/// How many voxels each (part, part-local y) row has at spawn.
-fn spawn_rows() -> &'static BTreeMap<(PartIx, i16), usize> {
-    static ROWS: OnceLock<BTreeMap<(PartIx, i16), usize>> = OnceLock::new();
-    ROWS.get_or_init(|| {
-        let mut rows = BTreeMap::new();
-        for (part, fill) in voxels::fills().iter().enumerate() {
+// Spawn rows occupy short, contiguous y ranges. Give each part its own
+// slice of a single counter array, so each hit can count surviving voxels
+// without a tree lookup per voxel. A hole in the spawn range has count 0.
+struct SpawnRows {
+    parts: [(i16, std::ops::Range<usize>); 16],
+    counts: Vec<usize>,
+}
+
+impl SpawnRows {
+    fn new(fills: &[voxels::Fill; 16]) -> Self {
+        let mut counts = Vec::new();
+        let parts = std::array::from_fn(|i| {
+            let fill = &fills[i];
+            let lo = fill.iter().map(|&((_, y, _), _)| y).min().unwrap_or(0);
+            let start = counts.len();
             for &((_, y, _), _) in fill {
-                *rows.entry((part as PartIx, y)).or_insert(0) += 1;
+                let index = start + (i32::from(y) - i32::from(lo)) as usize;
+                if index >= counts.len() {
+                    counts.resize(index + 1, 0);
+                }
+                counts[index] += 1;
+            }
+            (lo, start..counts.len())
+        });
+        Self { parts, counts }
+    }
+
+    fn count(&self, cells: &[Cell]) -> Vec<usize> {
+        let mut have = vec![0usize; self.counts.len()];
+        for c in cells {
+            // Ignore coordinates that have no corresponding spawn row.
+            let Some((lo, range)) = self.parts.get(c.key.part as usize) else { continue };
+            let offset = (i32::from(c.key.y) - i32::from(*lo)) as usize;
+            if let Some(n) = have[range.clone()].get_mut(offset) {
+                *n += 1;
             }
         }
-        rows
-    })
+        have
+    }
+
+    fn whole(&self, cells: &[Cell]) -> crate::fxhash::FxSet<(PartIx, i16)> {
+        let have = self.count(cells);
+        let mut whole = crate::fxhash::FxSet::default();
+        for (part, (lo, range)) in self.parts.iter().enumerate() {
+            for (offset, index) in range.clone().enumerate() {
+                if have[index] != 0 && have[index] == self.counts[index] {
+                    whole.insert((part as PartIx, (i32::from(*lo) + offset as i32) as i16));
+                }
+            }
+        }
+        whole
+    }
 }
 
 /// The rows (part, part-local y) of `cells`, one body's voxels, that still
 /// have every voxel the body had there at spawn: nothing cut, burst,
 /// punctured or moved away (crushed voxels are still there).
 pub fn whole_rows(cells: &[Cell]) -> crate::fxhash::FxSet<(PartIx, i16)> {
-    let mut have: BTreeMap<(PartIx, i16), usize> = BTreeMap::new();
-    for c in cells {
-        *have.entry((c.key.part, c.key.y)).or_insert(0) += 1;
-    }
-    let spawn = spawn_rows();
-    have.into_iter()
-        .filter(|(row, n)| spawn.get(row) == Some(n))
-        .map(|(row, _)| row)
-        .collect()
+    default_rows().whole(cells)
+}
+
+fn default_rows() -> &'static SpawnRows {
+    static ROWS: OnceLock<SpawnRows> = OnceLock::new();
+    ROWS.get_or_init(|| SpawnRows::new(voxels::fills()))
 }
 
 /// [`whole_rows`] for a body of `build` (stats and builds): against its
@@ -45,20 +81,32 @@ pub fn whole_rows_for(cells: &[Cell], build: &crate::build::Build) -> crate::fxh
     if build.is_default_shape() {
         return whole_rows(cells);
     }
-    let mut spawn: BTreeMap<(PartIx, i16), usize> = BTreeMap::new();
-    for (part, fill) in voxels::fills_for(build).iter().enumerate() {
-        for &((_, y, _), _) in fill {
-            *spawn.entry((part as PartIx, y)).or_insert(0) += 1;
-        }
-    }
-    let mut have: BTreeMap<(PartIx, i16), usize> = BTreeMap::new();
-    for c in cells {
-        *have.entry((c.key.part, c.key.y)).or_insert(0) += 1;
-    }
-    have.into_iter()
-        .filter(|(row, n)| spawn.get(row) == Some(n))
-        .map(|(row, _)| row)
-        .collect()
+    SpawnRows::new(&voxels::fills_for(build)).whole(cells)
+}
+
+/// Compare the same counters as whole_rows_for, without constructing
+/// and probing a set of (part, row) keys for every fragment.
+pub(crate) fn split_for(
+    cells: &[Cell],
+    anchor: Anchor,
+    bridge_min: u32,
+    crumb_max: u32,
+    build: &crate::build::Build,
+) -> Split {
+    let custom;
+    let rows = if build.is_default_shape() {
+        default_rows()
+    } else {
+        custom = SpawnRows::new(&voxels::fills_for(build));
+        &custom
+    };
+    let have = rows.count(cells);
+    split_with(cells, anchor, bridge_min, crumb_max, &|c| {
+        let Some((lo, range)) = rows.parts.get(usize::from(c.key.part)) else { return false };
+        let offset = (i32::from(c.key.y) - i32::from(*lo)) as usize;
+        // This cell is counted, so a matching in-range row is nonempty.
+        offset < range.len() && have[range.start + offset] == rows.counts[range.start + offset]
+    })
 }
 
 /// Each part's two rows nearest its proximal end: the end of its spawn
@@ -214,12 +262,18 @@ pub fn split_with(
     // Offsets of the 6 face and the 26 all neighbours in the grid.
     let (sx, sy, sz) = (1isize, dim[0] as isize, (dim[0] * dim[1]) as isize);
     let faces = [sx, -sx, sy, -sy, sz, -sz];
-    let mut around = Vec::with_capacity(26);
+    // Only a threshold matters (usually three). Visit face neighbours
+    // first, so solid interiors rarely need the edge and corner checks.
+    let mut around = [0; 26];
+    around[..6].copy_from_slice(&faces);
+    let mut next_offset = 6;
+
     for dz in -1..=1isize {
         for dy in -1..=1isize {
             for dx in -1..=1isize {
-                if (dx, dy, dz) != (0, 0, 0) {
-                    around.push(dx * sx + dy * sy + dz * sz);
+                if dx.abs() + dy.abs() + dz.abs() >= 2 {
+                    around[next_offset] = dx * sx + dy * sy + dz * sz;
+                    next_offset += 1;
                 }
             }
         }
@@ -257,45 +311,6 @@ pub fn split_with(
             && structural[g as usize]
             && (!skin_like(&cells[i]) || may_hold(&cells[i], &cells[g as usize]))
     };
-    let conducts: Vec<bool> = (0..n)
-        .map(|i| {
-            structural[i] && {
-                let s = slot[i] as isize;
-                around.iter().filter(|&&d| holds_to(i, s + d)).count() as u32 >= bridge_min
-            }
-        })
-        .collect();
-
-    // Label each conducting group, numbering by smallest member index.
-    let mut label = vec![NONE; n];
-    let mut sizes: Vec<usize> = Vec::new();
-    let mut queue: Vec<u32> = Vec::new();
-    for i in 0..n {
-        if !conducts[i] || label[i] != NONE {
-            continue;
-        }
-        let id = sizes.len() as u32;
-        label[i] = id;
-        queue.clear();
-        queue.push(i as u32);
-        let mut size = 0;
-        while let Some(v) = queue.pop() {
-            size += 1;
-            let s = slot[v as usize] as isize;
-            for d in faces {
-                let g = grid[(s + d) as usize];
-                if g != NONE
-                    && conducts[g as usize]
-                    && label[g as usize] == NONE
-                    && may_hold(&cells[v as usize], &cells[g as usize])
-                {
-                    label[g as usize] = id;
-                    queue.push(g);
-                }
-            }
-        }
-        sizes.push(size);
-    }
     // Skin and fat may extend or bridge a group, never seed one: a group
     // is real only when it holds a voxel that is not skin or fat and
     // conducts by its other such neighbours alone (as if no skin held);
@@ -304,21 +319,63 @@ pub fn split_with(
     let seeds = |i: usize| {
         !skin_like(&cells[i]) && {
             let s = slot[i] as isize;
-            around
+            bridge_min == 0 || around
                 .iter()
                 .filter(|&&d| {
                     let g = grid[(s + d) as usize];
                     g != NONE && structural[g as usize] && !skin_like(&cells[g as usize])
                 })
-                .count() as u32
-                >= bridge_min
+                .nth(bridge_min as usize - 1)
+                .is_some()
         }
     };
-    let mut core = vec![false; sizes.len()];
-    for i in 0..n {
-        if label[i] != NONE && !core[label[i] as usize] && seeds(i) {
-            core[label[i] as usize] = true;
+
+    // The label doubles as the work list marker. Only a conducting,
+    // unvisited voxel can be reached in the first walk.
+    const READY: u32 = NONE - 1;
+    let mut label: Vec<u32> = (0..n).map(|i| {
+        let s = slot[i] as isize;
+        if structural[i] && (bridge_min == 0 || around.iter()
+            .filter(|&&d| holds_to(i, s + d))
+            .nth(bridge_min as usize - 1)
+            .is_some()) {
+            READY
+        } else {
+            NONE
         }
+    }).collect();
+    let mut sizes = Vec::new();
+    let mut core = Vec::new();
+    let mut queue = Vec::new();
+    let mut labelled = 0;
+    for i in 0..n {
+        if label[i] != READY {
+            continue;
+        }
+        let id = sizes.len() as u32;
+        label[i] = id;
+        queue.push(i as u32);
+        let mut size = 0;
+        let mut seeded = false;
+        while let Some(v) = queue.pop() {
+            size += 1;
+            seeded = seeded || seeds(v as usize);
+            let s = slot[v as usize] as isize;
+            for d in faces {
+                let g = grid[(s + d) as usize];
+                if g != NONE && label[g as usize] == READY
+                    && may_hold(&cells[v as usize], &cells[g as usize])
+                {
+                    label[g as usize] = id;
+                    queue.push(g);
+                }
+            }
+        }
+        if seeded {
+            labelled += size;
+        }
+        core.push(seeded);
+        sizes.push(size);
     }
     if core.iter().any(|c| !c) {
         let mut renumber = vec![NONE; sizes.len()];
@@ -363,31 +420,37 @@ pub fn split_with(
         held
     };
     let mut kept_id = None;
-    if conducting_groups > 0 {
+    if conducting_groups == 1 {
+        kept_id = Some(0);
+    } else if conducting_groups > 1 {
         let held = anchored(&label, conducting_groups);
         kept_id = pick(&|g| held[g as usize], &sizes, conducting_groups)
             .or_else(|| pick(&|_| 1, &sizes, conducting_groups));
     }
 
-    // Everything else joins the group it reaches first, level by level from
-    // all groups at once; ties go to the earlier voxel in the queue.
-    let mut frontier: Vec<u32> = (0..n as u32)
-        .filter(|&i| label[i as usize] != NONE)
-        .collect();
-    let mut next: Vec<u32> = Vec::new();
-    while !frontier.is_empty() {
-        next.clear();
-        for &v in &frontier {
-            let s = slot[v as usize] as isize;
+    // A single FIFO queue gives the same level order as alternating
+    // frontiers. Stop as soon as every cell belongs to a group.
+    if labelled > 0 && labelled < n {
+        queue.extend((0..n as u32).filter(|&i| label[i as usize] != NONE));
+        let mut head = 0;
+        while head < queue.len() && queue.len() < n {
+            let v = queue[head] as usize;
+            head += 1;
+            let s = slot[v] as isize;
             for d in faces {
                 let g = grid[(s + d) as usize];
                 if g != NONE && label[g as usize] == NONE {
-                    label[g as usize] = label[v as usize];
-                    next.push(g);
+                    label[g as usize] = label[v];
+                    queue.push(g);
                 }
             }
         }
-        std::mem::swap(&mut frontier, &mut next);
+        labelled = queue.len();
+        queue.clear();
+    }
+    if labelled == n && conducting_groups == 1 {
+        out.kept = (0..n).collect();
+        return out;
     }
 
     // Voxels that reached no group (skin and fat with nothing structural
@@ -681,6 +744,91 @@ mod tests {
         v.extend(muscle([10, 0, 0], [14, 4, 4], 5));
         v.extend(link);
         v
+    }
+
+    #[test]
+    fn thresholds_include_all_neighbours_and_keep_the_face_tie_order() {
+        let skin = block([5, 2, 2], [9, 2, 2], Tissue::Skin, VoxelState::Intact, 4);
+        let cells = two_blocks(skin);
+        // Both blocks have a conducting core up to 26. The skin thread
+        // joins its nearest core, its midpoint going to the first block.
+        for threshold in 0..=26 {
+            let split = split(&cells, Anchor::Part(TORSO), threshold, 6);
+            assert_eq!(split.kept, (0..125).chain(250..253).collect::<Vec<_>>());
+            assert_eq!(split.free, vec![(125..250).chain(253..255).collect::<Vec<_>>()]);
+        }
+        // No core at all: all face-connected cells form a single piece.
+        for threshold in [27, u32::MAX] {
+            assert_eq!(split(&cells, Anchor::Largest, threshold, 6).kept.len(), cells.len());
+        }
+    }
+
+    #[test]
+    fn whole_rows_match_spawn_counts_for_damaged_and_nondefault_shapes() {
+        use std::collections::BTreeMap;
+
+        for build in [crate::build::DEFAULT, crate::build::NAMED[1].1] {
+            let mut cells = Vec::new();
+            let mut spawn = BTreeMap::new();
+            for (part, fill) in voxels::fills_for(&build).iter().enumerate() {
+                for &((x, y, z), tissue) in fill {
+                    let part = part as PartIx;
+                    *spawn.entry((part, y)).or_insert(0usize) += 1;
+                    if x != 1 || z != 0 {
+                        cells.push(solid([x.into(), y.into(), z.into()], tissue, part));
+                    }
+                }
+            }
+            cells.reverse();
+            cells.push(cells[0].clone());
+            cells.push(solid([0, i16::MIN.into(), 0], Tissue::Bone, TORSO));
+            cells.push(solid([0, i16::MAX.into(), 0], Tissue::Bone, TORSO));
+            let mut have = BTreeMap::new();
+            for c in &cells {
+                *have.entry((c.key.part, c.key.y)).or_insert(0usize) += 1;
+            }
+            let expected = have.into_iter()
+                .filter_map(|(row, n)| (spawn.get(&row) == Some(&n)).then_some(row))
+                .collect();
+            assert_eq!(whole_rows_for(&cells, &build), expected);
+        }
+    }
+
+    #[test]
+    fn strike_split_matches_whole_row_membership_after_damage() {
+        use crate::anatomy::{HIPS, body_pivot};
+        for build in [crate::build::DEFAULT, crate::build::NAMED[1].1] {
+            let mut cells = Vec::new();
+            for (part, fill) in voxels::fills_for(&build).iter().enumerate() {
+                let part = part as PartIx;
+                let pivot = voxels::cell_of(body_pivot(part));
+                for &((x, y, z), tissue) in fill {
+                    let mut c = solid([x.into(), y.into(), z.into()], tissue, part);
+                    c.at = std::array::from_fn(|i| c.at[i] + pivot[i]);
+                    cells.push(c);
+                }
+            }
+            for damage in 0..3 {
+                if damage == 1 {
+                    cells.retain(|c| c.key.x != 1 || c.key.z != 0);
+                    for c in cells.iter_mut().step_by(13) {
+                        c.row.state = VoxelState::Crushed;
+                    }
+                } else if damage == 2 {
+                    cells.reverse();
+                    cells.push(cells[0].clone());
+                    cells.retain(|c| c.at[1] != 50);
+                }
+                let whole = whole_rows_for(&cells, &build);
+                for min in [0, 3, 27] {
+                    let anchor = Anchor::Part(HIPS);
+                    assert_eq!(
+                        split_for(&cells, anchor, min, 6, &build),
+                        split_with(&cells, anchor, min, 6, &|c| whole.contains(&(c.key.part, c.key.y))),
+                    );
+                }
+            }
+        }
     }
 
     #[test]

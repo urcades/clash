@@ -123,13 +123,16 @@ pub struct In {
 
 /// The arrows lodged in `body`, as committed in `r`.
 pub fn arrows_in(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<In>> {
-    Ok(crate::shot::lodged_in(r, body)?
-        .into_iter()
+    Ok(arrows_from(&crate::shot::lodged_in(r, body)?))
+}
+
+pub(crate) fn arrows_from(lodged: &[(ItemId, ItemRow)]) -> Vec<In> {
+    lodged.iter()
         .filter_map(|(arrow, row)| match row.at {
-            Place::Lodged { part, cell, dir, .. } => Some(In { arrow, part, cell, dir }),
+            Place::Lodged { part, cell, dir, .. } => Some(In { arrow: *arrow, part, cell, dir }),
             _ => None,
         })
-        .collect())
+        .collect()
 }
 
 /// The distance, cells, from `p` to the track of an arrow whose tip is
@@ -149,8 +152,12 @@ fn to_track(p: [i16; 3], tip: [i16; 3], dir: [i16; 3]) -> f64 {
 /// The wound arrow `a` made, of `wounds` (its body's): of its part, the
 /// one whose middle is nearest its track, within [`TRACK_CELLS`].
 pub fn plug_of(wounds: &BTreeMap<u32, Wound>, a: &In) -> Option<u32> {
+    plug_in(wounds.iter(), a)
+}
+
+// A feed can already have this body's wounds in wire order.
+pub(crate) fn plug_in<'a>(wounds: impl Iterator<Item = (&'a u32, &'a Wound)>, a: &In) -> Option<u32> {
     wounds
-        .iter()
         .filter(|(_, w)| w.part == a.part)
         .map(|(seq, w)| (*seq, to_track(w.cell, a.cell, a.dir)))
         .filter(|(_, d)| *d <= TRACK_CELLS)
@@ -629,6 +636,7 @@ mod tests {
             Ok(crate::wire::wounds_plugged(&rows, &BTreeSet::from([(CLONE, 0)])))
         });
         let text = text.unwrap();
+        assert_eq!(db.read(crate::session::wounds_frame).unwrap(), text);
         let line = text.lines().nth(1).unwrap();
         assert!(line.ends_with(" 0 0 0 0 0 1"), "{line}");
     }

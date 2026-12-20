@@ -601,8 +601,8 @@ pub fn kindle(tx: &mut ArenaWrite<'_>, id: u32, now_ms: u64) -> fold3::Result<()
     let mut f = tx.fires.get(&id)?.unwrap_or_default();
     let catch = b.burn(kk[6]).map(|w| w.catch).or(oil.filter(|_| f.oil_ml > 0).map(|(_, o)| o.catch));
     let Some(c) = catch else { return Ok(()) };
-    let ch = matter::read(&tx.read())?;
-    let Some(bx) = matter::box_of(b, &ch, id) else { return Ok(()) };
+    let state = tx.read().place_changes.get(&id)?.unwrap_or_default();
+    let Some(bx) = matter::block_box(b, id, state) else { return Ok(()) };
     if wet(&tx.read(), &bx, now_ms)? {
         return Ok(());
     }
@@ -1355,8 +1355,8 @@ pub fn touch(tx: &mut ArenaWrite<'_>, item: ItemId, body: BodyId, parts: &[PartI
         let was = r.burning.get(&body)?.unwrap_or_default();
         return tx.burning.upsert(body, BodyFire { oiled_ms: now_ms, ..was });
     }
-    let k = Knobs::read(&r)?;
     let Some(f) = r.item_fire.get(&item)? else { return Ok(()) };
+    let k = Knobs::read(&r)?;
     if !burns(&f, now_ms, &k) {
         return Ok(());
     }

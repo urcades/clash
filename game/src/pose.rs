@@ -154,6 +154,21 @@ pub struct Placed {
     pub world_mm: [f32; 3],
 }
 
+// Refresh the same bone-local cells after a stance change. Always start
+// from the integer cell key, never transform the previous world position.
+pub(crate) fn reposition(placed: &mut [Placed], bones: &[[f32; 16]; BONES]) {
+    for p in placed {
+        p.world_mm = cell_world(&bones[p.bone as usize], p.key.x, p.key.y, p.key.z);
+    }
+}
+
+#[inline]
+pub(crate) fn cell_world(m: &[f32; 16], x: i16, y: i16, z: i16) -> [f32; 3] {
+    let v = VOXEL_MM as f32;
+    let l = [x as f32 * v, y as f32 * v, z as f32 * v];
+    [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i])
+}
+
 /// Every voxel of `body` posed by `pose` (angles used as given), in
 /// `VoxelKey` order. A stored voxel whose part is not in `PARTS` has no
 /// bone and is skipped.
@@ -222,11 +237,7 @@ pub fn place_with(
         .map(|row| {
             let (key, row) = row?;
             let bone = rig::bone_of(key.part, key.y);
-            let m = &bones[bone];
-            let v = VOXEL_MM as f32;
-            let l = [key.x as f32 * v, key.y as f32 * v, key.z as f32 * v];
-            let world_mm =
-                [0, 1, 2].map(|i| m[i] * l[0] + m[4 + i] * l[1] + m[8 + i] * l[2] + m[12 + i]);
+            let world_mm = cell_world(&bones[bone], key.x, key.y, key.z);
             Ok(Placed {
                 key,
                 row,
@@ -235,6 +246,144 @@ pub fn place_with(
             })
         })
         .collect()
+}
+
+/// The short-lived placement of one target during a grenade chain. Each fragment
+/// remains a separate strike and can change the tissue the next one hits.
+pub(crate) struct FragmentPlacement<'db> {
+    db: &'db fold3::schema::Db<crate::schema::Arena>,
+    target: Option<FragmentTarget>,
+}
+
+struct FragmentTarget {
+    body: BodyId,
+    pose: Pose,
+    // On loan while a strike is running. A rejected strike may never put
+    // the buffer back, in which case place() must start from a fresh scan.
+    voxels: Option<Vec<Placed>>,
+    updates: fold3::schema::Subscription<(VoxelKey, fold3::schema::Change<VoxelRow>)>,
+}
+
+impl<'db> FragmentPlacement<'db> {
+    pub(crate) fn new(db: &'db fold3::schema::Db<crate::schema::Arena>) -> Self {
+        Self { db, target: None }
+    }
+
+    /// Called only inside db.write, with the matrices of the clamped pose.
+    /// Fold3 publishes all changes before the next writer starts. Taking
+    /// the snapshot and subscribing under the writer lock closes the gap
+    /// between them, and draining here reaches exactly tx.read(), including
+    /// any intervening writes by other players or nested explosions.
+    pub(crate) fn place(
+        &mut self,
+        db: &fold3::schema::Db<crate::schema::Arena>,
+        tx: &crate::schema::ArenaWrite<'_>,
+        body: BodyId,
+        pose: &Pose,
+        bones: &[[f32; 16]; BONES],
+    ) -> fold3::Result<Vec<Placed>> {
+        if !std::ptr::eq(self.db, db) {
+            self.target = None;
+            return place_with(&tx.read(), body, bones);
+        }
+        if let Some(target) = &mut self.target
+            && target.body == body
+            && let Some(mut voxels) = target.voxels.take()
+            && target.refresh(&mut voxels)
+        {
+            if target.pose != *pose {
+                reposition(&mut voxels, bones);
+                target.pose = *pose;
+            }
+            return Ok(voxels);
+        }
+        self.target = None;
+        let r = tx.read();
+        let voxels = place_with(&r, body, bones)?;
+        self.target = Some(FragmentTarget {
+            body,
+            pose: *pose,
+            voxels: None,
+            updates: r.voxels.subscribe(),
+        });
+        Ok(voxels)
+    }
+
+    /// Return the immutable input projection, never the result of damage.
+    /// Only committed changes in the subscription can alter it.
+    pub(crate) fn recycle(&mut self, body: BodyId, pose: &Pose, voxels: Vec<Placed>) {
+        if let Some(target) = &mut self.target
+            && target.body == body
+            && target.pose == *pose
+        {
+            target.voxels = Some(voxels);
+        }
+    }
+}
+
+impl FragmentTarget {
+    fn refresh(&mut self, voxels: &mut Vec<Placed>) -> bool {
+        loop {
+            let commit = match self.updates.try_recv() {
+                Ok(Some(commit)) => commit,
+                Ok(None) => return true,
+                Err(_) => return false,
+            };
+            // A fragment often marks or removes only one or two cells.
+            // Avoid scanning the whole body for a short list of changes.
+            // For bulk removals keep the single linear compaction below.
+            if commit.changes.len() <= 8 {
+                for (key, change) in commit.changes {
+                    if key.body != self.body || (key.part as usize) >= PARTS.len() {
+                        continue;
+                    }
+                    let Ok(i) = voxels.binary_search_by(|p| p.key.cmp(&key)) else {
+                        return false;
+                    };
+                    if change.before() != Some(&voxels[i].row) {
+                        return false;
+                    }
+                    if let Some(row) = change.after() {
+                        voxels[i].row = row.clone();
+                    } else {
+                        voxels.remove(i);
+                    }
+                }
+                continue;
+            }
+            // Both sequences are ordered by VoxelKey. Replacements keep
+            // their existing world coordinates. Compact deletions in one
+            // pass, even if a whole limb came off. A new key (regrowth,
+            // respawn) has no coordinates yet and requires a fresh scan.
+            let mut changes = commit
+                .changes
+                .into_iter()
+                .filter(|(key, _)| key.body == self.body && (key.part as usize) < PARTS.len())
+                .peekable();
+            if changes.peek().is_none() {
+                continue;
+            }
+            let mut valid = true;
+            voxels.retain_mut(|p| {
+                if !changes.peek().is_some_and(|(k, _)| *k == p.key) {
+                    return true;
+                }
+                let (_, change) = changes.next().unwrap();
+                if change.before() != Some(&p.row) {
+                    valid = false;
+                }
+                if let Some(row) = change.after() {
+                    p.row = row.clone();
+                    true
+                } else {
+                    false
+                }
+            });
+            if !valid || changes.next().is_some() {
+                return false;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +418,99 @@ mod tests {
         let db = schema::memory();
         bodies::ensure_spawned_without_shield(&db).unwrap();
         db.read(|r| place(r, PLAYER, pose)).unwrap()
+    }
+
+    #[test]
+    fn fragment_placement_tracks_the_exact_start_of_each_write() {
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        let mut cache = FragmentPlacement::new(&db);
+        let pose = Pose::rest([17, 83, -206], 791);
+        let bones = matrices(&pose);
+        let compare =
+            |tx: &schema::ArenaWrite<'_>, cache: &mut FragmentPlacement<'_>, body, pose: &Pose| {
+                let bones = matrices(pose);
+                let actual = cache.place(&db, tx, body, pose, &bones)?;
+                let expected = place_with(&tx.read(), body, &bones)?;
+                assert_eq!(actual.len(), expected.len());
+                for (p, q) in actual.iter().zip(expected) {
+                    assert_eq!(*p, q);
+                    assert_eq!(p.world_mm.map(f32::to_bits), q.world_mm.map(f32::to_bits));
+                }
+                cache.recycle(body, pose, actual);
+                Ok::<_, fold3::Error>(())
+            };
+        // Do not recycle the first result, as if a strike had failed. The
+        // following check must refill, then reuse that second buffer.
+        let initial = db
+            .write(|tx| cache.place(&db, tx, PLAYER, &pose, &bones))
+            .unwrap();
+        let limb = &initial[initial.len() / 2];
+        db.write(|tx| {
+            tx.voxels.remove(&initial[0].key)?;
+            let mut row = limb.row.clone();
+            row.mark ^= 1;
+            tx.voxels.upsert(limb.key.clone(), row)?;
+            // Uncommitted writes are not in tx.read().
+            compare(tx, &mut cache, PLAYER, &pose)
+        })
+        .unwrap();
+        let buffer = |c: &FragmentPlacement<'_>| {
+            c.target.as_ref().unwrap().voxels.as_ref().unwrap().as_ptr()
+        };
+        let previous = buffer(&cache);
+        // Other writers can commit between fragments.
+        db.write(|tx| tx.voxels.remove(&initial.last().unwrap().key))
+            .unwrap();
+        db.write(|tx| compare(tx, &mut cache, PLAYER, &pose))
+            .unwrap();
+        assert_eq!(previous, buffer(&cache));
+        // Blast pressure uses a rest pose between two moving poses.
+        let mut moved = Pose::rest([-19, 800, 235], 1524);
+        moved.angles_cdeg[0] = 2100;
+        for next in [&moved, &pose] {
+            db.write(|tx| compare(tx, &mut cache, PLAYER, next)).unwrap();
+            assert_eq!(previous, buffer(&cache));
+        }
+        // A larger commit follows the linear compaction path.
+        db.write(|tx| {
+            for p in &initial[1..17] {
+                tx.voxels.remove(&p.key)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        db.write(|tx| compare(tx, &mut cache, PLAYER, &pose))
+            .unwrap();
+        let refused = db.write(|tx| {
+            tx.voxels.remove(&limb.key)?;
+            Err::<(), _>(fold3::Error::reject(ZeroQuaternion))
+        });
+        assert!(refused.is_err());
+        db.write(|tx| compare(tx, &mut cache, PLAYER, &pose))
+            .unwrap();
+        db.write(|tx| {
+            tx.voxels
+                .upsert(initial[0].key.clone(), initial[0].row.clone())
+        })
+        .unwrap();
+        db.write(|tx| {
+            compare(tx, &mut cache, PLAYER, &pose)?;
+            compare(tx, &mut cache, PLAYER, &Pose::rest([0; 3], 0))?;
+            compare(tx, &mut cache, bodies::CLONE, &pose)
+        })
+        .unwrap();
+        let other = schema::memory();
+        other
+            .write(|tx| {
+                assert!(
+                    cache
+                        .place(&other, tx, bodies::CLONE, &pose, &bones)?
+                        .is_empty()
+                );
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
@@ -403,7 +645,9 @@ mod tests {
         assert!(parse_pose(&ints[..40]).is_err(), "the untilted layout");
         assert!(parse_pose(&[ints.clone(), vec![0]].concat()).is_err());
         let mut far = ints.clone();
-        far[2] = -6_000_000;
+        far[2] = -(MAX_POS_MM as i64);
+        assert!(parse_pose(&far).is_ok());
+        far[2] -= 1;
         assert!(parse_pose(&far).is_err());
         let mut huge = ints.clone();
         huge[7] = i64::from(i32::MAX) + 1;
@@ -498,7 +742,9 @@ mod tests {
         assert_eq!(Pose::from_ints(&old[..39]), None);
         assert_eq!(Pose::from_ints(&[]), None);
         let mut far = p.ints();
-        far[0] = 6_000_000;
+        far[0] = MAX_POS_MM as i32;
+        assert!(Pose::from_ints(&far).is_some());
+        far[0] += 1;
         assert_eq!(Pose::from_ints(&far), None);
     }
 

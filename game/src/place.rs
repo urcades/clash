@@ -134,11 +134,20 @@ impl Drop for Here {
 
 /// `std::thread::spawn`, the new thread playing in this thread's place.
 pub fn spawn<F: FnOnce() + Send + 'static>(f: F) -> std::thread::JoinHandle<()> {
+    spawn_with(std::thread::Builder::new(), f)
+}
+
+/// Like `spawn`, with a stable role for per-thread CPU and scheduler profiles.
+pub(crate) fn spawn_named<F: FnOnce() + Send + 'static>(name: &str, f: F) -> std::thread::JoinHandle<()> {
+    spawn_with(std::thread::Builder::new().name(name.to_owned()), f)
+}
+
+fn spawn_with<F: FnOnce() + Send + 'static>(builder: std::thread::Builder, f: F) -> std::thread::JoinHandle<()> {
     let here = HERE.with(|h| h.get());
-    std::thread::spawn(move || {
+    builder.spawn(move || {
         HERE.with(|h| h.set(here));
         f()
-    })
+    }).expect("could not spawn arena worker")
 }
 
 /// Whether the server plays in the ring (the ladder, slice 1); (the gun

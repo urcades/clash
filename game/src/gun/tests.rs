@@ -72,6 +72,56 @@ fn shot_req(entry: [f64; 3], axis: [f64; 3], speed: i64, before: f64, after: f64
     }
 }
 
+#[test]
+fn shot_reply_follows_commit_and_precedes_belt_explosion() {
+    use crate::{grenade, strike};
+    let db = arena();
+    db.write(|tx| grenade::stock(tx, CLONE, 1)).unwrap();
+    let belt = db.read(|r| grenade::worn(r, CLONE)).unwrap()[0].1;
+
+    // Trace the actual slot of the first grenade on the posed body.
+    let bones = crate::rig::matrices(&clone_pose().clamped());
+    let m = bones[crate::rig::bone_of(crate::anatomy::HIPS, 0)];
+    let slot = grenade::SLOT_MM[0].map(f64::from);
+    let at = [0, 1, 2].map(|i| {
+        f64::from(m[i]) * slot[0] + f64::from(m[4 + i]) * slot[1]
+            + f64::from(m[8 + i]) * slot[2] + f64::from(m[12 + i])
+    });
+    let from = [0, 1, 2].map(|k| at[k] - FORE[k] * 10_000.0);
+    let round = fired(&db, from, FORE, AT_10, 40);
+    let req = shot_req(at, FORE, AT_10, 150.0, 550.0);
+    let replies = std::cell::RefCell::new(Vec::new());
+    let reply = |s: &strike::Struck| {
+        // This read would still find the round if the write had not committed.
+        assert!(db.read(|r| r.loosed.get(&round)).unwrap().is_none());
+        assert!(db.read(|r| r.items.get(&belt)).unwrap().is_some());
+        replies.borrow_mut().push(crate::wire::shot(round, s));
+    };
+    let shoot = || strike::apply_shot_with_reply(&db, round, &req, &Winds::full(), T0, Some(&reply));
+    let struck = shoot().unwrap();
+    assert!(db.read(|r| r.items.get(&belt)).unwrap().is_none());
+    // The same round cannot score twice, nor can a refusal emit a reply.
+    assert!(shoot().is_err());
+    assert_eq!(replies.into_inner(), vec![crate::wire::shot(round, &struck)]);
+}
+
+#[test]
+fn hand_contact_triggers_a_primed_grenade_without_a_belt_graze() {
+    use crate::{anatomy, grenade, pose, strike};
+    let db = arena();
+    db.write(|tx| grenade::stock(tx, CLONE, 1)).unwrap();
+    let item = grenade::prime(&db, CLONE, T0 - 100).unwrap();
+    assert!(db.read(|r| grenade::worn(r, CLONE)).unwrap().is_empty());
+    let placed = db.read(|r| pose::place(r, CLONE, &clone_pose().clamped())).unwrap();
+    let hand: Vec<_> = placed.iter().filter(|p| p.key.part == anatomy::LEFT_HAND).collect();
+    let at = hand[hand.len() / 2].world_mm.map(f64::from);
+    let from = [0, 1, 2].map(|k| at[k] - FORE[k] * 10_000.0);
+    let round = fired(&db, from, FORE, AT_10, 40);
+    let req = shot_req(at, FORE, AT_10, 150.0, 550.0);
+    strike::apply_shot(&db, round, &req, &Winds::full(), T0).unwrap();
+    assert!(db.read(|r| r.items.get(&item)).unwrap().is_none());
+}
+
 fn voxels(db: &Db<Arena>) -> BTreeMap<VoxelKey, VoxelRow> {
     db.read(|r| {
         let lo = VoxelKey { body: CLONE, part: 0, x: i16::MIN, y: i16::MIN, z: i16::MIN };
@@ -363,6 +413,53 @@ fn a_pistol_round_goes_through_every_suit_heavy_plate_too() {
             assert!(h.removed.iter().any(|(_, t)| *t == Tissue::Lung), "{name} {at}: into a lung");
         }
     }
+}
+
+#[test]
+fn single_round_fire_checks_the_held_gun_and_loaded_slot() {
+    let db = arena();
+    let gun = FIRST;
+    let mag = usize::from(row(PISTOL).unwrap().mag);
+    db.write(|tx| {
+        bodies::move_item(tx, 1, Place::Rack(0))?;
+        bodies::move_item(tx, gun, Place::Held { body: PLAYER, hand: RIGHT })
+    })
+    .unwrap();
+    let ours = db.read(|r| rounds(r, gun)).unwrap();
+    let other = db.read(|r| rounds(r, gun + 1)).unwrap()[0].1;
+    let shoot = |round, t| {
+        fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0; 3], charged: false }, t)
+    };
+    // Another pistol's loaded slot, our first spare and a missing round.
+    for round in [other, ours[mag].1, crate::hurl::FIRST - 1] {
+        assert_eq!(shoot(round, T0), Err(format!("round {round} is not loaded")));
+        assert!(db.read(|r| r.loosed.get(&round)).unwrap().is_none());
+    }
+    let last = ours[mag - 1].1;
+    assert_eq!(shoot(last, T0), Ok(360_000));
+    assert_eq!(shoot(last, T0 + 500), Err(format!("round {last} is not loaded")));
+}
+
+#[test]
+fn shotgun_starts_its_cycle_only_after_the_last_pellet() {
+    let db = arena();
+    let gun = db.write(|tx| {
+        bodies::move_item(tx, 1, Place::Rack(0))?;
+        let gun = arm(tx, PLAYER, SHOTGUN, RIGHT)?;
+        bodies::move_item(tx, gun, Place::Held { body: PLAYER, hand: RIGHT })?;
+        Ok(gun)
+    }).unwrap();
+    let g = row(SHOTGUN).unwrap();
+    let rounds = db.read(|r| rounds(r, gun)).unwrap();
+    let shoot = |i: usize, t| {
+        fire(&db, &Fire { body: PLAYER, round: rounds[i].1, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0; 3], charged: false }, t)
+    };
+    let pellets = usize::from(g.pellets);
+    for i in 0..pellets {
+        assert_eq!(shoot(i, T0), Ok(g.speed_mm_s));
+    }
+    assert!(shoot(pellets, T0).unwrap_err().contains("fires again"));
+    assert_eq!(shoot(pellets, T0 + g.cycle_ms as u64), Ok(g.speed_mm_s));
 }
 
 /// Section 6.6: the pistol fires its loaded rounds one at a time at its

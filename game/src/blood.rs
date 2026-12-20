@@ -136,11 +136,11 @@ pub struct Knobs {
 
 impl Knobs {
     /// From the effective tuning values (`tuning::effective_in`).
-    pub fn from(values: &[(String, i64)]) -> Knobs {
+    pub fn from(values: &[(impl AsRef<str>, i64)]) -> Knobs {
         let v = |key: &str| {
             values
                 .iter()
-                .find(|(k, _)| k == key)
+                .find(|(k, _)| k.as_ref() == key)
                 .map_or(0, |(_, v)| *v)
                 .max(0)
         };
@@ -181,7 +181,7 @@ impl Knobs {
 
     /// As `r` holds them.
     pub fn read(r: &ArenaRead<'_>) -> fold3::Result<Knobs> {
-        Ok(Knobs::from(&crate::tuning::effective_in(r)?))
+        Ok(Knobs::from(&crate::tuning::snapshot_in(r)?))
     }
 
     /// Microlitres a second one opened voxel of `t` lets out: skin, fat,
@@ -373,6 +373,13 @@ pub fn settle(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64, k: &Knobs) -> 
     if tx.deaths.get(&body)?.is_some() {
         return Ok(());
     }
+    // All fragments in a burst share a timestamp. With no elapsed time
+    // neither drainage, clotting, oil burn nor refill can change a row.
+    // Still clamp overfull pools and check a possible faint or death,
+    // even if another strike or a pulse has already advanced the clock.
+    if now_ms <= b.settled_ms && b.left_ul <= b.full_ul && level_at(b.left_ul, left_pm(&b), k) == 0 {
+        return Ok(());
+    }
     let r = tx.read();
     let mut wounds = crate::wounds::of(&r, body)?;
     let dt = now_ms.saturating_sub(b.settled_ms).min(k.max_step_ms);
@@ -519,9 +526,10 @@ pub fn let_go(tx: &mut ArenaWrite<'_>, body: BodyId, now_ms: u64) -> fold3::Resu
 /// browser's `pulse` line.
 pub fn pulse(db: &fold3::schema::Db<crate::schema::Arena>, bodies: &[BodyId], now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
-        let k = Knobs::read(&tx.read())?;
-        let ok = crate::organs::Knobs::read(&tx.read())?;
-        let wake_ms = (crate::tuning::value_in(&tx.read(), "down.wake_ms")? / 1000).max(0) as u64;
+        let values = crate::tuning::snapshot_in(&tx.read())?;
+        let k = Knobs::from(&values);
+        let ok = crate::organs::Knobs::from(&values);
+        let wake_ms = (crate::tuning::snapshot_value(&values, "down.wake_ms") / 1000).max(0) as u64;
         for &body in bodies {
             settle(tx, body, now_ms, &k)?;
             // (slice 4: and its breath)
@@ -687,6 +695,45 @@ mod tests {
         pulse(&db, &[CLONE], 60_000).unwrap(); // the tab was closed: one second
         assert_eq!(blood(&db, CLONE).left_ul, full - 250_000);
         assert_eq!(blood(&db, CLONE).settled_ms, 60_000);
+    }
+
+    #[test]
+    fn same_or_earlier_stamp_preserves_open_wounds_and_still_clamps_blood() {
+        let db = spawned();
+        let k = Knobs::defaults();
+        open(&db, CLONE, wound(100_000, crate::anatomy::LEFT_LEG));
+        db.write(|tx| settle(tx, CLONE, 1000, &k)).unwrap();
+        let b = blood(&db, CLONE);
+        let wounds = || db.read(|r| crate::wounds::of(r, CLONE)).unwrap();
+        let before = wounds();
+        assert!(b.left_ul < b.full_ul && before[&0].drain > 0);
+        for t in [1000, 999] {
+            db.write(|tx| settle(tx, CLONE, t, &k)).unwrap();
+            assert_eq!(blood(&db, CLONE), b);
+            assert_eq!(wounds(), before);
+        }
+        db.write(|tx| {
+            tx.blood.upsert(CLONE, Blood { left_ul: b.full_ul + 1, ..b })?;
+            settle(tx, CLONE, 1000, &k)
+        }).unwrap();
+        assert_eq!(blood(&db, CLONE).left_ul, b.full_ul);
+    }
+
+    #[test]
+    fn same_stamp_after_surge_still_records_the_fatal_wound() {
+        let db = spawned();
+        open(&db, CLONE, wound(100_000, crate::anatomy::LEFT_LEG));
+        db.write(|tx| tx.pains.upsert(CLONE, crate::schema::Pain {
+            surge_until: 1001, ..Default::default()
+        })).unwrap();
+        set_left(&db, CLONE, 0, 1000).unwrap();
+        assert!(db.read(|r| r.deaths.get(&CLONE)).unwrap().is_none());
+        db.write(|tx| {
+            tx.pains.remove(&CLONE)?;
+            settle(tx, CLONE, 1000, &Knobs::defaults())
+        }).unwrap();
+        let d = db.read(|r| r.deaths.get(&CLONE)).unwrap().unwrap();
+        assert_eq!((d.cause, d.attacker, d.part), (Cause::Bled, PLAYER, crate::anatomy::LEFT_LEG));
     }
 
     #[test]

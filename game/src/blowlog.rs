@@ -8,7 +8,6 @@
 //! and why it stopped. Behind the knob `log.blows` (on at 1000, off at 0).
 //! It reads what the strike already worked out; it decides nothing.
 
-use std::collections::HashMap;
 
 use crate::anatomy::PARTS;
 use crate::schema::{ArenaRead, Attack, BodyId, Tissue, VoxelKey, VoxelRow, Weapon};
@@ -133,10 +132,10 @@ pub fn armour<O>(
     outcome: &Outcome,
     bodies: &[(BodyId, Vec<crate::pose::Placed>, crate::strike::Bones, O)],
 ) -> fold3::Result<String> {
-    let mut by: Vec<(String, [u32; 3])> = Vec::new();
+    let mut by: Vec<(&str, [u32; 3])> = Vec::new();
     for &(g, j, hit) in &outcome.armour {
         let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
-        let name = material_of(r, cell)?;
+        let name = material_of(cell);
         let at = match hit {
             ArmourHit::Removed => 0,
             ArmourHit::Pushed(_) => 1,
@@ -170,20 +169,17 @@ pub fn armour<O>(
     for (i, &(_, _, along, lead, m)) in outcome.turned.iter().enumerate() {
         let lead = if lead == crate::schema::Contact::Piercing { "point" } else { "edge" };
         let by = match outcome.trace.turned_by.get(i).and_then(|&(g, j)| w.cells.get(g).and_then(|c| c.get(j))) {
-            Some(cell) => material_of(r, cell)?,
-            None => "?".into(),
+            Some(cell) => material_of(cell),
+            None => "?",
         };
         parts.push(format!("{by} turned the {lead} ({along} mm along it) with {} in hand", units(m)));
     }
     Ok(parts.join(", "))
 }
 
-/// An armour voxel's material, by name.
-fn material_of(r: &ArenaRead<'_>, cell: &crate::strike::ArmourCell) -> fold3::Result<String> {
-    Ok(match r.item_voxels.get(&(cell.item, cell.index))? {
-        Some(v) => crate::items::MATERIALS.get(usize::from(v.material)).copied().unwrap_or("?").to_string(),
-        None => "?".into(),
-    })
+/// The strike already read this voxel while placing its armour.
+fn material_of(cell: &crate::strike::ArmourCell) -> &'static str {
+    crate::items::MATERIALS.get(usize::from(cell.material_id)).copied().unwrap_or("?")
 }
 
 /// One blow, as the strike worked it out, for its line.

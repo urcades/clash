@@ -89,8 +89,9 @@ pub fn caps_before(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<u16> {
 /// Does `body` keep harms now: a fighter (1 or 2), alive as committed
 /// before this transaction (a harm that kills is written; one after is
 /// not).
-fn keeps(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
-    Ok(!crate::schema::is_loose(body) && body != 0 && tx.read().bodies.contains(&body)? && tx.read().deaths.get(&body)?.is_none())
+pub(crate) fn keeps(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
+    let r = tx.read();
+    Ok(!crate::schema::is_loose(body) && body != 0 && r.bodies.contains(&body)? && r.deaths.get(&body)?.is_none())
 }
 
 /// `body`'s harms, oldest first, read with `tx`'s writes.
@@ -120,19 +121,35 @@ fn rows_in(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<(u32, Harm)>>
 /// Append `h` to `body`'s harms, its `had` the body's capabilities before
 /// this transaction, unless `body` keeps none ([`keeps`]) or already has
 /// `harms.max`. Returns its seq.
-pub fn push(tx: &mut ArenaWrite<'_>, body: BodyId, mut h: Harm) -> fold3::Result<Option<u32>> {
+pub fn push(tx: &mut ArenaWrite<'_>, body: BodyId, h: Harm) -> fold3::Result<Option<u32>> {
     if !keeps(tx, body)? {
         return Ok(None);
     }
+    append_kept(tx, body, [h])
+}
+
+/// After [`keeps`], append one strike's parts in order and return the
+/// first sequence number. Earlier writes in this transaction count toward
+/// the limit. All parts share the same pre-transaction capabilities.
+pub(crate) fn append_kept(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    entries: impl IntoIterator<Item = Harm>,
+) -> fold3::Result<Option<u32>> {
     let rows = rows_in(tx, body)?;
-    let most = crate::tuning::value_in(&tx.read(), "harms.max")?.max(0) / 1000;
-    if rows.len() as i64 >= most {
+    let most = (crate::tuning::value_in(&tx.read(), "harms.max")?.max(0) / 1000) as usize;
+    if rows.len() >= most {
         return Ok(None);
     }
-    h.had = caps_before(tx, body)?;
-    let seq = rows.last().map_or(0, |(s, _)| s + 1);
-    tx.harms.upsert((body, seq), h)?;
-    Ok(Some(seq))
+    let had = caps_before(tx, body)?;
+    let start = rows.last().map_or(0, |(s, _)| s + 1);
+    let mut first = None;
+    for (offset, mut h) in entries.into_iter().take(most - rows.len()).enumerate() {
+        h.had = had;
+        tx.harms.upsert((body, start + offset as u32), h)?;
+        first = Some(start);
+    }
+    Ok(first)
 }
 
 /// Has `body` a harm of `cause` on `part` in this life (read with `tx`'s
@@ -352,5 +369,32 @@ mod tests {
         // a new body on the id: a new life, none
         db.write(|tx| clear(tx, CLONE)).unwrap();
         assert_eq!(db.read(|r| r.harms.iter().count()), 0);
+    }
+
+    #[test]
+    fn killing_strike_appends_in_part_order_up_to_the_remaining_limit() {
+        let db = spawned();
+        db.write(|tx| {
+            tx.tuning.upsert("harms.max".into(), 4000)?;
+            push(tx, CLONE, new(1, PLAYER, "mace", BLOW))?;
+            Ok(())
+        }).unwrap();
+        db.write(|tx| {
+            push(tx, CLONE, new(2, PLAYER, "mace", BLOW))?;
+            tx.deaths.upsert(CLONE, crate::blood::bled(None, 3))?;
+            assert!(keeps(tx, CLONE)?);
+            let parts = [NECK, HEAD, crate::anatomy::TORSO]
+                .map(|part| Harm { part, ..new(3, PLAYER, "slug", BLOW) });
+            assert_eq!(append_kept(tx, CLONE, parts)?, Some(2));
+            assert_eq!(push(tx, CLONE, new(3, PLAYER, "slug", BLOW))?, None);
+            Ok(())
+        }).unwrap();
+        db.write(|tx| {
+            assert!(!keeps(tx, CLONE)?);
+            let recorded: Vec<_> = rows_in(tx, CLONE)?.into_iter()
+                .map(|(seq, h)| (seq, h.part, h.had)).collect();
+            assert_eq!(recorded, vec![(0, NO_PART, 255), (1, NO_PART, 255), (2, NECK, 255), (3, HEAD, 255)]);
+            Ok(())
+        }).unwrap();
     }
 }

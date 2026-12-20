@@ -832,7 +832,18 @@ pub fn follow_cut(
     cells: &[(crate::schema::VoxelKey, [f32; 3])],
     owner: &[Option<BodyId>],
 ) -> fold3::Result<()> {
-    for (id, row) in lodged_in(&tx.read(), body)? {
+    let lodged = lodged_in(&tx.read(), body)?;
+    follow_cut_with(tx, body, &lodged, cells, owner)
+}
+
+pub(crate) fn follow_cut_with(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    lodged: &[(ItemId, ItemRow)],
+    cells: &[(crate::schema::VoxelKey, [f32; 3])],
+    owner: &[Option<BodyId>],
+) -> fold3::Result<()> {
+    for (id, row) in lodged {
         let Place::Lodged { part, cell, dir, .. } = row.at else { continue };
         let near = cells
             .iter()
@@ -853,7 +864,7 @@ pub fn follow_cut(
             },
             None => continue,
         };
-        tx.items.upsert(id, ItemRow { at, ..row })?;
+        tx.items.upsert(*id, ItemRow { at, ..row.clone() })?;
     }
     Ok(())
 }
@@ -888,21 +899,22 @@ pub fn arrows(r: &ArenaRead<'_>) -> fold3::Result<Vec<(ItemId, Place)>> {
     let mut out = Vec::new();
     for row in r.items.iter() {
         let (id, i) = row?;
-        if i.weapon != ARROW {
-            // (firearms, slice 1: and a gun's rounds, loaded or spare, as
-            // a quiver's arrows)
-            if matches!(i.at, Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. })
-                || (matches!(i.at, Place::Quiver { .. }) && crate::gun::is_round(&i.weapon))
-            {
-                out.push((id, i.at));
-            }
-            continue;
-        }
-        if matches!(i.at, Place::Quiver { .. } | Place::Flying { .. } | Place::Stuck { .. } | Place::Lodged { .. } | Place::InShield { .. } | Place::Carried { .. }) {
+        if in_arrows(&i) {
             out.push((id, i.at));
         }
     }
     Ok(out)
+}
+
+// The floor projection already walks every item for gear and stands.
+// Keep the rules for thrown items, arrows and spent bullets in one place.
+pub(crate) fn in_arrows(i: &ItemRow) -> bool {
+    match i.at {
+        Place::Flying { .. } | Place::Lodged { .. } | Place::InShield { .. } => true,
+        Place::Quiver { .. } => i.weapon == ARROW || crate::gun::is_round(&i.weapon),
+        Place::Stuck { .. } | Place::Carried { .. } => i.weapon == ARROW,
+        _ => false,
+    }
 }
 
 /// The `shot.*` knobs' arrow mass, g, of the arrow row as committed (its
