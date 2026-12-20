@@ -820,7 +820,13 @@ fn resolve_halted(
         return (outcome, false);
     }
 
-    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids, worn);
+    let travel: V3 = {
+        let (a, b) = (path[0].tip, path[path.len() - 1].tip);
+        [0, 1, 2].map(|i| f64::from(b[i]) - f64::from(a[i]))
+    };
+    let (met, instants, first_share) = resolution_meetings(
+        groups, path, weapon, knobs.thrust_cos, arm, grids, worn, halt, travel,
+    );
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -847,10 +853,6 @@ fn resolve_halted(
     // step; armour met later, along the blow's way through, is passed)
     let mut afirst: Vec<Option<usize>> = vec![None; groups.len()];
     let mut am_in: Vec<Option<i64>> = vec![None; groups.len()];
-    let travel: V3 = {
-        let (a, b) = (path[0].tip, path[path.len() - 1].tip);
-        [0, 1, 2].map(|i| f64::from(b[i]) - f64::from(a[i]))
-    };
     let mut asettled = vec![false; groups.len()];
     fn asettle(m: &mut i64, l: (usize, i64, i64, i64, i64)) {
         let (_, _, cost, keep, n) = l;
@@ -1031,7 +1033,7 @@ fn resolve_halted(
             // off square where it first meets this body's armour; under
             // `skid_pm` it skids, marking the voxel, and goes no further)
             if first && let Some(sa) = w.shot {
-                let share = group_armour_share_pm(groups[g], i, travel);
+                let share = first_share.unwrap_or_else(|| group_armour_share_pm(groups[g], i, travel));
                 outcome.angles.push((g, share));
                 if share < sa.skid_pm {
                     outcome.armour.push((g, j, ArmourHit::Marked(cell.mark.saturating_add(1).min(crate::wear::MAX_MARK))));
@@ -1659,6 +1661,43 @@ fn meetings_in(
     meetings_with_grids(groups, path, weapon, thrust_cos, arm, None, None)
 }
 
+// Only the resolver can discard contacts after a guaranteed stop. All
+// callers asking for the geometry itself still get the entire sweep.
+struct SkidCheck {
+    travel: V3,
+    skid_pm: i64,
+    first_share: Option<i64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolution_meetings(
+    groups: &[Group<'_>],
+    path: &[Sample],
+    weapon: &Weapon,
+    thrust_cos: i64,
+    arm: Option<&Arm>,
+    cached: Option<&mut [ContactGrid; 2]>,
+    worn: Option<&Worn>,
+    halt: Option<Halt>,
+    travel: V3,
+) -> (Vec<Met>, Vec<Instant>, Option<i64>) {
+    if cached.is_some() && groups.len() == 1 && halt.is_none() && arm.is_none()
+        && let Some(shot) = worn.and_then(|w| w.shot)
+        && shot.skid_pm > 0
+        && let [zone] = weapon.zones.as_slice()
+        && zone.from_mm >= 0 && zone.spikes == 0 && zone.contact == Contact::Piercing
+        && zone_grow(zone) < 4.0 * f64::from(VOXEL_MM)
+    {
+        let mut check = SkidCheck { travel, skid_pm: shot.skid_pm, first_share: None };
+        let (met, instants) = scan_meetings::<false>(
+            groups, path, weapon, thrust_cos, arm, cached, worn, zone_grow(zone), Some(&mut check),
+        );
+        return (met, instants, check.first_share);
+    }
+    let (met, instants) = meetings_with_grids(groups, path, weapon, thrust_cos, arm, cached, worn);
+    (met, instants, None)
+}
+
 fn meetings_with_grids(
     groups: &[Group<'_>],
     path: &[Sample],
@@ -1673,9 +1712,9 @@ fn meetings_with_grids(
     let size = f64::from(VOXEL_MM);
     let grow = weapon.zones.iter().map(zone_grow).fold(size / 2.0, f64::max);
     if grow >= 4.0 * size {
-        scan_meetings::<true>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+        scan_meetings::<true>(groups, path, weapon, thrust_cos, arm, cached, worn, grow, None)
     } else {
-        scan_meetings::<false>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+        scan_meetings::<false>(groups, path, weapon, thrust_cos, arm, cached, worn, grow, None)
     }
 }
 
@@ -1693,6 +1732,7 @@ fn scan_meetings<const PRUNE: bool>(
     mut cached: Option<&mut [ContactGrid; 2]>,
     worn: Option<&Worn>,
     grow: f64,
+    mut skid: Option<&mut SkidCheck>,
 ) -> (Vec<Met>, Vec<Instant>) {
     let length = f64::from(weapon.length_mm);
     // (solid bodies, slice 3: whatever meets first) zones behind the base,
@@ -1874,7 +1914,20 @@ fn scan_meetings<const PRUNE: bool>(
         };
     // per group, the first instant each voxel is met, its centre's
     // squared distance to the blade then, and the zone and contact
-    let mut met: Vec<(usize, f64, usize, usize, usize, Contact, u8, i32, bool)> = Vec::new();
+    type Hit = (usize, f64, usize, usize, usize, Contact, u8, i32, bool);
+    let mut met: Vec<Hit> = Vec::new();
+    let key = |g: usize, i: usize| &groups[g].0[i].key;
+    // (items as matter, slice 3a-2: armour in place of the skin, on the
+    // very cell of a skin voxel, is met first; with no armour nothing ties)
+    let armour = |g: usize, i: usize| groups[g].0[i].row.tissue == Tissue::Armor;
+    let compare = |x: &Hit, y: &Hit| {
+        x.0.cmp(&y.0)
+            .then(x.1.total_cmp(&y.1))
+            .then_with(|| armour(y.2, y.3).cmp(&armour(x.2, x.3)))
+            .then_with(|| key(x.2, x.3).cmp(key(y.2, y.3)))
+            // Previously ties retained the group and voxel scan order.
+            .then_with(|| (x.2, x.3).cmp(&(y.2, y.3)))
+    };
     for (g, &(all_placed, bones)) in groups.iter().enumerate() {
         // A fragment has just one pass, in instant order for each cell.
         // One bit records a hit. Only a later forearm pass can replace
@@ -1888,26 +1941,12 @@ fn scan_meetings<const PRUNE: bool>(
         let split = worn.and_then(|w| w.start.get(g).copied()).unwrap_or_else(|| {
             all_placed.iter().position(|p| p.row.tissue == Tissue::Armor).unwrap_or(all_placed.len())
         });
-        for (layer, offset, placed) in [(0, 0, &all_placed[..split]), (1, split, &all_placed[split..])] {
-        if placed.is_empty() {
-            continue;
-        }
-        let uncached;
-        let grids = match cached.as_deref_mut() {
-            Some(layers) => layers[layer].get(placed),
-            None => {
-                uncached = BoneGrid::all(placed);
-                &uncached
-            }
-        };
-        // the weapon, then (slice 3) the forearm: a voxel it meets sooner
-        // is the forearm's
-        for (on_arm, segments) in [(false, &blades), (true, &forearms)] {
         // The exact clip and contact tests still see each instant
         // in order for each voxel. Reject a whole run only if every
         // segment in it misses this bone, including its thickest zone.
         const BLOCK: usize = 12;
-        for (block, run) in segments.chunks(BLOCK).enumerate() {
+        let mut scan_block = |met: &mut Vec<Hit>, offset: usize, grids: &[Option<BoneGrid>],
+                              segments: &[(V3, V3)], on_arm: bool, block: usize, run: &[(V3, V3)]| {
             let bounds = segment_bounds(run);
             for (bone, grid) in grids.iter().enumerate() {
                 let Some(grid) = grid else { continue };
@@ -1983,8 +2022,59 @@ fn scan_meetings<const PRUNE: bool>(
                     }
                 }
             }
+        };
+
+        if let Some(check) = skid.as_deref_mut()
+            && let Some([flesh, plates]) = cached.as_deref_mut()
+            && let Some(w) = worn
+        {
+            // A fragment has a single pass. Complete each block across BOTH
+            // layers and every bone before picking its earliest contact by
+            // the ordinary sort order. Later blocks cannot win even a tie.
+            let layers = [(0, flesh.get(&all_placed[..split])), (split, plates.get(&all_placed[split..]))];
+            let mut tested = false;
+            for (block, run) in blades.chunks(BLOCK).enumerate() {
+                for (offset, grids) in layers {
+                    scan_block(&mut met, offset, grids, &blades, false, block, run);
+                }
+                if !tested && let Some(&hit) = met.iter().min_by(|a, b| compare(a, b)) {
+                    tested = true;
+                    let i = hit.3;
+                    if armour(g, i) && i.checked_sub(split).and_then(|j| w.cells[g].get(j)).is_some() {
+                        let share = group_armour_share_pm(groups[g], i, check.travel);
+                        check.first_share = Some(share);
+                        if share < check.skid_pm {
+                            // resolve_halted still applies the floor, mark,
+                            // stopping time and momentum as usual.
+                            met.clear();
+                            met.push(hit);
+                            break;
+                        }
+                    }
+                }
+            }
+            continue;
         }
-        }
+
+        for (layer, offset, placed) in [(0, 0, &all_placed[..split]), (1, split, &all_placed[split..])] {
+            if placed.is_empty() {
+                continue;
+            }
+            let uncached;
+            let grids = match cached.as_deref_mut() {
+                Some(layers) => layers[layer].get(placed),
+                None => {
+                    uncached = BoneGrid::all(placed);
+                    &uncached
+                }
+            };
+            // the weapon, then (slice 3) the forearm: a voxel it meets sooner
+            // is the forearm's
+            for (on_arm, segments) in [(false, &blades), (true, &forearms)] {
+                for (block, run) in segments.chunks(BLOCK).enumerate() {
+                    scan_block(&mut met, offset, grids, segments, on_arm, block, run);
+                }
+            }
         }
     }
     // (solid bodies, slice 3: whatever meets first) what lies behind the
@@ -2004,18 +2094,7 @@ fn scan_meetings<const PRUNE: bool>(
             if behind(m.4) { m.0 <= ahead } else { m.0 <= back }
         });
     }
-    let key = |g: usize, i: usize| &groups[g].0[i].key;
-    // (items as matter, slice 3a-2: armour in place of the skin, on the
-    // very cell of a skin voxel, is met first; with no armour nothing ties)
-    let armour = |g: usize, i: usize| groups[g].0[i].row.tissue == Tissue::Armor;
-    met.sort_by(|x, y| {
-        x.0.cmp(&y.0)
-            .then(x.1.total_cmp(&y.1))
-            .then_with(|| armour(y.2, y.3).cmp(&armour(x.2, x.3)))
-            .then_with(|| key(x.2, x.3).cmp(key(y.2, y.3)))
-            // Previously ties retained the group and voxel scan order.
-            .then_with(|| (x.2, x.3).cmp(&(y.2, y.3)))
-    });
+    met.sort_by(compare);
     let met = met
         .into_iter()
         .map(|(instant, _, group, index, zone, contact, dent, along_mm, thrusting)| Met {
@@ -11895,12 +11974,84 @@ mod carve_tests {
                 }
             });
             let full = scan_meetings::<false>(
-                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, None, None, grow,
+                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, None, None, grow, None,
             );
             let pruned = meetings_in(&groups, &path, &weapon, THRUST_COS_DEFAULT, None);
             assert_eq!(full.0.is_empty(), height > top, "{axis:?}, {height}");
             assert_eq!(pruned.0, full.0, "{axis:?}, {height}");
         }
+    }
+
+    #[test]
+    fn fragment_skid_stops_only_at_the_first_ordered_contact() {
+        let db = seeded();
+        let slug = arms::seed_weapon(crate::grenade::FRAG_ROUND).unwrap();
+        let attack = attack(&db, "heavy");
+        let mats = materials(&db);
+        let bones = flat();
+        let knobs = default_knobs();
+        let path = [-220.0, 400.0].map(|x| Sample {
+            base: [x - 11.0, 10.0, 0.0],
+            tip: [x, 10.0, 0.0],
+        });
+        // Coincident armour and skin, with neighbours at +x and +y so
+        // incidence is 707. The rest of the block extends far past them.
+        let mut cells = soft_block(VoxelState::Intact);
+        cells.retain(|p| p.key.x >= 3 || (p.key.z == 0 && p.key.x + p.key.y <= 1));
+        let mut plate = cells[0].clone();
+        plate.row.tissue = Tissue::Armor;
+        let mut worn = Worn {
+            start: vec![cells.len()],
+            cells: vec![vec![ArmourCell {
+                item: 1, index: 0, material: arms::seed_item_material("steel").unwrap(), material_id: 0,
+                pushed: false, mark: 0, thick_pm: 1000, thick_dent_pm: 1000, plate: true,
+                soft: false, brittle: false,
+            }]],
+            knobs: db.read(|r| ArmourKnobs::read(r)).unwrap(),
+            lance: false,
+            shot: None,
+        };
+        cells.push(plate);
+        let mut grids: [ContactGrid; 2] = Default::default();
+        let mut check = |cells: &[Placed], w: &Worn, halt: Option<Halt>, expected_share, skids| {
+            let groups = [(cells, &bones)];
+            let (full, _) = meetings_with_grids(
+                &groups, &path, &slug, knobs.thrust_cos, None, Some(&mut grids), Some(w),
+            );
+            assert!(full.len() > 10);
+            let (met, _, share) = resolution_meetings(
+                &groups, &path, &slug, knobs.thrust_cos, None, Some(&mut grids), Some(w), halt, [620.0, 0.0, 0.0],
+            );
+            assert_eq!(share, expected_share);
+            assert_eq!(met, if skids { &full[..1] } else { &full[..] });
+            let resolve = |cache: Option<&mut [ContactGrid; 2]>| resolve_halted(
+                &groups, &path, &slug, &attack, &|_, t| mats[&t].clone(), 0, 1000, 0, &knobs,
+                halt, None, Some(w), None, cache,
+            );
+            let cold = resolve(None);
+            assert_eq!(resolve(Some(&mut grids)), cold);
+            if skids {
+                assert_eq!(cold.0.armour, [(0, 0, ArmourHit::Marked(1))]);
+                assert_eq!(cold.0.left_pm, 0);
+                assert!(cold.0.effects.is_empty());
+            }
+        };
+        worn.shot = Some(ShotArmour { skid_pm: 707, plate_pm: 1000 });
+        check(&cells, &worn, None, Some(707), false);
+        worn.shot = Some(ShotArmour { skid_pm: 708, plate_pm: 1000 });
+        check(&cells, &worn, None, Some(707), true);
+        let halt = Halt { instant: 1, at_pm: 16, left_pm: None, end_pm: None };
+        check(&cells, &worn, Some(halt), None, false);
+        // Skin on another bone reaches into the same block, a step
+        // sooner. A later skid must never suppress that earlier contact.
+        let mut skin = cells[0].clone();
+        skin.key.x = -1;
+        skin.world_mm[0] = -20.0;
+        skin.bone = UPPER_LEFT_ARM;
+        skin.key.part = UPPER_LEFT_ARM;
+        cells.insert(0, skin);
+        worn.start[0] += 1;
+        check(&cells, &worn, None, None, false);
     }
 
     #[test]
