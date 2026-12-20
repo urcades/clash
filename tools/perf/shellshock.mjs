@@ -63,12 +63,21 @@ const windowMs = +(process.env.WINDOW_MS || 5500);
 const players = [], errors = [], poses = [], fired = [], shot = [];
 const triggers = new Map(), contacts = new Map();
 const triggerTimes = new Map(), confirmation = [];
+const lastAnswered = { fired: -Infinity, shot: -Infinity };
+const trace = process.env.CLASH_TRACE_ROUNDS === "1" ? new Map() : null;
+const us = ms => Math.round(ms * 1000);
 let start, lastPose, changed = 0;
 const botIds = new Set(), lastBotPose = new Map(), botGaps = [];
 let firstContact, firstChangeMs;
 let initialFloorBytes, initialArrows, floorBytes = 0, floorCount = 0, ammoBytes = 0, ammoCount = 0;
 const cadence = Number(process.env.CADENCE_MS || 0);
 assert.ok(Number.isInteger(cadence) && (cadence === 0 || cadence >= 83));
+
+// Positive control for a refused second trigger. Only the disposable
+// tracing client can introduce a one-off pause before the first send.
+const firstDelay = Number(process.env.CLASH_FIRST_SEND_PAUSE_MS || 0);
+assert.ok(Number.isInteger(firstDelay) && (firstDelay === 0 ||
+  (trace && firstDelay > 0 && firstDelay < cadence)));
 
 async function seat(name) {
   const who = process.env.FIXED_SEATS === "1" ? name : name + Date.now();
@@ -136,7 +145,22 @@ function connect(p) {
     const [kind, line] = data.split("\n", 2);
     if (p === shooter && kind === "weather") weather = line;
     if (kind === "dm-ping") ws.send("dm-pong " + line);
-    if (kind === "error") errors.push(data.trim());
+    if (kind === "error") {
+      errors.push(data.trim());
+      if (trace && p === shooter) {
+        // Only attribute errors naming an item. Other errors stay in the
+        // ordinary run report, never guessed from the next pending ID.
+        const match = /^(?:fire: body (\d+): round (\d+):|shot: arrow (\d+)\b)/.exec(line);
+        if (match && (!match[1] || +match[1] === p.id)) {
+          const sample = trace.get(+(match[2] || match[3]));
+          const name = match[2] ? "fire" : "shot";
+          if (sample) {
+            sample[name + "_error"] = line;
+            sample[name + "_error_us"] = us(t - start);
+          }
+        }
+      }
+    }
     if (kind === "floor") {
       p.ready ??= t;
       if (checkFloor && start === undefined) p.floor = data;
@@ -163,7 +187,11 @@ function connect(p) {
       const id = +line.split(" ", 1)[0];
       const sent = kind === "fired" ? triggers : contacts;
       if (sent.has(id)) {
-        if (sent.keys().next().value !== id) errors.push("out-of-order " + kind);
+        // A missing reply is not a reversal. A later reply to an earlier
+        // request still trips this check even if other replies were lost.
+        if (sent.get(id) < lastAnswered[kind]) errors.push("out-of-order " + kind);
+        lastAnswered[kind] = Math.max(lastAnswered[kind], sent.get(id));
+        if (trace) trace.get(id)[kind + "_us"] = us(t - start);
         (kind === "fired" ? fired : shot).push(t - sent.get(id));
         if (kind === "shot") confirmation.push(t - triggerTimes.get(id));
         sent.delete(id);
@@ -182,7 +210,18 @@ async function shoot(round, i) {
   const sent = now();
   triggers.set(round, sent);
   triggerTimes.set(round, sent);
-  shooter.ws.send(["fire", shooter.id, round, ...from, ...unit.map(v => Math.round(v * 1000)), 0, 0, 0].join(" "));
+  const fire = ["fire", shooter.id, round, ...from, ...unit.map(v => Math.round(v * 1000)), 0, 0, 0].join(" ");
+  if (trace) {
+    if (i === 0 && firstDelay) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, firstDelay);
+    const bufferedBefore = shooter.ws.bufferedAmount;
+    const send = now();
+    shooter.ws.send(fire);
+    const end = now();
+    trace.set(round, {
+      body: shooter.id, round, trigger_us: us(sent - start), send_us: us(send - start),
+      send_end_us: us(end - start), buffered_before: bufferedBefore, buffered_after: shooter.ws.bufferedAmount,
+    });
+  } else shooter.ws.send(fire);
   await sleep(Math.ceil(distance / 850));
   const at = mm => aim.map((x, k) => Math.round(x + unit[k] * mm));
   const path = [];
@@ -190,6 +229,7 @@ async function shoot(round, i) {
   const contact = now();
   firstContact ??= contact;
   contacts.set(round, contact);
+  if (trace) trace.get(round).contact_us = us(contact - start);
   shooter.ws.send(["shot", round, shooter.id, "rifle-round", "shot", "point", 0, 0, 1, 9, ...path, 1, target.id, "A", ...target.pose].join(" "));
 }
 
@@ -253,6 +293,8 @@ try {
   console.log(JSON.stringify({
     humans, bots, kind, weather, cpuPct, botMs, wallMs: elapsed, height: +process.env.HEIGHT_MM,
     triggerGapMs: summary(gaps), secondTriggerGapMs: gaps[0],
+    firstSendPauseMs: firstDelay || undefined,
+    roundTrace: trace ? [...trace.values()] : undefined,
     throttleCount: after === undefined || throttled === undefined ? undefined : after - throttled,
     runQueue: { totalMs: queueMs.reduce((a, b) => a + b, 0), ...summary(queueMs) },
     startPoses: initial.map(p => [p.id, ...p.pose.slice(0, 4)]),
