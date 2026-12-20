@@ -170,7 +170,7 @@ mod tests {
     use super::*;
     use crate::bodies::CLONE;
     use crate::pose::Pose;
-    use crate::strike::{Anchor, Origin, STILL, place_armour};
+    use crate::strike::{Anchor, Origin, STILL, place_armour, target_items};
     use crate::{anatomy, armour, arms, bodies, items, pose, rig, schema};
 
     #[test]
@@ -194,8 +194,9 @@ mod tests {
                     anchor: Anchor::Part(anatomy::TORSO),
                 };
                 let target = [(CLONE, tissue, rig::matrices(&pose), origin)];
-                let (want, expected) = place_armour(&r, &target, None)?;
-                let (got, actual) = place_armour(&r, &target, Some(slot))?;
+                let inventories = target_items(&r, &target)?;
+                let (want, expected) = place_armour(&r, &target, &inventories, None)?;
+                let (got, actual) = place_armour(&r, &target, &inventories, Some(slot))?;
                 assert_eq!(actual.is_some(), expected.is_some());
                 assert_eq!(got, want);
                 if let Some(expected) = expected {

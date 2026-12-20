@@ -123,13 +123,16 @@ pub struct In {
 
 /// The arrows lodged in `body`, as committed in `r`.
 pub fn arrows_in(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<In>> {
-    Ok(crate::shot::lodged_in(r, body)?
-        .into_iter()
+    Ok(arrows_from(&crate::shot::lodged_in(r, body)?))
+}
+
+pub(crate) fn arrows_from(lodged: &[(ItemId, ItemRow)]) -> Vec<In> {
+    lodged.iter()
         .filter_map(|(arrow, row)| match row.at {
-            Place::Lodged { part, cell, dir, .. } => Some(In { arrow, part, cell, dir }),
+            Place::Lodged { part, cell, dir, .. } => Some(In { arrow: *arrow, part, cell, dir }),
             _ => None,
         })
-        .collect())
+        .collect()
 }
 
 /// The distance, cells, from `p` to the track of an arrow whose tip is
