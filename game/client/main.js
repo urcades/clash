@@ -5912,7 +5912,7 @@ const duelMain = (DM) => {
       }
     }
     const { keys, box, boxes } = Place.redraw(b, changes);
-    if (grid) Grid.placeChanged(grid); // (weather, slice 1: the grid's floors again)
+    if (grid) Grid.placeChanged(grid, changes); // (weather, slice 1: the grid's floors again)
     for (const k of mechChanged(changes) || []) keys.add(k); // (hazards, slice 4)
     drawPlaceChunks(keys);
     let skyChanged = false;
