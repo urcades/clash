@@ -4143,7 +4143,7 @@ fn apply_as(
                     let Some(cell) = w.cells.get(g).and_then(|c| c.get(j)) else { continue };
                     // (by the piece's size: a bigger piece is held by more
                     // straps and more of the body under it)
-                    let size = tx.read().item_voxels.range((cell.item, 0)..=(cell.item, u16::MAX)).count() as i64;
+                    let size = armour_cell_count(&tx.read(), cell.item)? as i64;
                     if m / 1000 >= units * size / 1000 {
                         heavy.push(cell.item);
                     }
@@ -7018,8 +7018,11 @@ impl Blow<'_> {
             let Some(&head_before) = self.lives.get(&body) else {
                 continue;
             };
-            let (_, held) = caps::read_in(tx, body)?;
             if tx.deaths.get(&body)?.is_some() {
+                continue;
+            }
+            let alive = tx.caps.get(&(body, caps::ALIVE))? == Some(true);
+            if alive && !self.halved.contains(&body) {
                 continue;
             }
             let head_off = self.head_off.get(&body).copied().unwrap_or(0);
@@ -7036,7 +7039,7 @@ impl Blow<'_> {
             if halved {
                 tx.down.upsert(body, crate::blood::DEAD)?;
                 crate::blood::let_go(tx, body, self.now_ms)?;
-            } else if held & (1 << caps::ALIVE) != 0 {
+            } else if alive {
                 continue;
             }
             let cause = if head {
@@ -7362,10 +7365,15 @@ fn swell(
             .expect("every sight.shut knob is in tuning::KNOBS")
     };
     for &body in bodies {
-        let (_, held) = caps::read_in(tx, body)?;
-        for eye in 0..2u8 {
+        // With no deadline to clear or swelling to add, the eyes need
+        // no live view read, even if the blow just destroyed one.
+        let deadlines = [tx.shut.get(&(body, 0))?, tx.shut.get(&(body, 1))?];
+        if deadlines == [None, None] && !shut.iter().any(|&(b, _, _)| b == body) {
+            continue;
+        }
+        let held = caps::held_in(tx, body)?;
+        for (eye, row) in (0..2u8).zip(deadlines) {
             let has = held & (1 << (caps::EYE_LEFT + eye)) != 0;
-            let row = tx.shut.get(&(body, eye))?;
             if !has {
                 if row.is_some() {
                     tx.shut.remove(&(body, eye))?;
@@ -7645,8 +7653,17 @@ impl Blunt<'_> {
     }
 }
 
-/// The blade tip's velocity over path interval `interval` (samples `k` and
-/// `k + 1`), mm/s: the samples are evenly spaced over `span_ms`.
+/// Both strap checks use the size before this strike, including damaged
+/// cells. The material counts cover every cell once, even in mixed armour.
+fn armour_cell_count(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<usize> {
+    let mut size = 0;
+    for row in r.material_cells.range((item, 0)..=(item, u8::MAX)) {
+        let (_, count) = row?;
+        size += count as usize;
+    }
+    Ok(size)
+}
+
 /// (Creatures, slice 4, design 8.4) Each worn works plate of `torn` (item
 /// → how many of its voxels this blow took off or pushed in) that lost
 /// more than `auto.knock_pm` of the voxels it had (as committed, before
@@ -7677,7 +7694,7 @@ fn knock_off(tx: &mut ArenaWrite<'_>, torn: &HashMap<ItemId, usize>, heavy: &[It
     for (item, n) in items {
         let Some(row) = tx.items.get(&item)? else { continue };
         let Place::Armour { body, piece } = row.at else { continue };
-        let had = tx.read().item_voxels.range((item, 0)..=(item, u16::MAX)).count();
+        let had = armour_cell_count(&tx.read(), item)?;
         if had == 0 {
             continue;
         }
@@ -7693,6 +7710,8 @@ fn knock_off(tx: &mut ArenaWrite<'_>, torn: &HashMap<ItemId, usize>, heavy: &[It
     Ok(())
 }
 
+/// The blade tip's velocity over path interval `interval` (samples `k` and
+/// `k + 1`), mm/s: the samples are evenly spaced over `span_ms`.
 fn blade_velocity(path: &[Sample], span_ms: i32, interval: usize) -> V3 {
     if path.len() < 2 {
         return [0.0; 3];
@@ -7826,16 +7845,21 @@ fn release(
     let mut items = Vec::new();
     for t in &req.targets {
         let body = t.body;
-        let (_, held) = caps::read_in(tx, body)?;
+        let left = tx.holds.get(&(body, bodies::LEFT))?;
+        let right = tx.holds.get(&(body, bodies::RIGHT))?;
+        if left.is_none() && right.is_none() {
+            continue;
+        }
+        let held = caps::held_in(tx, body)?;
         // an unconscious body lets go as a dead one does
         let conscious = held & (1 << caps::CONSCIOUS) != 0;
         // (hand, item) for each hand that holds something, and its fate
         let mut holding: Vec<(u8, ItemId, HandFate)> = Vec::new();
-        for (hand, part, grasp) in [
-            (bodies::LEFT, LEFT_HAND, caps::GRASP_LEFT),
-            (bodies::RIGHT, RIGHT_HAND, caps::GRASP_RIGHT),
+        for (hand, part, grasp, item) in [
+            (bodies::LEFT, LEFT_HAND, caps::GRASP_LEFT, left),
+            (bodies::RIGHT, RIGHT_HAND, caps::GRASP_RIGHT, right),
         ] {
-            let Some(item) = tx.holds.get(&(body, hand))? else {
+            let Some(item) = item else {
                 continue;
             };
             // the piece from this body holding most of the hand
