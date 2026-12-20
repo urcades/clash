@@ -8,6 +8,8 @@ use crate::fxhash::{FxMap, FxSet};
 
 use fold3::schema::Db;
 
+mod fragment_armour;
+
 use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
 use crate::clash::{self, Clash, State, WeaponState};
 use crate::pose::{self, Placed, Pose};
@@ -2822,12 +2824,13 @@ pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms
 pub(crate) struct FragmentBatch<'db> {
     db: &'db Db<Arena>,
     placement: pose::FragmentPlacement<'db>,
+    layers: Option<fragment_armour::Layers>,
     cost: crate::benchstat::StrikeCost,
 }
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, placement: pose::FragmentPlacement::new(db), cost: Default::default() }
+        Self { db, placement: pose::FragmentPlacement::new(db), layers: None, cost: Default::default() }
     }
 
     pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<Struck, String> {
@@ -3409,7 +3412,9 @@ fn apply_as(
         // (items as matter, slice 3a-2: the armour each struck body wears,
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
-        let (armoured, mut worn) = place_armour(&r, &placed_bodies)?;
+        if let Some(t) = &mut timer { t.before_armour(); }
+        let layers = batch.as_deref_mut().map(|b| &mut b.layers);
+        let (armoured, mut worn) = place_armour(&r, &placed_bodies, layers)?;
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
@@ -6574,6 +6579,7 @@ fn parried_opening(
 fn place_armour(
     r: &ArenaRead<'_>,
     placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    mut cache: Option<&mut Option<fragment_armour::Layers>>,
 ) -> fold3::Result<(Vec<Option<Vec<Placed>>>, Option<Worn>)> {
     let mut by_body: HashMap<BodyId, Vec<ItemId>> = HashMap::new();
     let mut heavy: HashSet<ItemId> = HashSet::new();
@@ -6603,7 +6609,21 @@ fn place_armour(
         start.push(placed.len());
         let mut mine = Vec::new();
         let mut all: Option<Vec<Placed>> = None;
-        for &item in by_body.get(body).map_or(&[][..], |v| v.as_slice()) {
+        let items = by_body[body].as_slice();
+        if placed_bodies.len() == 1
+            && let Some(slot) = cache.as_deref_mut()
+            && let Some(layers) = slot
+        {
+            if layers.refresh(*body, bones, items, &heavy, knobs) {
+                let (all, mine) = layers.assemble(placed);
+                any |= all.is_some();
+                out.push(all);
+                cells.push(mine);
+                continue;
+            }
+            *slot = None;
+        }
+        for &item in items {
             for row in r.item_voxels.range((item, 0)..=(item, u16::MAX)) {
                 let ((_, index), v) = row?;
                 if !mats.contains_key(&v.material) {
@@ -6636,6 +6656,14 @@ fn place_armour(
                 mine.push(ArmourCell { item, index, material, pushed: v.state == crate::items::PUSHED, mark: v.mark, thick_pm, thick_dent_pm, plate, soft, brittle });
                 any = true;
             }
+        }
+        if placed_bodies.len() == 1
+            && let Some(slot) = cache.as_deref_mut()
+            && let Some(list) = &all
+        {
+            *slot = fragment_armour::Layers::capture(
+                r, *body, bones, items, &heavy, knobs, &list[placed.len()..], &mine,
+            );
         }
         out.push(all);
         cells.push(mine);

@@ -215,6 +215,7 @@ fn judged_in(melee: bool, took: Duration) {
 pub(crate) struct StrikeCost {
     begin: Duration,
     setup: Duration,
+    armour: Duration,
     contact: Duration,
     damage: Duration,
     tail: Duration,
@@ -226,6 +227,7 @@ impl StrikeCost {
     fn add(&mut self, cost: Self) {
         self.begin += cost.begin;
         self.setup += cost.setup;
+        self.armour += cost.armour;
         self.contact += cost.contact;
         self.damage += cost.damage;
         self.tail += cost.tail;
@@ -244,8 +246,8 @@ impl StrikeCost {
     pub fn report(&self, what: &str) {
         if self.count != 0 {
             println!(
-                "stats: {what} n={} begin={}µs setup={}µs contact={}µs damage={}µs tail={}µs max={}µs",
-                self.count, us(self.begin), us(self.setup), us(self.contact), us(self.damage), us(self.tail), us(self.max)
+                "stats: {what} n={} begin={}µs setup={}µs contact={}µs damage={}µs tail={}µs max={}µs armour={}µs",
+                self.count, us(self.begin), us(self.setup), us(self.contact), us(self.damage), us(self.tail), us(self.max), us(self.armour)
             );
         }
     }
@@ -254,6 +256,7 @@ impl StrikeCost {
 pub(crate) struct StrikeTimer {
     start: Instant,
     entered: Instant,
+    before_armour: Instant,
     placed: Instant,
     carved: Instant,
     leaving: Instant,
@@ -263,10 +266,11 @@ impl StrikeTimer {
     pub fn start() -> Option<Self> {
         on().then(|| {
             let start = Instant::now();
-            Self { start, entered: start, placed: start, carved: start, leaving: start }
+            Self { start, entered: start, before_armour: start, placed: start, carved: start, leaving: start }
         })
     }
     pub fn entered(&mut self) { self.entered = Instant::now(); }
+    pub fn before_armour(&mut self) { self.before_armour = Instant::now(); }
     pub fn placed(&mut self) { self.placed = Instant::now(); }
     pub fn carved(&mut self) { self.carved = Instant::now(); }
     pub fn leaving(&mut self) { self.leaving = Instant::now(); }
@@ -278,6 +282,8 @@ impl StrikeTimer {
         StrikeCost {
             begin: self.entered - self.start,
             setup: self.placed - self.entered,
+            // A subset of setup. Keep existing totals comparable across builds.
+            armour: self.placed - self.before_armour,
             contact: self.carved - self.placed,
             damage: self.leaving - self.carved,
             tail: end - self.leaving,
