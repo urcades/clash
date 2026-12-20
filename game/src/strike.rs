@@ -3698,7 +3698,11 @@ fn apply_as(
         // (a landing meets no weapon: the body's own are not in its way)
         // (the flail, slice 3: nor a head come back at its own wielder)
         let own_head = flail.is_some() && req.targets.iter().any(|t| t.body == req.attacker);
-        let met = if fall.is_some() || own_head { None } else { first_weapon_met(tx, req, &posed, &weapon)? };
+        let met = if fall.is_some() || own_head {
+            None
+        } else {
+            first_weapon_met(tx, req, &posed, &weapon, batch.is_some().then_some(&inventories))?
+        };
         // (the flail, slice 4: the wrap. A link of the chain that meets a
         // held weapon or a shield before the head does wraps it: the head
         // goes on round, meeting no weapon, and lands with the speed its
@@ -4210,7 +4214,10 @@ fn apply_as(
                     *torn.entry(key.0).or_insert(0) += 1;
                 }
             }
-            if let (Some(item), Some(own)) = (striking.item, r.weapons.get(&req.weapon)?) {
+            if !outcome.turned.is_empty()
+                && let Some(item) = striking.item
+                && let Some(own) = r.weapons.get(&req.weapon)?
+            {
                 for &(_, _, along, lead, m) in &outcome.turned {
                     armour_sides.push(crate::damage::Side {
                         item,
@@ -6862,6 +6869,7 @@ fn parried_opening(
 /// still use the transaction, and a nested explosion starts a fresh read.
 #[derive(Default)]
 struct TargetItems {
+    stowed: bool,
     armour: Vec<ItemId>,
     heavy: HashSet<ItemId>,
     rolls: Vec<(u8, ItemId)>,
@@ -6887,6 +6895,7 @@ fn target_items(
         // visited in slot order, breaking ties by ID as in bandage::belt_of.
         for (id, row) in held {
             match row.at {
+                Place::Stowed { body: b } if b == *body => mine.stowed = true,
                 Place::Armour { body: b, .. } if b == *body => {
                     mine.armour.push(id);
                     if row.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
@@ -7227,13 +7236,22 @@ fn first_weapon_met(
     req: &Request,
     posed: &[(BodyId, Pose)],
     weapon: &Weapon,
+    fragment_items: Option<&FxMap<BodyId, TargetItems>>,
 ) -> fold3::Result<Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)>> {
+    // Only for one fragment target, using this strike's inventory. Blood
+    // and breath settlement can drop held items, but nothing before this
+    // meeting can stow one. A new fragment always takes a fresh inventory.
+    // Keep live reads for the hands and for any possible stowed item.
+    let unstowed = match req.targets.as_slice() {
+        [t] if fragment_items.and_then(|m| m.get(&t.body)).is_some_and(|i| !i.stowed) => Some(t.body),
+        _ => None,
+    };
     let blade: Vec<(i32, i32, i32)> = weapon
         .zones
         .iter()
         .map(|z| (z.from_mm, z.to_mm, z.half_thickness_mm))
         .collect();
-    first_met_along(tx, req.attacker, posed, &req.path, req.span_ms, &blade)
+    first_met_along(tx, req.attacker, posed, &req.path, req.span_ms, &blade, unstowed)
 }
 
 /// (The flail, slice 4) The first held (or stowed) weapon or shield of
@@ -7254,7 +7272,7 @@ fn chain_met(
     let mut first: Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)> = None;
     for j in 0..points.saturating_sub(1) {
         let path: Vec<Sample> = claim.chains.iter().map(|c| Sample { base: c[j], tip: c[j + 1] }).collect();
-        if let Some(met) = first_met_along(tx, req.attacker, &others, &path, req.span_ms, &blade)?
+        if let Some(met) = first_met_along(tx, req.attacker, &others, &path, req.span_ms, &blade, None)?
             && first.as_ref().is_none_or(|f| met.3.sample_pm < f.3.sample_pm)
         {
             first = Some(met);
@@ -7273,25 +7291,24 @@ fn first_met_along(
     path: &[Sample],
     span_ms: i32,
     blade: &[(i32, i32, i32)],
+    unstowed: Option<BodyId>,
 ) -> fold3::Result<Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)>> {
     let mut first: Option<(BodyId, wield::Holding, wield::Solid, clash::Meeting)> = None;
     for (body, pose) in posed {
         let holding = wield::held_by(tx, *body)?;
         let held: Vec<wield::Held<'_>> = holding.iter().map(wield::Holding::held).collect();
-        let mut placed: Vec<(wield::Holding, wield::Solid)> = holding
-            .iter()
-            .cloned()
-            .zip(wield::solids(pose, &held))
-            .collect();
+        let solids = wield::solids(pose, &held);
         // (stage 3D-4: its stowed item too, where it rests, after what it
         // holds; never the striker's own)
-        if *body != attacker
+        let stowed = if *body != attacker && unstowed != Some(*body)
             && let Some(h) = wield::stowed_by(tx, *body)?
             && let Some(solid) = wield::stow_place(pose, &h.weapon)
         {
-            placed.push((h, solid));
-        }
-        for (h, solid) in placed {
+            Some((h, solid))
+        } else {
+            None
+        };
+        for (h, solid) in holding.into_iter().zip(solids).chain(stowed) {
             let Some(m) = clash::meeting(path, span_ms, blade, &solid) else {
                 continue;
             };
@@ -24044,6 +24061,52 @@ mod apply_tests {
         ))
     }
 
+    // Compare the fragment shortcut to the full live search on the same
+    // path and transaction, including the identity and instant of contact.
+    fn fragment_meeting(tx: &ArenaWrite<'_>, req: &Request) -> fold3::Result<Option<u8>> {
+        let pose = clone_pose();
+        let origin = Origin { frozen: pose.ints(), at: STILL, anchor: Anchor::Part(TORSO) };
+        let placed = [(CLONE, Vec::new(), rig::matrices(&pose), origin)];
+        let inventories = target_items(&tx.read(), &placed)?;
+        let posed = [(CLONE, pose)];
+        let weapon = tx.weapons.get(&req.weapon)?.unwrap();
+        let fast = first_weapon_met(tx, req, &posed, &weapon, Some(&inventories))?;
+        assert_eq!(fast, first_weapon_met(tx, req, &posed, &weapon, None)?);
+        Ok(fast.map(|(_, h, _, _)| h.grip))
+    }
+
+    #[test]
+    fn fragment_meeting_sees_a_newly_stowed_shield_and_its_removal() {
+        let db = stowing(None);
+        clone_holding(&db, None);
+        let req = at_the_back(&stowing(Some(8)));
+        let meet = || db.write(|tx| fragment_meeting(tx, &req)).unwrap();
+        assert_eq!(meet(), None);
+        db.write(|tx| bodies::move_item(tx, 8, Place::Stowed { body: CLONE })).unwrap();
+        assert_eq!(meet(), Some(0));
+        db.write(|tx| {
+            bodies::move_item(tx, 8, Place::Rack(6))?;
+            // The committed inventory still includes it. Check it live.
+            assert_eq!(fragment_meeting(tx, &req)?, None);
+            Ok(())
+        }).unwrap();
+        assert_eq!(meet(), None);
+    }
+
+    #[test]
+    fn fragment_meeting_observes_a_sword_dropped_during_settlement() {
+        let db = stowing(None);
+        let req = heavy(into_the_sword(190.0));
+        db.write(|tx| {
+            assert_eq!(fragment_meeting(tx, &req)?, Some(1));
+            crate::blood::let_go(tx, CLONE, T0)?;
+            // The strike's inventory was read before the drop. Both
+            // hands must come from the live holds table.
+            assert_eq!(fragment_meeting(tx, &req)?, None);
+            Ok(())
+        }).unwrap();
+    }
+
     /// A shield stowed on the back meets a heavy cut from behind at each
     /// roll, at its full weight (the owner's call): the round shield and
     /// the kite stop it (or both stop) and nothing behind them is cut; the
@@ -24189,7 +24252,7 @@ mod apply_tests {
             .write(|tx| {
                 let posed = vec![(CLONE, clone_pose())];
                 let sword = tx.weapons.get(&"broadsword".to_string())?.unwrap();
-                first_weapon_met(tx, &req, &posed, &sword)
+                first_weapon_met(tx, &req, &posed, &sword, None)
             })
             .unwrap();
         assert!(
@@ -25308,7 +25371,7 @@ mod apply_tests {
                 })
                 .collect();
             let (_, holding, _, m) =
-                first_weapon_met(tx, req, &posed, &weapon)?.expect("met a plate");
+                first_weapon_met(tx, req, &posed, &weapon, None)?.expect("met a plate");
             assert!(holding.weapon.plate().is_some());
             let ck = clash::Knobs::read(&r)?;
             Ok(faced(&r, &weapon, &holding.weapon, &m, &ck)?.map(|(lead, _)| lead))
@@ -27383,7 +27446,7 @@ mod apply_tests {
                     Placement::Rigid(_) | Placement::Folded(..) => None,
                 })
                 .collect();
-            Ok(first_weapon_met(tx, req, &posed, &w)?.map(|(_, h, s, m)| (h, s, m)))
+            Ok(first_weapon_met(tx, req, &posed, &w, None)?.map(|(_, h, s, m)| (h, s, m)))
         })
         .unwrap()
         .expect("met a weapon")
@@ -28050,7 +28113,7 @@ mod apply_tests {
                         let wk = WindKnobs::read(&r)?;
                         let knobs = knobs_in(&r)?;
                         let Some((body, holding, solid, m)) =
-                            first_weapon_met(tx, &req, &posed, &weapon)?
+                            first_weapon_met(tx, &req, &posed, &weapon, None)?
                         else {
                             return Ok(None);
                         };
@@ -28152,7 +28215,7 @@ mod apply_tests {
                     })
                     .collect();
                 let ck = clash::Knobs::read(&r)?;
-                let Some((body, holding, solid, m)) = first_weapon_met(tx, &req, &posed, &weapon)? else {
+                let Some((body, holding, solid, m)) = first_weapon_met(tx, &req, &posed, &weapon, None)? else {
                     println!("{key}: none");
                     return Ok(());
                 };
@@ -28330,7 +28393,7 @@ mod apply_tests {
                     req.charge_pm.clamp(0, 1000),
                     &knobs,
                 );
-                let met = first_weapon_met(tx, req, &posed, &weapon)?;
+                let met = first_weapon_met(tx, req, &posed, &weapon, None)?;
                 // what `apply` puts against the blow, by the same code
                 let d = match met {
                     None => None,
@@ -28488,7 +28551,7 @@ mod apply_tests {
                         Placement::Rigid(_) | Placement::Folded(..) => None,
                     })
                     .collect();
-                Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, _, _, m)| m.along_pm))
+                Ok(first_weapon_met(tx, &req, &posed, &weapon, None)?.map(|(_, _, _, m)| m.along_pm))
             })
             .unwrap();
         let s = apply(&db, &req, T0, roll_pm).unwrap_or_else(|e| panic!("{key}: {e}"));
@@ -29304,7 +29367,7 @@ mod apply_tests {
                 })
                 .collect();
             let knobs = knobs_in(&r)?;
-            let Some((body, holding, solid, m)) = first_weapon_met(tx, req, &posed, &weapon)?
+            let Some((body, holding, solid, m)) = first_weapon_met(tx, req, &posed, &weapon, None)?
             else {
                 return Ok(None);
             };
@@ -29775,7 +29838,7 @@ mod apply_tests {
             let h = wield::held_by(tx, struck)?;
             let held: Vec<_> = h.iter().map(wield::Holding::held).collect();
             let solids = wield::solids(&pose, &held);
-            let met = first_weapon_met(tx, req, &posed, &weapon)?
+            let met = first_weapon_met(tx, req, &posed, &weapon, None)?
                 .map(|(_, holding, _, _)| (holding.hand, holding.name));
             Ok((met, solids))
         })
@@ -32467,7 +32530,7 @@ mod apply_tests {
                 let r = tx.read();
                 let weapon = r.weapons.get(&req.weapon)?.unwrap();
                 let posed = vec![(CLONE, clone_pose().clamped())];
-                Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, h, _, _)| h.hand))
+                Ok(first_weapon_met(tx, &req, &posed, &weapon, None)?.map(|(_, h, _, _)| h.hand))
             })
             .unwrap();
         assert_eq!(met, Some(wield::Hand::of(ix as u8)), "solid {ix}");
@@ -32696,7 +32759,7 @@ mod apply_tests {
                     let r = tx.read();
                     let weapon = r.weapons.get(&req.weapon)?.unwrap();
                     let posed = vec![(CLONE, clone_pose().clamped())];
-                    Ok(first_weapon_met(tx, &req, &posed, &weapon)?.map(|(_, h, _, _)| h.hand))
+                    Ok(first_weapon_met(tx, &req, &posed, &weapon, None)?.map(|(_, h, _, _)| h.hand))
                 })
                 .unwrap();
             assert_eq!(met, Some(wield::Hand::of(ix as u8)), "glove {ix}");
@@ -37410,7 +37473,7 @@ d8a47c2b44d11bbf pair-lines|punch|heavy|1150
                     recover_ms: 0,
                 };
                 let posed = vec![(CLONE, clone_pose().clamped())];
-                let (body, holding, solid, m) = first_weapon_met(tx, req, &posed, &weapon)?.unwrap();
+                let (body, holding, solid, m) = first_weapon_met(tx, req, &posed, &weapon, None)?.unwrap();
                 let held = wield::held_by(tx, body)?;
                 let striker = Striker {
                     weapon: &weapon,
