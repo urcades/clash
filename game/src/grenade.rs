@@ -465,6 +465,20 @@ impl Bounds {
 /// fragment going down meets the floor under `at` first (`floor_mm`
 /// below it) and is spent.
 pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64) -> Vec<([f64; 3], f64)> {
+    trace::<false>(at, dirs, placed, floor_mm, |_, _| true)
+}
+
+// For a live burst, keep the nearest unblocked hits as we go. The last
+// direction might be the first point-blank one, so retain the larger cap
+// until every direction has been checked. Unlimited queries still return
+// every hit in stable distance order.
+fn trace<const CAPPED: bool>(
+    at: [f64; 3],
+    dirs: &[[f64; 3]],
+    placed: &[[f32; 3]],
+    floor_mm: f64,
+    mut clear: impl FnMut([f64; 3], f64) -> bool,
+) -> Vec<([f64; 3], f64)> {
     if placed.is_empty() {
         return Vec::new();
     }
@@ -513,7 +527,8 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
     // when a grenade bursts on a belt. Only the minimum t is observed,
     // never which cell gave it. Directions and tied hits stay in order.
     groups.sort_unstable_by(|a, b| a.1.nearest2.total_cmp(&b.1.nearest2));
-    let mut out = Vec::new();
+    let mut out: Vec<([f64; 3], f64)> = Vec::new();
+    let mut cutoff = f64::MAX;
     for d in dirs {
         // (spent in the floor before it gets anywhere: down further than
         // the burst is above the floor)
@@ -539,7 +554,9 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
         if t0 > t1 {
             continue;
         }
-        let mut best = f64::MAX;
+        // An equal distance loses to an earlier direction. Reuse the
+        // same conservative radius and slab tests as for an earlier cell.
+        let mut best = cutoff;
         // Keep reciprocals finite even on a parallel axis. The largest
         // possible shift over 20 m is 2e-8 mm, well within the padding.
         let inv = d.map(|v| 1.0 / v.abs().max(1e-12).copysign(v));
@@ -547,7 +564,8 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
         // For an earlier hit the centre must lie inside this squared
         // radius. Keep the padding and allow non-unit test directions.
         let factor = (2.0 - d.iter().map(|c| c * c).sum::<f64>()).max(0.0);
-        let mut limit = FRAG_REACH_MM * FRAG_REACH_MM * factor + pad * pad;
+        let reach = best.min(FRAG_REACH_MM);
+        let mut limit = reach * reach * factor + pad * pad;
         for &(i, ref group) in &groups {
             if group.nearest2 > limit {
                 break;
@@ -574,11 +592,26 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
                 }
             }
         }
-        if best < f64::MAX {
-            out.push((*d, best));
+        if best < cutoff && clear(*d, best) {
+            if CAPPED {
+                if out.len() == FRAG_HITS_CLOSE {
+                    out.pop();
+                }
+                let pos = out.partition_point(|hit| hit.1 <= best);
+                out.insert(pos, (*d, best));
+                if out.len() == FRAG_HITS_CLOSE {
+                    cutoff = out[FRAG_HITS_CLOSE - 1].1;
+                }
+            } else {
+                out.push((*d, best));
+            }
         }
     }
-    out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    if !CAPPED {
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+    } else if out.first().is_some_and(|hit| hit.1 >= POINT_BLANK_MM) {
+        out.truncate(FRAG_HITS);
+    }
     out
 }
 
@@ -625,26 +658,22 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
         let pts: Vec<[f32; 3]> = placed.iter().map(|p| p.world_mm).collect();
         // (walls, floors and cover stop them: a room holds its grenade's fragments)
         let plan = crate::place::get();
-        let hits: Vec<([f64; 3], f64)> = meets(a, &dirs, &pts, floor_mm)
-            .into_iter()
-            .filter(|(d, t)| {
-                let n = ((t - 120.0) / 100.0).max(0.0) as usize;
-                (0..n).all(|i| {
-                    let u = 60.0 + 100.0 * i as f64;
-                    !plan.solid([0, 1, 2].map(|k| (a[k] + d[k] * u) as i32))
-                })
+        let hits = trace::<true>(a, &dirs, &pts, floor_mm, |d, t| {
+            let n = ((t - 120.0) / 100.0).max(0.0) as usize;
+            (0..n).all(|i| {
+                let u = 60.0 + 100.0 * i as f64;
+                !plan.solid([0, 1, 2].map(|k| (a[k] + d[k] * u) as i32))
             })
-            .collect();
+        });
         let n = hits.len();
         if n == 0 {
             continue;
         }
-        let cap = if hits.first().is_some_and(|(_, t)| *t < POINT_BLANK_MM) { FRAG_HITS_CLOSE } else { FRAG_HITS };
         // (each fragment an item in flight, all made in one write and
         // the spent ones taken in one more: a burst's commits are its
         // strikes, not three a fragment)
         let shooter = if by == 0 { body } else { by };
-        let shots: Vec<([f64; 3], f64, f64)> = hits.into_iter().take(cap).map(|(d, t)| (d, t, (f64::from(FRAG_MM_S) * (-t / FRAG_FADE_MM).exp()).max(1000.0))).collect();
+        let shots: Vec<([f64; 3], f64, f64)> = hits.into_iter().map(|(d, t)| (d, t, (f64::from(FRAG_MM_S) * (-t / FRAG_FADE_MM).exp()).max(1000.0))).collect();
         let made = db.write(|tx| {
             let mut ids = Vec::with_capacity(shots.len());
             let mut id = ITEMS_FIRST + (1 << 20);
@@ -711,7 +740,7 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             }
             Ok(())
         });
-        println!("grenade: body {body} met by {n} fragments");
+        println!("grenade: {n} fragments selected for body {body}");
     }
     struck
 }
@@ -947,6 +976,55 @@ mod tests {
             assert_eq!(meets([0.0; 3], &dirs, &points, FRAG_REACH_MM), expected);
             points.reverse();
         }
+    }
+
+    #[test]
+    fn capped_fragments_match_sort_then_cover_then_cap() {
+        let at = [31000.0, 1200.0, -42000.0];
+        let mut points = Vec::new();
+        for x in -5..=5 {
+            for y in -4..=4 {
+                for z in -4..=4 {
+                    points.push([31000.0 + (x * 20) as f32, 1200.0 + (y * 20) as f32, -42000.0 + (z * 20) as f32]);
+                }
+            }
+        }
+        let dirs = directions(69);
+        let clear = |d: [f64; 3], t: f64| d[0] > 0.0 && t > 2.0;
+        let all = meets(at, &dirs, &points, 60.0);
+        let mut expected: Vec<_> = all.into_iter().filter(|&(d, t)| clear(d, t)).collect();
+        assert!(expected.len() > FRAG_HITS_CLOSE);
+        expected.truncate(FRAG_HITS_CLOSE);
+        assert_eq!(trace::<true>(at, &dirs, &points, 60.0, clear), expected);
+    }
+
+    #[test]
+    fn last_unblocked_ray_can_raise_the_cap_and_preserves_earlier_ties() {
+        let x = [1.0, 0.0, 0.0];
+        let z = [0.0, 0.0, 1.0];
+        let close = [-1.0, 0.0, 0.0];
+        let far = FRAG_REACH_MM as f32;
+        let mut dirs: Vec<_> = [x, z].into_iter().cycle().take(FRAG_HITS_CLOSE * 2).collect();
+        dirs.push(close);
+        // All the initial rays tie at the inclusive maximum range. The
+        // last ray can displace only the latest of the retained ties.
+        let points = |d| [[far, 0.0, 0.0], [0.0, 0.0, far], [d, 0.0, 0.0]];
+        let mut checked = 0;
+        let hits = trace::<true>([0.0; 3], &dirs, &points(-1499.0), 60.0, |_, _| {
+            checked += 1;
+            true
+        });
+        assert_eq!(checked, FRAG_HITS_CLOSE + 1);
+        assert_eq!(hits.len(), FRAG_HITS_CLOSE);
+        assert_eq!(hits[0], (close, 1499.0));
+        for (i, hit) in hits[1..].iter().enumerate() {
+            assert_eq!(*hit, (dirs[i], FRAG_REACH_MM));
+        }
+        let edge = trace::<true>([0.0; 3], &dirs, &points(-1500.0), 60.0, |_, _| true);
+        assert_eq!(edge.len(), FRAG_HITS);
+        assert_eq!(edge[0], (close, POINT_BLANK_MM));
+        let blocked = trace::<true>([0.0; 3], &dirs, &points(-1499.0), 60.0, |d, _| d != close);
+        assert_eq!(blocked, hits[1..=FRAG_HITS]);
     }
 
     #[test]
