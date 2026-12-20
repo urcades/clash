@@ -348,7 +348,7 @@ window.Talk = (() => {
   // the canal (game metres: its middle on the floor), and its model: a
   // bundle of sackcloth tied with red twine, cells of `voxelMm` ({ part,
   // x, y, z, rgb }, standing on y 0, centred on x and z)
-  const PARCEL = { at: [11.2, 0.15, 115.8], reach: 1.5 };
+  const PARCEL = { at: [11.2, 0.15, 160.8], reach: 1.5 }; // (gear::PARCEL_AT; 45 m further north since the Tower was widened)
   function parcelCells(voxelMm) {
     const n = (m) => Math.max(2, Math.round(m / (voxelMm / 1000)));
     const W = n(0.46), H = n(0.3), D = n(0.34), tw = Math.max(1, n(0.02) - 1), out = [];

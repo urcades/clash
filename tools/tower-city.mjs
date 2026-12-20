@@ -281,10 +281,13 @@ const WALKS = {
   // over the bridge, through the gate passage, up Tower Road
   road: [[1, 150], [1, 128], [1, 104], [1, 80]],
 };
-for (const [name, pts] of Object.entries(WALKS)) pts.forEach(([x, z], i) => out.push(`anchor walk-${name}-${i} ${mm(x)} 0 ${mm(z)} 0`));
+// (the Tower widened, 2026-12-20) these spots, read off the hub when the
+// axis was 130 m south of the canal, move with the hub: HUB m further north
+const HUB = MOAT - 130;
+for (const [name, pts] of Object.entries(WALKS)) pts.forEach(([x, z], i) => out.push(`anchor walk-${name}-${i} ${mm(x)} 0 ${mm(z + HUB)} 0`));
 // (the hub's shop, game/client/rack.js `shop-<place>`) the arena's rack
 // places hung on the smith's walls (game metres, read off the fitted room:
-// x 32.4..37.65, z 155.3..162.3, its door at the front's west end): the
+// x 32.4..37.65, z 155.3..162.3 + HUB, its door at the front's west end): the
 // first row (places 0-8) high over the quench trough on the west wall, the
 // second (18-26, the long blades) on the east wall, the third (48-52) along
 // the front wall east of the door. The rest of the rack is not drawn.
@@ -292,7 +295,7 @@ const SHOP = [];
 for (let k = 0; k < 9; k++) SHOP.push([k, 32.48, 1.9, 155.6 + k * 0.6, -1571]);
 for (let k = 0; k < 9; k++) { const z = 155.6 + k * 0.55; SHOP.push([18 + k, z < 158.75 ? 37.57 : 37.32, 2.2, z, 1571]); }
 for (let k = 0; k < 5; k++) SHOP.push([48 + k, 34.6 + k * 0.6, 2.3, 155.38, 3142]);
-for (const [place, x, y, z, yaw] of SHOP) out.push(`anchor shop-${place} ${mm(x)} ${mm(y)} ${mm(z)} ${yaw}`);
+for (const [place, x, y, z, yaw] of SHOP) out.push(`anchor shop-${place} ${mm(x)} ${mm(y)} ${mm(z + HUB)} ${yaw}`);
 for (const c of climbs) out.push(`climb ${c[0]} ${mm(c[1])} ${mm(c[2])} ${mm(c[3] - TZ)} ${mm(c[4])} ${mm(c[5])} ${mm(c[6] - TZ)}`);
 process.stdout.write(out.join("\n") + "\n");
 process.stderr.write(`${lines.length} boxes; ${JSON.stringify(counts)}\n`);
