@@ -346,18 +346,47 @@ enum Tx {
 
 // Keep one-off frames owned. Each live recipient of a broadcast holds
 // just a reference to its negotiated encoding until the writer drains it.
+type Frames = Arc<Vec<Arc<Vec<u8>>>>;
+
 enum Queued {
     Owned(Vec<u8>),
     Shared(Arc<Vec<u8>>),
+    Batch(Frames),
 }
 
-impl AsRef<[u8]> for Queued {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Self::Owned(v) => v,
-            Self::Shared(v) => v,
+/// Drain available frames through the existing quarter-megabyte write
+/// threshold, including when a grouped handoff straddles the boundary.
+fn write_batches(
+    rx: std::sync::mpsc::Receiver<(Instant, Queued)>,
+    mut send: impl FnMut(Instant, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    const LIMIT: usize = 256 * 1024;
+    let mut buf = Vec::new();
+    while let Ok(first) = rx.recv() {
+        let mut oldest = first.0;
+        buf.clear();
+        for (stamp, queued) in std::iter::once(first).chain(rx.try_iter()) {
+            match queued {
+                Queued::Owned(v) => buf.extend_from_slice(&v),
+                Queued::Shared(v) => buf.extend_from_slice(&v),
+                Queued::Batch(frames) => {
+                    for frame in frames.iter() {
+                        if buf.len() >= LIMIT {
+                            send(oldest, &buf)?;
+                            buf.clear();
+                            oldest = stamp;
+                        }
+                        buf.extend_from_slice(frame);
+                    }
+                }
+            }
+            if buf.len() >= LIMIT {
+                break;
+            }
         }
+        send(oldest, &buf)?;
     }
+    Ok(())
 }
 
 impl Tx {
@@ -372,6 +401,13 @@ impl Tx {
                 let owned = match bytes {
                     Queued::Owned(v) => v,
                     Queued::Shared(v) => Arc::unwrap_or_clone(v),
+                    Queued::Batch(frames) => {
+                        // Test outboxes expose one event per wire frame.
+                        for frame in frames.iter() {
+                            tx.send(frame.as_ref().clone()).map_err(|_| ())?;
+                        }
+                        return Ok(());
+                    }
                 };
                 tx.send(owned).map_err(|_| ())
             }
@@ -468,6 +504,25 @@ impl Prepared {
     }
 }
 
+/// A short ordered broadcast. Each audience shares a list of references
+/// to already framed messages. Deflate still applies to each individually.
+pub struct PreparedBatch<'a> {
+    messages: Vec<&'a Prepared>,
+    plain: OnceLock<Frames>,
+    squeezed: OnceLock<Frames>,
+}
+
+impl<'a> PreparedBatch<'a> {
+    pub fn new(messages: Vec<&'a Prepared>) -> Self {
+        Self { messages, plain: OnceLock::new(), squeezed: OnceLock::new() }
+    }
+
+    fn frames(&self, deflate: bool) -> &Frames {
+        let slot = if deflate { &self.squeezed } else { &self.plain };
+        slot.get_or_init(|| Arc::new(self.messages.iter().map(|p| p.bytes(deflate).clone()).collect()))
+    }
+}
+
 impl Outbox {
     /// Queue a frame (a long text or binary one compressed if this socket
     /// agreed to it); `false` once the socket has closed.
@@ -483,6 +538,15 @@ impl Outbox {
     pub fn prepared(&self, p: &Prepared) -> bool {
         let bytes = Arc::clone(p.bytes(self.1));
         self.0.enqueue(Queued::Shared(bytes)).is_ok()
+    }
+
+    /// Queue several prepared messages in one handoff to the socket writer.
+    pub fn prepared_batch(&self, batch: &PreparedBatch<'_>) -> bool {
+        match batch.messages.as_slice() {
+            [] => true,
+            [p] => self.prepared(p),
+            _ => self.0.enqueue(Queued::Batch(batch.frames(self.1).clone())).is_ok(),
+        }
     }
 
     /// Queue a frame already encoded (`encode`): one encoding for many
@@ -538,22 +602,12 @@ impl Socket {
         let mut writer = stream.try_clone()?;
         let (tx, rx) = channel::<(Instant, Queued)>();
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            while let Ok((oldest, bytes)) = rx.recv() {
-                buf.clear();
-                buf.extend_from_slice(bytes.as_ref());
-                // and whatever else is waiting, up to a quarter megabyte
-                while buf.len() < 256 * 1024
-                    && let Ok((_, more)) = rx.try_recv()
-                {
-                    buf.extend_from_slice(more.as_ref());
-                }
+            let _ = write_batches(rx, |oldest, buf| {
                 let start = Instant::now();
-                if writer.write_all(&buf).is_err() {
-                    break;
-                }
+                writer.write_all(buf)?;
                 waited(start - oldest, start.elapsed(), buf.len());
-            }
+                Ok(())
+            });
             let _ = writer.shutdown(Shutdown::Both);
         });
         let reader = if offer.deflate { Reader::deflating(stream) } else { Reader::new(stream) };
@@ -731,15 +785,75 @@ mod tests {
         let (when, frames): (Vec<_>, Vec<_>) = rx.try_iter().unzip();
         assert_eq!(frames.len(), 6);
         assert!(when[0] >= before && when.windows(2).all(|t| t[0] <= t[1]));
-        assert_eq!(frames[0].as_ref(), encode(&Frame::Binary(data.clone())));
-        assert_eq!(frames[2].as_ref(), encode(&Frame::Text("small".into())));
-        assert_eq!(frames[3].as_ref(), raw_with(2, &squeeze(&data), None, true, true));
+        let frames: Vec<&[u8]> = frames.iter().map(|frame| match frame {
+            Queued::Owned(v) => v.as_slice(),
+            Queued::Shared(v) => v.as_slice(),
+            Queued::Batch(_) => panic!("unexpected batch"),
+        }).collect();
+        assert_eq!(frames[0], encode(&Frame::Binary(data.clone())));
+        assert_eq!(frames[2], encode(&Frame::Text("small".into())));
+        assert_eq!(frames[3], raw_with(2, &squeeze(&data), None, true, true));
         for (i, j) in [(0, 1), (0, 5), (3, 4)] {
-            assert_eq!(frames[i].as_ref().as_ptr(), frames[j].as_ref().as_ptr());
+            assert_eq!(frames[i].as_ptr(), frames[j].as_ptr());
         }
         drop(rx);
         assert!(!plain.prepared(&p));
         assert!(!zipped.prepared(&p));
+    }
+
+    #[test]
+    fn prepared_batches_share_one_handoff_and_preserve_wire_frames_and_order() {
+        let (tx, rx) = channel();
+        let plain = Outbox(Tx::Live(tx.clone()), false);
+        let zipped = Outbox(Tx::Live(tx), true);
+        let data = vec![7; 4096];
+        let first = Prepared::binary(&data);
+        let second = Prepared::text("small");
+        let batch = PreparedBatch::new(vec![&first, &second]);
+        assert!(plain.prepared_batch(&batch));
+        assert!(first.squeezed.get().is_none());
+        assert!(plain.prepared_batch(&batch));
+        assert!(zipped.prepared_batch(&batch));
+        assert!(plain.text("end"));
+        let queued: Vec<_> = rx.try_iter().map(|(_, q)| q).collect();
+        assert_eq!(queued.len(), 4);
+        let [Queued::Batch(a), Queued::Batch(b), Queued::Batch(c), _] = &queued[..] else {
+            panic!("expected three grouped handoffs followed by one message");
+        };
+        assert!(Arc::ptr_eq(a, b));
+        assert!(Arc::ptr_eq(&a[0], first.bytes(false)));
+        assert!(Arc::ptr_eq(&c[0], first.bytes(true)));
+        assert!(Arc::ptr_eq(&a[1], &c[1]));
+        let (tx, drain) = channel();
+        let start = Instant::now();
+        let stamp = start + Duration::from_millis(1);
+        let prefix = 256 * 1024 - a[0].len();
+        tx.send((start, Queued::Owned(vec![0; prefix]))).unwrap();
+        for q in queued {
+            tx.send((stamp, q)).unwrap();
+        }
+        drop(tx);
+        let mut bytes = Vec::new();
+        let mut writes = Vec::new();
+        write_batches(drain, |oldest, buf| {
+            writes.push((oldest, buf.len()));
+            bytes.extend_from_slice(buf);
+            Ok(())
+        }).unwrap();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0], (start, 256 * 1024));
+        assert_eq!(writes[1].0, stamp);
+        let bytes = &bytes[prefix..];
+        let mut reader = Reader { deflate: true, ..Reader::of_server(&bytes[..]) };
+        for _ in 0..3 {
+            assert_eq!(reader.next().unwrap(), Frame::Binary(data.clone()));
+            assert_eq!(reader.next().unwrap(), Frame::Text("small".into()));
+        }
+        assert_eq!(reader.next().unwrap(), Frame::Text("end".into()));
+        assert!(reader.inner.is_empty());
+        drop(rx);
+        assert!(!plain.prepared_batch(&batch));
+        assert!(!zipped.prepared_batch(&batch));
     }
 
     #[test]
