@@ -6,9 +6,10 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { load } from "../../game/client/test/load.mjs";
 
-const [reference, repeats = "15"] = process.argv.slice(2);
-assert.ok(reference && Number.isSafeInteger(+repeats) && +repeats > 0,
-  "usage: node tools/perf/voxel-surface.mjs OLD_VOXELS_JS [pairs]");
+const [reference, repeats = "15", option] = process.argv.slice(2);
+const single = option === "--single";
+assert.ok(reference && (!option || single) && Number.isSafeInteger(+repeats) && +repeats > 0,
+  "usage: node tools/perf/voxel-surface.mjs VOXELS_JS [pairs] [--single]");
 load(["mat.js", "rig.js", "voxels.js", "net.js"]);
 const { Rig, Net, Voxels } = window;
 vm.runInThisContext(fs.readFileSync(reference, "utf8"), { filename: reference });
@@ -22,7 +23,7 @@ const origins = Voxels.origins(anatomy, mm);
 const bytes = read("client/test/fixtures/clone.bin");
 const rows = Net.decode(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)).voxels;
 const look = { define: 0.6, gaunt: 0.15 };
-const variants = [old, Voxels].map(api => {
+const variants = (single ? [old] : [old, Voxels]).map(api => {
   // A fresh memo overwrites the memo pointer on each voxel. Give
   // the edit case a private body so its previous memo stays valid.
   const sets = { whole: api.create(), fresh: api.create(), edit: api.create() };
@@ -51,9 +52,16 @@ const variants = [old, Voxels].map(api => {
   };
 });
 
-console.log("pair,mode,before_ms,after_ms");
+// Use --single in fresh processes to isolate the two heaps. Run the
+// paired comparison first to verify identical geometry and lighting.
+console.log(single ? "sample,mode,ms" : "pair,mode,before_ms,after_ms");
 for (let i = 0; i < +repeats + 5; i++) {
   for (const mode of ["whole", "fresh", "edit"]) {
+    if (single) {
+      const { ms } = variants[0](mode, i);
+      if (i >= 5) console.log([i - 4, mode, ms.toFixed(4)].join(","));
+      continue;
+    }
     const samples = [];
     for (const j of (i % 2 ? [0, 1] : [1, 0])) samples[j] = variants[j](mode, i);
     const [a, b] = samples;
