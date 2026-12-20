@@ -16,6 +16,11 @@
 //! Use the final case line for total elapsed time.
 //! On Linux, CLASH_REPLAY_SCHED=1 also reports serving thread CPU and
 //! runnable wait around the shot. The counters can lag a scheduler tick.
+//! For a fresh on-disk save per trial, set CLASH_REPLAY_STORE to an
+//! existing scratch directory. Each replay creates its own new child.
+//! CLASH_REPLAY_CHECKPOINT=default or =512 checkpoints the seed before
+//! timing, with the stock block size or a 512-byte target respectively.
+//! Leave it unset to keep the fresh save in the write-ahead log.
 #[path = "perf/timer.rs"]
 mod timer;
 
@@ -80,9 +85,33 @@ fn nearby_shot(shooter: Pose, target: Pose) -> (gun::Fire, Vec<Sample>) {
     (fire, path)
 }
 
-fn run(now: u64, case: Case, posed: bool) -> (u64, u64) {
+fn run(now: u64, case: Case, posed: bool, trial: usize) -> (u64, u64) {
     let yard = case != Case::Chain;
-    let db = schema::memory();
+    let store = std::env::var_os("CLASH_REPLAY_STORE");
+    let checkpoint = std::env::var_os("CLASH_REPLAY_CHECKPOINT");
+    let db = if let Some(parent) = &store {
+        let path = std::path::Path::new(parent).join(format!("replay-{trial}"));
+        std::fs::create_dir(&path).expect("replay needs a fresh directory");
+        let dir = path.to_str().expect("UTF-8 store path");
+        // Stamp the game format and reopen every disk variant the same
+        // way. Only these disposable stores use alternate table settings.
+        drop(schema::open(dir).unwrap());
+        let mut builder = schema::Arena::open(dir).version(schema::SCHEMA_VERSION);
+        if let Some(size) = &checkpoint {
+            match size.to_str() {
+                Some("default") => {}
+                Some("512") => builder = builder.options_with(|opts| opts.block_size = 512),
+                _ => panic!("CLASH_REPLAY_CHECKPOINT must be default or 512"),
+            }
+        }
+        builder.build().unwrap()
+    } else {
+        assert!(
+            checkpoint.is_none(),
+            "checkpoint requires CLASH_REPLAY_STORE"
+        );
+        schema::memory()
+    };
     let (pose, path) = if case == Case::Nearby {
         // Match perf-seed's close seats and the trooper kit. The log
         // records the two bystander blast locations, not the exact pose
@@ -236,6 +265,20 @@ fn run(now: u64, case: Case, posed: bool) -> (u64, u64) {
     if std::env::var("CLASH_REPLAY_SESSION").is_ok_and(|s| s == "1") {
         std::hint::black_box(build::default_weight_g());
     }
+    if checkpoint.is_some() {
+        db.checkpoint().unwrap().expect("expected a new checkpoint");
+    }
+    if store.is_some() {
+        let stats = db.store().stats();
+        assert_eq!(stats.tables, usize::from(checkpoint.is_some()));
+        println!(
+            "stats: seed tables={} block={} index={} wal={}",
+            stats.tables,
+            db.store().options().block_size,
+            stats.index_bytes,
+            stats.wal_bytes
+        );
+    }
     // Subscribe only for the larger workload. Leave the original
     // single-target timing and event IDs unchanged.
     let history = yard.then(|| db.read(|r| r.strikes.subscribe()));
@@ -249,6 +292,14 @@ fn run(now: u64, case: Case, posed: bool) -> (u64, u64) {
     let us = start.finish();
     if feeds {
         eprintln!("feeds: end");
+    }
+    if store.is_some() {
+        let stats = db.store().stats();
+        assert_eq!(stats.tables, usize::from(checkpoint.is_some()));
+        println!(
+            "stats: result cache={} wal={}",
+            stats.cache_bytes, stats.wal_bytes
+        );
     }
     let booms = grenade::take_booms();
     db.read(|r| {
@@ -402,14 +453,14 @@ fn main() {
         // Strike time participates in grenade seeding. Depending on which
         // cells break, the second grenade can stay on the belt.
         for delta in 1..=16 {
-            run(NOW + delta, case, posed);
+            run(NOW + delta, case, posed, delta as usize);
         }
         return;
     }
     let repeats = mode.map(|s| s.parse::<usize>().unwrap()).unwrap_or(1);
     assert!(repeats > 0);
-    let expected = run(NOW, case, false);
-    for _ in 1..repeats {
-        assert_eq!(expected, run(NOW, case, false));
+    let expected = run(NOW, case, false, 0);
+    for trial in 1..repeats {
+        assert_eq!(expected, run(NOW, case, false, trial));
     }
 }
