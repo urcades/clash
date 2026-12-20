@@ -38,13 +38,17 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
     // least every HEARD_MS steps exactly as before.
     // (`heard`: the page's time it posted its last message, `at`)
     const HEARD_MS = window.Grid.LAG * window.Grid.STEP_MS;
+    // The page needs fresh footing immediately. A chunk waiting for a
+    // mesh slot should not resend its read buffers every 50 ms.
+    const pendingMeshes = new Set();
     let heard = null;
     function take(m) {
       if (Number.isFinite(m.at)) heard = m.at;
-      if (m.t === "make") { G = window.Grid.make(m.b); return; }
+      if (m.t === "make") { pendingMeshes.clear(); G = window.Grid.make(m.b); return; }
       if (!G) return;
       if (m.t === "place") { Object.assign(G.b, { blocks: m.blocks, level: m.level, off: m.off }); window.Grid.placeChanged(G); return; }
-      if (m.t === "load") { window.Grid.load(G, m.msg); return; }
+      if (m.t === "wake") { window.Grid.wakeLiquids(G); return; }
+      if (m.t === "load") { pendingMeshes.clear(); window.Grid.load(G, m.msg); return; }
       if (m.t === "change") { window.Grid.change(G, m.ch); return; }
       if (m.t === "clock") { window.Grid.clock(G, m.s, m.now); return; }
       if (m.t === "check") { window.Grid.check(G, m.s, m.sum); return; }
@@ -66,20 +70,23 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       // (weather, slice 7) the oil aflame: its boxes while any burns, once
       // more (none) when it is out
       const burning = G.burning.size > 0, flames = burning || flaming ? window.Grid.flames(G) : null;
-      if (n === 0 && G.redraw.size === 0 && !G.want && snowParts.length === 0 && G.drifted === sentDrift && !flames) return;
+      const draw = (G.redraw.size || pendingMeshes.size) && t0 - meshAt >= MESH_MS;
+      if (!draw && n === 0 && G.redraw.size === 0 && !G.want && snowParts.length === 0 && G.drifted === sentDrift && !flames) return;
       flaming = burning;
       sentDrift = G.drifted;
       const read = [], hand = [];
       for (const ck of G.redraw) {
+        pendingMeshes.add(ck);
         const p = window.Grid.readOf(G, ck);
         read.push([ck, p]);
         if (p) hand.push(p.floor.buffer, p.h.buffer, p.extra.buffer, p.snow.buffer, p.kd.buffer);
       }
+      G.redraw.clear();
       for (const part of snowParts) if (part.data) hand.push(part.data.buffer);
       let drawn = null, count = 0;
-      if (G.redraw.size && t0 - meshAt >= MESH_MS) {
+      if (draw) {
         meshAt = t0;
-        const d = window.Grid.mesh(G, MESH_MOST);
+        const d = window.Grid.mesh(G, MESH_MOST, pendingMeshes);
         drawn = d.data;
         count = d.count;
         hand.push(drawn.buffer);

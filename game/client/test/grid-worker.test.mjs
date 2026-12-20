@@ -100,3 +100,22 @@ test("a_late_change_keeps_the_page_further_behind_until_none_is_late", () => {
   for (let t = 32; t <= 200; t++) Grid.run(G, T(t), null, Grid.DEFAULTS, 100);
   assert.equal(G.step, 116 + (200 - 21) - Grid.LAG);
 });
+
+test("a mesh backlog does not resend unchanged reads or swallow a later update", () => {
+  const w = worker();
+  const cells = Array.from({ length: 48 }, (_, ck) => ({
+    ck, col: 5050, floor: 0, mat: 0, packed: 0, loose: 0, ice: 0, water: 400, kind: 0, tint: 0, flow: [0, 0, 0, 0],
+  }));
+  const load = (cells) => w.post({ t: "load", msg: { epoch: 2, step: 100, cells, changes: [] } });
+  load(cells);
+  w.wait(150, 100);
+  const runs = w.ran();
+  assert.deepEqual(runs.map(m => m.read.length), [48, 0]);
+  assert.ok(runs[1].count > runs[0].count, "the second mesh batch arrived");
+  w.post({ t: "wake" });
+  load([]);
+  w.wait(100, 100);
+  const cleared = w.ran().flatMap(m => Array.from(m.read)).filter(([, pack]) => !pack);
+  assert.equal(cleared.length, cells.length);
+  assert.equal(w.out.some(m => m.t === "error"), false);
+});

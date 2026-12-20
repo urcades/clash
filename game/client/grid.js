@@ -18,7 +18,7 @@
 //     server's step less LAG (at most `most`); levels: each basin's level
 //     (mm) now, or null
 //   Grid.step(G, levels, k): one step (the rules)
-//   Grid.placeChanged(G): the floors again (a block changed)
+//   Grid.placeChanged(G, changes): the floors again (a block changed)
 //   Grid.waterAt(G, x, y, z) → { top, floor } (m) of the stack under feet
 //     at (x, y, z) (m), or null where no liquid is
 //   Grid.mesh(G) → { data, count }: the water drawn (Render's frame.water
@@ -179,13 +179,14 @@ window.Grid = (() => {
   const column = (G, x, z) => [Math.floor((x - G.fx0) / VOXEL_MM), Math.floor((z - G.fz0) / VOXEL_MM)];
 
   // ---- the floors: each column's spans (bottom, top, material) ----
-  function buildSpans(G, cx, cz) {
+  // Snow and water must see exactly the same blocks and cell centres.
+  // Visit one clipped rectangle per block, including the ground below it.
+  function floorRects(G, cx, cz, visit) {
     const b = G.b, B = b.blocks, i0 = cx * CHUNK, k0 = cz * CHUNK;
     const x0 = G.fx0 + i0 * VOXEL_MM, z0 = G.fz0 + k0 * VOXEL_MM, x1 = x0 + CHUNK * VOXEL_MM, z1 = z0 + CHUNK * VOXEL_MM;
     const ids = [];
     window.Place.nearGround(b, x0 / 1000, z0 / 1000, x1 / 1000, z1 / 1000, (id) => { ids.push(id); });
     window.Place.near(b, x0 / 1000, z0 / 1000, x1 / 1000, z1 / 1000, (id) => { ids.push(id); });
-    const per = new Array(CELLS);
     const half = VOXEL_MM / 2;
     for (const id of ids) {
       if (b.mechOf && b.mechOf[id] >= 0) continue;
@@ -193,11 +194,16 @@ window.Grid = (() => {
       const o = 7 * id, m = B[o + 6];
       const a0 = Math.max(i0, ceilDiv(B[o] - G.fx0 - half, VOXEL_MM)), a1 = Math.min(i0 + CHUNK - 1, ceilDiv(B[o + 3] - G.fx0 - half, VOXEL_MM) - 1);
       const c0 = Math.max(k0, ceilDiv(B[o + 2] - G.fz0 - half, VOXEL_MM)), c1 = Math.min(k0 + CHUNK - 1, ceilDiv(B[o + 5] - G.fz0 - half, VOXEL_MM) - 1);
-      for (let k = c0; k <= c1; k++) for (let i = a0; i <= a1; i++) {
-        const c = (k - k0) * CHUNK + (i - i0);
-        (per[c] || (per[c] = [])).push(B[o + 1], B[o + 4], m);
-      }
+      if (a0 <= a1 && c0 <= c1) visit(a0 - i0, a1 - i0, c0 - k0, c1 - k0, B[o + 1], B[o + 4], m);
     }
+  }
+  function buildSpans(G, cx, cz) {
+    const per = new Array(CELLS);
+    floorRects(G, cx, cz, (x0, x1, z0, z1, bottom, top, mat) => {
+      for (let z = z0; z <= z1; z++) for (let c = z * CHUNK + x0; c <= z * CHUNK + x1; c++) {
+        (per[c] || (per[c] = [])).push(bottom, top, mat);
+      }
+    });
     const start = new Int32Array(CELLS + 1);
     let n = 0;
     for (let c = 0; c < CELLS; c++) { start[c] = n; n += per[c] ? per[c].length : 0; }
@@ -249,7 +255,19 @@ window.Grid = (() => {
     }
     return v;
   }
-  function placeChanged(G) {
+  // Below GONE a change of wear alone leaves every floor in place.
+  // Keep the usual liquid wake-up, even if no geometry needs updating.
+  function wakeLiquids(G) {
+    for (const ck of G.chunks.keys()) G.active.add(ck);
+    G.wakeAll = true;
+  }
+  function placeChanged(G, changes) {
+    if (changes && changes.every(c => c.was.drop === c.drop && c.was.level < window.Place.GONE && c.level < window.Place.GONE)) {
+      if (G.remote) post(G, { t: "wake" });
+      else wakeLiquids(G);
+      return;
+    }
+    if (G.remote) return R_.placeChanged(G);
     G.spans.clear();
     G.hollows = null;
     G.tops.clear(); // (slice 3)
@@ -456,11 +474,17 @@ window.Grid = (() => {
     if (lastTopsG === G && lastTopsK === key) return lastTops;
     let t = G.tops.get(key);
     if (!t) {
-      t = { top: new Int32Array(CELLS).fill(NO_TOP), mat: new Uint8Array(CELLS) };
-      for (let c = 0; c < CELLS; c++) {
-        colSpans(G, cx * CHUNK + (c % CHUNK), cz * CHUNK + Math.floor(c / CHUNK));
-        if (floorBelow(2147483647)) { t.top[c] = FT; t.mat[c] = FM & 255; }
-      }
+      // A snow query needs only the exposed top. Avoid allocating the
+      // full stack of water spans, even when a roof covers many storeys.
+      // As in floorBelow, break ties before narrowing the material ID.
+      const top = new Int32Array(CELLS).fill(NO_TOP);
+      const mat = G.b.plan.materials.length > 256 ? new Uint32Array(CELLS) : new Uint8Array(CELLS);
+      floorRects(G, cx, cz, (x0, x1, z0, z1, bottom, y, m) => {
+        for (let z = z0; z <= z1; z++) for (let c = z * CHUNK + x0; c <= z * CHUNK + x1; c++) {
+          if (y > top[c] || (y === top[c] && m < mat[c])) { top[c] = y; mat[c] = m; }
+        }
+      });
+      t = { top, mat: mat instanceof Uint8Array ? mat : new Uint8Array(mat) };
       G.tops.set(key, t);
     }
     lastTopsG = G; lastTopsK = key; lastTops = t;
@@ -1203,16 +1227,16 @@ window.Grid = (() => {
     }
     return Float32Array.from(v);
   }
-  function mesh(G, most = Infinity) {
+  function mesh(G, most = Infinity, pending = G.redraw) {
     if (G.remote) return G.drawn || { data: new Float32Array(0), count: 0 };
-    if (G.redraw.size) {
+    if (pending.size) {
       // (at most `most` chunks made again a call: the rest the next)
       let n = 0;
-      for (const ck of G.redraw) {
+      for (const ck of pending) {
         if (n++ >= most) break;
         const m = meshChunk(G, ck);
         if (m && m.length) G.meshes.set(ck, m); else G.meshes.delete(ck);
-        G.redraw.delete(ck);
+        pending.delete(ck);
       }
       n = 0;
       for (const m of G.meshes.values()) n += m.length;
@@ -1418,9 +1442,12 @@ window.Grid = (() => {
     };
     const t0 = performance.now();
     if (all && G.snowDirty.size) {
-      const todo = [...G.snowDirty].sort((p, q) => Math.hypot((p % G.cw) - ex, Math.floor(p / G.cw) - ez) - Math.hypot((q % G.cw) - ex, Math.floor(q / G.cw) - ez));
+      // Sorting a large arena could exhaust the budget before the first
+      // chunk. Compare squared distances and always make some progress.
+      const distance2 = ck => ((ck % G.cw) - ex) ** 2 + (Math.floor(ck / G.cw) - ez) ** 2;
+      const todo = [...G.snowDirty].sort((p, q) => distance2(p) - distance2(q));
       for (const ck of todo) {
-        if (performance.now() - t0 > SNOW_MESH_MS) break;
+        if (ck !== todo[0] && performance.now() - t0 > SNOW_MESH_MS) break;
         if (ck < 0 || ck >= G.cw * cd) { G.snowDirty.delete(ck); continue; }
         remesh(ck);
       }
@@ -1681,7 +1708,7 @@ window.Grid = (() => {
   return {
     VOXEL_MM, CHUNK, PER_MM, STEP_MS, HASH_EVERY, LAG, DEFAULTS, knob, make, step, wanted, mesh, hash, idiv, use, current,
     load: either("load", load), change: either("change", change), clock: either("clock", clock), check: either("check", check),
-    run: either("run", run), placeChanged: either("placeChanged", placeChanged), waterAt: either("waterAt", waterAt), stored: either("stored", stored),
+    run: either("run", run), placeChanged, wakeLiquids, waterAt: either("waterAt", waterAt), stored: either("stored", stored),
     remote, readOf, placeOf, rainOf,
     snowOf, fallenOf, snowAt, snowMesh, snowParts, SNOW_BYTES, SNOW_REGION, PRESS_MM, // (slice 3)
     windOf, driftOf, timeOf, octant, OCTANTS, // (slice 4)

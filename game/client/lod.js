@@ -22,6 +22,13 @@
 // Faces drawn simply carry block number b.count (as the grates do): no
 // block, no paint.
 window.Lod = (() => {
+  // Both the worker and the page must use the same partition. Small places
+  // keep their original chunks. In the Tower each column becomes 64 m cubes.
+  function cubeSize(b) {
+    const f = b.field;
+    return Math.max(f[3] - f[0], f[5] - f[2]) > 256 ? 64000 : 0;
+  }
+
   // which cube a coordinate (mm) is in
   const cubeOf = (v, size) => Math.floor(v / size);
 
@@ -76,7 +83,7 @@ window.Lod = (() => {
       for (const p of pieces.values()) {
         const n = p.faces, [cx, cy, cz] = p.cube;
         p.mesh = { key: m.key, box: [cx * size, cy * size, cz * size, (cx + 1) * size, (cy + 1) * size, (cz + 1) * size],
-          pos: new Float32Array(12 * n), uv: new Uint16Array(16 * n), info: new Uint8Array(16 * n), block: new Uint32Array(4 * n), index: quads(n), faces: n };
+          pos: new Float32Array(12 * n), uv: new Uint16Array(16 * n), info: new Uint8Array(16 * n), block: new Uint32Array(4 * n), index: m.index === null ? null : quads(n), faces: n };
       }
       // then each face (or its part in a cube) copied into its piece
       for (let j = 0; j < parts.length; j += 6) {
@@ -200,7 +207,8 @@ window.Lod = (() => {
     }
     const pos = [], uv = [], info = [], block = [];
     let faces = 0;
-    // the ground's faces, as the piece has them (Lod.ground)
+    // Keep ground first. Render.lodChunks draws this prefix alone when
+    // another visible piece already submitted the cube's coarse cells.
     if (ground) {
       for (let i = 0; i < 4 * ground.faces; i++) {
         pos.push(ground.pos[3 * i], ground.pos[3 * i + 1], ground.pos[3 * i + 2]);
@@ -282,5 +290,5 @@ window.Lod = (() => {
     return g;
   }
 
-  return { split, index, coarse, ground };
+  return { cubeSize, split, index, coarse, ground };
 })();

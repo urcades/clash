@@ -944,8 +944,13 @@ const duelMain = (DM) => {
   // looked for at most each SPOT_MS (cloneSpot)
   let nav = null;
   const NAV_MS = 3, SPOT_MS = 1000;
-  Place.listen((b) => { nav = TOWER ? null : Nav.create(b, navOpts()); // (the tower greybox: no one routes there; its 1.3 km would take minutes)
- for (const n of npcs.values()) { n.router = Nav.router(); n.spot = { at: -Infinity, spot: null, kind: null, since: null }; } });
+  // Only a local AI needs a route graph. In both multiplayer modes every
+  // remote body is a puppet on a human page. Keep the JS bot host routing.
+  // No one routes in the 1.3 km tower either.
+  Place.listen((b) => {
+    nav = !TOWER && (!DM || HOST) ? Nav.create(b, navOpts()) : null;
+    for (const n of npcs.values()) { n.router = Nav.router(); n.spot = { at: -Infinity, spot: null, kind: null, since: null }; }
+  });
   // (hazards, slice 5) the clone in the living place (Hazard): the place's
   // dangers (what its way weighs), its memory (saving itself, a chance)
   let hazard = null;
@@ -1071,10 +1076,7 @@ const duelMain = (DM) => {
   // versioned as game.js is); where none can be made, or it breaks, here.
   let grid = null, gridAsked = -Infinity;
   const gridKnobs = { ...Grid.DEFAULTS };
-  const gridWorkerUrl = () => {
-    const s = typeof document !== "undefined" && document.querySelector('script[src*="/game.js"]');
-    return s ? s.src.replace("/game.js", "/grid-worker.js") : "/grid-worker.js";
-  };
+  const gridWorkerUrl = () => window.CLASH_WORKERS?.grid || "/grid-worker.js";
   function makeGrid(b, worker) {
     const g = (worker && Grid.remote(b, gridWorkerUrl())) || Grid.make(b);
     if (water) water.grid = g;
@@ -3113,7 +3115,14 @@ const duelMain = (DM) => {
     if (message.startsWith("loose: ")) { for (const [id, f] of flying) if (!f.confirmed) flying.delete(id); return true; }
     if (message.startsWith("nock: ")) { bowDraw = null; return true; }
     // (firearms, slice 1: a refused shot is not flown here; a refused reload ends it here)
-    if (message.startsWith("fire: ")) { Gun.refused(flying, message); return true; }
+    if (message.startsWith("fire: ")) {
+      const text = Gun.refused(flying, message, PLAYER);
+      if (text) {
+        const now = performance.now();
+        if (!swapError || swapError.until <= now) swapError = { text, until: now + Rack.SWAP_ERROR_MS };
+      }
+      return true;
+    }
     if (message.startsWith("reload: ")) { gunReload.since = null; heldSound(`loading:${PLAYER}`, "loading", null, null); return true; }
     // (slice 3: a refused pull ends it here; a refused pull from the fallen is harmless)
     if (/^pull(-done)?: /.test(message)) { pullState.since = null; console.warn(message); return true; }
@@ -5793,16 +5802,14 @@ const duelMain = (DM) => {
   // (weather and light, slice L1) the place's sky map (Sky.map): the
   // ambient's darker corners, under roofs and between walls
   let skyMap = null;
-  // (far chunks drawn simply) a place over LOD_FIELD m across (the Tower)
-  // is cut into LOD_CUBE mm cubes, the far ones drawn as Lod.coarse's
-  // cells; the blocks by cube (Lod.index) found again once blocks change
-  const LOD_FIELD = 256, LOD_CUBE = 64000;
+  // Far chunks drawn simply. Tell the worker before it packs the mesh.
+  const lodEnabled = !!window.Lod && Q.get("lod") !== "0";
   let lodIndex = null;
   function lodOf(b) {
-    const f = b.field;
-    if (!window.Lod || Math.max(f[3] - f[0], f[5] - f[2]) <= LOD_FIELD || new URLSearchParams(location.search).get("lod") === "0") return null; // (`&lod=0`: all drawn whole, to compare)
+    const size = lodEnabled && Lod.cubeSize(b);
+    if (!size) return null;
     lodIndex = null;
-    return { size: LOD_CUBE, groundCount: b.groundCount, coarse: (box, ground, cell) => Lod.coarse(b, box, ground, cell, lodIndex || (lodIndex = Lod.index(b, LOD_CUBE)), LOD_CUBE) };
+    return { size, groundCount: b.groundCount, coarse: (box, ground, cell) => Lod.coarse(b, box, ground, cell, lodIndex || (lodIndex = Lod.index(b, size)), size) };
   }
   window.duelLod = (budget) => { const L = renderer && renderer.arena && renderer.arena.lod; if (L && budget !== undefined) L.budget = budget; return L ? { drawn: Math.round(L.drawn || 0), waiting: L.queue.size, cubes: renderer.arena.chunks.length, made: renderer.arena.chunks.reduce((n, c) => n + (c.lods ? c.lods.filter(Boolean).length : 0), 0) } : null; }; // (far chunks: for the console and the browser checks)
   // (load in the background: `meshes`, the chunks drawn so far; the rest
@@ -5912,12 +5919,12 @@ const duelMain = (DM) => {
       }
     }
     const { keys, box, boxes } = Place.redraw(b, changes);
-    if (grid) Grid.placeChanged(grid); // (weather, slice 1: the grid's floors again)
+    if (grid) Grid.placeChanged(grid, changes); // (weather, slice 1: the grid's floors again)
     for (const k of mechChanged(changes) || []) keys.add(k); // (hazards, slice 4)
     drawPlaceChunks(keys);
-    let skyChanged = false;
-    for (const bx of skyMap ? boxes : []) skyChanged = Sky.touch(skyMap, b, bx) || skyChanged;
-    if (skyChanged) Render.setSkyMap(renderer, skyMap); // (L1: a roof broken lets the sky in)
+    const skyPatches = [];
+    for (const bx of skyMap ? boxes : []) Sky.touch(skyMap, b, bx, skyPatches);
+    if (skyPatches.length) Render.setSkyMap(renderer, skyMap, skyPatches); // (L1: a roof broken lets the sky in)
     for (const bx of nav ? boxes : []) Nav.touch(nav, bx[0] - 0.5, bx[1] - 0.5, bx[2] + 0.5, bx[3] + 0.5);
     // (a weapon lodged in a block now gone is free: its swing runs on)
     for (const [id, st] of stuckBy) {
@@ -5939,9 +5946,9 @@ const duelMain = (DM) => {
   // (`placeLoad`: { id, msg, task, b (once built), changes (the `blocks`
   // frames come while building), came (the worker's chunks not yet uploaded),
   // local (keys drawn here), done (the worker has sent all), t0 })
-  const PLACE_SLICE_MS = 8, PLACE_UPLOAD_FACES = 60000;
+  const PLACE_SLICE_MS = 8, PLACE_UPLOAD_FACES = 60000, PLACE_UPLOAD_CHUNKS = 96;
   let placeLoad = null, placeWorker = null, placeJobs = 0;
-  const placeWorkerUrl = () => gridWorkerUrl().replace("/grid-worker.js", "/place-worker.js");
+  const placeWorkerUrl = () => window.CLASH_WORKERS?.place || "/place-worker.js";
   function placeWorkerOf() {
     if (placeWorker !== null) return placeWorker || null;
     placeWorker = false;
@@ -5971,7 +5978,7 @@ const duelMain = (DM) => {
       return;
     }
     placeLoad = { id: ++placeJobs, msg, task: Place.later(msg.plan), b: null, changes: [], came: [], local: new Set(), done: false, t0: performance.now() };
-    w.postMessage({ t: "build", id: placeLoad.id, text: msg.plan, focus: DM && DM.pos ? [DM.pos[0], DM.pos[2]] : null });
+    w.postMessage({ t: "build", id: placeLoad.id, text: msg.plan, lod: lodEnabled, sharedQuads: true, focus: DM && DM.pos ? [DM.pos[0], DM.pos[2]] : null });
   }
   // the built place `b` used: the server's, drawn with `meshes` (the rest
   // to come), the fight's changes made so (`msg`'s, then `later`'s)
@@ -6005,8 +6012,8 @@ const duelMain = (DM) => {
     if (m.t === "error") {
       // (drawn here instead: at once once built)
       console.warn("place worker:", m.message);
-      L.failed = true;
-      if (L.b) { L.came = []; L.done = true; Render.setPlace(renderer, Place.mesh(L.b), L.b.plan.materials, L.b.field, L.b.plan.wear && { ...L.b.plan.wear, groundCount: L.b.groundCount }, lodOf(L.b)); }
+      L.failed = true; L.came.length = 0;
+      if (L.b) { L.done = true; Render.setPlace(renderer, Place.mesh(L.b), L.b.plan.materials, L.b.field, L.b.plan.wear && { ...L.b.plan.wear, groundCount: L.b.groundCount }, lodOf(L.b)); }
     }
   }
   // a frame of the load: the place built on a slice, then the chunks
@@ -6017,25 +6024,19 @@ const duelMain = (DM) => {
     if (!L.b) {
       if (!L.task.step(PLACE_SLICE_MS)) return;
       if (L.task.error) { console.error("place: the plan does not build", L.task.error); if (placeCover) placeCover.textContent = "The place did not load (see the console)"; placeLoad = null; if (placeWorker) placeWorker.postMessage({ t: "stop", id: L.id }); return; }
+      // Avoid uncovering an empty world if collision builds first.
+      if (!L.came.length && !L.done && !L.failed) return;
       L.b = L.task.value;
       L.builtMs = performance.now() - L.t0;
-      const failed = L.failed, take = failed ? Place.mesh(L.b) : L.came.splice(0, L.came.length);
+      const failed = L.failed, take = failed ? Place.mesh(L.b) : Place.takeChunks(L.came, L.local, PLACE_UPLOAD_FACES, PLACE_UPLOAD_CHUNKS);
       if (failed) L.done = true;
       takePlace(L.msg, L.b, take, L.changes);
       L.changes = [];
-      if (placeWorker && !L.done) placeWorker.postMessage({ t: "focus", id: L.id, at: [player.p[0], player.p[2]] });
+      if (placeWorker && !L.done) placeWorker.postMessage({ t: "focus", id: L.id, at: [player.p[0], player.p[2]], y: player.p[1] });
       return;
     }
     if (L.came.length) {
-      const up = [];
-      let faces = 0;
-      while (L.came.length && (faces < PLACE_UPLOAD_FACES || !up.length)) {
-        const c = L.came.shift();
-        if (L.local.has(c.key)) continue;
-        up.push(c);
-        faces += c.faces;
-      }
-      Render.addChunks(renderer, up);
+      Render.addChunks(renderer, Place.takeChunks(L.came, L.local, PLACE_UPLOAD_FACES, PLACE_UPLOAD_CHUNKS));
     }
     if (L.done && !L.came.length) {
       console.log(`place: ${L.b.count} blocks built in ${Math.round(L.task.ms)} ms of frames (${Math.round(L.builtMs)} ms), all drawn ${Math.round(performance.now() - L.t0)} ms after it came`);
@@ -7312,7 +7313,7 @@ const duelMain = (DM) => {
     const rec = id >= Pieces.FIRST_LOOSE ? pieces.pieces.get(id) : null;
     return Bout.holderOf(running(), id, rec ? (rec.sim ? null : rec.origin) : undefined);
   }
-  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1" : Room.wsUrl(location, arenaId, MEADOW ? "meadow" : TOWER ? "tower" : RANGE), handlers);
+  net = Net.connect(DM ? Dm.wsUrl(location, DM.who) + "&vox=1&quivers=1" : Room.wsUrl(location, arenaId, MEADOW ? "meadow" : TOWER ? "tower" : RANGE), handlers);
   // (deathmatch, slice 3: the modules word the player's lines for body 1)
   if (DM && !HOST) { const send = net.send; net.send = (line) => send(Dm.mine(line, PLAYER)); }
   // (slice 4: the bots' host says only its bots' lines: the ghost's

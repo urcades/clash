@@ -675,11 +675,14 @@ window.Gun = (() => {
   }
 
   // A refused trigger must not cancel other shots in the same burst.
-  function refused(flying, message) {
-    const match = /^fire: body \d+: round (\d+):/.exec(message);
+  function refused(flying, message, player) {
+    const match = /^fire: body (\d+): round (\d+):(.*)$/s.exec(message);
     if (!match) return;
-    const id = Number(match[1]), f = flying.get(id);
+    const id = Number(match[2]), f = flying.get(id);
     if (f && f.round && !f.confirmed && !f.ghost) flying.delete(id);
+    // The predicted round can already have reached its target when the
+    // server explains why it never fired. Keep cooldown races quiet.
+    if (Number(match[1]) === player && match[3].trim() === "flinched") return "Flinched before firing";
   }
 
   return {
