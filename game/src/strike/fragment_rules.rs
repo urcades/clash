@@ -1,15 +1,23 @@
 //! Only the global rules can be shared between adjacent fragments. A strike
 //! may write body.* growth entries in tuning, but never the knob overrides
-//! selected by snapshot_in, materials or kind_materials. Keep reading every
-//! body's build, kind, equipment and injuries from its current transaction.
+//! selected by snapshot_in, materials, kind_materials or item_materials.
+//! Read each body's build, kind, equipment and injuries from its transaction.
 
-use super::{Knobs, SeverKnobs, WindKnobs, knobs_from, max_wounds};
+use super::{ArmourKnobs, Knobs, SeverKnobs, WindKnobs, knobs_from, max_wounds};
 use crate::schema::{ArenaRead, ArenaWrite, Material, Tissue};
 use crate::{blood, breaks, organs, pain, parry, tuning};
 use std::collections::HashMap;
 
+pub(super) struct Armour {
+    // First writer in this uninterrupted run of strikes. A rejection can
+    // reuse that number only if no intervening commit changed the snapshot.
+    pub(super) since: u64,
+    pub(super) knobs: ArmourKnobs,
+}
+
 pub(super) struct Rules {
     epoch: u64,
+    pub(super) armour: Armour,
     pub(super) values: Vec<(&'static str, i64)>,
     pub(super) bleed: blood::Knobs,
     pub(super) breath: organs::Knobs,
@@ -34,6 +42,10 @@ impl Rules {
             let values = tuning::snapshot_in(&tx.read())?;
             *slot = Some(Self {
                 epoch,
+                armour: Armour {
+                    since: epoch,
+                    knobs: ArmourKnobs::load(|key| Ok(tuning::snapshot_value(&values, key)))?,
+                },
                 bleed: blood::Knobs::from(&values),
                 breath: organs::Knobs::from(&values),
                 pain: pain::Knobs::from(&values),
@@ -143,15 +155,18 @@ mod tests {
         batch.strike(10001, &shot, 1000).unwrap();
         let first = batch.rules.as_ref().unwrap();
         let allocation = first.values.as_ptr();
+        let since = first.armour.since;
         let mut skin = first.tables.as_ref().unwrap().materials[&Tissue::Skin].clone();
         batch.strike(10002, &shot, 1000).unwrap();
         assert_eq!(batch.rules.as_ref().unwrap().values.as_ptr(), allocation);
+        assert_eq!(batch.rules.as_ref().unwrap().armour.since, since);
 
         skin.shear_y += 1;
         db.write(|tx| {
             tx.materials.upsert(Tissue::Skin, skin.clone())?;
             tx.kind_materials.upsert((9, Tissue::Skin), skin.clone())?;
             tx.tuning.upsert("strike.cut_cost".into(), 222)?;
+            tx.tuning.upsert("armour.bar_area".into(), 12345)?;
             tx.tuning.upsert("parry.force_pm".into(), 1700)
         })
         .unwrap();
@@ -159,6 +174,12 @@ mod tests {
         let changed = batch.rules.as_ref().unwrap();
         let tables = changed.tables.as_ref().unwrap();
         assert_eq!(changed.strike.cut_cost, 222);
+        assert_ne!(changed.armour.since, since);
+        assert_eq!(changed.armour.knobs.bar_area, 12);
+        assert_eq!(
+            changed.armour.knobs,
+            db.read(|r| ArmourKnobs::read(r)).unwrap()
+        );
         assert_eq!(tables.parry.force_pm, 1700);
         assert_eq!(tables.materials[&Tissue::Skin], skin);
         assert_eq!(tables.kind_materials[&(9, Tissue::Skin)], skin);
