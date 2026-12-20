@@ -162,6 +162,9 @@ pub struct World {
     pub cells: HashMap<i64, Vec<u8>>,
     /// itemCells' places: (part, x, y, z, material) of each item's voxels
     pub item_cells: HashMap<i64, Vec<(u8, i16, i16, i16, u8)>>,
+    /// Epoch and stable voxel keys parallel to cells and item_cells.
+    item_keys: HashMap<i64, (u64, Vec<u16>)>,
+    resync_items: bool,
     /// armourWeight's 250 ms memory and burdenOf's for the frame.
     pub armour_weights: HashMap<i64, (f64, f64)>,
     pub burden_memo: HashMap<i64, movement::Burden>,
@@ -253,6 +256,43 @@ impl World {
         self.npcs.iter_mut().find(|n| n.id == id)
     }
 
+    fn dirty_wearer(&mut self, item: i64) {
+        let wearer = self.armour.iter().find(|(_, l)| l.iter().any(|a| a.item == item)).map(|(b, _)| *b);
+        if let Some(b) = wearer {
+            self.dirty(b);
+        }
+    }
+
+    // A patch can only replace or remove existing keys. Validate every key
+    // first, then work backwards so a deletion never shifts a pending index.
+    fn patch_item(&mut self, item: i64, before: u64, epoch: u64, changes: &[(u16, Option<crate::net::ItemVoxel>)]) -> Option<()> {
+        let (base, keys) = self.item_keys.get_mut(&item)?;
+        let cells = self.cells.get_mut(&item)?;
+        let places = self.item_cells.get_mut(&item)?;
+        if *base != before || keys.len() != cells.len() || keys.len() != places.len() {
+            return None;
+        }
+        let indices = changes.iter().map(|(k, _)| keys.binary_search(k).ok()).collect::<Option<Vec<_>>>()?;
+        for (i, (_, row)) in indices.into_iter().zip(changes).rev() {
+            if let Some(v) = row {
+                cells[i] = v.material;
+                places[i] = (v.part, v.x, v.y, v.z, v.material);
+            } else {
+                cells.remove(i);
+                places.remove(i);
+                keys.remove(i);
+            }
+        }
+        *base = epoch;
+        if keys.is_empty() {
+            self.cells.remove(&item);
+            self.item_cells.remove(&item);
+            self.item_keys.remove(&item);
+        }
+        self.dirty_wearer(item);
+        Some(())
+    }
+
     /// A message heard (main.js's `handlers[msg.type](msg)`).
     pub fn heard(&mut self, now: f64, msg: Msg) {
         match msg {
@@ -295,18 +335,24 @@ impl World {
             }
             Msg::Wounds(list) => self.wounds_heard(list, now),
             Msg::Breaks(b) => self.breaks_heard(b, now),
-            Msg::ItemVoxels { item, voxels } => {
+            Msg::ItemVoxels { item, voxels, baseline } => {
+                let item = i64::from(item);
+                self.item_keys.remove(&item);
                 if voxels.is_empty() {
-                    self.cells.remove(&(item as i64));
-                    self.item_cells.remove(&(item as i64));
+                    self.cells.remove(&item);
+                    self.item_cells.remove(&item);
                 } else {
-                    self.cells.insert(item as i64, voxels.iter().map(|v| v.material).collect());
-                    self.item_cells.insert(item as i64, voxels.iter().map(|v| (v.part, v.x, v.y, v.z, v.material)).collect());
+                    if let Some(base) = baseline {
+                        self.item_keys.insert(item, base);
+                    }
+                    self.cells.insert(item, voxels.iter().map(|v| v.material).collect());
+                    self.item_cells.insert(item, voxels.iter().map(|v| (v.part, v.x, v.y, v.z, v.material)).collect());
                 }
-                // (its wearer is dressed anew: wearerOf, `ws.dirty`)
-                let wearer = self.armour.iter().find(|(_, l)| l.iter().any(|a| a.item == item as i64)).map(|(b, _)| *b);
-                if let Some(b) = wearer {
-                    self.dirty(b);
+                self.dirty_wearer(item);
+            }
+            Msg::ItemPatch { item, before, epoch, changes } => {
+                if self.patch_item(i64::from(item), before, epoch, &changes).is_none() && !self.resync_items {
+                    self.resync_items = self.send("items");
                 }
             }
             Msg::Holds(mut h) => {
@@ -332,6 +378,7 @@ impl World {
             }
             Msg::Rack(places) => self.rack = places,
             Msg::Floor(f) => {
+                self.resync_items = false;
                 // TODO: the stand and shed armour, the sounds
                 self.floor_items = f.items;
                 self.throw_floor(&f.arrows);

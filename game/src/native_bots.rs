@@ -78,10 +78,12 @@ fn connect(port: u16, key: &str, guns: bool, part: u8) -> std::io::Result<TcpStr
     let mut s = TcpStream::connect(("127.0.0.1", port))?;
     s.set_nodelay(true)?;
     let part = if part > 0 { format!("&part={part}") } else { String::new() };
+    // Share the pages' packed voxel frames and sparse armour patches. A
+    // legacy listener forces a full item range read even for one lost cell.
     let mode = if guns { "&mode=guns" } else { "" };
     let r = seed().to_le_bytes();
     let nonce = ws::base64(&[r, r.map(|x| x.rotate_left(3))].concat());
-    write!(s, "GET /ws?dm=bots&key={key}{part}{mode} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n\r\n")?;
+    write!(s, "GET /ws?dm=bots&key={key}{part}{mode}&vox=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {nonce}\r\nSec-WebSocket-Version: 13\r\n\r\n")?;
     // the answer's head, a byte at a time (nothing of the frames after it read)
     let mut head = Vec::new();
     let mut b = [0u8; 1];
