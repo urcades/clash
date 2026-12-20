@@ -1173,7 +1173,7 @@ impl Match {
         let from = view.saturating_sub(band).max(now.saturating_sub(rewind));
         let motion = crate::motion::of(&self.db);
         for (body, claimed) in named {
-            if !passed_near(&motion.poses(body), claimed, from, now, slack) {
+            if !motion.window_at(body, now).is_some_and(|poses| passed_near(&poses, claimed, from, now, slack)) {
                 return Err(format!("body {body} was not there"));
             }
         }
