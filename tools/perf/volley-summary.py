@@ -30,6 +30,11 @@ def metrics(rows):
     def p95(samples):
         return round(samples[math.ceil(.95 * len(samples)) - 1], 1) if samples else "-"
 
+    # An accepted trigger is distinct from a confirmed hit. Older captures
+    # contain client acknowledgments without a matching server breakdown.
+    acks = sorted(float(r[f"fired_{i}_ms"]) for r in rows for i in range(1, 13))
+    handlers = [int(v) for r in rows for i in range(1, 13)
+                if (v := r.get(f"fire{i}_reply_us"))]
     contacts = sorted(float(r[f"shot_{i}_ms"]) for r in rows for i in range(1, 13))
     confirmations = sorted(float(r[f"confirmation_{i}_ms"]) for r in rows for i in range(1, 13))
     return [len(rows), middle("shot_1_ms"), middle("first_change_ms"),
@@ -46,7 +51,8 @@ def metrics(rows):
             middle("initialFloorBytes"), middle("initialArrows"), middle("floorBytes"),
             middle("shot1_primary_cpu_us"), middle("shot1_primary_runnable_us"),
             middle("bot_nice"), middle("bot_pose_gaps"), middle("bot_pose_gap_p95_ms"),
-            middle("bot_pose_gap_max_ms")]
+            middle("bot_pose_gap_max_ms"), p95(acks), sum(t <= 50 for t in acks),
+            round(median(handlers)) if handlers else "-", middle("trigger_gap_p50_ms")]
 
 
 def summarize(file, paired):
@@ -66,7 +72,8 @@ def summarize(file, paired):
                      "pooled_confirmation_p95_ms", "confirmations_within_50ms",
                      "initial_floor_bytes", "initial_arrows", "floor_bytes",
                      "primary1_cpu_ms", "primary1_runnable_ms", "bot_nice", "bot_pose_gaps",
-                     "bot_pose_gap_p95_ms", "bot_pose_gap_max_ms"])
+                     "bot_pose_gap_p95_ms", "bot_pose_gap_max_ms", "pooled_fire_ack_p95_ms",
+                     "fire_acks_within_50ms", "pooled_fire_handler_median_us", "trigger_gap_p50_ms"])
     for key, trials in sorted(groups.items()):
         for label in ["all", "double", "single", "none", "other"]:
             selected = [r for r in trials if workload(r) != "invalid" and
