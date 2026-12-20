@@ -22,7 +22,7 @@ def workload(row):
 
 def metrics(rows):
     def middle(key):
-        samples = [float(r[key]) for r in rows if r[key]]
+        samples = [float(r[key]) for r in rows if r.get(key)]
         return round(median(samples) / (1000 if key.endswith("_us") else 1), 1) if samples else "-"
 
     contacts = sorted(float(r[f"shot_{i}_ms"]) for r in rows for i in range(1, 13))
@@ -30,7 +30,10 @@ def metrics(rows):
             middle("shot_2_ms"), middle("confirmation_2_ms"), middle("shot1_followup_us"),
             middle("shot2_dispatch_us"), middle("shot2_reply_us"),
             round(contacts[math.ceil(.95 * len(contacts)) - 1], 1) if contacts else "-",
-            sum(t <= 50 for t in contacts), len(contacts)]
+            sum(t <= 50 for t in contacts), len(contacts),
+            sum(float(r["shot_2_ms"]) <= 50 for r in rows),
+            middle("shot1_followup_cpu_us"), middle("shot1_followup_runnable_us"),
+            middle("tail_us"), middle("fired_2_ms"), middle("bot_cpu_ms")]
 
 
 def summarize(file, paired):
@@ -42,7 +45,9 @@ def summarize(file, paired):
     writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "build",
                      "attempts", "valid", "workload", "used", "contact1_ms", "change_ms",
                      "contact2_ms", "confirmation2_ms", "followup1_ms", "dispatch2_ms",
-                     "reply2_ms", "pooled_contact_p95_ms", "within_50ms", "contacts"])
+                     "reply2_ms", "pooled_contact_p95_ms", "within_50ms", "contacts",
+                     "contact2_within_50ms", "followup1_cpu_ms", "followup1_runnable_ms",
+                     "fragment_tails_ms", "fire_ack2_ms", "bot_cpu_ms"])
     for key, trials in sorted(groups.items()):
         for label in ["all", "double", "none", "other"]:
             selected = [r for r in trials if workload(r) != "invalid" and
