@@ -13,6 +13,7 @@ server_bin=$(realpath "${SERVER_BIN:-$release/duel}")
 seed_bin=$(realpath "${SEED_BIN:-$release/examples/perf-seed}")
 work=$(mktemp -d /tmp/clash-bench.XXXXXX)
 echo "Benchmark files in $work" >&2
+export FLOOR_DIR="$work"
 server=() client=()
 if [[ -n ${SERVER_CPU:-} ]]; then server=(taskset -c "$SERVER_CPU"); fi
 if [[ -n ${CLIENT_CPU:-} ]]; then client=(taskset -c "$CLIENT_CPU"); fi

@@ -1,6 +1,6 @@
 // Two to six stationary clients against a disposable Linux server. Run via shellshock.sh.
 // CPU and bot thread counters come from the server process, excluding this client.
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { getPriority, setPriority } from "node:os";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -84,9 +84,13 @@ async function seat(name) {
 const names = ["first", "second", "third", "fourth", "fifth", "sixth"];
 const initial = await Promise.all(names.slice(0, humans).map(name => seat(name)));
 const [shooter, target] = initial;
+// For a quiet compatibility check, collect both negotiated formats from
+// one match. Leave the timed launcher on the normal client path.
+const checkFloor = process.env.CHECK_FLOOR === "1";
 function connect(p) {
   players.push(p);
-  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + "&mode=guns&vox=1&quivers=1");
+  const layout = checkFloor && p === target ? "" : "&quivers=1";
+  const ws = p.ws = new WebSocket("ws://" + host + "/ws?dm=" + p.who + "&mode=guns&vox=1" + layout);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     ws.send("arrows~");
@@ -122,7 +126,10 @@ function connect(p) {
     if (p === shooter && kind === "weather") weather = line;
     if (kind === "dm-ping") ws.send("dm-pong " + line);
     if (kind === "error") errors.push(data.trim());
-    if (kind === "floor") p.ready ??= t;
+    if (kind === "floor") {
+      p.ready ??= t;
+      if (checkFloor && start === undefined) p.floor = data;
+    }
     if (p !== shooter) return;
     if (kind === "dm") {
       const { roster } = Net.decode(data);
@@ -187,6 +194,14 @@ try {
   while (initial.some(p => !p.ready) || shooter.roster?.length !== expected || now() - warmup < Number(process.env.WARMUP_MS || 3800)) {
     assert.ok(now() - warmup < 30000, "waiting for inventories and roster " + JSON.stringify(shooter.roster));
     await sleep(25);
+  }
+  if (checkFloor) {
+    assert.ok(!bots && process.env.QUIET === "1", "check inventories in a quiet match without bots");
+    assert.deepEqual(Net.decode(shooter.floor), Net.decode(target.floor));
+    assert.ok(shooter.floor.length < target.floor.length, "compact inventory expected");
+    for (const [p, name] of [[shooter, "compact"], [target, "legacy"]]) {
+      writeFileSync(process.env.FLOOR_DIR + "/" + name + ".txt", p.floor, { flag: "wx" });
+    }
   }
   const roster = shooter.roster;
   assert.equal(roster.filter(name => /^Bot \d+$/.test(name)).length, expected - humans);
