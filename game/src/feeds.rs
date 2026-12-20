@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use fold3::schema::{Change, Db, Subscription};
-use kit::ws::{Outbox, Prepared};
+use kit::ws::{Outbox, Prepared, PreparedBatch};
 
 use crate::schema::{Arena, ArenaRead, BodyId, ItemId, ItemVoxel, VoxelKey, VoxelRow};
 use crate::session::{self as s, FreshSent};
@@ -359,6 +359,7 @@ impl<S: Send + Sync + 'static> Feed<S> {
 // Keep the original records while a listener is still joining. Encode
 // at most once per negotiated format, including mixed-version matches.
 struct BodyFrame {
+    epoch: u64,
     bytes: Vec<u8>,
     original: OnceLock<Prepared>,
     packed: OnceLock<Prepared>,
@@ -375,7 +376,7 @@ impl BodyFrame {
 }
 
 enum CPhase {
-    Pending(Vec<(u64, Arc<Vec<BodyFrame>>)>),
+    Pending(Vec<Arc<Vec<BodyFrame>>>),
     Live(u64),
 }
 
@@ -400,14 +401,10 @@ impl Commits {
         let Some(at) = g.iter().position(|l| l.id == id) else { return };
         let l = &mut g[at];
         if let CPhase::Pending(waiting) = std::mem::replace(&mut l.phase, CPhase::Live(since)) {
-            for (e, frames) in waiting {
-                if e > since {
-                    for f in frames.iter() {
-                        if !l.out.prepared(f.get(l.packed)) {
-                            g.remove(at);
-                            return;
-                        }
-                    }
+            for frames in waiting {
+                if !Self::send_since(l, &frames, since) {
+                    g.remove(at);
+                    return;
                 }
             }
         }
@@ -430,41 +427,62 @@ impl Commits {
                     Ok(None) => continue,
                     Err(_) => break,
                 };
-                if let Some(last) = previous {
-                    let wait = (FRAME / 4).saturating_sub(last.elapsed());
-                    if !wait.is_zero() {
-                        std::thread::sleep(wait);
-                    }
+                let wait = previous.map_or(Duration::ZERO, |last| (FRAME / 4).saturating_sub(last.elapsed()));
+                let mut first_after_idle = wait.is_zero();
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
                 }
                 previous = Some(Instant::now());
+                // Only group frames already available. Bound the work before
+                // a handoff even if the subscription never runs dry. One
+                // oversized body update still travels on its own.
+                let mut frames = Vec::new();
+                let mut bytes = 0;
                 loop {
-                    self.forward(commit.epoch, commit.changes);
+                    // Fold3 commits arrive in key order, with body first.
+                    for rows in commit.changes.chunk_by(|(a, _), (b, _)| a.body == b.body) {
+                        // 9 bytes of Clash header, at most 10 of WebSocket.
+                        let size = 19 + rows.len() * wire::VOXEL_RECORD;
+                        if !frames.is_empty() && (frames.len() == 16 || bytes + size > 32 * 1024) {
+                            self.forward(std::mem::take(&mut frames));
+                            bytes = 0;
+                        }
+                        frames.push(BodyFrame {
+                            epoch: commit.epoch,
+                            bytes: wire::change_records(rows[0].0.body, rows.iter().map(|(k, c)| (k, c.after()))),
+                            original: OnceLock::new(),
+                            packed: OnceLock::new(),
+                        });
+                        bytes += size;
+                    }
+                    if first_after_idle && !frames.is_empty() {
+                        self.forward(std::mem::take(&mut frames));
+                        bytes = 0;
+                        first_after_idle = false;
+                    }
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
                     match sub.try_recv() {
                         Ok(Some(next)) => commit = next,
-                        Ok(None) => break,
-                        Err(_) => return,
+                        Ok(None) | Err(_) => break,
                     }
+                }
+                if !frames.is_empty() {
+                    self.forward(frames);
                 }
             }
         });
     }
 
-    fn forward(&self, epoch: u64, changes: Vec<(VoxelKey, Change<VoxelRow>)>) {
-        // Fold3 commits arrive in key order, with body first.
-        // Encode each group directly, including severed pieces,
-        // without copying a second vector of every changed cell.
-        let frames: Arc<Vec<BodyFrame>> = Arc::new(
-            changes.chunk_by(|(a, _), (b, _)| a.body == b.body)
-                .map(|rows| BodyFrame {
-                    bytes: wire::change_records(rows[0].0.body, rows.iter().map(|(k, c)| (k, c.after()))),
-                    original: OnceLock::new(),
-                    packed: OnceLock::new(),
-                }).collect(),
-        );
-        drop(changes);
+    // A snapshot can land in the middle of a drain. Include only newer
+    // epochs both during catch-up and if the page has just gone live.
+    fn send_since(l: &CListener, frames: &[BodyFrame], since: u64) -> bool {
+        frames.iter().filter(|f| f.epoch > since).all(|f| l.out.prepared(f.get(l.packed)))
+    }
+
+    fn forward(&self, frames: Vec<BodyFrame>) {
+        let frames = Arc::new(frames);
         // Prepare the negotiated layouts outside the listener lock.
         // Deflate is lazy in Outbox::prepared and shared across listeners.
         // A new listener can still request another layout.
@@ -476,14 +494,26 @@ impl Commits {
             if legacy { f.get(false); }
             if packed { f.get(true); }
         }
+        // Each layout shares a list of prepared frame references. The
+        // transport picks the negotiated compression for each socket.
+        let mut batches = [None, None];
         let mut g = lock(&self.listeners);
         g.retain_mut(|l| match &mut l.phase {
             CPhase::Pending(w) => {
-                w.push((epoch, frames.clone()));
+                w.push(frames.clone());
                 true
             }
-            CPhase::Live(since) if *since >= epoch => true,
-            CPhase::Live(_) => frames.iter().all(|f| l.out.prepared(f.get(l.packed))),
+            CPhase::Live(since) if *since >= frames[0].epoch || frames.len() == 1 => {
+                let since = *since;
+                Self::send_since(l, &frames, since)
+            }
+            CPhase::Live(_) => {
+                let packed = l.packed;
+                let batch = batches[usize::from(packed)].get_or_insert_with(|| {
+                    PreparedBatch::new(frames.iter().map(|f| f.get(packed)).collect())
+                });
+                l.out.prepared_batch(batch)
+            }
         });
     }
 }
@@ -1681,6 +1711,42 @@ mod tests {
         let next = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(next(), encode(&Frame::Binary(wire::changes(1, &[(key(1, 0), Some(hit)), (key(1, 1), None)]))));
         assert_eq!(next(), encode(&Frame::Binary(wire::changes(piece, &[(key(piece, 1), Some(whole))]))));
+    }
+
+    #[test]
+    fn a_drain_spanning_a_join_filters_live_and_pending_pages_by_epoch_and_layout() {
+        let commits = Commits { listeners: Mutex::new(Vec::new()) };
+        let page = |id, packed| {
+            let (tx, rx) = channel();
+            commits.pend(id, &Outbox::test(tx));
+            lock(&commits.listeners).last_mut().unwrap().packed = packed;
+            rx
+        };
+        let plain = page(1, false);
+        let packed = page(2, true);
+        let live = page(3, false);
+        let pending = page(4, true);
+        commits.start(1, 0);
+        commits.start(2, 0);
+        commits.start(3, 10);
+        let bytes = |id: u8| {
+            let mut b = vec![id; 9 + wire::VOXEL_RECORD * 50];
+            b[0] = 2;
+            b
+        };
+        commits.forward([(10, 1), (10, 2), (11, 3), (12, 4)].into_iter()
+            .map(|(epoch, id)| BodyFrame {
+                epoch, bytes: bytes(id), original: OnceLock::new(), packed: OnceLock::new(),
+            }).collect());
+        assert!(pending.try_recv().is_err());
+        commits.start(4, 10);
+        for (rx, first, packed) in [(plain, 1, false), (packed, 1, true), (live, 3, false), (pending, 3, true)] {
+            for id in first..=4 {
+                let payload = if packed { wire::columnar(bytes(id)) } else { bytes(id) };
+                assert_eq!(rx.try_recv().unwrap(), encode(&Frame::Binary(payload)));
+            }
+            assert!(rx.try_recv().is_err());
+        }
     }
 
     #[test]
