@@ -174,6 +174,14 @@ pub fn arenas_app_places(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
     arenas_app_floors(arenas, range, walks, dm.map(|m| dm::Floors::new(vec![m])), guns)
 }
 
+// Looking up a seat takes the floors' match locks, which can be busy
+// building a respawn. Only melee sockets need that lookup.
+fn socket_match<'a, M>(req: &'a Request, guns: Option<M>, floor: impl FnOnce(&str) -> Option<M>) -> Option<(M, &'a str)> {
+    let who = req.param("dm")?;
+    let m = if req.param("mode") == Some("guns") { guns? } else { floor(who)? };
+    Some((m, who))
+}
+
 /// As `arenas_app_places`, with (the Tower's world) the melee match's
 /// floors ([`dm::Floors`]): a page joins and plays on the floor it is
 /// seated on, else the one people are on, else the next in turn.
@@ -230,17 +238,14 @@ pub fn arenas_app_floors(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
             return Some(stream);
         };
         // (deathmatch, slice 3) a page of the match
-        let who = req.param("dm");
-        let chosen = if req.param("mode") == Some("guns") {
-            guns.as_ref()
-        } else {
+        let chosen = socket_match(req, guns.as_ref(), |who| {
             // (slice 4: the bots' helper of a floor shows its floor's key)
             floors.as_ref().and_then(|f| match who {
-                Some("bots") => f.floors.iter().find(|m| m.key_is(req.param("key").unwrap_or(""))),
-                _ => f.of(who.unwrap_or("")),
+                "bots" => f.floors.iter().find(|m| m.key_is(req.param("key").unwrap_or(""))),
+                _ => f.of(who),
             })
-        };
-        if let (Some(m), Some(who)) = (chosen, who) {
+        });
+        if let Some((m, who)) = chosen {
             // (slice 4: `/ws?dm=bots&key=<key>`, the bots' helper)
             // (bots over both cores: `&part=<n>`, which of the helpers)
             let key = if who == "bots" { Some((req.param("key").unwrap_or(""), req.param("part").and_then(|p| p.parse().ok()).unwrap_or(0))) } else { None };
@@ -291,6 +296,30 @@ pub fn arenas_app_floors(arenas: Arc<arenas::Arenas>, range: Option<Arc<arenas::
         None
     });
     (route, sockets)
+}
+
+#[test]
+fn only_melee_sockets_consult_the_floors() {
+    let mut req = Request {
+        method: "GET".into(),
+        path: "/ws".into(),
+        query: vec![("arena".into(), "a".into())],
+        form: vec![],
+    };
+    let no_floor = |_: &str| -> Option<u8> { panic!("unexpected floor lookup") };
+    assert_eq!(socket_match(&req, Some(1), no_floor), None);
+    req.query.push(("mode".into(), "range".into()));
+    assert_eq!(socket_match(&req, Some(1), no_floor), None);
+    req.query.pop();
+    req.query.push(("dm".into(), "sam".into()));
+    req.query.push(("mode".into(), "guns".into()));
+    assert_eq!(socket_match(&req, Some(1), no_floor), Some((1, "sam")));
+    assert_eq!(socket_match(&req, None, no_floor), None);
+    req.query.pop();
+    assert_eq!(socket_match(&req, Some(1), |id| (id == "sam").then_some(2)), Some((2, "sam")));
+    req.query.pop();
+    req.query.push(("dm".into(), "bots".into()));
+    assert_eq!(socket_match(&req, Some(1), |id| (id == "bots").then_some(3)), Some((3, "bots")));
 }
 
 /// The weapon lab, slice 2: its page and what it asks of the server, or

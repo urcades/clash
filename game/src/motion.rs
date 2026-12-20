@@ -520,21 +520,33 @@ impl Tally {
 
 struct Entry {
     db: Weak<Db<Arena>>,
-    store: Arc<Store>,
+    store: Arc<OnceLock<Arc<Store>>>,
 }
 
 /// The motion store of durable store `db`: made with it the first time it
 /// is asked for, kept while `db` is open.
 pub fn of(db: &Arc<Db<Arena>>) -> Arc<Store> {
+    store_for(db, Store::open)
+}
+
+fn store_for(db: &Arc<Db<Arena>>, open: impl FnOnce() -> Arc<Store>) -> Arc<Store> {
     static STORES: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
     let mut stores = STORES.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap_or_else(|e| e.into_inner());
     stores.retain(|e| e.db.strong_count() > 0);
-    if let Some(e) = stores.iter().find(|e| std::ptr::eq(e.db.as_ptr(), Arc::as_ptr(db))) {
-        return e.store.clone();
-    }
-    let store = Store::open();
-    stores.push(Entry { db: Arc::downgrade(db), store: store.clone() });
-    store
+    let slot = if let Some(e) = stores.iter().find(|e| std::ptr::eq(e.db.as_ptr(), Arc::as_ptr(db))) {
+        if let Some(store) = e.store.get() {
+            return store.clone();
+        }
+        e.store.clone()
+    } else {
+        let slot = Arc::new(OnceLock::new());
+        stores.push(Entry { db: Arc::downgrade(db), store: slot.clone() });
+        slot
+    };
+    // Building Fold3 and spawning the writer may take time. Other matches
+    // can validate hits while callers for this arena share one initializer.
+    drop(stores);
+    slot.get_or_init(open).clone()
 }
 
 #[cfg(test)]
@@ -673,6 +685,28 @@ mod tests {
         s.sync();
         let (_, m) = s.latest(2).unwrap();
         assert_eq!((m.poise, m.posture, m.from), (crate::push::LOW, 5, FROM_MOVE));
+    }
+
+    #[test]
+    fn opening_motion_only_blocks_the_same_arena() {
+        let a = Arc::new(crate::schema::memory());
+        let b = Arc::new(crate::schema::memory());
+        let active = of(&b);
+        let (began, opening) = channel();
+        let (release, wait) = channel();
+        let timeout = std::time::Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| store_for(&a, move || {
+                began.send(()).unwrap();
+                wait.recv_timeout(timeout).expect("another arena waited on this initializer");
+                Store::open()
+            }));
+            opening.recv_timeout(timeout).unwrap();
+            let other = scope.spawn(|| store_for(&a, || panic!("second writer for the same arena")));
+            assert!(Arc::ptr_eq(&active, &of(&b)));
+            release.send(()).unwrap();
+            assert!(Arc::ptr_eq(&first.join().unwrap(), &other.join().unwrap()));
+        });
     }
 
     #[test]

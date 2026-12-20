@@ -425,9 +425,26 @@ struct Waits {
     since: Instant,
 }
 
+impl Waits {
+    fn new(since: Instant) -> Self {
+        Self { wait_us: Vec::new(), most_write_us: 0, most_bytes: 0, since }
+    }
+
+    fn record(&mut self, now: Instant, wait: Duration, write: Duration, bytes: usize) -> Option<Self> {
+        self.wait_us.push(u64::try_from(wait.as_micros()).unwrap_or(u64::MAX));
+        self.most_write_us = self.most_write_us.max(u64::try_from(write.as_micros()).unwrap_or(u64::MAX));
+        self.most_bytes = self.most_bytes.max(bytes);
+        // The first batch at or past the deadline still belongs to the old window.
+        if now.duration_since(self.since) < Duration::from_secs(60) {
+            return None;
+        }
+        Some(std::mem::replace(self, Self::new(now)))
+    }
+}
+
 fn waits() -> std::sync::MutexGuard<'static, Waits> {
     static W: OnceLock<Mutex<Waits>> = OnceLock::new();
-    W.get_or_init(|| Mutex::new(Waits { wait_us: Vec::new(), most_write_us: 0, most_bytes: 0, since: Instant::now() }))
+    W.get_or_init(|| Mutex::new(Waits::new(Instant::now())))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
 }
@@ -436,14 +453,12 @@ fn waits() -> std::sync::MutexGuard<'static, Waits> {
 /// `write`. Once a minute, one line on the server's output:
 /// `ws: N batches · oldest frame waited p50 … p95 … p99 … max … ms (K over 50 ms) · slowest write … ms · biggest batch … KB`.
 fn waited(wait: Duration, write: Duration, bytes: usize) {
-    let mut w = waits();
-    w.wait_us.push(u64::try_from(wait.as_micros()).unwrap_or(u64::MAX));
-    w.most_write_us = w.most_write_us.max(u64::try_from(write.as_micros()).unwrap_or(u64::MAX));
-    w.most_bytes = w.most_bytes.max(bytes);
-    if w.since.elapsed() < Duration::from_secs(60) {
-        return;
-    }
-    let mut v = std::mem::take(&mut w.wait_us);
+    // Every socket writer uses this lock. Hand off the whole window
+    // before sorting so other rooms can keep writing during the report.
+    let mut current = waits();
+    let Some(w) = current.record(Instant::now(), wait, write, bytes) else { return };
+    drop(current);
+    let mut v = w.wait_us;
     v.sort_unstable();
     let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize] as f64 / 1000.0;
     let line = format!(
@@ -457,10 +472,6 @@ fn waited(wait: Duration, write: Duration, bytes: usize) {
         w.most_write_us as f64 / 1000.0,
         w.most_bytes / 1024
     );
-    w.most_write_us = 0;
-    w.most_bytes = 0;
-    w.since = Instant::now();
-    drop(w);
     println!("{line}");
 }
 
@@ -653,6 +664,28 @@ impl Socket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writer_waits_rotate_whole_windows_including_the_boundary_batch() {
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        let ms = Duration::from_millis;
+        let mut current = Waits::new(start);
+        assert!(current.record(start, ms(51), ms(8), 300).is_none());
+        assert!(current.record(start + minute - ms(1), ms(50), ms(4), 200).is_none());
+        let first = current.record(start + minute, ms(7), ms(6), 400).unwrap();
+        assert_eq!(first.wait_us, [51_000, 50_000, 7_000]);
+        assert_eq!((first.most_write_us, first.most_bytes), (8_000, 400));
+
+        // The next writer can record against a fresh window while the
+        // previous writer still owns the unsorted samples.
+        assert!(current.record(start + minute, ms(1), ms(2), 100).is_none());
+        let second = current.record(start + minute * 2, ms(3), ms(5), 80).unwrap();
+        assert_eq!(second.wait_us, [1_000, 3_000]);
+        assert_eq!((second.most_write_us, second.most_bytes), (5_000, 100));
+        assert_eq!(first.wait_us.len() + second.wait_us.len(), 5);
+        assert!(current.wait_us.is_empty());
+    }
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
