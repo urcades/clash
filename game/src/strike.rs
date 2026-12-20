@@ -1856,10 +1856,12 @@ fn meetings_with_grids(
     // squared distance to the blade then, and the zone and contact
     let mut met: Vec<(usize, f64, usize, usize, usize, Contact, u8, i32, bool)> = Vec::new();
     for (g, &(all_placed, bones)) in groups.iter().enumerate() {
-        // Most projectiles touch only a few cells. Keep only a slot per
-        // voxel and write contacts straight into the sparse list. A later
-        // forearm pass can replace a hit with an earlier one.
-        let mut first = vec![usize::MAX; all_placed.len()];
+        // A fragment has just one pass, in instant order for each cell.
+        // One bit records a hit. Only a later forearm pass can replace
+        // it with an earlier one, which needs the index into met.
+        let bits = cached.is_some() && forearms.is_empty();
+        let mut seen = if bits { vec![0u64; all_placed.len().div_ceil(64)] } else { Vec::new() };
+        let mut first = if bits { Vec::new() } else { vec![usize::MAX; all_placed.len()] };
         // (items as matter, slice 3a-2: a body's worn armour, after its own
         // voxels, is searched on a grid of its own: cloth and mail lie on
         // the very cells of skin, and neither hides the other)
@@ -1927,17 +1929,29 @@ fn meetings_with_grids(
                                         continue;
                                     }
                                     let i = cell as usize - 1 + offset;
-                                    let slot = first[i];
-                                    if slot != usize::MAX && met[slot].0 <= instant {
-                                        continue;
-                                    }
+                                    let slot = if bits {
+                                        if seen[i / 64] & (1 << (i % 64)) != 0 {
+                                            continue;
+                                        }
+                                        usize::MAX
+                                    } else {
+                                        let slot = first[i];
+                                        if slot != usize::MAX && met[slot].0 <= instant {
+                                            continue;
+                                        }
+                                        slot
+                                    };
                                     let c = [x, y, z].map(|c| f64::from(c) * size);
                                     if let Some((zone, contact, dent, along, thrusting)) =
                                         meet(segments, on_arm, instant, &bones[bone], la, lb, c)
                                     {
                                         let hit = (instant, distance2(c, la, lb), g, i, zone, contact, dent, along, thrusting);
                                         if slot == usize::MAX {
-                                            first[i] = met.len();
+                                            if bits {
+                                                seen[i / 64] |= 1 << (i % 64);
+                                            } else {
+                                                first[i] = met.len();
+                                            }
                                             met.push(hit);
                                         } else {
                                             met[slot] = hit;
@@ -2304,6 +2318,9 @@ impl BoneGrid {
 struct ContactGrid {
     layout: Vec<u64>,
     grids: Vec<Option<BoneGrid>>,
+    // Filled only on a shrink. As long as the same bounds survive,
+    // each retained address keeps its dense index and boundary faces.
+    slots: Vec<(u32, u8)>,
 }
 
 impl ContactGrid {
@@ -2324,20 +2341,46 @@ impl ContactGrid {
         for grid in self.grids.iter_mut().flatten() {
             grid.cells.fill(0);
         }
-        self.layout.clear();
-        for (i, p) in placed.iter().enumerate() {
-            let b = usize::from(p.bone);
-            let Some(grid) = &mut self.grids[b] else { return false };
-            let c = [p.key.x, p.key.y, p.key.z].map(i32::from);
-            let Some(at) = grid.index(c) else { return false };
-            let mut mask = 0u8;
-            for axis in 0..3 {
-                let d = (c[axis] - grid.lo[axis]) as usize;
-                mask |= (u8::from(d == 0) | (u8::from(d + 1 == grid.dim[axis]) << 1)) << (2 * axis);
+        if self.slots.is_empty() {
+            self.layout.clear();
+            self.slots.reserve(placed.len());
+            for (i, p) in placed.iter().enumerate() {
+                let b = usize::from(p.bone);
+                let Some(grid) = &mut self.grids[b] else { return false };
+                let c = [p.key.x, p.key.y, p.key.z].map(i32::from);
+                let Some(at) = grid.index(c) else { return false };
+                let Ok(slot) = u32::try_from(at) else { return false };
+                let mut mask = 0u8;
+                for axis in 0..3 {
+                    let d = (c[axis] - grid.lo[axis]) as usize;
+                    mask |= (u8::from(d == 0) | (u8::from(d + 1 == grid.dim[axis]) << 1)) << (2 * axis);
+                }
+                faces[b] |= mask;
+                grid.cells[at] = i as u32 + 1;
+                self.layout.push(Self::address(p));
+                self.slots.push((slot, mask));
             }
-            faces[b] |= mask;
-            grid.cells[at] = i as u32 + 1;
-            self.layout.push(Self::address(p));
+        } else {
+            // Most later holes remove a few rows without reordering the
+            // rest. Match the exact subsequence while compacting in place.
+            // Equal addresses have equal slots, even for overlapping armour.
+            let mut old = 0;
+            for (i, p) in placed.iter().enumerate() {
+                let address = Self::address(p);
+                while self.layout.get(old).is_some_and(|&a| a != address) {
+                    old += 1;
+                }
+                let Some(&(slot, mask)) = self.slots.get(old) else { return false };
+                let b = usize::from(p.bone);
+                let Some(grid) = &mut self.grids[b] else { return false };
+                faces[b] |= mask;
+                grid.cells[slot as usize] = i as u32 + 1;
+                self.layout[i] = address;
+                self.slots[i] = (slot, mask);
+                old += 1;
+            }
+            self.layout.truncate(placed.len());
+            self.slots.truncate(placed.len());
         }
         self.grids.iter().zip(faces).all(|(grid, mask)| grid.is_none() || mask == 0b11_11_11)
     }
@@ -2352,6 +2395,7 @@ impl ContactGrid {
             return &self.grids;
         }
         self.grids = BoneGrid::all(placed);
+        self.slots.clear();
         self.layout.clear();
         self.layout.extend(placed.iter().map(Self::address));
         &self.grids
@@ -11719,6 +11763,51 @@ mod carve_tests {
         placed.insert(0, extra);
         check(&mut grids, &placed);
         placed.remove(0);
+        check(&mut grids, &placed);
+    }
+
+    #[test]
+    fn fragment_grid_compaction_matches_repeated_cold_contacts() {
+        let arms = Arms::new();
+        let bones = flat();
+        let mut path = through_the_middle();
+        // Cross the same cells twice. A later hit cannot replace the first.
+        path.extend(sweep(MID_MM, 200.0, -200.0));
+        let mut placed = limb(true);
+        placed.sort_by_key(|p| p.row.tissue == Tissue::Armor);
+        let duplicate = placed.iter().find(|p| {
+            p.row.tissue == Tissue::Armor && p.key.y == MID && p.key.z == 0
+        }).unwrap().clone();
+        placed.push(duplicate);
+        let mut grids: [ContactGrid; 2] = Default::default();
+        let check = |grids: &mut [ContactGrid; 2], placed: &[Placed]| {
+            let groups = [(placed, &bones)];
+            let cold = meetings_in(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None);
+            let warm = meetings_with_grids(&groups, &path, &arms.sword, THRUST_COS_DEFAULT, None, Some(grids), None);
+            assert!(!cold.0.is_empty());
+            assert_eq!(warm.0, cold.0);
+            let split = placed.partition_point(|p| p.row.tissue != Tissue::Armor);
+            for (cache, layer) in grids.iter().zip([&placed[..split], &placed[split..]]) {
+                let shape = |g: &Option<BoneGrid>| g.as_ref().map(|b| (b.lo, b.dim, b.cells.clone()));
+                assert!(cache.grids.iter().map(shape).eq(BoneGrid::all(layer).iter().map(shape)));
+            }
+        };
+        check(&mut grids, &placed);
+        // Remove entire interior rows from each layer. The first shrink
+        // populates the slots. Later shrinks shift both layers' indices.
+        for y in [1, 3, 7, 15] {
+            placed.retain(|p| p.key.y != y);
+            check(&mut grids, &placed);
+            assert!(grids.iter().all(|g| !g.slots.is_empty()));
+        }
+        // Removing the winning duplicate must restore the other occupant.
+        placed.pop();
+        check(&mut grids, &placed);
+        // Simultaneous replacement and shrink, then loss of the low face.
+        placed.swap(0, 1);
+        placed.remove(2);
+        check(&mut grids, &placed);
+        placed.retain(|p| p.key.y != 0);
         check(&mut grids, &placed);
     }
 
