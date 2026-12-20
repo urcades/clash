@@ -793,7 +793,7 @@ fn resolve_halted(
     keen: Option<&dyn Fn(i32) -> i64>,
     worn: Option<&Worn>,
     arm: Option<&Arm>,
-    mut grids: Option<&mut [ContactGrid; 2]>,
+    grids: Option<&mut [ContactGrid; 2]>,
 ) -> (Outcome, bool) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
@@ -828,9 +828,58 @@ fn resolve_halted(
         let (a, b) = (path[0].tip, path[path.len() - 1].tip);
         [0, 1, 2].map(|i| f64::from(b[i]) - f64::from(a[i]))
     };
-    let (met, instants, first_share) = resolution_meetings(
-        groups, path, weapon, knobs.thrust_cos, arm, grids.as_deref_mut(), worn, halt, travel,
+    let mut reached = false;
+    resolution_meetings(
+        groups, path, weapon, knobs.thrust_cos, arm, grids, worn, halt,
+        |contacts, instants, grids| {
+            reached = resolve_contacts(
+                &mut outcome, groups, weapon, materials, knobs, halt, keen, worn,
+                start, travel, contacts, instants, grids,
+            );
+        },
     );
+    (outcome, reached)
+}
+
+// Only the complete sweep can have an edge. An edge must know the width
+// of the whole step and whether there is more flesh beyond a bone.
+// Single-zone points can turn blunt, but can never become edges.
+enum Contacts<'a> {
+    Full(std::vec::IntoIter<Met>),
+    Blocks(&'a mut dyn Iterator<Item = Met>),
+}
+
+impl Iterator for Contacts<'_> {
+    type Item = Met;
+
+    fn next(&mut self) -> Option<Met> {
+        match self {
+            Self::Full(iter) => iter.next(),
+            Self::Blocks(iter) => iter.next(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_contacts(
+    outcome: &mut Outcome,
+    groups: &[Group<'_>],
+    weapon: &Weapon,
+    materials: &dyn Fn(BodyId, Tissue) -> Material,
+    knobs: &Knobs,
+    halt: Option<Halt>,
+    keen: Option<&dyn Fn(i32) -> i64>,
+    worn: Option<&Worn>,
+    start: i64,
+    travel: V3,
+    contacts: Contacts<'_>,
+    instants: &[Instant],
+    grids: Option<&[ContactGrid; 2]>,
+) -> bool {
+    let met = match &contacts {
+        Contacts::Full(all) => all.as_slice(),
+        Contacts::Blocks(_) => &[][..],
+    };
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -838,7 +887,11 @@ fn resolve_halted(
     // half a voxel or less apart and split rows unevenly); another body's
     // voxels do not bind this one's, and a point binds nothing
     let steps_n = instants.last().map_or(0, |s| s.step + 1);
-    let mut width = vec![vec![0i64; steps_n]; groups.len()];
+    let mut width = if met.is_empty() {
+        Vec::new()
+    } else {
+        vec![vec![0i64; steps_n]; groups.len()]
+    };
     for v in met
         .iter()
         .filter(|v| v.contact != Contact::Piercing && groups[v.group].0[v.index].row.tissue != Tissue::Armor)
@@ -924,7 +977,9 @@ fn resolve_halted(
     // (deeper cuts, slice 2) per met voxel, whether a voxel of its body's
     // flesh (not bone, not worn armour) is met after it: an edge goes
     // around a bone it cannot shear only while there is flesh left to cut
-    let flesh_after: Vec<bool> = {
+    let flesh_after: Vec<bool> = if met.is_empty() {
+        Vec::new()
+    } else {
         let mut seen = vec![false; groups.len()];
         let mut out = vec![false; met.len()];
         for (n, v) in met.iter().enumerate().rev() {
@@ -947,7 +1002,7 @@ fn resolve_halted(
             along_mm,
             thrusting,
         },
-    ) in met.into_iter().enumerate()
+    ) in contacts.enumerate()
     {
         // (slice 3a-2: an edge or point armour turned meets the rest of
         // that body blunt)
@@ -1037,11 +1092,10 @@ fn resolve_halted(
             // off square where it first meets this body's armour; under
             // `skid_pm` it skids, marking the voxel, and goes no further)
             if first && let Some(sa) = w.shot {
-                let share = first_share.or_else(|| {
-                    grids.as_deref()
-                        .filter(|_| groups.len() == 1)
-                        .and_then(|layers| grid_armour_share_pm(groups[g], w.start[g], layers, i, travel))
-                }).unwrap_or_else(|| group_armour_share_pm(groups[g], i, travel));
+                let share = grids
+                    .filter(|_| groups.len() == 1)
+                    .and_then(|layers| grid_armour_share_pm(groups[g], w.start[g], layers, i, travel))
+                    .unwrap_or_else(|| group_armour_share_pm(groups[g], i, travel));
                 outcome.angles.push((g, share));
                 if share < sa.skid_pm {
                     outcome.armour.push((g, j, ArmourHit::Marked(cell.mark.saturating_add(1).min(crate::wear::MAX_MARK))));
@@ -1100,7 +1154,7 @@ fn resolve_halted(
                     if m_in >= at * k.mark_pm / 1000 {
                         outcome.armour.push((g, j, mark(cell.mark)));
                     }
-                    turn(&mut outcome, Contact::Piercing);
+                    turn(outcome, Contact::Piercing);
                     (0, keep)
                 }
             } else if contact == Contact::Edged {
@@ -1118,7 +1172,7 @@ fn resolve_halted(
                     if m_in >= at * k.mark_pm / 1000 {
                         outcome.armour.push((g, j, mark(cell.mark)));
                     }
-                    turn(&mut outcome, Contact::Edged);
+                    turn(outcome, Contact::Edged);
                     (0, keep)
                 }
             } else if turned[g] {
@@ -1518,7 +1572,7 @@ fn resolve_halted(
     let left = m.max(0);
     outcome.left = units(left);
     outcome.left_pm = left;
-    (outcome, reached)
+    reached
 }
 
 /// Thousandths to whole units, saturating.
@@ -1669,12 +1723,14 @@ fn meetings_in(
     meetings_with_grids(groups, path, weapon, thrust_cos, arm, None, None)
 }
 
-// Only the resolver can discard contacts after a guaranteed stop. All
-// callers asking for the geometry itself still get the entire sweep.
-struct SkidCheck {
-    travel: V3,
-    skid_pm: i64,
-    first_share: Option<i64>,
+// Geometry callers always collect the full sweep. Only the resolver can
+// terminate early, including an armour skid or the floor after settling
+// the previous layer. Never infer a stop from momentum alone.
+type BlockConsumer<'a> = dyn FnMut(&mut dyn Iterator<Item = Met>, &[Instant], &[ContactGrid; 2]) + 'a;
+
+enum Scan<'a> {
+    Collect(&'a mut Vec<Met>),
+    Blocks(&'a mut BlockConsumer<'a>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1684,26 +1740,26 @@ fn resolution_meetings(
     weapon: &Weapon,
     thrust_cos: i64,
     arm: Option<&Arm>,
-    cached: Option<&mut [ContactGrid; 2]>,
+    mut cached: Option<&mut [ContactGrid; 2]>,
     worn: Option<&Worn>,
     halt: Option<Halt>,
-    travel: V3,
-) -> (Vec<Met>, Vec<Instant>, Option<i64>) {
+    mut resolve: impl FnMut(Contacts<'_>, &[Instant], Option<&[ContactGrid; 2]>),
+) {
     if cached.is_some() && groups.len() == 1 && halt.is_none() && arm.is_none()
-        && let Some(shot) = worn.and_then(|w| w.shot)
-        && shot.skid_pm > 0
         && let [zone] = weapon.zones.as_slice()
         && zone.from_mm >= 0 && zone.spikes == 0 && zone.contact == Contact::Piercing
         && zone_grow(zone) < 4.0 * f64::from(VOXEL_MM)
     {
-        let mut check = SkidCheck { travel, skid_pm: shot.skid_pm, first_share: None };
-        let (met, instants) = scan_meetings::<false>(
-            groups, path, weapon, thrust_cos, arm, cached, worn, zone_grow(zone), Some(&mut check),
+        scan_meetings::<false>(
+            groups, path, weapon, thrust_cos, arm, cached, worn, zone_grow(zone),
+            Scan::Blocks(&mut |iter, times, pair| resolve(Contacts::Blocks(iter), times, Some(pair))),
         );
-        return (met, instants, check.first_share);
+        return;
     }
-    let (met, instants) = meetings_with_grids(groups, path, weapon, thrust_cos, arm, cached, worn);
-    (met, instants, None)
+    let (met, instants) = meetings_with_grids(
+        groups, path, weapon, thrust_cos, arm, cached.as_deref_mut(), worn,
+    );
+    resolve(Contacts::Full(met.into_iter()), &instants, cached.as_deref());
 }
 
 fn meetings_with_grids(
@@ -1719,11 +1775,14 @@ fn meetings_with_grids(
     // box scan with no overlap bookkeeping in their inner loop.
     let size = f64::from(VOXEL_MM);
     let grow = weapon.zones.iter().map(zone_grow).fold(size / 2.0, f64::max);
-    if grow >= 4.0 * size {
-        scan_meetings::<true>(groups, path, weapon, thrust_cos, arm, cached, worn, grow, None)
+    let mut met = Vec::new();
+    let collect = Scan::Collect(&mut met);
+    let times = if grow >= 4.0 * size {
+        scan_meetings::<true>(groups, path, weapon, thrust_cos, arm, cached, worn, grow, collect)
     } else {
-        scan_meetings::<false>(groups, path, weapon, thrust_cos, arm, cached, worn, grow, None)
-    }
+        scan_meetings::<false>(groups, path, weapon, thrust_cos, arm, cached, worn, grow, collect)
+    };
+    (met, times)
 }
 
 fn zone_grow(z: &crate::schema::Zone) -> f64 {
@@ -1740,8 +1799,8 @@ fn scan_meetings<const PRUNE: bool>(
     mut cached: Option<&mut [ContactGrid; 2]>,
     worn: Option<&Worn>,
     grow: f64,
-    mut skid: Option<&mut SkidCheck>,
-) -> (Vec<Met>, Vec<Instant>) {
+    mut scan: Scan<'_>,
+) -> Vec<Instant> {
     let length = f64::from(weapon.length_mm);
     // (solid bodies, slice 3: whatever meets first) zones behind the base,
     // a grip's ([`whole`]), carry the segment back that far along the
@@ -1923,6 +1982,9 @@ fn scan_meetings<const PRUNE: bool>(
     // per group, the first instant each voxel is met, its centre's
     // squared distance to the blade then, and the zone and contact
     type Hit = (usize, f64, usize, usize, usize, Contact, u8, i32, bool);
+    let as_met = |(instant, _, group, index, zone, contact, dent, along_mm, thrusting): Hit| Met {
+        instant, group, index, zone, contact, dent, along_mm, thrusting,
+    };
     let mut met: Vec<Hit> = Vec::new();
     let key = |g: usize, i: usize| &groups[g].0[i].key;
     // (items as matter, slice 3a-2: armour in place of the skin, on the
@@ -2040,39 +2102,32 @@ fn scan_meetings<const PRUNE: bool>(
             }
         };
 
-        if let Some(check) = skid.as_deref_mut()
-            && let Some(pair) = cached.as_deref_mut()
-            && let Some(w) = worn
-        {
-            // A fragment has a single pass. Complete each block across BOTH
-            // layers and every bone before picking its earliest contact by
-            // the ordinary sort order. Later blocks cannot win even a tie.
+        if let Scan::Blocks(consume) = &mut scan {
+            let pair = cached.as_deref_mut().expect("fragment grids");
             pair[0].get(&all_placed[..split]);
             pair[1].get(&all_placed[split..]);
             let layers = [(0, pair[0].grids.as_slice()), (split, pair[1].grids.as_slice())];
-            let mut tested = false;
-            for (block, run) in blades.chunks(BLOCK).enumerate() {
+            // Instants are the primary sort key. Finish every bone of
+            // both layers before yielding any hit in the block. The
+            // seen bitset lives across blocks, while travel() still sees
+            // the full path on either side of a block boundary.
+            let mut blocks = blades.chunks(BLOCK).enumerate();
+            let mut next = 0;
+            let mut hits = std::iter::from_fn(|| loop {
+                if let Some(&hit) = met.get(next) {
+                    next += 1;
+                    return Some(as_met(hit));
+                }
+                let (block, run) = blocks.next()?;
+                met.clear();
+                next = 0;
                 for (offset, grids) in layers {
                     scan_block(&mut met, offset, grids, &blades, false, block, run);
                 }
-                if !tested && let Some(&hit) = met.iter().min_by(|a, b| compare(a, b)) {
-                    tested = true;
-                    let i = hit.3;
-                    if armour(g, i) && i.checked_sub(split).and_then(|j| w.cells[g].get(j)).is_some() {
-                        let share = grid_armour_share_pm(groups[g], split, pair, i, check.travel)
-                            .unwrap_or_else(|| group_armour_share_pm(groups[g], i, check.travel));
-                        check.first_share = Some(share);
-                        if share < check.skid_pm {
-                            // resolve_halted still applies the floor, mark,
-                            // stopping time and momentum as usual.
-                            met.clear();
-                            met.push(hit);
-                            break;
-                        }
-                    }
-                }
-            }
-            continue;
+                met.sort_by(compare);
+            });
+            consume(&mut hits, &instants, pair);
+            return instants;
         }
 
         for (layer, offset, placed) in [(0, 0, &all_placed[..split]), (1, split, &all_placed[split..])] {
@@ -2114,20 +2169,9 @@ fn scan_meetings<const PRUNE: bool>(
         });
     }
     met.sort_by(compare);
-    let met = met
-        .into_iter()
-        .map(|(instant, _, group, index, zone, contact, dent, along_mm, thrusting)| Met {
-            instant,
-            group,
-            index,
-            zone,
-            contact,
-            dent,
-            along_mm,
-            thrusting,
-        })
-        .collect();
-    (met, instants)
+    let Scan::Collect(out) = scan else { unreachable!("a fragment has one group") };
+    out.extend(met.into_iter().map(as_met));
+    instants
 }
 
 /// Solid bodies, slice 3 (whatever meets first): the `meet.*` knobs. The
@@ -12450,12 +12494,13 @@ mod carve_tests {
                     tip: [0, 1, 2].map(|i| mid[i] + axis[i]),
                 }
             });
-            let full = scan_meetings::<false>(
-                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, None, None, grow, None,
+            let mut full = Vec::new();
+            scan_meetings::<false>(
+                &groups, &path, &weapon, THRUST_COS_DEFAULT, None, None, None, grow, Scan::Collect(&mut full),
             );
             let pruned = meetings_in(&groups, &path, &weapon, THRUST_COS_DEFAULT, None);
-            assert_eq!(full.0.is_empty(), height > top, "{axis:?}, {height}");
-            assert_eq!(pruned.0, full.0, "{axis:?}, {height}");
+            assert_eq!(full.is_empty(), height > top, "{axis:?}, {height}");
+            assert_eq!(pruned.0, full, "{axis:?}, {height}");
         }
     }
 
@@ -12559,11 +12604,16 @@ mod carve_tests {
                 &groups, &path, &slug, knobs.thrust_cos, None, Some(&mut grids), Some(w),
             );
             assert!(full.len() > 10);
-            let (met, _, share) = resolution_meetings(
-                &groups, &path, &slug, knobs.thrust_cos, None, Some(&mut grids), Some(w), halt, [620.0, 0.0, 0.0],
+            let mut compared = false;
+            resolution_meetings(
+                &groups, &path, &slug, knobs.thrust_cos, None, Some(&mut grids), Some(w), halt,
+                |contacts, _, _| {
+                    assert_eq!(matches!(contacts, Contacts::Blocks(_)), halt.is_none());
+                    assert!(contacts.eq(full.iter().copied()));
+                    compared = true;
+                },
             );
-            assert_eq!(share, expected_share);
-            assert_eq!(met, if skids { &full[..1] } else { &full[..] });
+            assert!(compared);
             let resolve = |cache: Option<&mut [ContactGrid; 2]>| resolve_halted(
                 &groups, &path, &slug, &attack, &|_, t| mats[&t].clone(), 0, 1000, 0, &knobs,
                 halt, None, Some(w), None, cache,
@@ -12578,6 +12628,7 @@ mod carve_tests {
             assert_eq!(resolve(Some(&mut bound)), cold);
             assert_eq!(resolve(Some(&mut bound)), cold);
             if let Some(expected) = expected_share {
+                assert_eq!(cold.0.angles, [(0, expected)]);
                 let start = w.start[0];
                 assert_eq!(grid_armour_share_pm(groups[0], start, &bound, start, [620.0, 0.0, 0.0]), Some(expected));
             }
@@ -12603,6 +12654,68 @@ mod carve_tests {
         cells.insert(0, skin);
         worn.start[0] += 1;
         check(&cells, &worn, None, None, false);
+    }
+
+    #[test]
+    fn fragment_blocks_match_full_sweeps_and_layer_settlement() {
+        let db = seeded();
+        let slug = arms::seed_weapon(crate::grenade::FRAG_ROUND).unwrap();
+        let attack = attack(&db, "heavy");
+        let mats = materials(&db);
+        let bones = flat();
+        let mut cells = soft_block(VoxelState::Intact);
+        for p in &mut cells {
+            if p.key.x == 17 { p.row.tissue = Tissue::Bone; }
+        }
+        let mut grids: [ContactGrid; 2] = Default::default();
+        for reversed in [false, true] {
+            // A long sweep across several blocks, then back over the same
+            // cells. At y=20 the two rows on the centreline tie.
+            let path = [-120.0, 840.0, -120.0].map(|x| Sample {
+                base: [x - 13.0, 20.0, 0.0],
+                tip: [x, 20.0, 0.0],
+            });
+            if reversed { cells.reverse(); }
+            let groups = [(cells.as_slice(), &bones)];
+            let mut mixed = slug.clone();
+            mixed.zones[0].to_mm = 6;
+            mixed.zones.push(crate::schema::Zone {
+                from_mm: 6, contact: Contact::Edged, ..slug.zones[0].clone()
+            });
+            let mut spiked = slug.clone();
+            spiked.zones[0].spikes = 1;
+            for (weapon, lazy) in [(&slug, true), (&mixed, false), (&spiked, false)] {
+                let mut knobs = default_knobs();
+                // The same zone can stab or hit bluntly. Include a blow
+                // with no admissible contact and one that can travel on.
+                for (cos, floor) in [(820, knobs.floor), (1001, knobs.floor), (820, i64::MAX), (1001, 0)] {
+                    knobs.thrust_cos = cos;
+                    knobs.floor = floor;
+                    let (full, _) = meetings_in(&groups, &path, weapon, cos, None);
+                    assert!(full.len() > 20);
+                    let mut compared = false;
+                    resolution_meetings(
+                        &groups, &path, weapon, cos, None, Some(&mut grids), None, None,
+                        |contacts, _, _| {
+                            assert_eq!(matches!(contacts, Contacts::Blocks(_)), lazy);
+                            assert!(contacts.eq(full.iter().copied()));
+                            compared = true;
+                        },
+                    );
+                    assert!(compared);
+                    let resolve = |cache: Option<&mut [ContactGrid; 2]>| resolve_halted(
+                        &groups, &path, weapon, &attack, &|_, t| mats[&t].clone(),
+                        7500, 1000, 0, &knobs, None, None, None, None, cache,
+                    );
+                    let eager = resolve(None);
+                    assert_eq!(resolve(Some(&mut grids)), eager);
+                    if floor == i64::MAX {
+                        assert!(eager.0.trace.floored);
+                        assert_eq!(eager.0.met, 0);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
