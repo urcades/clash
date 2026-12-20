@@ -2263,6 +2263,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_bots_build_the_same_arena_as_the_match() {
+        use clash_bots::{net, page::place as bot_place};
+        for name in [PLACE, CRYPT_PLACE, GUNS_PLACE] {
+            let _here = crate::place::Here::set(crate::place::index_of(name).unwrap());
+            let frame = crate::place::frame(&[]);
+            let text = crate::place::frame_with_plan(&frame);
+            let Some(net::Msg::Place { blocks, digest, plan, .. }) = net::decode_text(&text) else {
+                panic!("{name} did not reach the bot as a place frame");
+            };
+            let b = bot_place::parse(&plan).and_then(bot_place::build).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!((b.count as i64, i64::from(b.digest)), (blocks, digest), "{name}");
+        }
+    }
+
+    #[test]
     fn bots_leave_room_for_humans_before_refilling() {
         let db = crate::schema::memory();
         let limit = || db.read(|r| crate::tuning::value_in(r, "dm.bots")).unwrap() / 1000;
