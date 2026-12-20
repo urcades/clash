@@ -52,8 +52,8 @@ fn vkey(part: u8, x: i8, y: i8, z: i8) -> i32 {
 impl Vox {
     pub fn put(&mut self, part: u8, x: i8, y: i8, z: i8) {
         let k = vkey(part, x, y, z);
-        if !self.at.contains_key(&k) {
-            self.at.insert(k, self.list.len());
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.at.entry(k) {
+            slot.insert(self.list.len());
             self.list.push((k, u16::from(part), x, y, z));
         }
         self.dirty = true;
@@ -72,22 +72,30 @@ impl Vox {
             return;
         }
         self.dirty = false;
-        self.list.retain(|v| v.1 != u16::MAX);
-        self.at.clear();
-        for (i, v) in self.list.iter().enumerate() {
-            self.at.insert(v.0, i);
+        // put/remove already maintain the key index. A crush, mark or
+        // append leaves it intact. Only a deletion shifts existing rows,
+        // and then only the suffix past the first tombstone needs repair.
+        if self.list.len() != self.at.len() {
+            let first = self.list.iter().position(|v| v.1 == u16::MAX).expect("removed voxel");
+            self.list.retain(|v| v.1 != u16::MAX);
+            for (i, v) in self.list.iter().enumerate().skip(first) {
+                *self.at.get_mut(&v.0).expect("surviving voxel") = i;
+            }
         }
         let n = self.list.len();
         self.body.count = n;
-        self.body.bone = Vec::with_capacity(n);
-        self.local = Vec::with_capacity(3 * n);
+        self.body.bone.clear();
+        self.body.bone.reserve(n);
+        self.local.clear();
+        self.local.reserve(3 * n);
         for &(_, part, x, y, z) in &self.list {
             let (part, y0) = (usize::from(part), f64::from(y));
             let bone = splits.iter().find(|s| s.0 == part && y0 < s.2).map_or(part, |s| s.1);
             self.body.bone.push(bone as u16);
             self.local.extend_from_slice(&[(f64::from(x) * m) as f32, (y0 * m) as f32, (f64::from(z) * m) as f32]);
         }
-        self.body.world = vec![0.0; 3 * n];
+        self.body.world.clear();
+        self.body.world.resize(3 * n, 0.0);
     }
     /// Cut.place(rigid, bones) and placeBody's bounds.
     fn place(&mut self, bones: &[f32], voxel_mm: f64) {
@@ -240,6 +248,8 @@ impl World {
         let v = self.vox.entry(body).or_default();
         v.list.clear();
         v.at.clear();
+        v.at.reserve(voxels.len());
+        v.list.reserve(voxels.len());
         for x in voxels {
             v.put(x.part, x.x, x.y, x.z);
         }
@@ -495,5 +505,45 @@ pub(super) fn live_surface(n: [f64; 3]) -> u8 {
         3
     } else {
         4
+    }
+}
+
+#[cfg(test)]
+mod voxel_tests {
+    use super::*;
+
+    #[test]
+    fn voxel_indices_follow_deletions_and_reused_keys() {
+        let mut v = Vox::default();
+        let mut expected = Vec::new();
+        for z in -12..=12 {
+            v.put(1, 2, 3, z);
+            expected.push(z);
+        }
+        v.rigid(&[], 0.02);
+        let mut era = v.era;
+        for (remove, z) in [(true, 3), (true, 3), (false, 3), (true, -12), (true, 12), (false, 9), (true, 3), (false, 3)] {
+            if remove {
+                v.remove(1, 2, 3, z);
+                expected.retain(|&old| old != z);
+            } else {
+                v.put(1, 2, 3, z);
+                if !expected.contains(&z) { expected.push(z); }
+            }
+            era += 1;
+            v.rigid(&[], 0.02);
+            assert_eq!(v.era, era);
+            assert_eq!(v.at.len(), expected.len());
+            assert_eq!(v.body.count, expected.len());
+            for (i, &z) in expected.iter().enumerate() {
+                assert_eq!(v.at[&vkey(1, 2, 3, z)], i);
+                assert_eq!(v.list[i].4, z);
+                assert_eq!(v.local[3 * i + 2], (f64::from(z) * 0.02) as f32);
+            }
+        }
+        v.remove(1, 2, 3, -1);
+        v.put(1, 2, 3, -1);
+        v.rigid(&[], 0.02);
+        assert_eq!(v.at[&vkey(1, 2, 3, -1)], expected.len() - 1);
     }
 }
