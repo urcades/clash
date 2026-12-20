@@ -465,8 +465,9 @@ impl Commits {
                 }).collect(),
         );
         drop(changes);
-        // Compress large changes outside the listener lock.
-        // A new listener can still lazily request another format.
+        // Prepare the negotiated layouts outside the listener lock.
+        // Deflate is lazy in Outbox::prepared and shared across listeners.
+        // A new listener can still request another layout.
         let (legacy, packed) = {
             let g = lock(&self.listeners);
             (g.iter().any(|l| !l.packed), g.iter().any(|l| l.packed))
@@ -493,7 +494,7 @@ impl Commits {
 
 enum IPhase {
     Pending(Vec<(u64, Vec<ItemId>, bool)>),
-    Live { since: u64, touched: BTreeSet<ItemId>, moved: bool, last_floor: Option<Arc<String>>, fresh_sent: FreshSent },
+    Live { since: u64, touched: BTreeSet<ItemId>, moved: bool, last_floor: Option<Arc<String>>, fresh_sent: Arc<FreshSent> },
 }
 
 struct IListener {
@@ -519,7 +520,7 @@ pub(crate) struct Items {
 pub(crate) struct ItemsMemo {
     all: Option<Vec<(ItemId, Arc<Vec<ItemVoxel>>)>>,
     stored: HashMap<ItemId, Arc<Vec<ItemVoxel>>>,
-    stands: Option<FreshSent>,
+    stands: Option<Arc<FreshSent>>,
     fresh: HashMap<ItemId, Arc<Vec<ItemVoxel>>>,
     builds: HashMap<BodyId, crate::build::Build>,
     floor: Option<Arc<String>>,
@@ -577,11 +578,24 @@ impl ItemsMemo {
         Ok(self.all.clone().unwrap_or_default())
     }
 
-    pub(crate) fn stands(&mut self, r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
-        if self.stands.is_none() {
-            self.stands = Some(s::stand_pieces(r)?);
+    pub(crate) fn stands(&mut self, r: &ArenaRead<'_>) -> fold3::Result<Arc<FreshSent>> {
+        if let Some(stands) = &self.stands {
+            return Ok(stands.clone());
         }
-        Ok(self.stands.clone().unwrap_or_default())
+        let stands = Arc::new(s::stand_pieces_in(r, self)?);
+        self.stands = Some(stands.clone());
+        Ok(stands)
+    }
+
+    // Both stand comparison and fresh voxel generation use the build
+    // from this round's snapshot, once per body regardless of piece count.
+    pub(crate) fn stand_build(&mut self, r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<crate::build::Build> {
+        if let Some(b) = self.builds.get(&body) {
+            return Ok(*b);
+        }
+        let build = crate::growth::formed(r, body)?;
+        self.builds.insert(body, build);
+        Ok(build)
     }
 
     /// Stand piece `item`'s voxels made new, as `what` (its body, suit,
@@ -591,14 +605,7 @@ impl ItemsMemo {
             return Ok(v.clone());
         }
         let (body, suit, piece, _) = what;
-        let build = match self.builds.get(&body) {
-            Some(b) => *b,
-            None => {
-                let b = crate::growth::formed(r, body)?;
-                self.builds.insert(body, b);
-                b
-            }
-        };
+        let build = self.stand_build(r, body)?;
         let v = Arc::new(crate::armour::fresh(&build, suit, piece));
         self.fresh.insert(item, v.clone());
         Ok(v)
@@ -762,7 +769,7 @@ impl Items {
                     moved |= *m;
                 }
             }
-            l.phase = IPhase::Live { since, touched, moved, last_floor: None, fresh_sent: HashMap::new() };
+            l.phase = IPhase::Live { since, touched, moved, last_floor: None, fresh_sent: Arc::default() };
         }
     }
 
@@ -934,7 +941,7 @@ impl Items {
                 v
             };
             if everything {
-                fresh_sent.clear();
+                *fresh_sent = Arc::default();
             }
             if everything || moved || !touched.is_empty() {
                 s::fresh_sends_in(r, &mut sends, fresh_sent, &touched, memo)?;

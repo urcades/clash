@@ -374,7 +374,8 @@ pub(crate) fn floor_with_armour(r: &ArenaRead<'_>) -> fold3::Result<(String, std
 
 /// The armour stand (6d): each stand piece sent as made new, by item, with
 /// what it was made as (its body, suit, piece and that body's shape).
-pub(crate) type FreshSent = std::collections::HashMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
+/// Kept in send order and shared by pages that saw the same snapshot.
+pub(crate) type FreshSent = BTreeMap<ItemId, (BodyId, u8, u8, [i32; 5])>;
 
 /// Weapon damage, slice 7: the whetstone (`at` none) or the anvil (`at`
 /// where the body was last held) on what `body` holds in `hand`, once in
@@ -446,18 +447,23 @@ pub(crate) fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Optio
 /// The armour stand (6d): every piece on a stand that has no voxels
 /// stored, by item, with what it is made as (its body, suit, piece and
 /// that body's shape).
-pub(crate) fn stand_pieces(r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
-    let mut now: FreshSent = std::collections::HashMap::new();
+pub(crate) fn stand_pieces_in(r: &ArenaRead<'_>, memo: &mut crate::feeds::ItemsMemo) -> fold3::Result<FreshSent> {
+    let mut now = FreshSent::new();
     for row in r.items.range(crate::armour::STAND_FIRST..) {
         let (item, i) = row?;
         if let Place::Stand { body, suit, piece } = i.at
             && r.item_voxels.range((item, 0)..=(item, u16::MAX)).next().is_none()
         {
-            let shape = crate::growth::formed(r, body)?.shape_key();
+            let shape = memo.stand_build(r, body)?.shape_key();
             now.insert(item, (body, suit, piece, shape));
         }
     }
     Ok(now)
+}
+
+#[cfg(test)]
+pub(crate) fn stand_pieces(r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
+    stand_pieces_in(r, &mut crate::feeds::ItemsMemo::default())
 }
 
 /// The armour stand (6d): add to `sends` the voxels of every piece on a
@@ -469,25 +475,28 @@ pub(crate) fn stand_pieces(r: &ArenaRead<'_>) -> fold3::Result<FreshSent> {
 pub(crate) fn fresh_sends_in(
     r: &ArenaRead<'_>,
     sends: &mut Vec<(ItemId, Arc<Vec<crate::schema::ItemVoxel>>)>,
-    sent: &mut FreshSent,
+    sent: &mut Arc<FreshSent>,
     touched: &std::collections::BTreeSet<ItemId>,
     memo: &mut crate::feeds::ItemsMemo,
 ) -> fold3::Result<()> {
     let now = memo.stands(r)?;
-    let mut fresh: Vec<(ItemId, Arc<Vec<crate::schema::ItemVoxel>>)> = Vec::new();
-    let mut ids: Vec<ItemId> = now.keys().copied().collect();
-    ids.sort_unstable();
-    for item in ids {
-        let what = now[&item];
+    // An ordinary hit on worn armour leaves all fresh pieces alone.
+    // Still replace an empty send for a touched stand with its fresh cells.
+    if *sent == now && !touched.iter().any(|id| now.contains_key(id))
+        && !sends.iter().any(|(id, _)| now.contains_key(id))
+    {
+        *sent = now;
+        return Ok(());
+    }
+    let mut fresh = Vec::new();
+    for (&item, &what) in now.iter() {
         if sent.get(&item) == Some(&what) && !touched.contains(&item) {
             continue;
         }
         fresh.push((item, memo.fresh(r, item, what)?));
     }
-    let mut gone: Vec<ItemId> = sent.keys().filter(|k| !now.contains_key(k)).copied().collect();
-    gone.sort_unstable();
-    for item in gone {
-        if !sends.iter().any(|(i, _)| *i == item) {
+    for &item in sent.keys() {
+        if !now.contains_key(&item) && !sends.iter().any(|(i, _)| *i == item) {
             sends.push((item, memo.stored_voxels(r, item)?));
         }
     }
@@ -503,7 +512,7 @@ pub(crate) fn fresh_sends_in(
 fn fresh_sends(
     r: &ArenaRead<'_>,
     sends: &mut Vec<(ItemId, Vec<crate::schema::ItemVoxel>)>,
-    sent: &mut FreshSent,
+    sent: &mut Arc<FreshSent>,
     touched: &std::collections::BTreeSet<ItemId>,
 ) -> fold3::Result<()> {
     let mut memo = crate::feeds::ItemsMemo::default();
@@ -2439,10 +2448,20 @@ mod tests {
         assert_eq!(db.read(|r| crate::items::voxels_of(r, helmet)).unwrap(), made);
         assert_eq!(db.read(|r| armour::fresh_of(r, helmet)).unwrap(), None);
         // (the sends: every fresh piece once, then only what changes)
-        let mut sent: FreshSent = std::collections::HashMap::new();
+        let mut sent = Arc::default();
         let mut sends = Vec::new();
         db.read(|r| fresh_sends(r, &mut sends, &mut sent, &Default::default())).unwrap();
         assert_eq!(sends.len(), 111);
+        assert!(sends.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        // Worn damage should not resend the stand. A touched piece on
+        // that same stand still replaces its empty placeholder.
+        let mut worn = vec![(helmet, made.clone())];
+        db.read(|r| fresh_sends(r, &mut worn, &mut sent, &[helmet].into())).unwrap();
+        assert_eq!(worn, vec![(helmet, made)]);
+        let fresh = sends[0].0;
+        let mut touched = vec![(fresh, Vec::new())];
+        db.read(|r| fresh_sends(r, &mut touched, &mut sent, &[fresh].into())).unwrap();
+        assert_eq!(touched, sends[..1]);
         let mut again = Vec::new();
         db.read(|r| fresh_sends(r, &mut again, &mut sent, &Default::default())).unwrap();
         assert!(again.is_empty());
