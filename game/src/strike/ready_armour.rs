@@ -9,6 +9,10 @@ use fold3::schema::{Change, Db, Subscription};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::Duration;
 
+// An intervening burst may publish dozens of commits. Let the worker
+// absorb that backlog instead of making a firing player wait for it.
+const SHOT_COMMITS: usize = 8;
+
 #[derive(Clone, Copy)]
 pub(super) struct Cell {
     pub index: u16,
@@ -59,8 +63,11 @@ impl Pieces {
         }
     }
 
-    fn drain(&mut self) -> Option<()> {
-        while let Some(commit) = self.updates.try_recv().ok()? {
+    fn drain(&mut self, limit: usize) -> Option<()> {
+        for _ in 0..limit {
+            let Some(commit) = self.updates.try_recv().ok()? else {
+                return Some(());
+            };
             self.through = commit.epoch;
             let mut previous = None;
             for ((id, _), _) in commit.changes {
@@ -70,7 +77,9 @@ impl Pieces {
                 }
             }
         }
-        Some(())
+        // A partial drain never certifies a hit, even if the last
+        // message happened to end exactly on the limit.
+        None
     }
 
     pub(super) fn get(&self, item: ItemId) -> Option<&[Cell]> {
@@ -131,7 +140,7 @@ impl ReadyArmour {
                 let request = pending.recv_timeout(Duration::from_millis(250));
                 let Some(db) = weak.upgrade() else { break };
                 let Ok(mut state) = rows.lock() else { break };
-                if state.drain().is_none() {
+                if state.drain(usize::MAX).is_none() {
                     break;
                 }
                 drop(state);
@@ -160,7 +169,7 @@ impl ReadyArmour {
             return None;
         }
         let mut state = self.rows.try_lock().ok()?;
-        state.drain()?;
+        state.drain(SHOT_COMMITS)?;
         Some(state)
     }
 }
@@ -231,7 +240,31 @@ mod tests {
         };
         compare(0, &[]);
         compare(1234, &[]);
+        // Queue unrelated entries ahead of an edit to the cached item.
+        // The writer must fall back rather than use the full but old suit.
+        let extra = (u32::MAX, 0);
         let key = (middle, 0);
+        let v = db.read(|r| r.item_voxels.get(&key)).unwrap().unwrap();
+        for mark in 0..SHOT_COMMITS {
+            let mut row = v.clone();
+            row.mark = mark as u8;
+            db.write(|tx| tx.item_voxels.upsert(extra, row.clone()))
+                .unwrap();
+        }
+        db.write(|tx| tx.item_voxels.remove(&key)).unwrap();
+        db.write(|_| {
+            assert!(ready.current(&db).is_none());
+            Ok(())
+        })
+        .unwrap();
+        compare(401, &[middle]);
+        db.write(|tx| {
+            tx.item_voxels.remove(&extra)?;
+            tx.item_voxels.upsert(key, v.clone())
+        })
+        .unwrap();
+        rows.lock().unwrap().drain(usize::MAX).unwrap();
+        Pieces::warm(&rows, &db, CLONE).unwrap();
         let saved = db.read(|r| r.item_voxels.get(&key)).unwrap().unwrap();
         let result = db.write(|tx| {
             tx.item_voxels.remove(&key)?;
@@ -265,9 +298,7 @@ mod tests {
             .unwrap();
         Pieces::warm(&rows, &db, CLONE).unwrap();
         // Eviction of changes predating the new snapshot is conservative.
-        let mut guard = ready.current(&db).unwrap();
-        guard.drain().unwrap();
-        drop(guard);
+        rows.lock().unwrap().drain(usize::MAX).unwrap();
         Pieces::warm(&rows, &db, CLONE).unwrap();
         let absent: Vec<_> = {
             let live = ready.current(&db).unwrap();
@@ -305,7 +336,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(ready.rows.lock().unwrap().drain().is_some());
+        assert!(ready.rows.lock().unwrap().drain(usize::MAX).is_some());
         assert!(!ready.rows.lock().unwrap().by_item.contains_key(&item));
     }
 }

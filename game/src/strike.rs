@@ -6926,12 +6926,18 @@ fn place_armour(
             }
             *slot = None;
         }
+        let mut previous = None;
+        let mut thickness = (1000, 1000);
         let mut append = |item, v: ready_armour::Cell| -> fold3::Result<()> {
-            let (thick_pm, thick_dent_pm) = if heavy.contains(&item) {
-                (knobs.heavy_pm, knobs.heavy_dent_pm)
-            } else {
-                (1000, 1000)
-            };
+            if previous != Some(item) {
+                previous = Some(item);
+                thickness = if heavy.contains(&item) {
+                    (knobs.heavy_pm, knobs.heavy_dent_pm)
+                } else {
+                    (1000, 1000)
+                };
+            }
+            let (thick_pm, thick_dent_pm) = thickness;
             let i = usize::from(v.material).min(UNKNOWN);
             if mats[i].is_none() {
                 let name = crate::items::MATERIALS.get(i).copied().unwrap_or("");
