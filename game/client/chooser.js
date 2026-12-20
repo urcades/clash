@@ -155,8 +155,10 @@ window.Chooser = (() => {
       if (enter) { s.dm = false; s.guns = false; fitKit(s); next(s); }
       if (code === "KeyD") { s.dm = true; s.guns = false; fitKit(s); next(s); } // (deathmatch, slice 3)
       if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); } // (shellshock: the guns-only match)
-      // (the gun range: its own page, `/?range=1`; from there, back to the ring)
-      if (code === "KeyG" && typeof location !== "undefined") location.href = s.range ? "/" : "/?range=1";
+      // (the gun range: its own page, `/?range=1`; from there, back to the
+      // title. Ed 2026-12-20: its duels are the Shooting Gallery's now, the
+      // crews' night gun yard in the Tower town, found there, not on the title)
+      if (code === "KeyG" && s.range && typeof location !== "undefined") location.href = "/";
       // (beasts, slice 1: the meadow, its own page, `/?meadow=1`; from there, back to the ring)
       if (code === "KeyM" && typeof location !== "undefined") location.href = s.meadow ? "/" : "/?meadow=1";
       // (the tower greybox: its own page, `/?tower=1`; from there, back to the ring)
@@ -521,7 +523,7 @@ window.Chooser = (() => {
 
   const HEADINGS = { title: "CLASH", body: "Select Body", look: "Choose a Look", kit: "Select Starting Class", start: "Start" };
   const HINTS = {
-    title: "Enter: new game · D: deathmatch · S: shellshock (guns only) · G: the gun range · M: the meadow",
+    title: "Enter: new game · D: deathmatch · S: shellshock (guns only) · M: the meadow",
     body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
     look: "↑ ↓ a row · ← → change it · R: random · Enter: choose · Esc: back",
     kit: "← → to look · a number or Enter to choose · or click one · Esc: back",
@@ -571,9 +573,9 @@ window.Chooser = (() => {
     d.dmButton.style.display = title ? "" : "none";
     d.gunsButton.style.display = title ? "" : "none";
     d.rangeButton.style.display = title ? "" : "none";
-    d.rangeButton.textContent = s.range ? "Back to the Ring" : "Gun Range";
+    d.rangeButton.textContent = s.range ? "Back to the Title" : "Gun Range";
     d.rangeButton.title = s.range ? "the melee ring" : "the long lane: gunfights from cover, the loop of the ring";
-    d.rangeButton.style.display = title && !s.meadow && !s.tower ? "" : "none";
+    d.rangeButton.style.display = title && s.range ? "" : "none"; // (the Shooting Gallery is found in the town)
     d.meadowButton.style.display = title && !s.range && !s.tower ? "" : "none";
     d.towerButton.style.display = "none"; // (the Tower is New Game now)
     d.towerButton.textContent = "The Tower";
@@ -583,7 +585,7 @@ window.Chooser = (() => {
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
-    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the title · D: deathmatch · S: shellshock" : s.meadow && title ? "Enter: walk into the meadow · M: back to the title · D: deathmatch · S: shellshock" : s.tower && title ? "Enter: walk into the town · L flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the title" : s.meadow && title ? "Enter: walk into the meadow · M: back to the title · D: deathmatch · S: shellshock" : s.tower && title ? "Enter: walk into the town · L flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
     if (s.range && title) d.heading.textContent = "THE RANGE";
     if (s.meadow && title) d.heading.textContent = "THE MEADOW";
     if (s.tower && title) d.heading.textContent = "THE TOWER";
