@@ -1,5 +1,7 @@
 # How much delay comes from a grenade chain?
 
+The [next pass](performance-primary.md) measures first-hit armour preparation and second-shot queues, then compares two client optimizations.
+
 **In twelve matched Shellshock pairs, median second contact fell from 40.8 to 14.6 ms.** The first rifle shot triggered two grenades, then the client fired again at a requested 90 ms interval. Contact p95 across all rounds in those pairs fell from 40.5 to 26.5 ms. The server returned 142 of 144 contacts within 50 ms, up from 140.
 
 **The trigger-to-confirmation goal is still open.** Counting flight, close-range confirmations within 50 ms rose from 92/108 to 96/108 in matched pairs. The clearest improvement was at 28.3 m without bots. With three bots the median second confirmation reached 49.3 ms, but only 2/4 were within budget. Long-range second contact got worse in the matched comparison. A distant projectile at the current speed spends more than 50 ms in flight alone.
