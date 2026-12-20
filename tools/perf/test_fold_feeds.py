@@ -83,3 +83,24 @@ class LiveTest(unittest.TestCase):
             for i in range(0, 18, 3):
                 group = scenario[i:i + 3]
                 self.assertEqual("/".join(r["build"] for r in group), group[0]["execution_order"])
+
+    def test_matched_summary_requires_same_workload_in_every_selected_build(self):
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        summarize = runpy.run_path(str(Path(__file__).with_name("volley-summary.py")))["summarize"]
+        src = io.StringIO()
+        src.write("server_cpus,humans,bots,height,warmup_ms,valid,pair,build,fragments,completed_burst_hits,first_bursts\n")
+        for pair in (1, 2):
+            for b in ("reference", "empty", "unused"):
+                hits = "60,60,60" if b == "unused" and pair == 2 else "120,120,60 60"
+                src.write(f"0,2,0,1040,1800,1,{pair},{b},{hits}\n")
+        for labels, used in [(("reference", "empty"), 2), (("reference", "empty", "unused"), 1)]:
+            out = io.StringIO()
+            src.seek(0)
+            with patch.dict(summarize.__globals__, metrics=lambda rows: [len(rows)]), redirect_stdout(out):
+                summarize(src, True, builds=labels)
+            records = list(csv.DictReader(io.StringIO(out.getvalue())))
+            double = [r for r in records if r["workload"] == "double"]
+            self.assertEqual([r["build"] for r in double], list(labels))
+            self.assertEqual([int(r["used"]) for r in double], [used] * len(labels))

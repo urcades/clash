@@ -97,8 +97,10 @@ def summarize(file, paired, compare_affinity=False, budget=False, builds=("befor
     seen = set()
     reader = csv.DictReader(file)
     layout = ["nearby"] if "nearby" in (reader.fieldnames or []) else []
-    if len(set(builds)) != 2:
-        raise ValueError("select two different build labels")
+    if len(builds) < 2 or len(set(builds)) != len(builds):
+        raise ValueError("select at least two distinct build labels")
+    if compare_affinity and len(builds) != 2:
+        raise ValueError("an affinity comparison requires exactly two builds")
     available = set()
     for row in reader:
         available.add(row["build"])
@@ -143,9 +145,10 @@ def summarize(file, paired, compare_affinity=False, budget=False, builds=("befor
             selected = [r for r in trials if workload(r) != "invalid" and
                         (label == "all" or workload(r) == label)]
             if paired:
-                before = {r["pair"] for r in selected if r["build"] == builds[0]}
-                after = {r["pair"] for r in selected if r["build"] == builds[1]}
-                selected = [r for r in selected if r["pair"] in before and r["pair"] in after]
+                common = set.intersection(*(
+                    {r["pair"] for r in selected if r["build"] == b} for b in builds
+                ))
+                selected = [r for r in selected if r["pair"] in common]
             if not selected and label != "all":
                 continue
             for build in builds:
@@ -161,12 +164,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", type=argparse.FileType("r"))
     parser.add_argument("--paired", action="store_true",
-                        help="only include pairs where both builds qualify for that row")
+                        help="only include trials where all selected builds qualify for that row")
     parser.add_argument("--compare-affinity", action="store_true",
                         help="match pairs across CPU lists in one --after-server-cpu experiment")
     parser.add_argument("--budget", action="store_true",
                         help="append optimistic CPU budget for a 50 ms second confirmation")
-    parser.add_argument("--builds", nargs=2, default=("before", "after"),
-                        help="select two labels from a comparison of multiple builds")
+    parser.add_argument("--builds", nargs="+", default=("before", "after"),
+                        help="build labels in the desired order (default: before after)")
     args = parser.parse_args()
     summarize(args.file, args.paired, args.compare_affinity, args.budget, args.builds)
