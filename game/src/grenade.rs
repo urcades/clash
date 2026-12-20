@@ -72,29 +72,49 @@ fn said(e: fold3::Error) -> String {
 
 /// `body`'s worn grenades as committed in `r`: (slot, item), by slot.
 pub fn worn(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId)>> {
-    let mut out = Vec::new();
-    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
-        if let Place::Belt { body: b, slot } = item.at
-            && b == body
-            && (FIRST..FIRST + WORN).contains(&slot)
-            && item.weapon == FRAG
-        {
-            out.push((slot, id));
-        }
+    Ok(Belt::read(r, body)?.worn)
+}
+
+/// Grenades from the same committed inventory used to place the armour.
+/// Look up the fuse only when a primed grenade matters.
+#[derive(Default)]
+pub(crate) struct Belt {
+    worn: Vec<(u8, ItemId)>,
+    primed: Option<ItemId>,
+}
+
+impl Belt {
+    fn read(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Self> {
+        Ok(Self::from_items(body, &crate::items::held(r, crate::schema::Holder::Body(body))?))
     }
-    out.sort_unstable();
-    Ok(out)
+
+    pub(crate) fn from_items(body: BodyId, items: &[(ItemId, ItemRow)]) -> Self {
+        let mut belt = Self::default();
+        for (id, item) in items {
+            let Place::Belt { body: b, slot } = item.at else { continue };
+            if b != body || item.weapon != FRAG {
+                continue;
+            }
+            if (FIRST..FIRST + WORN).contains(&slot) {
+                belt.worn.push((slot, *id));
+            } else if slot == PRIMED && belt.primed.is_none() {
+                belt.primed = Some(*id);
+            }
+        }
+        belt.worn.sort_unstable();
+        belt
+    }
+
+    fn fuse(&self, r: &ArenaRead<'_>) -> fold3::Result<Option<(ItemId, Loosed)>> {
+        let Some(id) = self.primed else { return Ok(None) };
+        Ok(r.loosed.get(&id)?.map(|l| (id, l)))
+    }
 }
 
 /// `body`'s primed grenade, in its hand or dropped (its `loosed` speed
 /// [`DROPPED`]), as committed in `r`: the item and its `loosed` row.
 pub fn primed(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, Loosed)>> {
-    for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
-        if item.at == (Place::Belt { body, slot: PRIMED }) && item.weapon == FRAG {
-            return Ok(r.loosed.get(&id)?.map(|l| (id, l)));
-        }
-    }
-    Ok(None)
+    Belt::read(r, body)?.fuse(r)
 }
 
 /// `body`'s worn grenades are `n` (up to [`WORN`]): one it has stays, one
@@ -701,10 +721,14 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
 /// is reached. `contacts` are the voxels it reached (part, cell) with
 /// where each lies in the world (mm).
 pub fn hit_on_body(r: &ArenaRead<'_>, body: BodyId, contacts: &[(crate::schema::PartIx, [i16; 3], [f32; 3])]) -> fold3::Result<Vec<(ItemId, [i32; 3])>> {
+    hit_on_belt(r, &Belt::read(r, body)?, contacts)
+}
+
+pub(crate) fn hit_on_belt(r: &ArenaRead<'_>, belt: &Belt, contacts: &[(crate::schema::PartIx, [i16; 3], [f32; 3])]) -> fold3::Result<Vec<(ItemId, [i32; 3])>> {
     use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND};
     let mut out = Vec::new();
     let v = f64::from(crate::voxels::VOXEL_MM);
-    for (slot, item) in worn(r, body)? {
+    for &(slot, item) in &belt.worn {
         let at = SLOT_MM[usize::from(slot - FIRST)].map(|c| (f64::from(c) / v).round() as i32);
         if let Some((_, _, w)) = contacts.iter().find(|(p, c, _)| {
             *p == HIPS && (0..3).all(|k| (i32::from(c[k]) - at[k]).abs() <= HIT_CELLS)
@@ -712,7 +736,7 @@ pub fn hit_on_body(r: &ArenaRead<'_>, body: BodyId, contacts: &[(crate::schema::
             out.push((item, w.map(|c| c as i32)));
         }
     }
-    if let Some((item, l)) = primed(r, body)?
+    if let Some((item, l)) = belt.fuse(r)?
         && l.speed_mm_s != DROPPED
         && let Some((_, _, w)) = contacts.iter().find(|(p, _, _)| matches!(*p, LEFT_HAND | LEFT_FINGERS | RIGHT_HAND | RIGHT_FINGERS))
     {
@@ -728,12 +752,19 @@ pub const GRAZE_MM: f64 = 45.0;
 /// past body `body` posed by `bones`: the worn grenades it passes within
 /// [`GRAZE_MM`] of (over armour or not), (item, where, mm).
 pub fn grazed(r: &ArenaRead<'_>, body: BodyId, bones: &crate::strike::Bones, path: &[[f64; 3]]) -> fold3::Result<Vec<(ItemId, [i32; 3])>> {
-    let mut out = Vec::new();
     if path.len() < 2 {
-        return Ok(out);
+        return Ok(Vec::new());
+    }
+    Ok(grazed_on_belt(&Belt::read(r, body)?, bones, path))
+}
+
+pub(crate) fn grazed_on_belt(belt: &Belt, bones: &crate::strike::Bones, path: &[[f64; 3]]) -> Vec<(ItemId, [i32; 3])> {
+    let mut out = Vec::new();
+    if path.len() < 2 || belt.worn.is_empty() {
+        return out;
     }
     let m = &bones[crate::rig::bone_of(crate::anatomy::HIPS, 0)];
-    for (slot, item) in worn(r, body)? {
+    for &(slot, item) in &belt.worn {
         let l = SLOT_MM[usize::from(slot - FIRST)].map(f64::from);
         let w = [0, 1, 2].map(|i| f64::from(m[i]) * l[0] + f64::from(m[4 + i]) * l[1] + f64::from(m[8 + i]) * l[2] + f64::from(m[12 + i]));
         let near = path.windows(2).any(|s| {
@@ -747,7 +778,7 @@ pub fn grazed(r: &ArenaRead<'_>, body: BodyId, bones: &crate::strike::Bones, pat
             out.push((item, w.map(|c| c as i32)));
         }
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
@@ -756,6 +787,26 @@ mod tests {
     use crate::bodies::{CLONE, PLAYER};
 
     const T0: u64 = 1_000_000;
+
+    #[test]
+    fn belt_keeps_slot_then_item_order_and_the_first_primed_grenade() {
+        let item = |weapon: &str, body, slot| ItemRow {
+            weapon: weapon.into(),
+            home: -1,
+            at: Place::Belt { body, slot },
+        };
+        let belt = Belt::from_items(CLONE, &[
+            (1, item(FRAG, CLONE, FIRST + 1)),
+            (2, item(FRAG, CLONE, FIRST)),
+            (3, item(FRAG, CLONE, FIRST)),
+            (4, item(FRAG, PLAYER, FIRST)),
+            (5, item(crate::bandage::ROLL, CLONE, FIRST)),
+            (6, item(FRAG, CLONE, PRIMED)),
+            (7, item(FRAG, CLONE, PRIMED)),
+        ]);
+        assert_eq!(belt.worn, vec![(FIRST, 2), (FIRST, 3), (FIRST + 1, 1)]);
+        assert_eq!(belt.primed, Some(6));
+    }
 
     fn alive(db: &Db<Arena>, body: BodyId) -> bool {
         db.read(|r| crate::caps::read(r, body)).map(|(_, c)| c & (1 << crate::caps::ALIVE) != 0).unwrap()

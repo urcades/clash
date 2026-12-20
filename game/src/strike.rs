@@ -3518,7 +3518,8 @@ fn apply_as(
         // are its voxels alone, exactly as before)
         if let Some(t) = &mut timer { t.before_armour(); }
         let layers = batch.as_deref_mut().map(|b| &mut b.layers);
-        let (armoured, mut worn) = place_armour(&r, &placed_bodies, layers)?;
+        let inventories = target_items(&r, &placed_bodies)?;
+        let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
@@ -4289,7 +4290,8 @@ fn apply_as(
                 let (split, gone, made) = freed.commit(tx, req, &outcome, &sever_knobs, now_ms, &mut tissue)?;
                 removed += gone;
                 // (the bow: an arrow lodged in it goes with its part)
-                if !crate::shot::lodged_in(&tx.read(), *body)?.is_empty() {
+                let lodged = &inventories[body].lodged;
+                if !lodged.is_empty() {
                     let mut owner: Vec<Option<BodyId>> = vec![None; cells.len()];
                     for &i in &split.kept {
                         owner[i] = Some(*body);
@@ -4304,7 +4306,7 @@ fn apply_as(
                         .zip(surviving_positions(placed, cells))
                         .map(|(c, world)| (c.key.clone(), world))
                         .collect();
-                    crate::shot::follow_cut(tx, *body, &at, &owner)?;
+                    crate::shot::follow_cut_with(tx, *body, lodged, &at, &owner)?;
                 }
                 let opened: Vec<(VoxelKey, Tissue, Contact)> = outcome
                     .effects
@@ -4577,7 +4579,7 @@ fn apply_as(
                     ledger.cut_bands(&tx.read(), *body, k.part, k.y)?;
                 }
             }
-            for (slot, roll) in crate::bandage::belt_of(&tx.read(), *body)? {
+            for &(slot, roll) in &inventories[body].rolls {
                 let at = crate::bandage::SLOT_MM[slot as usize].map(|v| (v as f64 / f64::from(crate::voxels::VOXEL_MM)).round() as i32);
                 let near: Vec<Contact> = mine
                     .iter()
@@ -4622,7 +4624,7 @@ fn apply_as(
             if contacts.is_empty() {
                 continue;
             }
-            for hit in crate::grenade::hit_on_body(&tx.read(), *body, &contacts)? {
+            for hit in crate::grenade::hit_on_belt(&tx.read(), &inventories[body].grenades, &contacts)? {
                 set_off.borrow_mut().push(hit);
             }
         }
@@ -4635,7 +4637,7 @@ fn apply_as(
             };
             let tips: Vec<[f64; 3]> = req.path[..=upto.min(last)].iter().map(|p| p.tip.map(f64::from)).collect();
             for (body, _, bones, _) in &placed_bodies {
-                for hit in crate::grenade::grazed(&tx.read(), *body, bones, &tips)? {
+                for hit in crate::grenade::grazed_on_belt(&inventories[body].grenades, bones, &tips) {
                     if !set_off.borrow().iter().any(|(i, _)| *i == hit.0) {
                         set_off.borrow_mut().push(hit);
                     }
@@ -4656,7 +4658,7 @@ fn apply_as(
             let path: Vec<([f64; 3], [f64; 3])> =
                 req.path[..=upto.min(last)].iter().map(|p| (p.base.map(f64::from), p.tip.map(f64::from))).collect();
             for (body, _, bones, _) in &placed_bodies {
-                let ins = crate::lodged::arrows_in(&tx.read(), *body)?;
+                let ins = crate::lodged::arrows_from(&inventories[body].lodged);
                 let mut shafts = Vec::new();
                 for a in &ins {
                     if crate::lodged::snapped(&tx.read(), a.arrow)? {
@@ -6705,11 +6707,55 @@ fn parried_opening(
     Ok(parry::open_ms(weight, grip, pk))
 }
 
-/// The first weapon held by a posed target that the blade meets along the
-/// path (the earliest meeting; between equals, the target named first,
-/// then its left hand): the body, what it holds there, where it is placed
-/// (its solid, which says how many hands hold it), and the meeting. The blade's zones are `weapon`'s (the shape
-/// it strikes with).
+/// These lookups all use the committed state at the start of this strike.
+/// Keep one inventory per body until the write returns. Live item checks
+/// still use the transaction, and a nested explosion starts a fresh read.
+#[derive(Default)]
+struct TargetItems {
+    armour: Vec<ItemId>,
+    heavy: HashSet<ItemId>,
+    rolls: Vec<(u8, ItemId)>,
+    grenades: crate::grenade::Belt,
+    lodged: Vec<(ItemId, crate::schema::ItemRow)>,
+}
+
+fn target_items(
+    r: &ArenaRead<'_>,
+    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+) -> fold3::Result<FxMap<BodyId, TargetItems>> {
+    let mut by_body = FxMap::default();
+    for (body, ..) in placed_bodies {
+        if by_body.contains_key(body) {
+            continue;
+        }
+        let held = crate::items::held(r, crate::schema::Holder::Body(*body))?;
+        let mut mine = TargetItems {
+            grenades: crate::grenade::Belt::from_items(*body, &held),
+            ..TargetItems::default()
+        };
+        // Armour and lodged items stay in item ID order. Belt rolls are
+        // visited in slot order, breaking ties by ID as in bandage::belt_of.
+        for (id, row) in held {
+            match row.at {
+                Place::Armour { body: b, .. } if b == *body => {
+                    mine.armour.push(id);
+                    if row.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
+                        mine.heavy.insert(id);
+                    }
+                }
+                Place::Belt { body: b, slot } if b == *body && row.weapon == crate::bandage::ROLL => {
+                    mine.rolls.push((slot, id));
+                }
+                Place::Lodged { body: b, .. } if b == *body => mine.lodged.push((id, row)),
+                _ => {}
+            }
+        }
+        mine.rolls.sort_unstable();
+        by_body.insert(*body, mine);
+    }
+    Ok(by_body)
+}
+
 /// Items as matter, slice 3a-2: for each placed body, its voxels followed
 /// by the armour it wears placed with its bones (`None` when it wears none,
 /// so its group is its voxels alone), and what each armour voxel is.
@@ -6717,27 +6763,9 @@ fn parried_opening(
 fn place_armour(
     r: &ArenaRead<'_>,
     placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    inventories: &FxMap<BodyId, TargetItems>,
     mut cache: Option<&mut Option<fragment_armour::Layers>>,
 ) -> fold3::Result<(Vec<Option<Vec<Placed>>>, Option<Worn>)> {
-    let mut by_body: HashMap<BodyId, Vec<ItemId>> = HashMap::new();
-    let mut heavy: HashSet<ItemId> = HashSet::new();
-    // (performance pass, slice 4: the placed bodies' items, not every item)
-    for (b, ..) in placed_bodies {
-        if by_body.contains_key(b) {
-            continue;
-        }
-        let mine = by_body.entry(*b).or_default();
-        for (id, i) in crate::items::held(r, crate::schema::Holder::Body(*b))? {
-            if let Place::Armour { body, .. } = i.at
-                && body == *b
-            {
-                mine.push(id);
-                if i.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
-                    heavy.insert(id);
-                }
-            }
-        }
-    }
     let knobs = ArmourKnobs::read(r)?;
     let mut out = Vec::new();
     let (mut start, mut cells) = (Vec::new(), Vec::new());
@@ -6747,12 +6775,13 @@ fn place_armour(
         start.push(placed.len());
         let mut mine = Vec::new();
         let mut all: Option<Vec<Placed>> = None;
-        let items = by_body[body].as_slice();
+        let items = inventories[body].armour.as_slice();
+        let heavy = &inventories[body].heavy;
         if placed_bodies.len() == 1
             && let Some(slot) = cache.as_deref_mut()
             && let Some(layers) = slot
         {
-            if let Some((all, mine)) = layers.refresh(r, *body, bones, items, &heavy, knobs, placed) {
+            if let Some((all, mine)) = layers.refresh(r, *body, bones, items, heavy, knobs, placed) {
                 any = !mine.is_empty();
                 out.push(any.then_some(all));
                 cells.push(mine);
@@ -6798,7 +6827,7 @@ fn place_armour(
             && let Some(slot) = cache.as_deref_mut()
             && all.is_some()
         {
-            *slot = fragment_armour::Layers::capture(r, *body, bones, items, &heavy, knobs, &mats);
+            *slot = fragment_armour::Layers::capture(r, *body, bones, items, heavy, knobs, &mats);
         }
         out.push(all);
         cells.push(mine);

@@ -832,7 +832,18 @@ pub fn follow_cut(
     cells: &[(crate::schema::VoxelKey, [f32; 3])],
     owner: &[Option<BodyId>],
 ) -> fold3::Result<()> {
-    for (id, row) in lodged_in(&tx.read(), body)? {
+    let lodged = lodged_in(&tx.read(), body)?;
+    follow_cut_with(tx, body, &lodged, cells, owner)
+}
+
+pub(crate) fn follow_cut_with(
+    tx: &mut ArenaWrite<'_>,
+    body: BodyId,
+    lodged: &[(ItemId, ItemRow)],
+    cells: &[(crate::schema::VoxelKey, [f32; 3])],
+    owner: &[Option<BodyId>],
+) -> fold3::Result<()> {
+    for (id, row) in lodged {
         let Place::Lodged { part, cell, dir, .. } = row.at else { continue };
         let near = cells
             .iter()
@@ -853,7 +864,7 @@ pub fn follow_cut(
             },
             None => continue,
         };
-        tx.items.upsert(id, ItemRow { at, ..row })?;
+        tx.items.upsert(*id, ItemRow { at, ..row.clone() })?;
     }
     Ok(())
 }
