@@ -618,6 +618,7 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
             Ok(ids)
         });
         let Ok(frags) = made else { continue };
+        let mut batch = crate::strike::FragmentBatch::new(db);
         for (&(d, t, speed), &frag) in shots.iter().zip(&frags) {
             // a fragment: a slug in flight (slowed by how far it came), its
             // line through the body
@@ -648,10 +649,11 @@ pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u6
                 weapons: Vec::new(),
                 hand: None,
             };
-            if crate::strike::apply_give_in(db, Some(frag), &req, now_ms).is_ok() {
+            if batch.strike(frag, &req, now_ms).is_ok() {
                 struck += 1;
             }
         }
+        batch.finish();
         // (spent: whatever is left of them goes)
         let _ = db.write(|tx| {
             for &frag in &frags {

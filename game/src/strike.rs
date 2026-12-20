@@ -2634,7 +2634,7 @@ pub fn apply_winded(
     now_ms: u64,
     roll_pm: i32,
 ) -> Result<Struck, String> {
-    apply_as(db, req, winds, now_ms, roll_pm, false, None, None, None, false, None)
+    apply_as(db, req, winds, now_ms, roll_pm, false, None, None, None, false, None, None)
 }
 
 /// A live contact (the force model, slice 1; see [`crate::live`]): the
@@ -2674,7 +2674,7 @@ pub fn apply_live(db: &Db<Arena>, req: &Request, winds: &Winds, now_ms: u64) -> 
     if req.charge_pm != 0 {
         return Err("a live contact has no charge".into());
     }
-    apply_as(db, req, winds, now_ms, 1000, true, None, None, None, false, None)
+    apply_as(db, req, winds, now_ms, 1000, true, None, None, None, false, None, None)
 }
 
 /// (The flail, slice 3) A flail line's claim beside the head's path: the
@@ -2735,7 +2735,7 @@ pub fn apply_flail(
     }
     let mut head = req.clone();
     head.path = crate::flail::head_path(claim);
-    apply_as(db, &head, winds, now_ms, 1000, true, None, None, Some(FlailBlow { haft: &req.path, claim }), false, None)
+    apply_as(db, &head, winds, now_ms, 1000, true, None, None, Some(FlailBlow { haft: &req.path, claim }), false, None, None)
 }
 
 /// The bow (ranged, part 1, slice 1): the arrow `arrow`, loosed by
@@ -2806,7 +2806,7 @@ pub(crate) fn apply_shot_with_reply(
             return Err("a shot has no charge".into());
         }
     }
-    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false, reply)
+    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false, reply, None)
 }
 
 /// (Crippling) A body gives in (`crate::givein`): its own round (`shot`)
@@ -2814,7 +2814,29 @@ pub(crate) fn apply_shot_with_reply(
 /// shot it is quiet, and none of a striker's own checks are made (a
 /// flinched, retching or knocked-open body may still give in).
 pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms: u64) -> Result<Struck, String> {
-    apply_as(db, req, &Winds::full(), now_ms, 1000, false, shot, None, None, true, None)
+    apply_as(db, req, &Winds::full(), now_ms, 1000, false, shot, None, None, true, None, None)
+}
+
+/// A single burst against one target. Each fragment still sees the latest
+/// committed body and runs all the same checks as apply_give_in.
+pub(crate) struct FragmentBatch<'db> {
+    db: &'db Db<Arena>,
+    placement: pose::FragmentPlacement<'db>,
+    cost: crate::benchstat::StrikeCost,
+}
+
+impl<'db> FragmentBatch<'db> {
+    pub(crate) fn new(db: &'db Db<Arena>) -> Self {
+        Self { db, placement: pose::FragmentPlacement::new(db), cost: Default::default() }
+    }
+
+    pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<Struck, String> {
+        apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self))
+    }
+
+    pub(crate) fn finish(self) {
+        self.cost.report("fragments");
+    }
 }
 
 /// The arena, slice 2: the word a landing's `strikes` row (and a death
@@ -2884,7 +2906,7 @@ pub fn apply_landing_at(
         weapons: Vec::new(),
         hand: None,
     };
-    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None)
+    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, None)
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
@@ -2902,6 +2924,7 @@ fn apply_as(
     flail: Option<FlailBlow<'_>>,
     give_in: bool,
     reply: Option<&dyn Fn(&Struck)>,
+    mut batch: Option<&mut FragmentBatch<'_>>,
 ) -> Result<Struck, String> {
     // (the flail, slice 3: a head may come back at its own wielder)
     // (crippling: and a body giving in strikes itself)
@@ -2937,7 +2960,9 @@ fn apply_as(
     let mut line: Option<String> = None;
     // (crippling, round 2: the hand grenades the blow sets off, once written)
     let set_off: std::cell::RefCell<Vec<(ItemId, [i32; 3])>> = std::cell::RefCell::new(Vec::new());
+    let mut timer = crate::benchstat::StrikeTimer::start();
     let done = db.write(|tx| {
+        if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
         // All stages read the same committed rules. Materialize them once
         // under the writer, including any overrides made since the last hit.
@@ -3013,7 +3038,10 @@ fn apply_as(
                     let pose = pose.clamped();
                     posed.push((t.body, pose));
                     let bones = rig::matrices(&pose);
-                    let placed = pose::place_with(&r, t.body, &bones)?;
+                    let placed = match batch.as_deref_mut() {
+                        Some(b) => b.placement.place(db, tx, t.body, &pose, &bones)?,
+                        None => pose::place_with(&r, t.body, &bones)?,
+                    };
                     placed_bodies.push((
                         t.body,
                         placed,
@@ -3382,6 +3410,7 @@ fn apply_as(
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
         let (armoured, mut worn) = place_armour(&r, &placed_bodies)?;
+        if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
         if point_led
@@ -3888,6 +3917,7 @@ fn apply_as(
         // (not counted in the reply's `removed` and `crushed`: what the
         // blade did)
         let driven = driven_in(&mut outcome, &placed_bodies, &r, &values)?;
+        if let Some(t) = &mut timer { t.carved(); }
         let blade_did = outcome.effects.len() - driven;
         // (items as matter, slice 3a-2) what the blow did to worn armour,
         // and to the weapon armour turned (once per body, where it met)
@@ -4941,6 +4971,7 @@ fn apply_as(
             }
             .line(&tx.read())?);
         }
+        if let Some(t) = &mut timer { t.leaving(); }
         Ok(Struck {
             id: id.raw(),
             removed,
@@ -4962,9 +4993,11 @@ fn apply_as(
     });
     // Fold3 can reject a write after the closure returns. Send only on commit.
     if let Ok(struck) = &done {
+        let cost = timer.map(crate::benchstat::StrikeTimer::committed);
         if let Some(reply) = reply {
             reply(struck);
         }
+        if let Some(cost) = cost { cost.record(batch.map(|b| &mut b.cost)); }
         if let Some(line) = line {
             crate::blowlog::write(&line);
         }

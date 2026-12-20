@@ -207,3 +207,82 @@ fn judged_in(melee: bool, took: Duration) {
     drop(s);
     println!("{line}");
 }
+
+/// Wall time between transaction boundaries. Entry includes Fold3 setup
+/// and lock acquisition. The tail includes local drops and commit hooks.
+/// Neither interval implies time on CPU or time spent on a particular lock.
+#[derive(Default)]
+pub(crate) struct StrikeCost {
+    begin: Duration,
+    setup: Duration,
+    contact: Duration,
+    damage: Duration,
+    tail: Duration,
+    count: usize,
+    max: Duration,
+}
+
+impl StrikeCost {
+    fn add(&mut self, cost: Self) {
+        self.begin += cost.begin;
+        self.setup += cost.setup;
+        self.contact += cost.contact;
+        self.damage += cost.damage;
+        self.tail += cost.tail;
+        self.count += cost.count;
+        self.max = self.max.max(cost.max);
+    }
+
+    pub fn record(self, batch: Option<&mut Self>) {
+        if let Some(sum) = batch {
+            sum.add(self);
+        } else if self.max >= Duration::from_millis(25) {
+            self.report("slow strike");
+        }
+    }
+
+    pub fn report(&self, what: &str) {
+        if self.count != 0 {
+            println!(
+                "stats: {what} n={} begin={}µs setup={}µs contact={}µs damage={}µs tail={}µs max={}µs",
+                self.count, us(self.begin), us(self.setup), us(self.contact), us(self.damage), us(self.tail), us(self.max)
+            );
+        }
+    }
+}
+
+pub(crate) struct StrikeTimer {
+    start: Instant,
+    entered: Instant,
+    placed: Instant,
+    carved: Instant,
+    leaving: Instant,
+}
+
+impl StrikeTimer {
+    pub fn start() -> Option<Self> {
+        on().then(|| {
+            let start = Instant::now();
+            Self { start, entered: start, placed: start, carved: start, leaving: start }
+        })
+    }
+    pub fn entered(&mut self) { self.entered = Instant::now(); }
+    pub fn placed(&mut self) { self.placed = Instant::now(); }
+    pub fn carved(&mut self) { self.carved = Instant::now(); }
+    pub fn leaving(&mut self) { self.leaving = Instant::now(); }
+
+    /// Successful writes only. Print outside the writer and combine an
+    /// entire fragment series into one line to avoid perturbing its timing.
+    pub fn committed(self) -> StrikeCost {
+        let end = Instant::now();
+        StrikeCost {
+            begin: self.entered - self.start,
+            setup: self.placed - self.entered,
+            contact: self.carved - self.placed,
+            damage: self.leaving - self.carved,
+            tail: end - self.leaving,
+            count: 1,
+            max: end - self.start,
+        }
+    }
+}
