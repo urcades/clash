@@ -21,11 +21,12 @@ def stats(log, name):
             yield {k: int(v) for k, v in re.findall(r"([a-z_]+)=(\d+)", line)}
 
 
-def run(build, pair, binary, seed, scenario):
+def run(build, pair, binary, seed, scenario, close):
     humans, bots, height = map(int, scenario.split(","))
     env = dict(os.environ, SERVER_BIN=str(binary.resolve()), SEED_BIN=str(seed.resolve()),
                FIXED_SEATS="1", HUMANS=str(humans), BOTS=str(bots), HEIGHT_MM=str(height),
-               KIND="0", WINDOW_MS="6500" if bots else "5500", QUIET="0")
+               KIND="0", WINDOW_MS="6500" if bots else "5500", QUIET="0",
+               CLOSE_SEATS=str(int(close)))
     trial = subprocess.run(["bash", "tools/perf/shellshock.sh"], env=env,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     match = re.search(r"^Benchmark files in (.+)$", trial.stderr, re.M)
@@ -44,7 +45,9 @@ def run(build, pair, binary, seed, scenario):
                            f"launcher exit {trial.returncode}"))
     if "panicked at" in log:
         errors.append("server panic")
-    if result and result["startPoses"][:2] != [[1, -14144, 3000, 71106, -196], [2, 71106, 3000, 14144, 1374]]:
+    expected = ([[1, 60281, 3000, 40278, 393], [2, 71106, 3000, 14144, 1963]] if close else
+                [[1, -14144, 3000, 71106, -196], [2, 71106, 3000, 14144, 1374]])
+    if result and result["startPoses"][:2] != expected:
         errors.append("different starting positions")
     # Reject incomplete volleys before using response order to identify rounds.
     shots = [s for s in stats(log, "shot") if s["body"] == 1]
@@ -61,7 +64,10 @@ def run(build, pair, binary, seed, scenario):
                ack_count=len(result.get("fired", [])), shot_count=len(result.get("shot", [])),
                pose_gap_p95_ms=result.get("poseGapMs", {}).get("p95", ""),
                first_change_ms=round(result["firstChangeMs"], 3) if "firstChangeMs" in result else "",
-               bot_cpu_ms=round(sum(result["botMs"]), 2) if result else "")
+               bot_cpu_ms=round(sum(result["botMs"]), 2) if result else "",
+               range_mm=28287 if close else 102529,
+               server_cpu_ms=round(result["cpuPct"] * result["wallMs"] / 100) if result else "",
+               runnable_ms=round(result["runQueue"]["totalMs"], 2) if result else "")
     for key in ("setup", "contact", "damage", "tail", "armour"):
         row[f"{key}_us"] = sum(f[key] for f in fragments)
     for i in range(2):
@@ -79,6 +85,8 @@ if __name__ == "__main__":
     for name in ("before", "after", "seed"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--case", action="append")
+    parser.add_argument("--close", action="store_true",
+                        help="use adjacent Yard spawns, 28.3 m apart instead of 102.5 m")
     parser.add_argument("--pairs", type=int, default=4)
     args = parser.parse_args()
     for path in (args.before, args.after, args.seed):
@@ -89,7 +97,7 @@ if __name__ == "__main__":
     for pair in range(1, args.pairs + 1):
         for case in args.case or ["2,3,1050"]:
             for name, server in builds:
-                row = run(name, pair, server, args.seed, case)
+                row = run(name, pair, server, args.seed, case, args.close)
                 if writer is None:
                     writer = csv.DictWriter(sys.stdout, fieldnames=list(row), lineterminator="\n")
                     writer.writeheader()

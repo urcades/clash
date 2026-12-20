@@ -33,21 +33,25 @@ def metrics(rows):
             sum(t <= 50 for t in contacts), len(contacts),
             sum(float(r["shot_2_ms"]) <= 50 for r in rows),
             middle("shot1_followup_cpu_us"), middle("shot1_followup_runnable_us"),
-            middle("tail_us"), middle("fired_2_ms"), middle("bot_cpu_ms")]
+            middle("tail_us"), middle("fired_2_ms"), middle("bot_cpu_ms"),
+            middle("confirmation_1_ms"), sum(float(r["confirmation_2_ms"]) <= 50 for r in rows),
+            middle("server_cpu_ms"), middle("runnable_ms")]
 
 
 def summarize(file, paired):
     groups = defaultdict(list)
     for row in csv.DictReader(file):
         key = tuple(row[k] for k in ("server_cpus", "humans", "bots", "height", "warmup_ms"))
+        key += (row.get("range_mm", "102529"),)
         groups[key].append(row)
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "build",
+    writer.writerow(["server_cpus", "humans", "bots", "height", "warmup_ms", "range_mm", "build",
                      "attempts", "valid", "workload", "used", "contact1_ms", "change_ms",
                      "contact2_ms", "confirmation2_ms", "followup1_ms", "dispatch2_ms",
                      "reply2_ms", "pooled_contact_p95_ms", "within_50ms", "contacts",
                      "contact2_within_50ms", "followup1_cpu_ms", "followup1_runnable_ms",
-                     "fragment_tails_ms", "fire_ack2_ms", "bot_cpu_ms"])
+                     "fragment_tails_ms", "fire_ack2_ms", "bot_cpu_ms", "confirmation1_ms",
+                     "confirmation2_within_50ms", "server_cpu_ms", "runnable_ms"])
     for key, trials in sorted(groups.items()):
         for label in ["all", "double", "none", "other"]:
             selected = [r for r in trials if workload(r) != "invalid" and
