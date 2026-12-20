@@ -401,6 +401,43 @@ pub fn directions(seed: u64) -> Vec<[f64; 3]> {
         .collect()
 }
 
+// Posed voxels arrive in part and cell order. Consecutive groups often
+// fit a small box even for a moving limb. Two levels of boxes skip most
+// of the 3,000 × voxel tests without sorting or changing the contact test.
+const LEAF: usize = 16;
+const GROUP: usize = 16;
+struct Bounds {
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+impl Bounds {
+    fn empty() -> Self {
+        Self { lo: [f64::MAX; 3], hi: [f64::MIN; 3] }
+    }
+
+    fn include(&mut self, other: &Bounds) {
+        for k in 0..3 {
+            self.lo[k] = self.lo[k].min(other.lo[k]);
+            self.hi[k] = self.hi[k].max(other.hi[k]);
+        }
+    }
+
+    fn crosses(&self, inv: [f64; 3], limit: f64) -> bool {
+        let (mut enter, mut leave) = (0.0f64, limit);
+        for k in 0..3 {
+            let a = self.lo[k] * inv[k];
+            let b = self.hi[k] * inv[k];
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+            if enter > leave {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 /// Which fragments of `dirs` from `at` meet the voxels `placed` (world
 /// mm), nearest first along each: (direction, how far it meets, mm). A
 /// fragment going down meets the floor under `at` first (`floor_mm`
@@ -418,13 +455,40 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
             hi[k] = hi[k].max(f64::from(p[k]) + FRAG_MEET_MM);
         }
     }
+    let near = [0, 1, 2].map(|k| ((lo[k] - at[k]).powi(2)).min((hi[k] - at[k]).powi(2))).iter().sum::<f64>().sqrt();
+    // Boxes relative to the blast. The extra 0.01 mm conservatively pads
+    // the broad phase against reciprocal rounding near a tangent.
+    let pad = FRAG_MEET_MM + 0.01;
+    let leaves: Vec<_> = placed
+        .chunks(LEAF)
+        .map(|points| {
+            let mut bounds = Bounds::empty();
+            for p in points {
+                for k in 0..3 {
+                    let v = f64::from(p[k]) - at[k];
+                    bounds.lo[k] = bounds.lo[k].min(v - pad);
+                    bounds.hi[k] = bounds.hi[k].max(v + pad);
+                }
+            }
+            bounds
+        })
+        .collect();
+    let groups: Vec<_> = leaves
+        .chunks(GROUP)
+        .map(|chunk| {
+            let mut bounds = Bounds::empty();
+            for child in chunk {
+                bounds.include(child);
+            }
+            bounds
+        })
+        .collect();
     let mut out = Vec::new();
     for d in dirs {
         // (spent in the floor before it gets anywhere: down further than
         // the burst is above the floor)
         if d[1] < 0.0 {
             let to_floor = floor_mm / -d[1];
-            let near = [0, 1, 2].map(|k| ((lo[k] - at[k]).powi(2)).min((hi[k] - at[k]).powi(2))).iter().sum::<f64>().sqrt();
             if to_floor < near.min(FRAG_REACH_MM) * 0.5 {
                 continue;
             }
@@ -446,15 +510,29 @@ pub fn meets(at: [f64; 3], dirs: &[[f64; 3]], placed: &[[f32; 3]], floor_mm: f64
             continue;
         }
         let mut best = f64::MAX;
-        for p in placed {
-            let w = [0, 1, 2].map(|k| f64::from(p[k]) - at[k]);
-            let t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
-            if t <= 0.0 || t >= best || t > FRAG_REACH_MM {
+        // Keep reciprocals finite even on a parallel axis. The largest
+        // possible shift over 20 m is 2e-8 mm, well within the padding.
+        let inv = d.map(|v| 1.0 / v.abs().max(1e-12).copysign(v));
+        for (i, group) in groups.iter().enumerate() {
+            if !group.crosses(inv, best.min(FRAG_REACH_MM)) {
                 continue;
             }
-            let q = [0, 1, 2].map(|k| w[k] - d[k] * t);
-            if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < FRAG_MEET_MM * FRAG_MEET_MM {
-                best = t;
+            for (j, leaf) in leaves[i * GROUP..].iter().take(GROUP).enumerate() {
+                if !leaf.crosses(inv, best.min(FRAG_REACH_MM)) {
+                    continue;
+                }
+                let start = (i * GROUP + j) * LEAF;
+                for p in placed[start..].iter().take(LEAF) {
+                    let w = [0, 1, 2].map(|k| f64::from(p[k]) - at[k]);
+                    let t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+                    if t <= 0.0 || t >= best || t > FRAG_REACH_MM {
+                        continue;
+                    }
+                    let q = [0, 1, 2].map(|k| w[k] - d[k] * t);
+                    if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < FRAG_MEET_MM * FRAG_MEET_MM {
+                        best = t;
+                    }
+                }
             }
         }
         if best < f64::MAX {
@@ -750,6 +828,58 @@ mod tests {
         let t = std::time::Instant::now();
         set_off(&db, on, [x, top + 100, z], T0).unwrap();
         println!("TIME yard burst: {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn grouped_fragments_match_an_exhaustive_scan() {
+        // Symmetric cloud around the origin, with the floor beyond reach.
+        // No ray can fail the original floor or whole-body bounds tests.
+        let mut points = Vec::new();
+        for x in -5..=5 {
+            for y in -4..=4 {
+                for z in -4..=4 {
+                    points.push([(x * 20) as f32, (y * 20) as f32, (z * 20) as f32]);
+                }
+            }
+        }
+        // Include a partial group with the closest hit for several rays.
+        points.extend([[2.0, 0.0, 0.0], [0.0, -2.0, 0.0], [0.0, 2.0, 0.0]]);
+        let mut dirs = directions(42);
+        dirs.truncate(256);
+        dirs.extend([[1.0, 0.0, -0.0], [0.0, -1.0, 0.0], [1e-15, 1.0, 0.0]]);
+        let mut expected = Vec::new();
+        for d in &dirs {
+            let mut best = f64::MAX;
+            for p in &points {
+                let w = p.map(f64::from);
+                let t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2];
+                if t <= 0.0 || t >= best || t > FRAG_REACH_MM {
+                    continue;
+                }
+                let q = [0, 1, 2].map(|k| w[k] - d[k] * t);
+                if q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < FRAG_MEET_MM * FRAG_MEET_MM {
+                    best = t;
+                }
+            }
+            if best < f64::MAX {
+                expected.push((*d, best));
+            }
+        }
+        expected.sort_by(|a, b| a.1.total_cmp(&b.1));
+        for _ in 0..2 {
+            assert_eq!(meets([0.0; 3], &dirs, &points, FRAG_REACH_MM), expected);
+            points.reverse();
+        }
+    }
+
+    #[test]
+    fn fragment_bounds_keep_strict_tangency_and_inclusive_reach() {
+        let d = [0.0, 0.0, 1.0];
+        let mut points = vec![[16.0, 0.0, 12.0]; LEAF * GROUP];
+        points.push([0.0, 0.0, 20001.0]);
+        assert!(meets([0.0; 3], &[d], &points, 60.0).is_empty());
+        points.push([15.999, 0.0, 20000.0]);
+        assert_eq!(meets([0.0; 3], &[d], &points, 60.0), vec![(d, FRAG_REACH_MM)]);
     }
 
     #[test]
