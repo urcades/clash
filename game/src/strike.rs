@@ -5113,6 +5113,11 @@ struct Harmed<'a> {
 impl Harmed<'_> {
     fn write(&self, tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
         use crate::harms;
+        // A burst may continue well after its target dies. The strike
+        // that kills it still counts, using the pre-strike death row.
+        if !harms::keeps(tx, body)? {
+            return Ok(());
+        }
         let mine: Vec<(&VoxelKey, &Effect, &Contact)> = self
             .outcome
             .effects
@@ -5195,7 +5200,7 @@ impl Harmed<'_> {
             harms::FALL
         };
         let (by, weapon) = if self.fall { (0, "-") } else { (self.req.attacker, self.req.weapon.as_str()) };
-        for (i, part) in parts.iter().enumerate() {
+        let entries = parts.iter().enumerate().map(|(i, part)| {
             let mut h = harms::new(self.now_ms, by, weapon, cause);
             if !self.fall {
                 h.attack = self.req.attack.clone();
@@ -5230,9 +5235,9 @@ impl Harmed<'_> {
             if self.knocked.contains(&body) && (*part == HEAD || (i == 0 && !parts.contains(&HEAD))) {
                 h.stopped |= 1 << caps::CONSCIOUS;
             }
-            harms::push(tx, body, h)?;
-        }
-        Ok(())
+            h
+        });
+        harms::append_kept(tx, body, entries).map(|_| ())
     }
 }
 

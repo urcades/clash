@@ -1355,8 +1355,8 @@ pub fn touch(tx: &mut ArenaWrite<'_>, item: ItemId, body: BodyId, parts: &[PartI
         let was = r.burning.get(&body)?.unwrap_or_default();
         return tx.burning.upsert(body, BodyFire { oiled_ms: now_ms, ..was });
     }
-    let k = Knobs::read(&r)?;
     let Some(f) = r.item_fire.get(&item)? else { return Ok(()) };
+    let k = Knobs::read(&r)?;
     if !burns(&f, now_ms, &k) {
         return Ok(());
     }
