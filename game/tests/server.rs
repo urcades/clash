@@ -1905,20 +1905,20 @@ fn a_blow_on_a_raised_guard_reports_the_push() {
     // - the blade meets the clone's sword 522 per mille along its 900 mm,
     //   469 mm from its base, 589 mm from the palm (grip_mm 120);
     // - a cut, so the weight behind that point is the sword's moment about
-    //   the palm over 589² (`clash::behind_g`): 916 g of its 1169;
+    //   the palm over 589² (`clash::behind_g`), 314 072 400 ÷ 589² = 905 g;
     // - that point's speed: the path moves 1300 mm in z over 32 intervals
     //   of 6.25 ms, in whole-mm steps of 40 or 41 (1300 × i / 32 truncated);
     //   the meeting's interval is a 41 mm one, 6560 mm/s;
     // - a light: drive 1000 whatever `clash.drive_pm` is; no knob enters;
-    // - at roll 1000, 916 × 6560 ÷ 100 = 60 089 (truncated), then × the
-    //   server's roll ÷ 1000, truncated: 51 075 at 850, 69 102 at 1150.
+    // - at roll 1000, 905 × 6560 ÷ 100 = 59 368, then × the
+    //   server's roll ÷ 1000, truncated: 50 462 at 850, 68 273 at 1150.
     // None of it moves with Task 7's knobs (a guard's knobs do not touch
     // the blow, and the guard, about 585 000 here, still stops it). The
     // push is that share of guard.push_mm (275 mm) of the sword's weight
     // (1169 g × guard.weight_pm 930 = 1 087 170): 12 to 17 mm.
     let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
     assert_eq!(g.since_ms, since);
-    assert!((51_075..=69_102).contains(&g.load), "{g:?}");
+    assert!((850..=1150).any(|roll| 59_368 * roll / 1000 == g.load), "{g:?}");
     let push: i64 = fields[9].parse().unwrap();
     assert_eq!(push, 275 * g.load / 1_087_170, "{fields:?}");
 }
@@ -2030,13 +2030,13 @@ fn a_pressed_guard_then_a_blow_reports_the_parry() {
     // blow and what the guard brings. Risen at once, the sword guard
     // brings far more than a light (about 1087 units), so it takes the
     // whole blow. Stage 3D-2: the blow is the 200 ms line's
-    // (`a_blow_on_a_raised_guard_reports_the_push`: 916 g behind the
+    // (`a_blow_on_a_raised_guard_reports_the_push`: 905 g behind the
     // point, 41 mm a step) over a step of 60 ÷ 32 ms in place of 200 ÷
-    // 32: 41 × 32 000 ÷ 60 = 21 866 mm/s, 916 × 21 866 ÷ 100 = 200 292 at
-    // roll 1000, × 850 and × 1150 per mille: 170 248 to 230 335, whole
-    // units 170 to 230 (the roll is the server's, so any of them).
+    // 32. The speed rounds to 21 867 mm/s, giving 905 × 21 867 ÷ 100 = 197 896 at
+    // roll 1000, × 850 and × 1150 per mille: 168 211 to 227 580, whole
+    // units 168 to 227 (the roll is the server's, so any of them).
     let taken: i64 = fields[11].parse().unwrap();
-    assert!((170..=230).contains(&taken), "{fields:?}");
+    assert!((168..=227).contains(&taken), "{fields:?}");
     assert_eq!(fields[12], "p", "{fields:?}");
     assert_eq!(fields[13], "700", "{fields:?}");
     // the broadsword's one-handed opening: its guard weight (stage 3D-2:
@@ -3030,9 +3030,9 @@ fn a_stopped_blow_reports_what_the_guard_took() {
     // the guard had no load: what it took is its load now
     assert_eq!(taken, g.load / 1000, "{fields:?} {g:?}");
     // stage 3D-2: the guard fully risen brings more than the light, so it
-    // takes the light's blow: 51 075..=69 102 at the rolls, derived in
+    // takes the light's blow: 50 462..=68 273 at the rolls, derived in
     // `a_blow_on_a_raised_guard_reports_the_push` (the same line)
-    assert!((51..=69).contains(&taken), "{fields:?}");
+    assert!((50..=68).contains(&taken), "{fields:?}");
 }
 
 /// The lung share in a caps line: `<body> <parts> <caps> <lungs_pm> <numb> <cut>`.
