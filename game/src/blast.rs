@@ -213,7 +213,7 @@ pub fn break_place(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64, chec
 /// [`burst`]'s second half: the blast strikes each body `near` it. The
 /// bodies struck.
 pub fn blows(db: &Db<Arena>, near: &Near, at: [i32; 3], now_ms: u64) -> usize {
-    blows_in(db, near, at, now_ms, None)
+    blows_in(db, near, at, now_ms, None, &[])
 }
 
 pub(crate) fn blows_in(
@@ -222,18 +222,19 @@ pub(crate) fn blows_in(
     at: [i32; 3],
     now_ms: u64,
     mut batch: Option<&mut crate::strike::FragmentBatch<'_>>,
+    dead: &[BodyId],
 ) -> usize {
-    near.iter().filter(|(body, s, d)| blow(db, *body, s, at, *d, now_ms, batch.as_deref_mut()).is_ok()).count()
+    near.iter().filter(|(body, s, d)| blow(db, *body, s, at, *d, now_ms, batch.as_deref_mut(), dead.contains(body)).is_ok()).count()
 }
 
 /// The blast strikes `body` (standing as `s`, its middle `d` mm from the
 /// burst at `at`): a wide blunt face across the side that faced the burst,
 /// driven `fall::DEPTH_MM` into it at its middle's height.
-fn blow(db: &Db<Arena>, body: BodyId, s: &crate::schema::Stance, at: [i32; 3], d: i64, now_ms: u64, mut batch: Option<&mut crate::strike::FragmentBatch<'_>>) -> Result<(), String> {
+fn blow(db: &Db<Arena>, body: BodyId, s: &crate::schema::Stance, at: [i32; 3], d: i64, now_ms: u64, mut batch: Option<&mut crate::strike::FragmentBatch<'_>>, dead: bool) -> Result<(), String> {
     let pose = Pose::rest(s.pos_mm, s.yaw_mrad);
     // A severed carrier can have live gear even with no tissue left.
     // These triggers are rechecked by the writer that consumes each item.
-    if let Some(b) = batch.as_deref_mut()
+    if dead && let Some(b) = batch.as_deref_mut()
         && let Some(gear) = db.read(|r| crate::grenade::corpse(r, body, &pose, at, None)).map_err(|e| e.to_string())?
     {
         crate::grenade::chain(db, Some(b), gear, now_ms);

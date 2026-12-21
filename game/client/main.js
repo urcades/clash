@@ -3553,7 +3553,10 @@ const duelMain = (DM) => {
       Gun.burstDebris(debris, out, floor, hand);
       // Wounds and gibs come from body updates. A nearby fighter may
       // have been completely protected by cover or armour.
-      if (hand) Gun.fragmentMarks(place, at, (block, face, p) => Paint.hole(paint, block, face, p));
+      if (hand) {
+        Gun.fragsSeen(debris, place, at, floor, placedAll(), boltMiddle);
+        Gun.fragmentMarks(place, at, (block, face, p) => Paint.hole(paint, block, face, p));
+      }
     }
     if (m && m.block !== null && m.block !== undefined && m.block >= 0) {
       const ax = Math.abs(m.normal[0]) > 0.5 ? 0 : Math.abs(m.normal[1]) > 0.5 ? 1 : 2;

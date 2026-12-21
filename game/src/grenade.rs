@@ -395,9 +395,14 @@ fn set_off_in(
 /// reflecting the damage". The bodies the blast struck.
 fn strike_round(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, item: ItemId, at: [i32; 3], near: &crate::blast::Near, now_ms: u64) -> usize {
     let t = std::time::Instant::now();
+    // The pressure front still reaches someone killed by this burst.
+    // A body already dead on entry only needs the fragment field.
+    let dead = batch.db().read(|r| near.iter().filter_map(|(body, ..)| {
+        r.deaths.contains(body).unwrap_or(false).then_some(*body)
+    }).collect::<Vec<_>>());
     let hits = fragments_in(batch, by, at, u64::from(item) ^ now_ms, now_ms);
     let frags_ms = t.elapsed().as_millis();
-    let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch));
+    let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch), &dead);
     println!("grenade: {item} burst at {} {} {}: {hits} fragments struck in {frags_ms} ms, the blast {struck} bodies in {} ms more", at[0], at[1], at[2], t.elapsed().as_millis() - frags_ms);
     struck
 }
@@ -719,7 +724,7 @@ fn trace<const CAPPED: bool>(
 }
 
 /// A grenade's fragments from `at` (mm), thrown by `by` (0: none), strike
-/// every body they meet. Returns contacts settled on live bodies.
+/// every body they meet. Returns the number of selected contacts settled.
 pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u64) -> usize {
     fragments_in(&mut crate::strike::FragmentBatch::new(db), by, at, seed, now_ms)
 }
@@ -747,7 +752,7 @@ fn fragments_in(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, at: [i
             let mut out = Vec::new();
             for body in crate::bodies::FIGHTERS {
                 let Some(s) = r.stance.get(&body)? else { continue };
-                if !r.bodies.contains(&body)? || spent(r, body)? {
+                if !r.bodies.contains(&body)? {
                     continue;
                 }
                 let d = ((0..3).map(|k| f64::from(s.pos_mm[k] - at[k]).powi(2)).sum::<f64>()).sqrt();
@@ -865,10 +870,6 @@ pub(crate) fn grazed_on_belt(belt: &Belt, bones: &crate::strike::Bones, path: &[
 // on the body, but remains eligible for its own cook-off.
 fn exposed(r: &ArenaRead<'_>, belt: &Belt) -> fold3::Result<bool> {
     Ok(!belt.worn.is_empty() || belt.fuse(r)?.is_some_and(|(_, fuse)| fuse.speed_mm_s != DROPPED))
-}
-
-pub(crate) fn spent(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<bool> {
-    Ok(r.deaths.get(&body)?.is_some() && !exposed(r, &Belt::read(r, body)?)?)
 }
 
 /// None for a living fighter. A corpse can still carry working explosives.
@@ -1072,11 +1073,10 @@ mod tests {
             tx.items.upsert(item, ItemRow { weapon: FRAG.into(), home: -1, at: Place::Belt { body: CLONE, slot: PRIMED } })?;
             tx.loosed.upsert(item, fuse)
         }).unwrap();
-        assert!(!db.read(|r| spent(r, CLONE)).unwrap());
         let hits = db.read(|r| corpse(r, CLONE, &pose, [0; 3], None)).unwrap().unwrap();
         assert_eq!(hits[0].item, item);
         db.write(|tx| tx.loosed.upsert(item, Loosed { speed_mm_s: DROPPED, ..fuse })).unwrap();
-        assert!(db.read(|r| spent(r, CLONE)).unwrap());
+        assert!(db.read(|r| corpse(r, CLONE, &pose, [0; 3], None)).unwrap().unwrap().is_empty());
         let epoch = db.snapshot().epoch();
         chain(&db, None, hits, T0);
         assert_eq!(db.snapshot().epoch(), epoch);

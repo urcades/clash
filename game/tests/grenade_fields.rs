@@ -69,7 +69,7 @@ fn thrown_grenade_obeys_cover_and_the_separate_pressure_radius() {
 }
 
 #[test]
-fn chain_outlives_a_subscription_and_stops_damaging_each_fighter_at_death() {
+fn chain_outlives_a_subscription_and_records_each_death_once() {
     let _guard = BURSTS.lock().unwrap_or_else(|e| e.into_inner());
     let _yard = place::Here::set(place::index_of("yard").unwrap());
     // Drop one subscription synchronously at the first death, while
@@ -141,7 +141,7 @@ fn chain_outlives_a_subscription_and_stops_damaging_each_fighter_at_death() {
     assert_eq!(killed.len(), 2);
     assert_ne!(killed[&CLONE], killed[&neighbour]);
 
-    let mut last_hit = BTreeMap::new();
+    let mut lethal = BTreeMap::new();
     let mut counts = BTreeMap::new();
     while let Some(c) = shots.try_recv().unwrap() {
         for (_, edit) in c.changes {
@@ -151,18 +151,19 @@ fn chain_outlives_a_subscription_and_stops_damaging_each_fighter_at_death() {
             let count = counts.entry((body, hit.weapon.clone())).or_insert(0);
             *count += 1;
             assert!(*count <= bursts.len(), "per-fragment strike on {body}");
-            last_hit.insert(body, c.epoch);
+            if killed.get(&body) == Some(&c.epoch) {
+                lethal.insert(body, c.epoch);
+            }
         }
     }
-    // The killing blow and death commit together. Equipment on a corpse
-    // can still detonate, but must not generate later tissue strikes.
-    assert_eq!(last_hit, killed);
+    // The lethal strike and death commit together. Later fragments can
+    // still dismember the corpse, but must never replace the death.
+    assert_eq!(lethal, killed);
     let mut injured = BTreeSet::new();
     while let Some(c) = wounds.try_recv().unwrap() {
         for ((body, _), edit) in c.changes {
             if let Some(&death) = killed.get(&body) {
-                assert!(c.epoch <= death);
-                if edit.after().is_some_and(|w| w.drain > 0) {
+                if c.epoch <= death && edit.after().is_some_and(|w| w.drain > 0) {
                     injured.insert(body);
                 }
             }
@@ -243,8 +244,130 @@ fn a_rifle_shot_explodes_both_carriers_belts_once_even_after_the_first_dies() {
         let death = r.deaths.get(&CLONE).unwrap().unwrap();
         assert_eq!(death.attacker, PLAYER);
         assert_eq!(death.weapon, gun::RIFLE_ROUND);
+        let pieces =
+            r.pieces.iter().map(Result::unwrap).filter(|(_, p)| p.kind == schema::Kind::Piece && p.origin == CLONE).count();
+        assert!(pieces > 1, "the carrier's own belt must break up the body ({pieces} pieces)");
         assert!(r.deaths.contains(&5).unwrap());
         assert!(grenade::worn(r, CLONE).unwrap().is_empty() && grenade::worn(r, 5).unwrap().is_empty());
         assert_eq!(grenade::worn(r, PLAYER).unwrap().len(), 2);
     });
+}
+
+#[test]
+fn another_grenade_after_death_changes_the_body_without_changing_the_kill() {
+    let _guard = BURSTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _yard = place::Here::set(place::index_of("yard").unwrap());
+    let db = schema::memory();
+    arms::seed(&db).unwrap();
+    bodies::spawn(&db, PLAYER, "carrier").unwrap();
+    db.write(|tx| {
+        tx.stance.upsert(PLAYER, standing([0, 0, 3000], 0))?;
+        grenade::stock(tx, PLAYER, 1)
+    })
+    .unwrap();
+    let item = || db.read(|r| grenade::worn(r, PLAYER)).unwrap()[0].1;
+    let at = [350, 1200, 3000];
+    let now = 1_000_000;
+    grenade::set_off(&db, item(), at, now).unwrap();
+    for i in 1..=40 {
+        if db.read(|r| r.deaths.contains(&PLAYER)).unwrap() {
+            break;
+        }
+        duel::blood::pulse(&db, &[PLAYER], now + i * 250).unwrap();
+    }
+    let death = || db.read(|r| r.deaths.get(&PLAYER)).unwrap().unwrap();
+    let died = death();
+    let count = || db.read(|r| r.voxels.iter().map(Result::unwrap).filter(|(k, _)| k.body == PLAYER).count());
+    let before = count();
+    let harms = || db.read(|r| r.harms.iter().map(Result::unwrap).collect::<Vec<_>>());
+    let original_credit = harms();
+    // A different attacker must not steal the kill or extend the credit window.
+    bodies::spawn(&db, CLONE, "late").unwrap();
+    let old: Vec<_> = db.read(|r| r.voxels.iter().map(Result::unwrap).filter(|(k, _)| k.body == PLAYER).map(|(k, _)| k).collect());
+    db.write(|tx| {
+        for k in &old {
+            tx.paint_body.upsert(k.clone(), 1)?
+        }
+        grenade::stock(tx, CLONE, 1)
+    })
+    .unwrap();
+    let second = db.read(|r| grenade::worn(r, CLONE)).unwrap()[0].1;
+    grenade::set_off(&db, second, at, now + 10250).unwrap();
+    assert_eq!(grenade::take_booms(), [at, at]);
+    assert_eq!(death(), died);
+    assert!(count() < before);
+    assert_eq!(harms(), original_credit);
+    db.read(|r| {
+        let detached: BTreeSet<_> = r
+            .pieces
+            .iter()
+            .map(Result::unwrap)
+            .filter(|(_, p)| p.origin == PLAYER && p.kind == schema::Kind::Piece && p.born_ms > now)
+            .map(|(id, _)| id)
+            .collect();
+        let mut seen = BTreeSet::new();
+        let mut owners = BTreeSet::new();
+        for (k, _) in r.voxels.iter().map(Result::unwrap) {
+            if k.body != PLAYER && !detached.contains(&k.body) {
+                continue;
+            }
+            owners.insert(k.body);
+            assert_eq!(r.paint_body.get(&k).unwrap(), Some(1));
+            let original = schema::VoxelKey { body: PLAYER, ..k };
+            assert!(old.binary_search(&original).is_ok());
+            assert!(seen.insert(original), "a tissue cell must not survive in two pieces");
+        }
+        assert!(seen.len() < before, "some tissue should actually be removed");
+        assert!(detached.is_subset(&owners), "every new piece has real voxels");
+        for (k, _) in r.paint_body.iter().map(Result::unwrap) {
+            assert!(r.voxels.contains(&k).unwrap(), "orphaned body paint");
+        }
+        for ((owner, _), _) in r.wounds.iter().map(Result::unwrap) {
+            if detached.contains(&owner) || owner == PLAYER {
+                assert!(owners.contains(&owner), "wound on a missing body");
+            }
+        }
+    });
+}
+
+#[test]
+fn contact_bursts_keep_immediate_deaths_and_tissue_loss_within_ten_percent() {
+    let _guard = BURSTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _field = place::Here::set(place::index_of("field").unwrap());
+    // Paired reference from 5a850fe, summed over 12 angles, four ranges
+    // and both suits per height. A loss includes tissue on detached pieces.
+    // Score before the first blood pulse. Eventual survival masks weak hits.
+    for (h, kills, loss) in [(1200, 56, 525_357), (900, 24, 406_078), (100, 16, 200_848)] {
+        let mut dead = 0_usize;
+        let mut lost = 0_usize;
+        for d in [200., 350., 500., 700.] {
+            for i in 0..12 {
+                let a = std::f64::consts::TAU * i as f64 / 12.;
+                let at = [(d * a.cos()).round() as i32, h, 3000 + (d * a.sin()).round() as i32];
+                for power in [false, true] {
+                    let db = schema::memory();
+                    arms::seed(&db).unwrap();
+                    bodies::spawn(&db, PLAYER, "target").unwrap();
+                    db.write(|tx| {
+                        tx.stance.upsert(PLAYER, standing([0, 0, 3000], 0))?;
+                        if power {
+                            armour::set_suit(tx, PLAYER, armour::whole(armour::POWER))?;
+                        }
+                        grenade::stock(tx, PLAYER, 1)
+                    })
+                    .unwrap();
+                    let item = db.read(|r| grenade::worn(r, PLAYER)).unwrap()[0].1;
+                    let count = || db.read(|r| r.voxels.iter().map(Result::unwrap).filter(|(k, _)| k.body == PLAYER).count());
+                    let before = count();
+                    grenade::set_off(&db, item, at, 1_000_000 + i).unwrap();
+                    assert_eq!(grenade::take_booms(), [at]);
+                    dead += usize::from(db.read(|r| r.deaths.contains(&PLAYER)).unwrap());
+                    lost += before - count();
+                }
+            }
+        }
+        eprintln!("{h} mm, {dead}/96 immediately dead, {lost} cells lost");
+        assert!(10 * dead.abs_diff(kills) <= kills, "{h} mm, {dead} deaths vs {kills}");
+        assert!(10 * lost.abs_diff(loss) <= loss, "{h} mm, {lost} cells lost vs {loss}");
+    }
 }

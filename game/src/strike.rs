@@ -3347,12 +3347,13 @@ fn apply_inner(
     let done = db.write(|tx| {
         if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
+        let mut postmortem = false;
         if let Some(f) = field {
             let t = &req.targets[0];
             let Placement::Posed(pose) = &t.at else { unreachable!() };
             if let Some(gear) = crate::grenade::corpse(&tx.read(), t.body, pose, f.at, f.hits)? {
                 *set_off.borrow_mut() = gear;
-                return Ok(None);
+                postmortem = true;
             }
         }
         let rules = fragment_rules::Rules::for_strike(&mut cache, tx)?;
@@ -3977,7 +3978,7 @@ fn apply_inner(
                         &mut batch.as_deref_mut().unwrap().target(req.targets[0].body).grids,
                     )?
                 } else {
-                    field::pressure(&groups, &req.path, &weapon, &attack, &material_of, &knobs, worn.as_ref())
+                    carve(None).0
                 };
                 (result, None)
             }
@@ -4884,7 +4885,7 @@ fn apply_inner(
         // (crippling, round 2) a blow near a worn hand grenade, or on a hand
         // holding one with its pin out, sets it off
         for (body, placed, _, _) in &placed_bodies {
-            if crate::schema::is_loose(*body) {
+            if postmortem || crate::schema::is_loose(*body) {
                 continue;
             }
             // Only the belt and hands can meet a grenade. pose::place
@@ -4922,6 +4923,7 @@ fn apply_inner(
                 grazes.extend(crate::grenade::grazed_on_belt(&inventories[body].grenades, bones, &tips));
             }
         }
+        if postmortem { grazes.clear(); }
         for hit in grazes {
             if !set_off.borrow().iter().any(|t| t.item == hit.0)
                 && let Some(trigger) = crate::grenade::Trigger::capture(&tx.read(), hit)?
@@ -5224,7 +5226,7 @@ fn apply_inner(
         // (stats and builds, slice 3: a blow that landed or met a weapon
         // grows the striker's muscle, and the muscle of the body whose
         // weapon met it; only in a life, `growth::grow`)
-        if fall.is_none() && (outcome.momentum.saturating_sub(outcome.left) > 0 || clash.is_some()) {
+        if !postmortem && fall.is_none() && (outcome.momentum.saturating_sub(outcome.left) > 0 || clash.is_some()) {
             crate::growth::blow(tx, req.attacker)?;
         }
         if let Some((c, ..)) = &clash {
@@ -5232,7 +5234,7 @@ fn apply_inner(
         }
         // the attacker's own clash has run out (it struck); a swing a clash
         // stopped, the defender's or this one, waits out its recovery
-        if fall.is_none() && tx.read().clashes.get(&req.attacker)?.is_some() {
+        if !postmortem && fall.is_none() && tx.read().clashes.get(&req.attacker)?.is_some() {
             tx.clashes.remove(&req.attacker)?;
         }
         let mut opened_until = None;
@@ -7681,6 +7683,7 @@ const STILL: [i32; 7] = [0, 0, 0, 0, 0, 0, 10000];
 /// transform it takes (the body's own pose and the identity for a posed
 /// body; a piece's kept pose and the transform the strike sent for it),
 /// and which group of the body stays.
+#[derive(Clone)]
 struct Origin {
     frozen: Vec<i32>,
     at: [i32; 7],

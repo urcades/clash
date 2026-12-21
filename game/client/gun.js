@@ -556,8 +556,9 @@ window.Gun = (() => {
   // A hand grenade uses half the remaining space, reserving the last
   // quarter of the shared pool for injuries and other effects. A fresh
   // pool gets the original 450 particles. Launcher bursts are unchanged.
+  const BURST_LIMIT = DEBRIS_MAX * 0.75;
   function burstDebris(st, p, floor, hand) {
-    const room = DEBRIS_MAX * 0.75 - st.count;
+    const room = BURST_LIMIT - st.count;
     if (hand && room <= 0) return;
     const scale = hand ? room / (2 * 450) : 1;
     const emit = (kind, d, count, speed, spread) => throwDebris(st, kind, p, d, Math.floor(count * scale), speed, spread, floor);
@@ -572,6 +573,26 @@ window.Gun = (() => {
       emit("ceramic", [0, 0.2, 0], 60, 25, 1);
       emit("ember", [0, 0.6, 0], 40, 5, 0.9);
       emit("stone", [0, 1, 0], 40, 12, 0.8);
+    }
+  }
+
+  // Show nearby impacts immediately, even before the first wound update.
+  // Sparks alone imply no injury. Leave room for the next burst in a chain.
+  const FRAG_SEEN_M = 6;
+  function fragsSeen(st, place, at, floor, bodies, middle) {
+    const limit = st.count + Math.ceil((BURST_LIMIT - st.count) / 2);
+    for (const v of bodies) {
+      if (st.count >= limit) return;
+      const mid = middle(v);
+      if (!mid) continue;
+      const dist = Math.hypot(mid[0] - at[0], mid[1] - at[1], mid[2] - at[2]);
+      if (dist > FRAG_SEEN_M || window.Place.segment(place, at, mid)) continue;
+      const k = Math.max(1, Math.round(8 * (1 - dist / FRAG_SEEN_M))), w = v.rigid.world;
+      for (let j = 0; j < k && st.count < limit; j++) {
+        const i = 3 * Math.floor(rand(st) * v.rigid.count), p = [w[i], w[i + 1], w[i + 2]];
+        const l = Math.hypot(p[0] - at[0], p[1] - at[1], p[2] - at[2]) || 1;
+        throwDebris(st, "spark", p, p.map((c, r) => (at[r] - c) / l), Math.min(6, limit - st.count), 8, 0.8, floor);
+      }
     }
   }
 
@@ -726,7 +747,7 @@ window.Gun = (() => {
 
   return {
     applyAmmo, refused,
-    NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_CRATER, BLAST_FLASH_MS, bursts, toBox, inBowl, burstDebris, fragmentMarks,
+    NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_CRATER, BLAST_FLASH_MS, bursts, toBox, inBowl, burstDebris, fragsSeen, fragmentMarks,
     BEAM_PULSE, BEAM_M, BEAM_MS, BEAM_RANGE_MS, BEAM_RGB, BEAM_WIDTH, boxExit,
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, magOf, canReload, roundKg, dragPerM, leaving,

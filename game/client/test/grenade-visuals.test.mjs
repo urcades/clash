@@ -3,6 +3,28 @@ import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 const { Gun, Place, Paint } = load(["gun.js", "paint.js"]);
 
+test("immediate fragment sparks respect cover and range without predicting blood", () => {
+  const plan = Place.FLAT_TEXT.replace("anchor player", "box cover wall 1000 0 -6000 1100 6000 6000 100 6000 12000 0 0\nanchor player");
+  const b = Place.build(Place.parse(plan)), at = [0, 1.5, 0], st = Gun.debrisNew();
+  const bodies = [2, -7, -3].map(x => ({ rigid: { count: 1, world: [x, 1.5, 0] } }));
+  const middle = v => v.rigid.world;
+  Gun.fragsSeen(st, b, at, 0, bodies, middle);
+  assert.equal(st.count, 4 * 6, "only the exposed body at three metres");
+  for (let i = 0; i < st.count; i++) {
+    assert.equal(st.shades[i], Gun.SHADE.spark);
+    assert.equal(st.pos[3 * i], -3);
+    assert.ok(st.vel[3 * i] > 0, "sparks fly back toward the blast");
+  }
+  Gun.debrisStep(st, 0.016, () => assert.fail("sparks cannot spatter blood"));
+  const cover = Place.segment(b, at, bodies[0].rigid.world).block;
+  Place.apply(b, [[cover, Place.GONE, 0]]);
+  Gun.fragsSeen(st, b, at, 0, [bodies[0]], middle);
+  assert.equal(st.count, (4 + 5) * 6, "nearer body sparks more once the wall is gone");
+  Gun.throwDebris(st, "gut", at, at, 3 * Gun.DEBRIS_MAX / 4 - st.count - 1, 4, 1);
+  Gun.fragsSeen(st, b, at, 0, bodies, middle);
+  assert.equal(st.count, 3 * Gun.DEBRIS_MAX / 4, "sparks cannot consume the injury reserve");
+});
+
 test("a hand grenade chain leaves room for injury effects without overwriting live debris", () => {
   const st = Gun.debrisNew(), p = [0, 1, 0];
   Gun.burstDebris(st, p, 0, true);
