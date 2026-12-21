@@ -39,6 +39,8 @@ enum Frame {
 /// `pieces~` changes, so a test reads whole `pieces` frames as before)
 struct Client(TcpStream, Option<Frame>, std::collections::BTreeMap<u64, String>);
 
+const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl Client {
     fn connect(addr: SocketAddr) -> Client {
         let mut c = TcpStream::connect(addr).unwrap();
@@ -55,7 +57,7 @@ impl Client {
             head.push(b[0]);
         }
         assert!(String::from_utf8(head).unwrap().starts_with("HTTP/1.1 101"));
-        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.set_read_timeout(Some(FRAME_TIMEOUT)).unwrap();
         Client(c, None, Default::default())
     }
 
@@ -78,7 +80,10 @@ impl Client {
         if let Some(f) = self.1.take() {
             return f;
         }
+        // Periodic grid frames can keep the socket readable indefinitely.
+        let start = std::time::Instant::now();
         loop {
+            assert!(start.elapsed() < FRAME_TIMEOUT, "only background frames for {FRAME_TIMEOUT:?}");
             match self.raw_frame() {
                 // (weather, slice 9: the run's weather frame, left out too)
                 Frame::Text(t) if t.starts_with("float\n") || t.starts_with("weather\n") || grid_frame(&t) => continue,
@@ -177,7 +182,7 @@ impl Client {
             }
         };
         self.0
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(FRAME_TIMEOUT))
             .unwrap();
         quiet
     }
@@ -219,6 +224,13 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 }
 
 fn initial(c: &mut Client) -> State {
+    let state = initial_through_mech(c);
+    assert_eq!(c.text(), "grabs\n");
+    state
+}
+
+// A non-default build gets its figures between the mechanisms and the grabs.
+fn initial_through_mech(c: &mut Client) -> State {
     let scale = c.text();
     let place = c.text();
     let anatomy = c.text();
@@ -1339,7 +1351,11 @@ fn connect_gets_full_state() {
     assert!(get(addr, "/place/field.txt?h=0").0.contains(" 404 "));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 672); // (shellshock: 3) (faster networking: 2) (deeper cuts, slice 4: 1) (deeper cuts, slice 3: 2) (deeper cuts, slice 2: 1) (deeper cuts, slice 6b: 4) (deeper cuts, slice 6: 6) (deeper cuts, slice 1: 1) (instant hits, slice 3: 3) (instant hits, slice 2: 4) (rules as data, slice 6: 3) (rules as data, slice 3: 3) (rules as data, slice 2: 3) (deathmatch, slice 6: 1) (deathmatch, slice 4: clone.target_*: 3) (solid bodies, slice 5: clone.edge_*: 7) (solid bodies, slice 4: 9) (solid bodies, slice 3: meet.*: 4) (solid bodies, slice 2: push.*: 4) (solid bodies, slice 1: body.radius_mm, body.ease_mm_s) (deathmatch, slice 5: 5) (deathmatch, slice 3: 5) (fix 9: 1) (fix 8: 3) (weather, slice 9: 13) (weather, slice 8: 14) (weather, slice 7: 12) (weather, slice 6: 34) (weather, slice 5: 6) (weather, slice 4: 6) (weather, slice 3: 12) (weather, slice 2: 11) (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
+    let defaults: Vec<_> = duel::tuning::KNOBS
+        .iter()
+        .map(|k| format!("{} {}", k.key, k.default))
+        .collect();
+    assert_eq!(&s.tuning[1..], defaults);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1487,14 +1503,18 @@ fn the_arms_frame_names_each_weapons_weight() {
     assert!(json.contains("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":30,\"impact_f\":85,\"absorb_pm\":300}}"));
     // (the bow, ranged slice 1: the bows' draw weights and speeds, last)
     assert!(json.contains(",\"bows\":{\"bow\":{\"draw_pm\":1000,\"speed_mm_s\":50000,\"span_ms\":0},\"crossbow\":{\"draw_pm\":1000,\"speed_mm_s\":65000,\"span_ms\":2500},\"longbow\":{\"draw_pm\":1500,\"speed_mm_s\":60000,\"span_ms\":0}}"), "{json}");
-    // (firearms, slice 1: then the guns' rows, last)
-    // (slice 3: each fires on when held, or loads a round at a time)
-    assert!(json.contains(",\"guns\":{\"pistol\":{\"round\":\"round\",\"speed_mm_s\":360000,\"mag\":15,\"spare\":30,\"cycle_ms\":120,\"kick_mrad\":60,\"auto\":false,\"round_ms\":0,\"pellets\":1,\"spread_mrad\":10,\"bloom_mrad\":6,\"bloom_most_mrad\":40}"), "{json}");
-    assert!(json.contains("\"revolver\":{\"round\":\"heavy-round\",\"speed_mm_s\":440000,\"mag\":6,\"spare\":18,\"cycle_ms\":250,\"kick_mrad\":120,\"auto\":false,\"round_ms\":500,\"pellets\":1,\"spread_mrad\":8,\"bloom_mrad\":14,\"bloom_most_mrad\":45}"));
-    assert!(json.contains("\"rifle\":{\"round\":\"rifle-round\",\"speed_mm_s\":850000,\"mag\":30,\"spare\":60,\"cycle_ms\":83,\"kick_mrad\":50,\"auto\":true,\"round_ms\":0,\"pellets\":1,\"spread_mrad\":6,\"bloom_mrad\":4,\"bloom_most_mrad\":40}"));
-    // (Shellshock: pellets, spread and bloom on every row; the shotgun and the carbine, last)
-    assert!(json.contains("\"shotgun\":{\"round\":\"pellet\",\"speed_mm_s\":400000,\"mag\":48,\"spare\":144,\"cycle_ms\":700,\"kick_mrad\":150,\"auto\":false,\"round_ms\":450,\"pellets\":8,\"spread_mrad\":45,\"bloom_mrad\":10,\"bloom_most_mrad\":30}"));
-    assert!(json.ends_with("\"carbine\":{\"round\":\"carbine-round\",\"speed_mm_s\":750000,\"mag\":60,\"spare\":120,\"cycle_ms\":100,\"kick_mrad\":32,\"auto\":true,\"round_ms\":0,\"pellets\":1,\"spread_mrad\":7,\"bloom_mrad\":4,\"bloom_most_mrad\":40}}}"));
+    // The original guns share defaults for the later reload, burst, aim and battery fields.
+    let defaults = r#","reload_ms":0,"two_hand":false,"burst":1,"rest_ms":0,"spin_ms":0,"zoom_pm":0,"aimed_pm":0,"battery":false,"charge_ms":0,"charge_cells":0,"vent_shots":0,"vent_ms":0}"#;
+    for gun in [
+        r#","guns":{"pistol":{"round":"round","speed_mm_s":360000,"mag":15,"spare":30,"cycle_ms":120,"kick_mrad":60,"auto":false,"round_ms":0,"pellets":1,"spread_mrad":10,"bloom_mrad":6,"bloom_most_mrad":40"#,
+        r#""revolver":{"round":"heavy-round","speed_mm_s":440000,"mag":6,"spare":18,"cycle_ms":250,"kick_mrad":120,"auto":false,"round_ms":500,"pellets":1,"spread_mrad":8,"bloom_mrad":14,"bloom_most_mrad":45"#,
+        r#""rifle":{"round":"rifle-round","speed_mm_s":850000,"mag":30,"spare":60,"cycle_ms":83,"kick_mrad":50,"auto":true,"round_ms":0,"pellets":1,"spread_mrad":6,"bloom_mrad":4,"bloom_most_mrad":40"#,
+        r#""shotgun":{"round":"pellet","speed_mm_s":400000,"mag":48,"spare":144,"cycle_ms":700,"kick_mrad":150,"auto":false,"round_ms":450,"pellets":8,"spread_mrad":45,"bloom_mrad":10,"bloom_most_mrad":30"#,
+        r#""carbine":{"round":"carbine-round","speed_mm_s":750000,"mag":60,"spare":120,"cycle_ms":100,"kick_mrad":32,"auto":true,"round_ms":0,"pellets":1,"spread_mrad":7,"bloom_mrad":4,"bloom_most_mrad":40"#,
+    ] {
+        assert!(json.contains(&format!("{gun}{defaults}")), "{gun}");
+    }
+    assert!(json.ends_with(r#""flamethrower":{"round":"napalm","speed_mm_s":18000,"mag":100,"spare":100,"cycle_ms":40,"kick_mrad":1,"auto":true,"round_ms":0,"pellets":1,"spread_mrad":35,"bloom_mrad":0,"bloom_most_mrad":0,"reload_ms":3000,"two_hand":true,"burst":1,"rest_ms":0,"spin_ms":0,"zoom_pm":0,"aimed_pm":0,"battery":false,"charge_ms":0,"charge_cells":0,"vent_shots":0,"vent_ms":0}}}"#));
 }
 
 #[test]
@@ -3347,8 +3367,9 @@ fn a_chosen_body_starts_a_life_and_unlocks_a_great_weapon_in_one_hand() {
     assert!(h.contains("1 1 25 zweihander\n") && !h.contains("1 0 25 zweihander"), "{h}");
     // a page connecting now gets the usual frames, and then the figures
     let mut b = Client::connect(addr);
-    initial(&mut b);
+    initial_through_mech(&mut b);
     assert!(b.text().starts_with("figures\n1 1200 11000"));
+    assert_eq!(b.text(), "grabs\n");
     b.send("life");
     assert_eq!(until_text(&mut b, "life "), "life 1");
     a.send("reset");
