@@ -1529,7 +1529,7 @@ pub(crate) fn each_item_in_one_place(db: &Db<Arena>) {
                 }
                 Place::Belt { body, slot } => {
                     assert!(matches!(body, PLAYER | CLONE), "item {id}");
-                    assert!(slot < crate::bandage::SLOTS, "item {id}");
+                    assert!(crate::bandage::is_roll_slot(slot) || crate::grenade::is_worn_slot(slot), "item {id}");
                     // (inventory, slice 1: a roll or any small thing)
                     assert!(crate::gear::fits_pouch(&r, &row.weapon)?, "item {id}");
                     assert!(rows.is_empty(), "item {id}: {rows:?}");

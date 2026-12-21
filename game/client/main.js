@@ -2921,17 +2921,25 @@ const duelMain = (DM) => {
   }
   function drawBelt(bodies, id, bones) {
     const mine = belts.get(id) || [];
-    for (let slot = 0; slot < Belt.SLOTS; slot++) {
-      const drawId = Belt.drawId(id, slot);
+    for (const slot of Belt.ALL) {
+      // (loot: the waist's loops past the belt's five, drawn ids WORN_DRAW..)
+      const drawId = slot < Belt.SLOTS ? Belt.drawId(id, slot) : WORN_DRAW + 64 * (id - 1) + slot;
       // (inventory, slice 1: or a small thing in that pouch, drawn as itself)
       const small = (pouches.get(id) || []).find((r) => r.slot === slot);
       const has = mine.some((r) => r.slot === slot) || !!small;
       if (!has) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
       if (small && itemShown.has(drawId) && itemShown.get(drawId) !== small.weapon) dropSet(drawId);
-      const m = Belt.matrix(rig, bones, slot, beltBones[5 * (id - 1) + slot]);
+      const m = Belt.matrix(rig, bones, slot, slot < Belt.SLOTS ? beltBones[5 * (id - 1) + slot] : wornBone(id, slot));
       if (m && showWeapon(drawId, small ? small.weapon : Belt.ROLL, false)) bodies.push({ id: drawId, bones: m, rest: swordRest, hide: NO_HIDE });
     }
   }
+  // (loot: Ed 2026-12-21, "16 grenades you can use ... 16 additional points
+  // on your body") What is worn past the belt's own places, the rolls in
+  // the waist's loops and the grenades on the bandolier: drawn ids
+  // WORN_DRAW + 64 × (body − 1) + slot (bodies 1, 2), clear of the outfits'
+  // OUTFIT.. and the spills' SPILL_EXTRA..
+  const WORN_DRAW = 8600000, wornBones = new Map();
+  const wornBone = (id, slot) => { const k = 64 * (id - 1) + slot; if (!wornBones.has(k)) wornBones.set(k, new Float32Array(16)); return wornBones.get(k); };
   // (The gun range, slice 2) body `id`'s chest rig: the magazines in its
   // pouches (belt slots RIG_FIRST.., the server's `gun::RIG_FIRST`), drawn
   // in a row across the front of the chest, over the armour. Drawn ids
@@ -3770,6 +3778,13 @@ const duelMain = (DM) => {
   // where you are (`lob … 1`) when down or crawling; held FRAG_COOK_MS, or
   // dropped and left that long, its fuse runs out (`cook-off`).
   const FRAG = "frag", FRAG_FIRST = 5, FRAG_WORN = 2, FRAG_PRIMED = 7, FRAG_COOK_MS = 4000, FRAG_DRAW = 930;
+  // (loot: Ed 2026-12-21) grenades picked up past the belt's two hang on a
+  // bandolier over the left shoulder, seven down its front and seven down
+  // its back: slots FRAG_MORE_FIRST.. in the torso's frame (the server's
+  // grenade::MORE_FIRST, MORE_MM), up to 16 worn
+  const FRAG_MORE_FIRST = 32, FRAG_MORE_MM = [[110, 350, 30], [70, 312, 90], [30, 273, 130], [-10, 235, 130], [-50, 197, 130], [-90, 158, 110], [-130, 120, 50],
+    [110, 350, -50], [70, 312, -70], [30, 273, -110], [-10, 235, -110], [-50, 197, -110], [-90, 158, -110], [-130, 120, -110]];
+  const fragWornSlot = (slot) => (slot >= FRAG_FIRST && slot < FRAG_FIRST + FRAG_WORN) || (slot >= FRAG_MORE_FIRST && slot < FRAG_MORE_FIRST + FRAG_MORE_MM.length);
   const frag = { asked: false, since: null, item: null, dropped: false, sent: false, thrown: false };
   // (quick-switch, Ed 2026-12-18) The numbers 1-9 on what you carry
   // (slots.js), and whether a grenade is readied in the hand: a click then
@@ -4169,7 +4184,7 @@ const duelMain = (DM) => {
     const primed = mine.find((r) => r.slot === FRAG_PRIMED && r.weapon === FRAG);
     if (held && !frag.asked && frag.since === null && !fp.locked) {
       frag.asked = true;
-      if (mine.some((r) => r.weapon === FRAG && r.slot >= FRAG_FIRST && r.slot < FRAG_FIRST + FRAG_WORN) && net) net.send(`prime ${PLAYER}`);
+      if (mine.some((r) => r.weapon === FRAG && fragWornSlot(r.slot)) && net) net.send(`prime ${PLAYER}`);
     }
     if (frag.since === null) { if (!held) frag.asked = false; return; }
     if (primed) frag.item = primed.item;
@@ -4209,7 +4224,23 @@ const duelMain = (DM) => {
     const mine = pouches.get(id) || [];
     const hips = rig.parts.findIndex((p) => p.id === "hips"), hand = rig.parts.findIndex((p) => p.id === "right-hand" || p.id === "rightHand" || p.id === "hand-right");
     // (quick-switch: the player's readied grenade, pin in, is in the hand)
-    const readied = id === PLAYER && fragReady && !mine.some((r) => r.slot === FRAG_PRIMED && r.weapon === FRAG) ? mine.filter((r) => r.weapon === FRAG && r.slot >= FRAG_FIRST && r.slot < FRAG_FIRST + FRAG_WORN).sort((a, b) => a.slot - b.slot)[0] : null;
+    const readied = id === PLAYER && fragReady && !mine.some((r) => r.slot === FRAG_PRIMED && r.weapon === FRAG) ? mine.filter((r) => r.weapon === FRAG && fragWornSlot(r.slot)).sort((a, b) => a.slot - b.slot)[0] : null;
+    // (loot) the bandolier's, on the torso, drawn ids WORN_DRAW + 64 × (body − 1) + slot
+    const torso = rig.parts.findIndex((p) => p.id === "torso");
+    for (let k = 0; k < FRAG_MORE_MM.length; k++) {
+      const slot = FRAG_MORE_FIRST + k, drawId = WORN_DRAW + 64 * (id - 1) + slot;
+      const h = mine.find((r) => r.slot === slot && r.weapon === FRAG);
+      const inHand = !!(readied && h === readied);
+      const bone = inHand ? (hand >= 0 ? hand : torso) : torso;
+      if (!h || bone < 0) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
+      const out = wornBone(id, slot), o = 16 * bone, mm = FRAG_MORE_MM[k];
+      // (where it meets the skin, drawn 30 mm further out, front or back)
+      const at = inHand ? [0, -0.06, 0.03] : [mm[0] / 1000, mm[1] / 1000, (mm[2] + (mm[2] >= 0 ? 30 : -30)) / 1000];
+      for (let i = 0; i < 12; i++) out[i] = bones[o + i];
+      for (let r = 0; r < 3; r++) out[12 + r] = bones[o + 12 + r] + bones[o + r] * at[0] + bones[o + 4 + r] * at[1] + bones[o + 8 + r] * at[2];
+      out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
+      if (showWeapon(drawId, FRAG, false)) bodies.push({ id: drawId, bones: out, rest: swordRest, hide: NO_HIDE });
+    }
     for (let k = 0; k <= FRAG_WORN; k++) {
       const drawId = FRAG_DRAW + (FRAG_WORN + 1) * (id - 1) + k, slot = k < FRAG_WORN ? FRAG_FIRST + k : FRAG_PRIMED;
       const h = mine.find((r) => r.slot === slot && r.weapon === FRAG);
@@ -13888,6 +13919,7 @@ const duelMain = (DM) => {
       pack: wornPack(PLAYER) !== null ? packs.get(wornPack(PLAYER)) || [] : [],
       // (inventory, the carried slots)
       carried: carried.get(PLAYER) || [],
+      shed: shedBy, // (Ed 2026-12-21: a carried armour piece named as the piece it is)
       packKind: ((hung.get(PLAYER) || []).find((r) => r.spot === PACK_SPOT) || {}).weapon || null,
       load: loadWords(PLAYER),
       armour: armourBy.get(PLAYER) || [],

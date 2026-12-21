@@ -298,7 +298,9 @@ window.Doll = (() => {
     // free hand onto a place or into the pack: looting)
     // (the carried slots: a thing lying straight into a slot, no hand needed;
     // a parcel or the like only so)
-    if (from.kind === "feet" && (from.weapon || from.stash) && (to.kind === "carry" || (to.kind === "pack" && from.stash))) return one(`stash 1 ${from.id}`);
+    // (Ed 2026-12-21: and a loose armour piece, carried as spare armour)
+    const armour = from.kind === "feet" && from.piece !== undefined;
+    if (from.kind === "feet" && (from.weapon || from.stash || armour) && (to.kind === "carry" || (to.kind === "pack" && (from.stash || armour)))) return one(`stash 1 ${from.id}`);
     // (loot: a roll or a grenade lying, to its belt place; the server finds it)
     if (from.kind === "feet" && to.kind === "belt" && (from.stash === ROLL || from.stash === "frag")) return one(`stash 1 ${from.id}`);
     if (from.kind === "feet" && from.weapon) {
@@ -495,7 +497,7 @@ window.Doll = (() => {
   // (things with no picture: a flat swatch of their colour)
   const SWATCH = { quiver: "#7a5a36", pack: "#6b5a44", rucksack: "#4f4232", parcel: "#a08a60", severed: "#7a2f2a" };
   // (loot: a carried part, by the server's names for it, gear::remains_name)
-  const REMAINS = /^(head|torso|neck|fingers|remains|(left|right)-(leg|foot|arm|forearm|hand))$/;
+  const REMAINS = /^(head|torso|neck|fingers|remains|bone|brain|heart|lung|guts|stomach|liver|spleen|(left|right)-(leg|foot|arm|forearm|hand))$/;
   const swatchOf = (w) => SWATCH[w] || (REMAINS.test(w) ? SWATCH.severed : undefined);
   const SUIT_RGB = ["#8a8a8a", "#b39a72", "#9aa0a6", "#c4c9d1", "#8d939c", "#9c7a4e", "#6f7d6a"];
   // the worn tiles as a body seen from the front (its right on your left):
@@ -654,6 +656,7 @@ window.Doll = (() => {
         box.append(el("div", `position:absolute;left:8px;right:8px;top:14px;bottom:16px;pointer-events:none;background:${thing.swatch || "rgba(236,233,225,0.22)"};${thing.swatch ? "" : "border-radius:50%;"}`));
       }
       box.append(el("div", `position:absolute;left:3px;right:3px;bottom:1px;font-size:9px;line-height:11px;color:${TEXT};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;pointer-events:none;`, thing.name));
+      if (thing.count) box.append(el("div", `position:absolute;right:3px;top:2px;font-size:10px;line-height:10px;color:${GOLD};pointer-events:none;`, thing.count));
       if (thing.note) box.append(el("div", `position:absolute;right:3px;top:2px;font-size:9px;line-height:10px;color:${RED};pointer-events:none;`, thing.note));
       if (from) {
         box.style.cursor = "grab";
@@ -699,6 +702,13 @@ window.Doll = (() => {
     const d = s.dom, pic = (item, weapon) => (s.handlers.pictureOf ? s.handlers.pictureOf(item, weapon) : null) || [];
     const thingOf = (r, wide = true) => {
       if (!r || !r.weapon) return null;
+      // (Ed 2026-12-21: armour taken up is carried as the piece it is, "mail
+      // helmet", in its suit's colour, not a bare "mail")
+      const suit = SUITS.indexOf(r.weapon);
+      if (suit > 0 && view.shed && view.shed.has(r.item)) {
+        const piece = view.shed.get(r.item);
+        return { name: pieceWord(piece, suit).replace(/ (left|right) /, " "), long: pieceWord(piece, suit), cells: pic(r.item, null), wide, swatch: SUIT_RGB[suit] || SUIT_RGB[0] };
+      }
       const name = r.weapon === ROLL ? "bandage" : weaponWord(r.weapon);
       return { name, cells: r.weapon === ROLL ? [] : pic(r.item, r.weapon), wide, swatch: swatchOf(r.weapon) };
     };
@@ -742,12 +752,19 @@ window.Doll = (() => {
     hungTiles.push(tile(s, "back strap", thingOf(g.hung[1]), { kind: "hung", spot: 1 }, g.hung[1] ? { kind: "hung", spot: 1 } : null, { w: WIDE, empty: "—" }));
     carry.append(rowOf(...hungTiles));
     carry.append(head("Belt"));
+    // (loot: Ed 2026-12-21, rolls and grenades taken up join what is worn,
+    // the waist's loops and the bandolier past the belt's own: alike
+    // things in one tile with their count; the pouches still free after)
     const POUCHES = 5;
+    const kinds = new Map();
+    for (const r of g.belt) kinds.set(r.weapon, (kinds.get(r.weapon) || []).concat(r));
     const belt = [];
-    for (let k = 0; k < POUCHES; k++) {
-      const r = g.belt[k] || null;
-      belt.push(tile(s, null, r ? thingOf(r, false) : null, { kind: "belt" }, r ? { kind: "belt", slot: r.slot } : null, { empty: "pouch" }));
+    for (const list of kinds.values()) {
+      const r = list[0];
+      belt.push(tile(s, null, { ...thingOf(r, false), count: list.length > 1 ? `×${list.length}` : null }, { kind: "belt" }, { kind: "belt", slot: r.slot }));
     }
+    const pouchesFree = POUCHES - g.belt.filter((r) => r.slot < POUCHES).length;
+    for (let k = 0; k < pouchesFree; k++) belt.push(tile(s, null, null, { kind: "belt" }, null, { empty: "pouch" }));
     carry.append(rowOf(...belt));
     // (inventory, slices 2-3: the quiver and the pack, worn; what is in it)
     carry.append(head("Quiver and pack"));

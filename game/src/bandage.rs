@@ -43,6 +43,44 @@ pub const START: u8 = 3;
 pub const SLOT_MM: [[i32; 3]; SLOTS as usize] =
     [[-160, 20, 0], [-90, 20, 105], [90, 20, 105], [0, 30, -115], [-110, 20, -95]];
 
+/// (Loot: Ed 2026-12-21, healing items "actually occupy physical space on
+/// the player") Rolls picked up past the belt's five go in a band of loops
+/// round the waist, above the belt: slots [`MORE_FIRST`].. ([`MORE`] of them),
+/// at [`MORE_MM`] in the torso's frame. Each is worn as the belt's are:
+/// drawn, wrapped from, and knocked off or ruined by a blow near it.
+pub const MORE_FIRST: u8 = 48;
+pub const MORE: u8 = 11;
+/// The most rolls a body wears.
+pub const MOST: u8 = SLOTS + MORE;
+/// Each waist loop's place in the torso's frame (mm, +x the body's left,
+/// +z forward): round from the front left, where it meets the skin.
+#[rustfmt::skip]
+pub const MORE_MM: [[i32; 3]; MORE as usize] = [
+    [35, 40, 110], [94, 40, 90], [124, 40, 50], [114, 40, -50], [68, 40, -70], [0, 40, -90],
+    [-68, 40, -70], [-114, 40, -50], [-124, 40, 50], [-94, 40, 90], [-35, 40, 110],
+];
+
+/// Whether belt slot `slot` is one a roll may be worn at.
+pub fn is_roll_slot(slot: u8) -> bool {
+    slot < SLOTS || (MORE_FIRST..MORE_FIRST + MORE).contains(&slot)
+}
+
+/// Every slot a roll may be worn at, the belt's first.
+pub fn roll_slots() -> impl Iterator<Item = u8> {
+    (0..SLOTS).chain(MORE_FIRST..MORE_FIRST + MORE)
+}
+
+/// Roll slot `slot`'s part and place in its frame (mm), or none.
+pub fn slot_at(slot: u8) -> Option<(PartIx, [i32; 3])> {
+    if slot < SLOTS {
+        Some((crate::anatomy::HIPS, SLOT_MM[usize::from(slot)]))
+    } else if (MORE_FIRST..MORE_FIRST + MORE).contains(&slot) {
+        Some((crate::anatomy::TORSO, MORE_MM[usize::from(slot - MORE_FIRST)]))
+    } else {
+        None
+    }
+}
+
 fn refuse<T>(why: String) -> fold3::Result<T> {
     Err(fold3::Error::reject(crate::rack::Refused(why)))
 }
@@ -184,7 +222,7 @@ pub fn pick(db: &Db<Arena>, body: BodyId, id: BodyId) -> Result<(), String> {
             return refuse(format!("no roll lies as body {id}"));
         };
         let used: Vec<u8> = pouches_of(&r, body)?.into_iter().map(|(s, _)| s).collect();
-        let Some(slot) = (0..SLOTS).find(|s| !used.contains(s)) else {
+        let Some(slot) = roll_slots().find(|s| !used.contains(s)) else {
             return refuse("the belt is full".into());
         };
         crate::bodies::move_item(tx, item, Place::Belt { body, slot })?;

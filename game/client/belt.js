@@ -12,6 +12,17 @@
 window.Belt = (() => {
   const SLOT_MM = [[-160, 20, 0], [-90, 20, 105], [90, 20, 105], [0, 30, -115], [-110, 20, -95]];
   const SLOTS = SLOT_MM.length;
+  // (loot: Ed 2026-12-21, healing items worn on the body) rolls picked up
+  // past the belt's five hang in a band of loops round the waist, above
+  // the belt: slots MORE_FIRST.. in the torso's frame (the server's
+  // `bandage::MORE_FIRST`, `bandage::MORE_MM`)
+  const MORE_FIRST = 48;
+  const MORE_MM = [[35, 40, 110], [94, 40, 90], [124, 40, 50], [114, 40, -50], [68, 40, -70], [0, 40, -90], [-68, 40, -70], [-114, 40, -50], [-124, 40, 50], [-94, 40, 90], [-35, 40, 110]];
+  const MOST = SLOTS + MORE_MM.length;
+  // Every slot a roll may hang at, the belt's first.
+  const ALL = [...Array(SLOTS).keys(), ...MORE_MM.map((_, k) => MORE_FIRST + k)];
+  // Slot `slot`'s part ("hips" or "torso") and place (mm), or null.
+  const slotAt = (slot) => (slot >= 0 && slot < SLOTS ? { part: "hips", mm: SLOT_MM[slot] } : slot >= MORE_FIRST && slot < MORE_FIRST + MORE_MM.length ? { part: "torso", mm: MORE_MM[slot - MORE_FIRST] } : null);
   const ROLL = "roll"; // the server's `bandage::ROLL`, a roll's weapon id
   const CREAM = [236, 226, 200], STAINED = [176, 52, 48];
   const OUT_MM = 45, UP_MM = 40; // the drawn roll off its slot (Belt.matrix)
@@ -33,9 +44,9 @@ window.Belt = (() => {
   // Slot `slot`'s world matrix on a body posed by `bones` (its rig's hips
   // bone; column-major, metres) into `out`; null when it cannot be had.
   function matrix(rig, bones, slot, out) {
-    const at = SLOT_MM[slot];
+    const where = slotAt(slot), at = where && where.mm;
     if (!at || !rig || !bones) return null;
-    const bone = rig.parts.findIndex((p) => p.id === "hips");
+    const bone = rig.parts.findIndex((p) => p.id === where.part);
     if (bone < 0) return null;
     const o = 16 * bone;
     // (the server's slot is where the roll touches the skin; it is drawn
@@ -104,5 +115,5 @@ window.Belt = (() => {
     return out;
   }
 
-  return { DRAW, drawId, SLOT_MM, SLOTS, ROLL, CREAM, STAINED, model, matrix, wrapMs, canWrap, create, frame, progress, moveInput, bands };
+  return { DRAW, drawId, SLOT_MM, SLOTS, MORE_FIRST, MOST, ALL, slotAt, ROLL, CREAM, STAINED, model, matrix, wrapMs, canWrap, create, frame, progress, moveInput, bands };
 })();

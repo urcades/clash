@@ -25,7 +25,8 @@
 window.Slots = (() => {
   const MAX = 9;
   const GRENADE = "frag";
-  const GRENADE_SLOTS = [5, 6, 7]; // (the server's grenade::FIRST.., WORN, PRIMED)
+  // (the server's grenade::FIRST.., WORN, PRIMED; loot: and the bandolier's, grenade::MORE_FIRST.., MORE)
+  const GRENADE_SLOTS = [5, 6, 7, ...Array.from({ length: 14 }, (_, k) => 32 + k)];
 
   const create = () => ({ by: new Map() });
 

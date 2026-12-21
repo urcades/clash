@@ -4786,11 +4786,12 @@ fn apply_as(
                 }
             }
             for &(slot, roll) in &inventories[body].rolls {
-                let at = crate::bandage::SLOT_MM[slot as usize].map(|v| (v as f64 / f64::from(crate::voxels::VOXEL_MM)).round() as i32);
+                let Some((part, mm)) = crate::bandage::slot_at(slot) else { continue };
+                let at = mm.map(|v| (v as f64 / f64::from(crate::voxels::VOXEL_MM)).round() as i32);
                 let near: Vec<Contact> = mine
                     .iter()
                     .filter(|(k, _, _)| {
-                        k.part == crate::anatomy::HIPS
+                        k.part == part
                             && (i32::from(k.x) - at[0]).abs() <= crate::bandage::HIT_CELLS
                             && (i32::from(k.y) - at[1]).abs() <= crate::bandage::HIT_CELLS
                             && (i32::from(k.z) - at[2]).abs() <= crate::bandage::HIT_CELLS
@@ -4817,11 +4818,12 @@ fn apply_as(
             // Only the belt and hands can meet a grenade. pose::place
             // yields VoxelKey order, so keep the original contact order
             // without scanning every placed voxel for each effect.
-            use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND};
+            // (loot: and the torso, where the bandoliers are)
+            use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND, TORSO};
             let contacts: Vec<(PartIx, [i16; 3], [f32; 3])> = outcome
                 .effects
                 .iter()
-                .filter(|(k, _)| k.body == *body && matches!(k.part, HIPS | LEFT_FINGERS | LEFT_HAND | RIGHT_FINGERS | RIGHT_HAND))
+                .filter(|(k, _)| k.body == *body && matches!(k.part, HIPS | TORSO | LEFT_FINGERS | LEFT_HAND | RIGHT_FINGERS | RIGHT_HAND))
                 .filter_map(|(k, _)| {
                     let i = placed.binary_search_by(|p| p.key.cmp(k)).ok()?;
                     Some((k.part, [k.x, k.y, k.z], placed[i].world_mm))
