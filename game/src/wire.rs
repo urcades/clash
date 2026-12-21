@@ -2551,7 +2551,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["mend", body, hand] => Ok(ClientMsg::Mend(fighter(body)?, parse_hand(hand)?)),
         ["unbelt", body, slot, hand] => Ok(ClientMsg::Unbelt(
             fighter(body)?,
-            slot.parse().ok().filter(|s| *s < crate::bandage::SLOTS).ok_or("a slot is 0..4")?,
+            slot.parse().ok().filter(|s| *s < crate::bandage::SLOTS || crate::bandage::is_roll_slot(*s)).ok_or("a slot is a roll's: 0..4, or the waist's 48..58")?,
             parse_hand(hand)?,
         )),
         ["hang", body, hand, spot] => Ok(ClientMsg::Hang(fighter(body)?, parse_hand(hand)?, spot.parse().ok().filter(|s| *s < crate::gear::SPOTS).ok_or("a place is 0 to 3")?)),

@@ -386,7 +386,9 @@ pub fn belt(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), S
             return refuse(format!("the {} is held in both hands", row.weapon));
         }
         let used: Vec<u8> = pouches_of(&r, body)?.into_iter().map(|(s, _)| s).collect();
-        let Some(slot) = (0..SLOTS).find(|s| !used.contains(s)) else {
+        // (loot: a roll to the belt, then the back's loops)
+        let free = if row.weapon == crate::bandage::ROLL { crate::bandage::roll_slots().find(|s| !used.contains(s)) } else { (0..SLOTS).find(|s| !used.contains(s)) };
+        let Some(slot) = free else {
             return refuse("the belt is full".into());
         };
         crate::rack::still_moving(&r, body, now_ms)?;

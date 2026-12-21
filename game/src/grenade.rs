@@ -40,6 +40,25 @@ pub const START: u8 = 2;
 /// Each worn slot's place in the hips' frame (mm, +x the body's left, +z
 /// forward): the belt's front, either side of the buckle, low.
 pub const SLOT_MM: [[i32; 3]; WORN as usize] = [[-130, -10, 95], [130, -10, 95]];
+/// (Loot: Ed 2026-12-21, "16 grenades you can use ... 16 additional
+/// points on your body that when struck, basically instantly kill you")
+/// Grenades picked up past the belt's two go on a bandolier over the
+/// shoulder, front and back: slots [`MORE_FIRST`].. ([`MORE`] of them), at [`MORE_MM`] in
+/// the torso's frame. Every one is worn as the belt's are: drawn, primed
+/// in turn, and set off by a blow or a round that meets it.
+pub const MORE_FIRST: u8 = 32;
+pub const MORE: u8 = 14;
+/// The most grenades a body wears.
+pub const MOST: u8 = WORN + MORE;
+/// Each bandolier slot's place in the torso's frame (mm, as [`SLOT_MM`]):
+/// one strap over the left shoulder to the right side, seven down its
+/// front and seven down its back, where each meets the skin (the torso
+/// measured from `voxels::fills`).
+#[rustfmt::skip]
+pub const MORE_MM: [[i32; 3]; MORE as usize] = [
+    [110, 350, 30], [70, 312, 90], [30, 273, 130], [-10, 235, 130], [-50, 197, 130], [-90, 158, 110], [-130, 120, 50],
+    [110, 350, -50], [70, 312, -70], [30, 273, -110], [-10, 235, -110], [-50, 197, -110], [-90, 158, -110], [-130, 120, -110],
+];
 /// Cells (the voxel's) a blow may land from a worn grenade's slot and set
 /// it off.
 pub const HIT_CELLS: i32 = 3;
@@ -58,6 +77,29 @@ const REACH_MM: i64 = 1600;
 const MIDDLE_MM: i32 = 1000;
 /// The first item id grenades take (clear of every other kind's ids).
 pub const ITEMS_FIRST: ItemId = 1 << 27;
+
+/// Whether belt slot `slot` is one a grenade is worn at (the belt's or a
+/// bandolier's), not the hand's.
+pub fn is_worn_slot(slot: u8) -> bool {
+    (FIRST..FIRST + WORN).contains(&slot) || (MORE_FIRST..MORE_FIRST + MORE).contains(&slot)
+}
+
+/// Every slot a grenade is worn at, the belt's first (they are primed
+/// first, the bandoliers' after).
+pub fn worn_slots() -> impl Iterator<Item = u8> {
+    (FIRST..FIRST + WORN).chain(MORE_FIRST..MORE_FIRST + MORE)
+}
+
+/// Worn slot `slot`'s part and place in its frame (mm), or none.
+pub fn slot_at(slot: u8) -> Option<(crate::schema::PartIx, [i32; 3])> {
+    if (FIRST..FIRST + WORN).contains(&slot) {
+        Some((crate::anatomy::HIPS, SLOT_MM[usize::from(slot - FIRST)]))
+    } else if (MORE_FIRST..MORE_FIRST + MORE).contains(&slot) {
+        Some((crate::anatomy::TORSO, MORE_MM[usize::from(slot - MORE_FIRST)]))
+    } else {
+        None
+    }
+}
 
 fn refuse<T>(why: String) -> fold3::Result<T> {
     Err(fold3::Error::reject(crate::rack::Refused(why)))
@@ -95,7 +137,7 @@ impl Belt {
             if b != body || item.weapon != FRAG {
                 continue;
             }
-            if (FIRST..FIRST + WORN).contains(&slot) {
+            if is_worn_slot(slot) {
                 belt.worn.push((slot, *id));
             } else if slot == PRIMED && belt.primed.is_none() {
                 belt.primed = Some(*id);
@@ -784,13 +826,14 @@ pub fn hit_on_body(r: &ArenaRead<'_>, body: BodyId, contacts: &[(crate::schema::
 }
 
 pub(crate) fn hit_on_belt(r: &ArenaRead<'_>, belt: &Belt, contacts: &[(crate::schema::PartIx, [i16; 3], [f32; 3])]) -> fold3::Result<Vec<(ItemId, [i32; 3])>> {
-    use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND};
+    use crate::anatomy::{LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND};
     let mut out = Vec::new();
     let v = f64::from(crate::voxels::VOXEL_MM);
     for &(slot, item) in &belt.worn {
-        let at = SLOT_MM[usize::from(slot - FIRST)].map(|c| (f64::from(c) / v).round() as i32);
+        let Some((part, mm)) = slot_at(slot) else { continue };
+        let at = mm.map(|c| (f64::from(c) / v).round() as i32);
         if let Some((_, _, w)) = contacts.iter().find(|(p, c, _)| {
-            *p == HIPS && (0..3).all(|k| (i32::from(c[k]) - at[k]).abs() <= HIT_CELLS)
+            *p == part && (0..3).all(|k| (i32::from(c[k]) - at[k]).abs() <= HIT_CELLS)
         }) {
             out.push((item, w.map(|c| c as i32)));
         }
@@ -822,9 +865,10 @@ pub(crate) fn grazed_on_belt(belt: &Belt, bones: &crate::strike::Bones, path: &[
     if path.len() < 2 || belt.worn.is_empty() {
         return out;
     }
-    let m = &bones[crate::rig::bone_of(crate::anatomy::HIPS, 0)];
     for &(slot, item) in &belt.worn {
-        let l = SLOT_MM[usize::from(slot - FIRST)].map(f64::from);
+        let Some((part, mm)) = slot_at(slot) else { continue };
+        let m = &bones[crate::rig::bone_of(part, 0)];
+        let l = mm.map(f64::from);
         let w = [0, 1, 2].map(|i| f64::from(m[i]) * l[0] + f64::from(m[4 + i]) * l[1] + f64::from(m[8 + i]) * l[2] + f64::from(m[12 + i]));
         let near = path.windows(2).any(|s| {
             let d = [0, 1, 2].map(|k| s[1][k] - s[0][k]);

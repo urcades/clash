@@ -461,14 +461,53 @@ pub fn remains_piece(row: &ItemRow) -> Option<BodyId> {
 /// a head, the torso, a left arm, a right hand...
 pub fn remains_name(r: &ArenaRead<'_>, piece: BodyId) -> fold3::Result<String> {
     use crate::schema::VoxelKey;
+    use crate::schema::Tissue;
     let mut n = [0usize; 16];
+    // (Ed 2026-12-21, "some gibs/organs ... don't show up explicitly in
+    // inventory": a piece that is mostly one organ, or bone, is called that,
+    // not the part it was cut from)
+    let mut organs: Vec<(&'static str, usize)> = Vec::new();
+    let (mut all, mut bone, mut skin) = (0usize, 0usize, 0usize);
     let lo = VoxelKey { body: piece, part: 0, x: i16::MIN, y: i16::MIN, z: i16::MIN };
     let hi = VoxelKey { body: piece, part: crate::schema::PartIx::MAX, x: i16::MAX, y: i16::MAX, z: i16::MAX };
     for row in r.voxels.range(lo..=hi) {
-        let (k, _) = row?;
+        let (k, v) = row?;
         if let Some(c) = n.get_mut(k.part as usize) {
             *c += 1;
         }
+        all += 1;
+        let organ = match v.tissue {
+            Tissue::Brain => "brain",
+            Tissue::Heart => "heart",
+            Tissue::Lung => "lung",
+            Tissue::Gut | Tissue::Intestine => "guts",
+            Tissue::Stomach => "stomach",
+            Tissue::Liver => "liver",
+            Tissue::Spleen => "spleen",
+            Tissue::Bone => {
+                bone += 1;
+                continue;
+            }
+            Tissue::Skin => {
+                skin += 1;
+                continue;
+            }
+            _ => continue,
+        };
+        match organs.iter_mut().find(|(o, _)| *o == organ) {
+            Some((_, c)) => *c += 1,
+            None => organs.push((organ, 1)),
+        }
+    }
+    // (a part still in its skin, a head, an arm, keeps the part's name)
+    let in_organs: usize = organs.iter().map(|(_, c)| c).sum();
+    let bare = 10 * skin < all;
+    if all > 0 && bare && 2 * in_organs >= all {
+        organs.sort_by(|a, b| b.1.cmp(&a.1));
+        return Ok(organs[0].0.into());
+    }
+    if all > 0 && bare && 2 * bone >= all {
+        return Ok("bone".into());
     }
     let has = |p: usize| n[p] > 0;
     let side = |l: usize, rr: usize| if n[l] >= n[rr] { "left" } else { "right" };
@@ -574,12 +613,16 @@ pub fn place_unparked(db: &Db<Arena>, feet: [i32; 3]) -> fold3::Result<()> {
 /// (`bandage::SLOTS`), a hand grenade in its loops (`grenade::FIRST..`), a
 /// magazine in the chest rig (`gun::RIG_FIRST..`).
 fn belt_slot_for(r: &ArenaRead<'_>, body: BodyId, weapon: &str) -> fold3::Result<Option<u8>> {
-    let range = if weapon == crate::bandage::ROLL {
-        0..crate::bandage::SLOTS
+    // (Ed 2026-12-21: a roll or a grenade picked up joins the stock worn
+    // on the body, the belt's and then the back's loops or the chest's
+    // bandoliers, up to `bandage::MOST` and `grenade::MOST`; past that it
+    // is carried)
+    let range: Vec<u8> = if weapon == crate::bandage::ROLL {
+        crate::bandage::roll_slots().collect()
     } else if weapon == crate::grenade::FRAG {
-        crate::grenade::FIRST..crate::grenade::FIRST + crate::grenade::WORN
+        crate::grenade::worn_slots().collect()
     } else if crate::gun::is_mag(weapon) {
-        crate::gun::RIG_FIRST..crate::gun::RIG_FIRST + crate::gun::RIG
+        (crate::gun::RIG_FIRST..crate::gun::RIG_FIRST + crate::gun::RIG).collect()
     } else {
         return Ok(None);
     };
@@ -948,6 +991,38 @@ mod tests {
         assert!(db.read(|r| pockets_of(r, PLAYER)).unwrap().is_empty(), "not in a slot");
         assert_eq!(db.read(|r| crate::bandage::pouches_of(r, PLAYER)).unwrap().len(), 1, "back on the belt");
         crate::bodies::each_item_in_one_place(&db);
+    }
+
+    /// Loot (Ed 2026-12-21): grenades and rolls taken up are worn, the
+    /// belt's then the bandolier's and the waist's, up to 16 each; past
+    /// that they are carried.
+    #[test]
+    fn grenades_and_rolls_taken_up_are_worn_up_to_sixteen() {
+        let db = spawned();
+        db.write(|tx| crate::bandage::stock(tx, PLAYER, 0)).unwrap();
+        let first: ItemId = crate::grenade::ITEMS_FIRST + 5000;
+        db.write(|tx| {
+            for k in 0..36u32 {
+                let weapon = if k % 2 == 0 { crate::grenade::FRAG } else { crate::bandage::ROLL };
+                lay_loose(tx, first + k, weapon, [0, 0], 0)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        for k in 0..36u32 {
+            let loose = match db.read(|r| r.items.get(&(first + k))).unwrap().unwrap().at {
+                Place::Floor(b) => b,
+                at => panic!("item {k} at {at:?}"),
+            };
+            stash(&db, PLAYER, loose, 10_000 + 2_000 * u64::from(k)).unwrap();
+        }
+        let worn = db.read(|r| crate::grenade::worn(r, PLAYER)).unwrap();
+        assert_eq!(worn.len(), usize::from(crate::grenade::MOST), "{worn:?}");
+        assert!(worn.iter().all(|(s, _)| crate::grenade::slot_at(*s).is_some()));
+        let rolls = db.read(|r| crate::bandage::belt_of(r, PLAYER)).unwrap();
+        assert_eq!(rolls.len(), usize::from(crate::bandage::MOST), "{rolls:?}");
+        assert!(rolls.iter().all(|(s, _)| crate::bandage::slot_at(*s).is_some()));
+        assert_eq!(db.read(|r| pockets_of(r, PLAYER)).unwrap().len(), 4, "the rest carried");
     }
 
     /// Loot: a severed head is carried as "head" (its piece parked, kept),
