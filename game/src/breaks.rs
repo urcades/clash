@@ -190,6 +190,19 @@ pub fn of(cells: &[([i16; 3], VoxelRow)], spawn: &BTreeMap<i16, u32>, partly_pm:
     let Some(&first) = rows.first() else {
         return whole;
     };
+    let last = *rows.last().expect("a first row");
+    if let Some(masks) = bone_masks(&bone, first, last) {
+        let end = usize::from(last.abs_diff(first));
+        let Some(far) = farthest_row(&masks[..=end]) else {
+            return Break { level: FULLY, y: first };
+        };
+        if let Some(&y) = rows.iter().find(|y| usize::from(y.abs_diff(first)) > far) {
+            return Break { level: FULLY, y };
+        }
+        return weakest_row(&rows, spawn, partly_pm, |y| {
+            i64::from(masks[usize::from(y.abs_diff(first))].count_ones())
+        });
+    }
     let intact: crate::fxhash::FxSet<[i16; 3]> = bone.iter().filter(|(_, ok)| *ok).map(|(c, _)| *c).collect();
     let start: Vec<[i16; 3]> = intact.iter().filter(|c| c[1] == first).copied().collect();
     if start.is_empty() {
@@ -207,6 +220,71 @@ pub fn of(cells: &[([i16; 3], VoxelRow)], spawn: &BTreeMap<i16, u32>, partly_pm:
     if let Some(&y) = rows.iter().find(|y| y.abs() > far) {
         return Break { level: FULLY, y };
     }
+    weakest_row(&rows, spawn, partly_pm, |y| intact.iter().filter(|c| c[1] == y).count() as i64)
+}
+
+// Most limb bones fit an 8 × 8 cross-section, up to 64 rows extending
+// in one direction from the joint. One bit per intact (x,z) gives both
+// connectivity and the distinct intact count. Keep the general flood
+// for shapes outside these bounds or crossing the joint.
+fn bone_masks(bone: &[([i16; 3], bool)], first: i16, last: i16) -> Option<[u64; 64]> {
+    let end = usize::from(last.abs_diff(first));
+    if end >= 64 {
+        return None;
+    }
+    let (left, back) = bone.iter().fold((i16::MAX, i16::MAX), |(x, z), (c, _)| {
+        (x.min(c[0]), z.min(c[2]))
+    });
+    let mut rows = [0u64; 64];
+    for &([x, y, z], intact) in bone {
+        let i = usize::from(y.abs_diff(first));
+        if i > end || (y != 0 && y.signum() != last.signum()) {
+            return None;
+        }
+        if intact {
+            let x = x.abs_diff(left);
+            let z = z.abs_diff(back);
+            if x >= 8 || z >= 8 {
+                return None;
+            }
+            rows[i] |= 1u64 << (8 * z + x);
+        }
+    }
+    Some(rows)
+}
+
+// Expand every reachable (x,z) to its 3 × 3 neighbourhood on this row
+// and on both adjacent rows. Include the current cell (already reached)
+// to visit exactly the 26 neighbours. Requeue a row whenever it gains a
+// cell so paths that run sideways or back towards the joint work too.
+fn farthest_row(rows: &[u64]) -> Option<usize> {
+    if rows[0] == 0 {
+        return None;
+    }
+    let mut seen = [0u64; 64];
+    seen[0] = rows[0];
+    let mut pending = 1u64;
+    let mut far = 0;
+    while pending != 0 && far + 1 < rows.len() {
+        let i = pending.trailing_zeros() as usize;
+        pending &= pending - 1;
+        let r = seen[i];
+        // Prevent wrapping from one z lane into the next.
+        let wide = r | ((r & 0x7f7f_7f7f_7f7f_7f7f) << 1) | ((r & 0xfefe_fefe_fefe_fefe) >> 1);
+        let adjacent = wide | (wide << 8) | (wide >> 8);
+        for j in i.saturating_sub(1)..=(i + 1).min(rows.len() - 1) {
+            let found = adjacent & rows[j] & !seen[j];
+            if found != 0 {
+                seen[j] |= found;
+                pending |= 1 << j;
+                far = far.max(j);
+            }
+        }
+    }
+    Some(far)
+}
+
+fn weakest_row(rows: &[i16], spawn: &BTreeMap<i16, u32>, partly_pm: i64, count: impl Fn(i16) -> i64) -> Break {
     // a stump: its farthest row of bone is nearer than the segment's end
     let end = spawn
         .iter()
@@ -216,7 +294,6 @@ pub fn of(cells: &[([i16; 3], VoxelRow)], spawn: &BTreeMap<i16, u32>, partly_pm:
         .unwrap_or(0);
     let last = *rows.last().expect("rows is not empty");
     let stump = last.abs() < end;
-    let count = |y: i16| intact.iter().filter(|c| c[1] == y).count() as i64;
     let weakest = rows
         .iter()
         .filter(|&&y| !(stump && y == last))
@@ -234,7 +311,7 @@ pub fn of(cells: &[([i16; 3], VoxelRow)], spawn: &BTreeMap<i16, u32>, partly_pm:
         });
     match weakest {
         Some((y, _, _)) => Break { level: PARTLY, y },
-        None => whole,
+        None => Break { level: 0, y: 0 },
     }
 }
 
@@ -591,6 +668,39 @@ mod tests {
             }
         }
         (cells, spawn)
+    }
+
+    #[test]
+    fn packed_flood_matches_diagonal_flood_with_gaps_and_sideways_paths() {
+        // Three x positions on each of four rows, with alternating z.
+        // Check every subset against the unrestricted neighbour walk.
+        for mask in 0..1u32 << 12 {
+            let mut bone = Vec::new();
+            for i in 0i16..12 {
+                let y = -(i / 3);
+                bone.push(([-3 + i % 3, y, y % 2], mask & (1 << i) != 0));
+            }
+            let rows = bone_masks(&bone, 0, -3).unwrap();
+            let intact = bone.into_iter().filter_map(|(c, ok)| ok.then_some(c)).collect::<crate::fxhash::FxSet<_>>();
+            let start = intact.iter().filter(|c| c[1] == 0).copied().collect();
+            let expected = flood(&intact, start).iter().map(|c| c[1].abs() as usize).max();
+            assert_eq!(farthest_row(&rows[..4]), expected, "subset {mask}");
+        }
+    }
+
+    #[test]
+    fn packed_flood_respects_row_boundaries_and_falls_back_on_wide_bones() {
+        assert_eq!(farthest_row(&[1 << 7, 1 << 8]), Some(0));
+        assert_eq!(farthest_row(&[1 << 8, 1 << 7]), Some(0));
+        assert_eq!(farthest_row(&[1 << 63; 64]), Some(63));
+        assert_eq!(farthest_row(&[1, 0, 1]), Some(0));
+        let mut bone = vec![([0, 0, 0], true), ([8, 1, 0], true)];
+        assert!(bone_masks(&bone, 0, 1).is_none());
+        bone[1].0 = [0, 64, 0];
+        assert!(bone_masks(&bone, 0, 64).is_none());
+        bone[1].0 = [0, -1, 0];
+        bone.push(([0, 2, 0], true));
+        assert!(bone_masks(&bone, 0, 2).is_none());
     }
 
     #[test]

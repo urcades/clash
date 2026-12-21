@@ -256,6 +256,9 @@ pub(crate) struct FragmentPlacement<'db> {
 }
 
 struct FragmentTarget {
+    // Refresh can replace tissue or delete cells. Inserting or moving
+    // a cell requires a new target, hence a new grid identity.
+    source: std::sync::Arc<()>,
     body: BodyId,
     pose: Pose,
     // On loan while a strike is running. A rejected strike may never put
@@ -301,12 +304,17 @@ impl<'db> FragmentPlacement<'db> {
         let r = tx.read();
         let voxels = place_with(&r, body, bones)?;
         self.target = Some(FragmentTarget {
+            source: Default::default(),
             body,
             pose: *pose,
             voxels: None,
             updates: r.voxels.subscribe(),
         });
         Ok(voxels)
+    }
+
+    pub(crate) fn source(&self) -> Option<std::sync::Arc<()>> {
+        self.target.as_ref().map(|target| target.source.clone())
     }
 
     /// Return the immutable input projection, never the result of damage.

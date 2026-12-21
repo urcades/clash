@@ -81,7 +81,26 @@ pub fn whole_rows_for(cells: &[Cell], build: &crate::build::Build) -> crate::fxh
     if build.is_default_shape() {
         return whole_rows(cells);
     }
-    SpawnRows::new(&voxels::fills_for(build)).whole(cells)
+    custom_rows(build).whole(cells)
+}
+
+// A burst can cut the same non-default body dozens of times. Its spawn
+// counts are immutable and use the same cache key as voxels::fills_for.
+// Keep only the last shape per worker, never the surviving cells.
+fn custom_rows(build: &crate::build::Build) -> std::rc::Rc<SpawnRows> {
+    use std::{cell::RefCell, rc::Rc};
+    thread_local! {
+        static LAST: RefCell<Option<([i32; 5], Rc<SpawnRows>)>> = const { RefCell::new(None) };
+    }
+    let key = build.shape_key();
+    LAST.with_borrow_mut(|last| {
+        if let Some((k, rows)) = last && *k == key {
+            return rows.clone();
+        }
+        let rows = Rc::new(SpawnRows::new(&voxels::fills_for(build)));
+        *last = Some((key, rows.clone()));
+        rows
+    })
 }
 
 /// Compare the same counters as whole_rows_for, without constructing
@@ -97,7 +116,7 @@ pub(crate) fn split_for(
     let rows = if build.is_default_shape() {
         default_rows()
     } else {
-        custom = SpawnRows::new(&voxels::fills_for(build));
+        custom = custom_rows(build);
         &custom
     };
     let have = rows.count(cells);
@@ -761,6 +780,16 @@ mod tests {
         for threshold in [27, u32::MAX] {
             assert_eq!(split(&cells, Anchor::Largest, threshold, 6).kept.len(), cells.len());
         }
+    }
+
+    #[test]
+    fn cached_counts_are_reused_only_for_the_same_shape() {
+        let build = crate::build::named("slight").unwrap();
+        let first = custom_rows(&build);
+        assert!(std::rc::Rc::ptr_eq(&first, &custom_rows(&build)));
+        let other = crate::build::Build { frame: build.frame + 1, ..build };
+        assert!(!std::rc::Rc::ptr_eq(&first, &custom_rows(&other)));
+        assert_eq!(custom_rows(&build).counts, first.counts);
     }
 
     #[test]

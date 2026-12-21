@@ -1,11 +1,85 @@
 //! A single target's worn layers for a grenade chain. Only the armour suffix
 //! is reusable. Its offset changes when tissue is removed between strikes.
-use super::{ArmourCell, ArmourKnobs, Bones, Placed, Worn};
-use crate::schema::{ArenaRead, BodyId, ItemId, ItemMaterial, ItemVoxel, VoxelState};
+use super::{ArmourCell, ArmourKnobs, Bones, Placed, TargetItems, Worn, summarize_items};
+use crate::fxhash::FxMap;
+use crate::schema::{
+    ArenaRead, BodyId, Holder, ItemId, ItemMaterial, ItemRow, ItemVoxel, VoxelState, holder_of,
+};
 use fold3::schema::{Change, Subscription};
 use std::collections::HashSet;
 
+/// One subscription across every target in a chain. The held_by view is
+/// derived solely from (item ID, holder_of(row.at)). Keep its item-ID order
+/// so equal belt slots and overlapping plates still resolve in the same order.
+pub(super) struct Inventory {
+    updates: Subscription<(ItemId, Change<ItemRow>)>,
+    held: FxMap<BodyId, Vec<(ItemId, ItemRow)>>,
+    summaries: FxMap<BodyId, TargetItems>,
+}
+
+impl Inventory {
+    /// Called under the writer, before picking armour or testing a belt hit.
+    /// Only committed item changes can reach this subscription. A nested
+    /// detonation can remove gear or move it between two cached fighters.
+    pub(super) fn get<'a>(
+        slot: &'a mut Option<Self>,
+        r: &ArenaRead<'_>,
+        body: BodyId,
+    ) -> fold3::Result<&'a FxMap<BodyId, TargetItems>> {
+        if slot.as_mut().and_then(Self::refresh).is_none() {
+            *slot = Some(Self {
+                updates: r.items.subscribe(),
+                held: FxMap::default(),
+                summaries: FxMap::default(),
+            });
+        }
+        let cache = slot.as_mut().expect("subscribed under writer");
+        if let std::collections::hash_map::Entry::Vacant(entry) = cache.summaries.entry(body) {
+            let held = match cache.held.entry(body) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(crate::items::held(r, Holder::Body(body))?)
+                }
+            };
+            entry.insert(summarize_items(body, held));
+        }
+        Ok(&cache.summaries)
+    }
+
+    // Rebuild from the database on a closed subscription or inconsistent
+    // key. Otherwise, even a newly lodged projectile costs no range scan.
+    fn refresh(&mut self) -> Option<()> {
+        while let Some(commit) = self.updates.try_recv().ok()? {
+            for (id, change) in commit.changes {
+                if let Some(old) = change.before()
+                    && let Holder::Body(body) = holder_of(&old.at)
+                    && let Some(rows) = self.held.get_mut(&body)
+                {
+                    let i = rows.binary_search_by_key(&id, |r| r.0).ok()?;
+                    if rows[i].1 != *old {
+                        return None;
+                    }
+                    rows.remove(i);
+                    self.summaries.remove(&body);
+                }
+                if let Change::Insert(new) | Change::Replace(_, new) = change
+                    && let Holder::Body(body) = holder_of(&new.at)
+                    && let Some(rows) = self.held.get_mut(&body)
+                {
+                    let i = rows.binary_search_by_key(&id, |r| r.0).err()?;
+                    rows.insert(i, (id, new));
+                    self.summaries.remove(&body);
+                }
+            }
+        }
+        Some(())
+    }
+}
+
 pub(super) struct Layers {
+    // A new item, insertion or change of cell address requires a new
+    // capture. This identity can survive marks, pose changes and holes.
+    pub(super) source: std::sync::Arc<()>,
     body: BodyId,
     bones: Bones,
     items: Vec<ItemId>,
@@ -36,6 +110,7 @@ impl Layers {
             return None;
         }
         Some(Self {
+            source: Default::default(),
             body,
             bones: *bones,
             items: items.to_vec(),
@@ -149,23 +224,26 @@ impl Layers {
     }
 }
 
-/// Fold3 publishes a commit in increasing key order. Handle an isolated
-/// hole with one memmove and a shattered plate in a single linear pass.
+/// Fold3 publishes in increasing key order. Visit only the damaged span,
+/// leaving the tissue prefix and all earlier pieces alone. The iterator
+/// closes the last hole by moving the untouched tail in one operation.
 fn compact<T>(rows: &mut Vec<T>, start: usize, removed: &[usize]) {
-    match removed {
-        [] => {}
-        &[i] => {
-            rows.remove(start + i);
-        }
-        indices => {
-            let mut i = 0;
-            let mut next = indices.iter().map(|k| start + k).peekable();
-            rows.retain(|_| {
-                let keep = next.next_if_eq(&i).is_none();
-                i += 1;
-                keep
-            });
-        }
+    let Some(&first) = removed.first() else {
+        return;
+    };
+    let last = removed[removed.len() - 1];
+    let span = start + first..=start + last;
+    if last - first + 1 == removed.len() {
+        rows.drain(span);
+    } else {
+        let mut index = first;
+        let mut next = removed.iter().copied().peekable();
+        rows.extract_if(span, |_| {
+            let remove = next.next_if_eq(&index).is_some();
+            index += 1;
+            remove
+        })
+        .for_each(drop);
     }
 }
 
@@ -176,6 +254,124 @@ mod tests {
     use crate::pose::Pose;
     use crate::strike::{Anchor, Origin, STILL, place_armour, target_items};
     use crate::{anatomy, armour, arms, bodies, items, pose, rig, schema};
+
+    #[test]
+    fn compact_preserves_prefix_and_cell_order_for_every_damage_pattern() {
+        for prefix in [0usize, 9] {
+            for mask in 0..256 {
+                let removed: Vec<_> = (0..8).filter(|i| mask & (1 << i) != 0).collect();
+                let mut rows: Vec<_> = (0..prefix + 8).collect();
+                let expected: Vec<_> = rows
+                    .iter()
+                    .copied()
+                    .filter(|&i| i < prefix || !removed.contains(&(i - prefix)))
+                    .collect();
+                compact(&mut rows, prefix, &removed);
+                assert_eq!(rows, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn fragment_gear_follows_committed_transfers_and_ignores_aborts() {
+        use crate::bodies::PLAYER;
+        use crate::grenade;
+        use crate::schema::Place;
+
+        let db = schema::memory();
+        let mut slot = None;
+        let item = |kind: &str, at| ItemRow {
+            weapon: kind.to_owned(),
+            home: -1,
+            at,
+        };
+        let plate = |body| Place::Armour { body, piece: 1 };
+        let belt = |body, slot| Place::Belt { body, slot };
+        let heavy = armour::SUITS[armour::HEAVY_PLATE as usize];
+        let check = |slot: &mut Option<Inventory>, body| {
+            db.write(|tx| {
+                let r = tx.read();
+                let rows = items::held(&r, Holder::Body(body))?;
+                let expected = summarize_items(body, &rows);
+                let got = &Inventory::get(slot, &r, body)?[&body];
+                assert_eq!(got.armour, expected.armour);
+                assert_eq!(got.heavy, expected.heavy);
+                assert_eq!(got.stowed, expected.stowed);
+                assert_eq!(got.rolls, expected.rolls);
+                assert_eq!(got.lodged, expected.lodged);
+                let contacts = grenade::SLOT_MM.map(|mm| {
+                    let cell =
+                        mm.map(|x| (x as f64 / f64::from(crate::voxels::VOXEL_MM)).round() as i16);
+                    (anatomy::HIPS, cell, mm.map(|x| x as f32))
+                });
+                assert_eq!(
+                    grenade::hit_on_belt(&r, &got.grenades, &contacts)?,
+                    grenade::hit_on_body(&r, body, &contacts)?
+                );
+                assert_eq!(slot.as_ref().unwrap().held[&body], rows);
+                Ok(())
+            })
+            .unwrap();
+        };
+        db.write(|tx| {
+            tx.items.upsert(4, item(heavy, plate(PLAYER)))?;
+            tx.items
+                .upsert(2, item(grenade::FRAG, belt(CLONE, grenade::FIRST)))?;
+            tx.items
+                .upsert(8, item("sword", Place::Stowed { body: CLONE }))
+        })
+        .unwrap();
+        check(&mut slot, PLAYER);
+        check(&mut slot, CLONE);
+        // An intervening burst transfers equipment. A subsequent hit
+        // changes one item in place before the outer shooter resumes.
+        db.write(|tx| {
+            tx.items.upsert(4, item(heavy, plate(CLONE)))?;
+            tx.items
+                .upsert(2, item(grenade::FRAG, belt(PLAYER, grenade::FIRST)))?;
+            tx.items
+                .upsert(7, item(grenade::FRAG, belt(PLAYER, grenade::FIRST)))?;
+            tx.items
+                .upsert(3, item(crate::bandage::ROLL, belt(CLONE, 0)))?;
+            tx.items.remove(&8)
+        })
+        .unwrap();
+        db.write(|tx| {
+            tx.items.upsert(4, item("mail", plate(CLONE)))?;
+            tx.items.upsert(
+                1,
+                item(
+                    "arrow",
+                    Place::Lodged {
+                        body: PLAYER,
+                        part: anatomy::HIPS,
+                        cell: [1, 0, 0],
+                        dir: [0, 0, 1000],
+                    },
+                ),
+            )
+        })
+        .unwrap();
+        check(&mut slot, CLONE);
+        check(&mut slot, PLAYER);
+        let aborted = db.write(|tx| {
+            tx.items.remove(&1)?;
+            tx.items.remove(&7)?;
+            Err::<(), _>(fold3::Error::reject(std::io::Error::other("rollback")))
+        });
+        assert!(aborted.is_err());
+        check(&mut slot, PLAYER);
+        // A change whose old row cannot be matched forces a fresh read.
+        slot.as_mut()
+            .unwrap()
+            .held
+            .get_mut(&PLAYER)
+            .unwrap()
+            .clear();
+        db.write(|tx| tx.items.remove(&7)).unwrap();
+        check(&mut slot, PLAYER);
+        check(&mut slot, CLONE);
+    }
 
     #[test]
     fn worn_layers_match_a_full_scan_after_each_commit() {

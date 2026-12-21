@@ -789,7 +789,7 @@ fn resolve_halted(
     keen: Option<&dyn Fn(i32) -> i64>,
     worn: Option<&Worn>,
     arm: Option<&Arm>,
-    grids: Option<&mut [ContactGrid; 2]>,
+    mut grids: Option<&mut [ContactGrid; 2]>,
 ) -> (Outcome, bool) {
     debug_assert!(path.len() <= MAX_SAMPLES, "{} samples", path.len());
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
@@ -820,7 +820,7 @@ fn resolve_halted(
         return (outcome, false);
     }
 
-    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids, worn);
+    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids.as_deref_mut(), worn);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -1031,7 +1031,20 @@ fn resolve_halted(
             // off square where it first meets this body's armour; under
             // `skid_pm` it skids, marking the voxel, and goes no further)
             if first && let Some(sa) = w.shot {
-                let share = group_armour_share_pm(groups[g], i, travel);
+                let p = &groups[g].0[i];
+                let share = match grids.as_deref() {
+                    // Both nonempty grids were just queried for this posed target.
+                    // Keep the reference scan for legs (split at the knee), loose
+                    // parts and contacts without both complete projections.
+                    Some(layers) if groups.len() == 1 && w.start[0] != 0
+                        && layers.iter().all(|l| l.source.is_some())
+                        && (p.key.part as usize) < crate::anatomy::PARTS.len()
+                        && !matches!(p.key.part, crate::anatomy::LEFT_LEG | crate::anatomy::RIGHT_LEG) =>
+                    {
+                        grid_armour_share_pm(p, groups[g].1, layers, travel)
+                    }
+                    _ => group_armour_share_pm(groups[g], i, travel),
+                };
                 outcome.angles.push((g, share));
                 if share < sa.skid_pm {
                     outcome.armour.push((g, j, ArmourHit::Marked(cell.mark.saturating_add(1).min(crate::wear::MAX_MARK))));
@@ -2375,9 +2388,14 @@ impl BoneGrid {
 
 /// One burst can bruise the same cells many times. The index depends
 /// only on their ordered bone-local addresses, never marks, materials
-/// or world transforms. Check every address, even after a nested blast.
+/// or world transforms. Under the writer, the two projection caches
+/// apply ordered deletions and replacements. They cannot grow or reorder
+/// cells without a new source. Thus a matching source AND length proves
+/// equality, even across a nested blast. Only a scan consumes the source.
 #[derive(Default)]
 struct ContactGrid {
+    source: Option<std::sync::Arc<()>>,
+    next: Option<std::sync::Arc<()>>,
     layout: Vec<u64>,
     grids: Vec<Option<BoneGrid>>,
     // Filled only on a shrink. As long as the same bounds survive,
@@ -2448,8 +2466,11 @@ impl ContactGrid {
     }
 
     fn get(&mut self, placed: &[Placed]) -> &[Option<BoneGrid>] {
+        let same = self.source.as_ref().zip(self.next.as_ref())
+            .is_some_and(|(old, new)| std::sync::Arc::ptr_eq(old, new));
+        self.source = self.next.take();
         if placed.len() == self.layout.len()
-            && placed.iter().map(Self::address).eq(self.layout.iter().copied())
+            && (same || placed.iter().map(Self::address).eq(self.layout.iter().copied()))
         {
             return &self.grids;
         }
@@ -3111,6 +3132,7 @@ pub(crate) struct FragmentBatch<'db> {
     db: &'db Db<Arena>,
     targets: Vec<(BodyId, Box<FragmentGeometry<'db>>)>,
     debris: Option<fragment_debris::Count>,
+    inventory: Option<fragment_armour::Inventory>,
     rules: Option<fragment_rules::Rules>,
     cost: crate::benchstat::StrikeCost,
 }
@@ -3123,7 +3145,7 @@ struct FragmentGeometry<'db> {
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default() }
+        Self { db, targets: Vec::new(), debris: None, inventory: None, rules: None, cost: Default::default() }
     }
 
     pub(crate) fn db(&self) -> &'db Db<Arena> {
@@ -3297,6 +3319,7 @@ fn apply_as(
     // An aborted write does not spend its epoch. Return the rules to this
     // batch only after Fold3 confirms the strike event committed.
     let mut cache = batch.as_deref_mut().and_then(|b| b.rules.take());
+    let mut inventory = batch.as_deref_mut().and_then(|b| b.inventory.take());
     let done = db.write(|tx| {
         if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
@@ -3754,8 +3777,14 @@ fn apply_as(
         // are its voxels alone, exactly as before)
         if let Some(t) = &mut timer { t.before_armour(); }
         let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
-        let inventories = target_items(&r, &placed_bodies)?;
-        let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
+        let fresh;
+        let inventories = if layers.is_some() && let [(body, ..)] = placed_bodies.as_slice() {
+            fragment_armour::Inventory::get(&mut inventory, &r, *body)?
+        } else {
+            fresh = target_items(&r, &placed_bodies)?;
+            &fresh
+        };
+        let (armoured, mut worn) = place_armour(&r, &placed_bodies, inventories, layers)?;
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
@@ -3805,7 +3834,7 @@ fn apply_as(
         let met = if fall.is_some() || own_head {
             None
         } else {
-            first_weapon_met(tx, req, &posed, &weapon, batch.is_some().then_some(&inventories))?
+            first_weapon_met(tx, req, &posed, &weapon, batch.is_some().then_some(inventories))?
         };
         // (the flail, slice 4: the wrap. A link of the chain that meets a
         // held weapon or a shield before the head does wraps it: the head
@@ -3882,7 +3911,15 @@ fn apply_as(
                 keen,
                 worn.as_ref(),
                 arm.as_ref(),
-                batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).grids),
+                batch.as_deref_mut().map(|b| {
+                    let target = b.target(req.targets[0].body);
+                    // Only an explicit split identifies both complete projections.
+                    // Other strikes keep the full comparison, including loose pieces.
+                    let paired = groups.len() == 1 && posed.len() == 1 && worn.is_some();
+                    target.grids[0].next = if paired { target.placement.source() } else { None };
+                    target.grids[1].next = if paired { target.layers.as_ref().map(|a| a.source.clone()) } else { None };
+                    &mut target.grids
+                }),
             )
         };
         // (the force model, slice 3: a live path that meets a held weapon
@@ -4468,9 +4505,11 @@ fn apply_as(
                 k.body == *body
                     && matches!(e, Effect::Removed | Effect::Crushed | Effect::Dented(_))
             });
-            let touched = outcome.effects.iter().any(|(k, _)| k.body == *body);
+            if !cut && !outcome.effects.iter().any(|(k, _)| k.body == *body) {
+                continue;
+            }
             let keeps_signal = r.signal.get(&(*body, 0))?.is_some();
-            if !(cut || touched && keeps_signal) {
+            if !cut && !keeps_signal {
                 continue;
             }
             let cells = surviving_cells(placed, &effects);
@@ -4482,7 +4521,7 @@ fn apply_as(
         // (armour, finished: a heavy blunt blow plate turned knocks the
         // piece it met loose)
         let mut heavy: Vec<ItemId> = Vec::new();
-        if let Some(w) = &worn {
+        if !outcome.blunt_in.is_empty() && let Some(w) = &worn {
             let units = crate::tuning::value_in(&tx.read(), "armour.knock_units")? / 1000;
             if units > 0 {
                 for &(g, j, m) in &outcome.blunt_in {
@@ -4915,7 +4954,17 @@ fn apply_as(
             halved: &halved,
             now_ms,
         };
-        blow.record_deaths(tx)?;
+        // A fragment stopped entirely outside the body wrote no tissue.
+        // ALIVE then depends on its previous organs and brain, plus the
+        // current down row (settlement can still kill between fragments).
+        // Avoid forcing an extra Fold3 graph run just to rediscover a
+        // survivor. Keep the full check for every wound and fatal down.
+        let untouched_survivor = batch.is_some() && outcome.effects.is_empty()
+            && req.targets.len() == 1 && lives.contains_key(&req.targets[0].body)
+            && tx.down.get(&req.targets[0].body)?.unwrap_or(0) < crate::blood::DEAD;
+        if !untouched_survivor {
+            blow.record_deaths(tx)?;
+        }
         // (blood, slice 3) each struck body's pain, flinch and surge
         let pk3 = &rules.pain;
         for body in &struck_bodies {
@@ -5358,6 +5407,7 @@ fn apply_as(
         let cost = timer.map(crate::benchstat::StrikeTimer::committed);
         if let Some(batch) = batch.as_deref_mut() {
             batch.rules = cache;
+            batch.inventory = inventory;
         }
         if let Some(reply) = reply {
             reply(struck);
@@ -6029,9 +6079,12 @@ fn behind_plate(
     let at = cell.world_mm;
     let touched: HashSet<&VoxelKey> = outcome.effects.iter().map(|(k, _)| k).collect();
     let limit = 12 * i64::from(crate::voxels::VOXEL_MM).pow(2);
+    // Distance uses whole mm truncated towards zero. Outside this
+    // vertical slab the y component alone exceeds the squared limit.
+    let outside = (limit as f64).sqrt().floor() as f32 + 1.0;
     let mut near: Vec<(i64, VoxelKey)> = placed
         .iter()
-        .filter(|p| p.row.state == VoxelState::Intact)
+        .filter(|p| (p.world_mm[1] - at[1]).abs() < outside && p.row.state == VoxelState::Intact)
         .filter_map(|p| {
             let d = [0, 1, 2].map(|i| i64::from((p.world_mm[i] - at[i]) as i32));
             let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -6974,8 +7027,8 @@ fn parried_opening(
 }
 
 /// These lookups all use the committed state at the start of this strike.
-/// Keep one inventory per body until the write returns. Live item checks
-/// still use the transaction, and a nested explosion starts a fresh read.
+/// A nested explosion drains committed changes before reusing this projection.
+/// Checks that need changes made by this strike still use the live transaction.
 #[derive(Default)]
 struct TargetItems {
     stowed: bool,
@@ -6996,32 +7049,36 @@ fn target_items(
             continue;
         }
         let held = crate::items::held(r, crate::schema::Holder::Body(*body))?;
-        let mut mine = TargetItems {
-            grenades: crate::grenade::Belt::from_items(*body, &held),
-            ..TargetItems::default()
-        };
-        // Armour and lodged items stay in item ID order. Belt rolls are
-        // visited in slot order, breaking ties by ID as in bandage::belt_of.
-        for (id, row) in held {
-            match row.at {
-                Place::Stowed { body: b } if b == *body => mine.stowed = true,
-                Place::Armour { body: b, .. } if b == *body => {
-                    mine.armour.push(id);
-                    if row.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
-                        mine.heavy.insert(id);
-                    }
-                }
-                Place::Belt { body: b, slot } if b == *body && row.weapon == crate::bandage::ROLL => {
-                    mine.rolls.push((slot, id));
-                }
-                Place::Lodged { body: b, .. } if b == *body => mine.lodged.push((id, row)),
-                _ => {}
-            }
-        }
-        mine.rolls.sort_unstable();
-        by_body.insert(*body, mine);
+        by_body.insert(*body, summarize_items(*body, &held));
     }
     Ok(by_body)
+}
+
+fn summarize_items(body: BodyId, held: &[(ItemId, crate::schema::ItemRow)]) -> TargetItems {
+    let mut mine = TargetItems {
+        grenades: crate::grenade::Belt::from_items(body, held),
+        ..TargetItems::default()
+    };
+    // Armour and lodged items stay in item ID order. Belt rolls are
+    // visited in slot order, breaking ties by ID as in bandage::belt_of.
+    for &(id, ref row) in held {
+        match row.at {
+            Place::Stowed { body: b } if b == body => mine.stowed = true,
+            Place::Armour { body: b, .. } if b == body => {
+                mine.armour.push(id);
+                if row.weapon == crate::armour::SUITS[crate::armour::HEAVY_PLATE as usize] {
+                    mine.heavy.insert(id);
+                }
+            }
+            Place::Belt { body: b, slot } if b == body && row.weapon == crate::bandage::ROLL => {
+                mine.rolls.push((slot, id));
+            }
+            Place::Lodged { body: b, .. } if b == body => mine.lodged.push((id, row.clone())),
+            _ => {}
+        }
+    }
+    mine.rolls.sort_unstable();
+    mine
 }
 
 /// Shared by cells of the same material during one projection. Keep missing
@@ -7161,6 +7218,30 @@ fn shatter(outcome: &mut Outcome, armoured: &[Option<Vec<Placed>>], w: &Worn, mm
             }
         }
     }
+}
+
+// The contact grids already contain the occupied cells for both layers.
+// Query just the local neighbourhood. A point under two plates or a plate
+// and skin still contributes once. Only for parts carried by one bone.
+fn grid_armour_share_pm(p: &Placed, bones: &Bones, layers: &[ContactGrid; 2], travel: V3) -> i64 {
+    let bone = usize::from(p.bone);
+    let grids = layers.each_ref().map(|layer| layer.grids[bone].as_ref());
+    let mut out = [0.0; 3];
+    for dx in -2i16..=2 {
+        let x = i32::from(p.key.x.wrapping_add(dx));
+        for dy in -2i16..=2 {
+            let y = i32::from(p.key.y.wrapping_add(dy));
+            for dz in -2i16..=2 {
+                let z = i32::from(p.key.z.wrapping_add(dz));
+                if grids.iter().flatten().any(|grid| grid.index([x, y, z]).is_some_and(|k| grid.cells[k] != 0)) {
+                    out[0] -= f64::from(dx);
+                    out[1] -= f64::from(dy);
+                    out[2] -= f64::from(dz);
+                }
+            }
+        }
+    }
+    armour_incidence_pm(p, bones, out, travel)
 }
 
 // A shot asks for one surface normal per group, at its first armour
