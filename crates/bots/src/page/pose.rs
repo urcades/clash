@@ -4,11 +4,11 @@
 //! lines, its wind paid, its legs posed (Motion) and its root.
 //!
 //! Line for line where it is cheap; close elsewhere (Ed's call): no Down
-//! states (standing always, TODO(6e)), no bow spots (no bows in
-//! Shellshock), the way's danger only from the hazard zones, the footing
-//! only bare or rained on (no puddles, blood, oil or snow), no water, no
-//! falls judged here (the server judges falls from the poses), the arms
-//! not yet posed over Motion's (Clone.finish, gunPose: TODO).
+//! states (standing always, TODO(6e)), the way's danger only from
+//! the hazard zones, the footing only bare or rained on (no puddles,
+//! blood, oil or snow), no water, no falls judged here (the server judges
+//! falls from the poses), the arms not yet posed over Motion's
+//! (Clone.finish, gunPose: TODO).
 
 use super::down;
 use super::npc::Root;
@@ -471,35 +471,40 @@ impl World {
         let d_now = js::hypot(me[0] - you[0], me[2] - you[2]);
         let (near, far) = (5.0, 18.0);
         let mid = (near + far) / 2.0;
-        let mut best: Option<([f64; 3], f64)> = None;
-        for &(node, g) in &out {
-            let n = navm.node_xyz(node);
-            let sc = match kind {
+        // Score the reachable nodes first. A ray can span many columns of the
+        // place, and once a spot works no lower score can change the answer.
+        // Reuse the path cost column for the score, keeping traversal order.
+        out.retain_mut(|(node, score)| {
+            let n = navm.node_xyz(*node);
+            let d = js::hypot(n[0] - you[0], n[2] - you[2]);
+            let g = *score;
+            *score = match kind {
                 SpotKind::High => {
-                    let d = js::hypot(n[0] - you[0], n[2] - you[2]);
                     let up = n[1] - you[1];
-                    if up < high_m || d < near || d > far || b.segment([n[0], n[1] + 1.5, n[2]], [you[0], you[1] + 1.4, you[2]]).is_some() {
-                        f64::NEG_INFINITY
-                    } else {
-                        up - 0.15 * g - 0.1 * (d - mid).abs()
+                    if up < high_m || d < near || d > far {
+                        return false;
                     }
+                    up - 0.15 * g - 0.1 * (d - mid).abs()
                 }
                 SpotKind::Cover => {
-                    let d = js::hypot(n[0] - you[0], n[2] - you[2]);
-                    let eye = [you[0], you[1] + 1.6, you[2]];
-                    let covered = [1.3, 1.65].iter().all(|h| b.segment(eye, [n[0], n[1] + h, n[2]]).is_some());
-                    if d > d_now - 1.5 || d < 2.0 || !covered {
-                        f64::NEG_INFINITY
-                    } else {
-                        -d - 0.3 * g
+                    if d > d_now - 1.5 || d < 2.0 {
+                        return false;
                     }
+                    -d - 0.3 * g
                 }
             };
-            if sc > f64::NEG_INFINITY && best.is_none_or(|(_, s)| sc > s) {
-                best = Some((n, sc));
+            *score > f64::NEG_INFINITY
+        });
+        // A stable sort preserves the old strict > tie break (including ±0).
+        // The comparison above excluded NaNs.
+        out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+        out.into_iter().map(|(node, _)| navm.node_xyz(node)).find(|n| match kind {
+            SpotKind::High => b.segment([n[0], n[1] + 1.5, n[2]], [you[0], you[1] + 1.4, you[2]]).is_none(),
+            SpotKind::Cover => {
+                let eye = [you[0], you[1] + 1.6, you[2]];
+                [1.3, 1.65].iter().all(|h| b.segment(eye, [n[0], n[1] + h, n[2]]).is_some())
             }
-        }
-        best.map(|(p, _)| p)
+        })
     }
 
     /// What a metre of way weighs at a place (Nav's weigh: the hazard
@@ -1413,4 +1418,51 @@ fn slope_under(place: Option<&super::place::Built>, s: &super::npc::Pose, pos: [
         None => y - SLOPE_DROP,
     };
     js::JsF64::jatan2(at(-SLOPE_REACH) - at(SLOPE_REACH), 2.0 * SLOPE_REACH)
+}
+
+#[cfg(test)]
+mod bow_spot_tests {
+    use super::*;
+    use crate::page::place;
+
+    fn court(wall_mm: i32) -> World {
+        let plan = format!("plan 1
+field -8000 -1000 -3000 8000 5000 3000
+material brick stone flag 184 180 171 5 2300
+ground 500 -1000 4000 0 1 brick brick 4000 0
+box wall brick 1000 0 -3000 1500 {wall_mm} 3000 500 {wall_mm} 1000 0 0");
+        let mut world = World::default();
+        world.place = Some(place::parse(&plan).and_then(place::build).unwrap());
+        world.nav_anew();
+        world
+    }
+
+    #[test]
+    fn cover_needs_both_heights_but_high_ground_needs_a_clear_shot() {
+        let me = [-6.25, 0.0, 0.25];
+        let you = [6.25, 0.0, 0.25];
+        // A low wall stops the lower ray but leaves the upper one clear.
+        assert_eq!(court(1550).bow_spot(SpotKind::Cover, me, you, 2.2, 0.0), None);
+        let w = court(2500);
+        assert_eq!(w.bow_spot(SpotKind::Cover, me, you, 2.2, 0.0), Some([0.25, 0.0, 0.25]));
+        assert_eq!(w.bow_spot(SpotKind::High, me, you, 2.2, 0.0), None);
+        // Turning to shoot at someone on the near side leaves the start visible.
+        assert_eq!(w.bow_spot(SpotKind::High, me, [0.25, 0.0, 0.25], 2.2, 0.0), Some(me));
+    }
+
+    #[test]
+    fn tied_high_spots_keep_the_first_in_reachability_order() {
+        let w = court(2500);
+        let map = w.nav.as_ref().unwrap();
+        // Just inside the 5 m minimum, with the edge behind us, stepping
+        // sideways either way gives the same score and a clear shot.
+        let me = [-7.25, 0.0, 0.25];
+        let you = [-2.26, 0.0, 0.25];
+        let mut out = Vec::new();
+        assert!(map.reachable(&mut nav::Scratch::default(), me, 35.0, 2.2, 12000.0, None, &mut out));
+        let tied: Vec<_> = out.iter().map(|&(i, _)| map.node_xyz(i))
+            .filter(|n| n[0] == me[0] && (n[2] - me[2]).abs() == 0.5).collect();
+        assert_eq!(tied.len(), 2);
+        assert_eq!(w.bow_spot(SpotKind::High, me, you, 2.2, 0.0), Some(tied[0]));
+    }
 }
