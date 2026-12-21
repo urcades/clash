@@ -182,7 +182,7 @@ window.Gun = (() => {
   const GIB_FIRST = 18, GIB_LAST = 21; // (the gibs that pop)
   const EMBER = 14, EMBER_STEPS = 4; // (a gib cools through shades 14..17, the last 40% of its life as char)
   function debrisNew() {
-    return { count: 0, next: 0, pos: new Float32Array(3 * DEBRIS_MAX), vel: new Float32Array(3 * DEBRIS_MAX), age: new Float32Array(DEBRIS_MAX), life: new Float32Array(DEBRIS_MAX), floor: new Float32Array(DEBRIS_MAX), shades: new Uint8Array(DEBRIS_MAX), rnd: 0x2545f491 };
+    return { count: 0, next: 0, fresh: false, pos: new Float32Array(3 * DEBRIS_MAX), vel: new Float32Array(3 * DEBRIS_MAX), age: new Float32Array(DEBRIS_MAX), life: new Float32Array(DEBRIS_MAX), floor: new Float32Array(DEBRIS_MAX), shades: new Uint8Array(DEBRIS_MAX), rnd: 0x2545f491 };
   }
   const rand = (st) => { st.rnd ^= st.rnd << 13; st.rnd ^= st.rnd >>> 17; st.rnd ^= st.rnd << 5; return (st.rnd >>> 0) / 4294967296; };
   // `n` bits of `kind` (stone, timber, earth, spark) thrown from `p` about
@@ -191,7 +191,13 @@ window.Gun = (() => {
   function throwDebris(st, kind, p, d, n, speed, spread, floor = -Infinity) {
     const shade = SHADE[kind] ?? 5, life = DEBRIS_S[shade - 5] ?? 1;
     for (let c = 0; c < n; c++) {
-      const i = st.count < DEBRIS_MAX ? st.count++ : (st.next = (st.next + 1) % DEBRIS_MAX);
+      let i;
+      if (st.count < DEBRIS_MAX) i = st.count++;
+      else {
+        // Same-frame gibs can wrap the ring several times. Only fragsSeen
+        // reserves slots until the first draw, always below BURST_LIMIT.
+        do { i = st.next = (st.next + 1) % DEBRIS_MAX; } while (st.fresh && st.age[i] < 0);
+      }
       const s = speed * (0.3 + 0.7 * rand(st));
       for (let a = 0; a < 3; a++) {
         st.pos[3 * i + a] = p[a];
@@ -212,6 +218,7 @@ window.Gun = (() => {
   const SCRAP = 22, p0 = [0, 0, 0], p1 = [0, 0, 0], v0 = [0, 0, 0];
   function debrisStep(st, dt, wall = null) {
     for (let i = 0; i < st.count; ) {
+      if (st.age[i] < 0) { i++; continue; } // fresh impact, even after swap removal
       st.age[i] += dt;
       if (st.age[i] > st.life[i]) {
         const j = --st.count;
@@ -276,6 +283,10 @@ window.Gun = (() => {
     if (drops && drops.count) { out.positions.set(drops.positions.subarray(0, 3 * drops.count), 0); out.shades.set(drops.shades.subarray(0, drops.count), 0); k = drops.count; }
     out.positions.set(st.pos.subarray(0, 3 * st.count), 3 * k);
     out.shades.set(st.shades.subarray(0, st.count), k);
+    if (st.fresh) {
+      for (let i = 0; i < st.count; i++) if (st.age[i] < 0) st.age[i] = 0;
+      st.fresh = false;
+    }
     out.count = n;
     return out;
   }
@@ -591,7 +602,10 @@ window.Gun = (() => {
       for (let j = 0; j < k && st.count < limit; j++) {
         const i = 3 * Math.floor(rand(st) * v.rigid.count), p = [w[i], w[i + 1], w[i + 2]];
         const l = Math.hypot(p[0] - at[0], p[1] - at[1], p[2] - at[2]) || 1;
+        const first = st.count;
         throwDebris(st, "spark", p, p.map((c, r) => (at[r] - c) / l), Math.min(6, limit - st.count), 8, 0.8, floor);
+        st.age.fill(-1, first, st.count);
+        st.fresh = true;
       }
     }
   }

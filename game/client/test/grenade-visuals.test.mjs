@@ -23,6 +23,14 @@ test("immediate fragment sparks respect cover and range without predicting blood
   Gun.throwDebris(st, "gut", at, at, 3 * Gun.DEBRIS_MAX / 4 - st.count - 1, 4, 1);
   Gun.fragsSeen(st, b, at, 0, bodies, middle);
   assert.equal(st.count, 3 * Gun.DEBRIS_MAX / 4, "sparks cannot consume the injury reserve");
+  const flood = () => Gun.throwDebris(st, "gut", at, at, 2 * Gun.DEBRIS_MAX, 4, 1);
+  flood();
+  Gun.debrisStep(st, 10); // expire the gibs, compact the pool
+  flood();
+  const draw = Gun.withDebris(null, st, {});
+  assert.equal(draw.shades.filter(s => s === Gun.SHADE.spark).length, 55);
+  flood();
+  assert.ok(!Gun.withDebris(null, st, draw).shades.includes(Gun.SHADE.spark), "recyclable after first draw");
 });
 
 test("a hand grenade chain leaves room for injury effects without overwriting live debris", () => {

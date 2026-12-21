@@ -3348,11 +3348,13 @@ fn apply_inner(
         if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
         let mut postmortem = false;
+        let mut open = Vec::new();
         if let Some(f) = field {
             let t = &req.targets[0];
             let Placement::Posed(pose) = &t.at else { unreachable!() };
-            if let Some(gear) = crate::grenade::corpse(&tx.read(), t.body, pose, f.at, f.hits)? {
+            if let Some(gear) = crate::grenade::corpse_hits(&tx.read(), t.body, pose, f.at, f.hits, &mut open)? {
                 *set_off.borrow_mut() = gear;
+                if f.hits.is_some() && open.is_empty() { return Ok(None) }
                 postmortem = true;
             }
         }
@@ -3815,7 +3817,11 @@ fn apply_inner(
         if let Some(t) = &mut timer { t.before_armour(); }
         let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
         let inventories = target_items(&r, &placed_bodies)?;
-        let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
+        let (armoured, mut worn) = if postmortem && fragments {
+            (vec![None], None)
+        } else {
+            place_armour(&r, &placed_bodies, &inventories, layers)?
+        };
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
@@ -3968,7 +3974,9 @@ fn apply_inner(
         let (outcome, clash) = match met {
             _ if field.is_some() => {
                 let f = field.unwrap();
-                let result = if fragments {
+                let result = if postmortem && fragments {
+                    f.remains(&placed_bodies[0].1, &open)
+                } else if fragments {
                     let mass = crate::arms::weight_in(&r, &weapon)?;
                     let ck = CavityKnobs::from_rules(&rule, false);
                     f.fragments(
@@ -4670,6 +4678,7 @@ fn apply_inner(
                     now_ms,
                     bleed,
                     (req.attacker, &req.weapon),
+                    !postmortem || !fragments,
                 )?;
                 }
                 // a stored piece that was cut lies where the strike saw it
@@ -4923,7 +4932,6 @@ fn apply_inner(
                 grazes.extend(crate::grenade::grazed_on_belt(&inventories[body].grenades, bones, &tips));
             }
         }
-        if postmortem { grazes.clear(); }
         for hit in grazes {
             if !set_off.borrow().iter().any(|t| t.item == hit.0)
                 && let Some(trigger) = crate::grenade::Trigger::capture(&tx.read(), hit)?
@@ -7982,6 +7990,7 @@ impl Cut<'_> {
         now_ms: u64,
         k: &crate::blood::Knobs,
         maker: (BodyId, &str),
+        faces: bool,
     ) -> fold3::Result<()> {
         let named = |w: Wound| Wound {
             by: maker.0,
@@ -8033,7 +8042,10 @@ impl Cut<'_> {
         }
         // There is no pair of wound faces without a detached piece.
         // Avoid indexing the whole body for an ordinary puncture.
-        if !split.free.is_empty() {
+        // A field on an existing corpse transfers the original wounds
+        // and opens contact wounds below. It needs no new drains between
+        // each pair of detached pieces.
+        if faces && !split.free.is_empty() {
             let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
             let emptied: HashSet<[i32; 3]> = opened
                 .iter()

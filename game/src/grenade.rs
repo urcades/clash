@@ -883,13 +883,34 @@ pub(crate) fn corpse(
     at: [i32; 3],
     hits: Option<&[([f64; 3], f64)]>,
 ) -> fold3::Result<Option<Vec<Trigger>>> {
+    corpse_hits(r, body, pose, at, hits, &mut Vec::new())
+}
+
+// Contacts for the postmortem field. A plate can transmit pressure
+// at point blank but a blocked fragment never pierces the body or
+// sets off gear beyond the plate.
+pub(crate) struct CorpseHit {
+    pub dir: [f64; 3],
+    pub distance: f64,
+    pub blocked: bool,
+}
+
+pub(crate) fn corpse_hits(
+    r: &ArenaRead<'_>,
+    body: BodyId,
+    pose: &crate::pose::Pose,
+    at: [i32; 3],
+    hits: Option<&[([f64; 3], f64)]>,
+    open: &mut Vec<CorpseHit>,
+) -> fold3::Result<Option<Vec<Trigger>>> {
     use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND, TORSO};
     if r.deaths.get(&body)?.is_none() {
         return Ok(None);
     }
     let held = crate::items::held(r, crate::schema::Holder::Body(body))?;
     let belt = Belt::from_items(body, &held);
-    if !exposed(r, &belt)? {
+    let armed = exposed(r, &belt)?;
+    if !armed && hits.is_none() {
         return Ok(Some(Vec::new()));
     }
     let bones = crate::rig::matrices(pose);
@@ -929,6 +950,10 @@ pub(crate) fn corpse(
             }
         }
         for (&(d, t), stop) in hits.iter().zip(stops) {
+            if stop == t || t < f64::from(crate::fall::DEPTH_MM) && t - stop < f64::from(crate::voxels::VOXEL_MM * 2) {
+                open.push(CorpseHit { dir: d, distance: t, blocked: stop != t });
+            }
+            if !armed { continue; }
             let end = [0, 1, 2].map(|i| start[i] + d[i] * stop);
             if stop == t {
                 let contacts: Vec<_> = cells
@@ -1026,6 +1051,16 @@ mod tests {
         let trigger = |d| db.read(|r| corpse(r, CLONE, &pose, [w[0] + d, w[1], w[2]], None)).unwrap().unwrap();
         assert_eq!(trigger(crate::fall::DEPTH_MM - 1)[0].item, ITEMS_FIRST);
         assert!(trigger(crate::fall::DEPTH_MM + 1).is_empty());
+
+        // The parent sampled a living fighter. A child has killed
+        // them and removed the entire body before pressure arrives.
+        let s = crate::schema::Stance {
+            pos_mm: [0; 3], yaw_mrad: 0, pitch_mrad: 0, roll_mrad: 0, posture: crate::bodies::STANDING,
+        };
+        let mut batch = crate::strike::FragmentBatch::new(&db);
+        let near = vec![(CLONE, s, 0)];
+        assert_eq!(crate::blast::blows_in(&db, &near, w, T0, Some(&mut batch), &[]), 1);
+        assert!(db.read(|r| worn(r, CLONE)).unwrap().is_empty());
     }
 
     #[test]

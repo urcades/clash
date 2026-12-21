@@ -178,6 +178,53 @@ fn advance(tissue: &mut [Placed], mut combined: Option<&mut Vec<Placed>>, worn: 
 }
 
 impl Burst<'_> {
+    pub fn remains(self, placed: &[Placed], hits: &[grenade::CorpseHit]) -> Outcome {
+        let at = self.at.map(f64::from);
+        let v = f64::from(VOXEL_MM);
+        // A shallow cylinder beyond the first clear impact. Speed sets
+        // depth and the extra radius of the torn channel. Never run a
+        // channel back through the origin, or start it through a plate.
+        let tracks: Vec<_> = hits
+            .iter()
+            .filter(|h| !h.blocked)
+            .map(|h| {
+                let (d, t) = (h.dir, h.distance);
+                let fraction = speed(t) as f64 / f64::from(FRAG_MM_S);
+                (d, t, t + fraction * f64::from(FRAG_MM_S) / 2000., (v * (0.8 + 0.5 * fraction)).powi(2))
+            })
+            .collect();
+        // More than a normal volley striking at contact range fractures
+        // the remnant. Two sets of oblique cracks, a voxel wide and
+        // about a hand apart, sever actual cells. Use the connectivity
+        // walk's rest grid so bending an arm doesn't close a crack.
+        let shatter = hits.iter().filter(|h| h.distance < f64::from(crate::fall::DEPTH_MM)).count() > grenade::FRAG_HITS;
+        let pivots: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
+        // Offset fracture planes from the first impact so different
+        // trajectories leave different pieces without drawing more RNG.
+        let [dx, dy, dz] = hits[0].dir.map(|c| (c * 9.0).round() as i32);
+        let crack = |k: &VoxelKey| {
+            let [x, y, z] = pivots[k.part as usize];
+            let (x, y, z) = (x + i32::from(k.x) + dx, y + i32::from(k.y) + dy, z + i32::from(k.z) + dz);
+            (x + (2 * y - z).div_euclid(7)) % 9 == 0 || (y + (z - 2 * x).div_euclid(7)) % 10 == 0
+        };
+        let mut out = empty_outcome(0);
+        for p in placed {
+            let q = [0, 1, 2].map(|k| f64::from(p.world_mm[k]) - at[k]);
+            let norm2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+            let seam = shatter && norm2 < 1_000_000.0 && crack(&p.key);
+            if seam
+                || tracks.iter().any(|&(d, first, end, width2)| {
+                    let u = q[0] * d[0] + q[1] * d[1] + q[2] * d[2];
+                    u >= first - 0.01 && u <= end && norm2 - u * u < width2
+                })
+            {
+                out.effects.push((p.key.clone(), Effect::Removed));
+                out.contacts.push(if seam { Contact::Blunt } else { Contact::Piercing });
+            }
+        }
+        out
+    }
+
     pub fn leading_speed(&self) -> i64 {
         speed(self.hits.expect("fragment contacts")[0].1)
     }
@@ -206,9 +253,11 @@ impl Burst<'_> {
         let at = self.at.map(f64::from);
         let mut out = empty_outcome(0);
         let mut changes = Changes::default();
-        let mut scratch = bodies.to_vec();
-        let mut combined = armoured[0].clone();
-        let mut gear = worn.cloned();
+        let hits = self.hits.unwrap();
+        let multiple = hits.len() > 1;
+        let mut scratch = multiple.then(|| bodies.to_vec());
+        let mut combined = armoured[0].as_ref().filter(|_| multiple).cloned();
+        let mut gear = worn.filter(|_| multiple).cloned();
         let (body, pose) = &posed[0];
         let (cells, bones) = groups[0];
         let tissue = bodies[0].1.len();
@@ -230,10 +279,11 @@ impl Burst<'_> {
         let [body_grid, armour_grid] = grids;
         let layers = [body_grid.get(&cells[..tissue]), armour_grid.get(&cells[tissue..])];
         let grow = weapon.zones.iter().map(zone_grow).fold(f64::from(VOXEL_MM) / 2.0, f64::max);
-        for &(d, t) in self.hits.unwrap() {
-            let cells = combined.as_deref().unwrap_or(&scratch[0].1);
+        for (index, &(d, t)) in hits.iter().enumerate() {
+            let view = scratch.as_deref().unwrap_or(bodies);
+            let cells = if multiple { combined.as_deref().unwrap_or(&view[0].1) } else { cells };
             let groups: &[Group<'_>] = &[(cells, bones)];
-            let worn = gear.as_ref();
+            let worn = gear.as_ref().or(worn);
             let path = segment(at, (d, t));
             let start = path[0].tip.map(f64::from);
             let end = path.last().unwrap().tip.map(f64::from);
@@ -267,7 +317,7 @@ impl Burst<'_> {
                 let momentum = start_momentum(weapon, &attack, 0, 1000, 0, knobs);
                 let (mut ray, _) =
                     resolve_contacts(groups, &path, weapon, materials, knobs, None, None, worn, momentum, met, instants);
-                let spent = round_cavity(&mut ray, &scratch, mass, v, cavity);
+                let spent = round_cavity(&mut ray, view, mass, v, cavity);
                 // Tissue drag can exhaust the round before the material
                 // solver's stop. Never graze a belt beyond its last hit.
                 if spent || ray.trace.floored {
@@ -292,7 +342,7 @@ impl Burst<'_> {
                     }
                 }
                 if let Some(w) = worn {
-                    behind_plate(&mut ray, &scratch, armoured, w, mass, v);
+                    behind_plate(&mut ray, view, armoured, w, mass, v);
                     shatter(&mut ray, armoured, w, shatter_mm);
                 }
                 for &((_, part), _) in &ray.parts_met_in {
@@ -300,7 +350,11 @@ impl Burst<'_> {
                         incoming.push((part, d.map(|x| x * v as f64)));
                     }
                 }
-                advance(&mut scratch[0].1, combined.as_mut(), gear.as_mut(), &ray);
+                if index + 1 < hits.len()
+                    && let Some(next) = &mut scratch
+                {
+                    advance(&mut next[0].1, combined.as_mut(), gear.as_mut(), &ray);
+                }
                 changes.merge(&mut out, ray);
             }
             let tip = [0, 1, 2].map(|i| start[i] + (end[i] - start[i]) * f64::from(stop) / 1000.0);
