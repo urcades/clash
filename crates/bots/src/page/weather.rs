@@ -14,6 +14,19 @@ use clash_core::place::Place as Core;
 
 const SKY_CELL: f64 = 0.25;
 pub const SKY_LOW: f64 = -100.0;
+const SKY_TILE: usize = 16; // 4 m per side
+
+// Horizontal footprints stay fixed through damage, lifts and door changes.
+// Store the covered texels within each tile, including blocks initially
+// gone or open. Height and visibility always come from the live place.
+#[derive(Debug, Clone)]
+struct Footprint {
+    id: u32, // the place uses 32-bit block indices; keep this record at eight bytes
+    x0: u8,
+    z0: u8,
+    x1: u8,
+    z1: u8,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Sky {
@@ -22,6 +35,7 @@ pub struct Sky {
     pub w: usize,
     pub d: usize,
     pub top: Vec<f32>,
+    tiles: Vec<Vec<Footprint>>,
 }
 
 impl Sky {
@@ -31,39 +45,67 @@ impl Sky {
         let (x0, z0) = (f[0], f[2]);
         let w = js::max(1.0, ((f[3] - f[0]) / SKY_CELL).ceil()) as usize;
         let d = js::max(1.0, ((f[5] - f[2]) / SKY_CELL).ceil()) as usize;
-        let mut m = Sky { x0, z0, w, d, top: vec![0.0; w * d] };
-        m.fill(b, 0, 0, w as i64 - 1, d as i64 - 1);
-        m
-    }
-    fn fill(&mut self, b: &Core, i0: i64, j0: i64, i1: i64, j1: i64) {
-        let (x0, z0, cell, w) = (self.x0, self.z0, SKY_CELL, self.w as i64);
-        for j in j0..=j1 {
-            for k in (j * w + i0)..=(j * w + i1) {
-                self.top[k as usize] = SKY_LOW as f32;
+        let stride = w.div_ceil(SKY_TILE);
+        let mut tiles = vec![Vec::new(); stride * d.div_ceil(SKY_TILE)];
+        // Sky includes soft parts that the place's collision index omits.
+        // The same centre-in-block test as sky.js, with exclusive upper bounds.
+        let edge = |mm: i32, origin: f64, limit: usize| {
+            let at = ((f64::from(mm) / 1000.0 - origin) / SKY_CELL - 0.5).ceil();
+            (at as usize).min(limit)
+        };
+        for (id, block) in b.blocks.chunks_exact(7).enumerate() {
+            let (left, right) = (edge(block[0], x0, w), edge(block[3], x0, w));
+            let (near, far) = (edge(block[2], z0, d), edge(block[5], z0, d));
+            if left >= right || near >= far {
+                continue;
+            }
+            let id = u32::try_from(id).expect("place block index");
+            for tz in near / SKY_TILE..far.div_ceil(SKY_TILE) {
+                for tx in left / SKY_TILE..right.div_ceil(SKY_TILE) {
+                    let (x, z) = (tx * SKY_TILE, tz * SKY_TILE);
+                    tiles[tz * stride + tx].push(Footprint {
+                        id,
+                        x0: left.saturating_sub(x) as u8,
+                        z0: near.saturating_sub(z) as u8,
+                        x1: (right - x).min(SKY_TILE) as u8,
+                        z1: (far - z).min(SKY_TILE) as u8,
+                    });
+                }
             }
         }
-        let bl = &b.blocks;
-        for id in 0..b.count {
-            if b.level[id] >= clash_core::place::GONE || b.off[id] != 0 {
-                continue;
-            }
-            let o = 7 * id;
-            let a0 = i0.max(((f64::from(bl[o]) / 1000.0 - x0) / cell - 0.5).ceil() as i64);
-            let a1 = i1.min(((f64::from(bl[o + 3]) / 1000.0 - x0) / cell - 0.5).ceil() as i64 - 1);
-            if a0 > a1 {
-                continue;
-            }
-            let c0 = j0.max(((f64::from(bl[o + 2]) / 1000.0 - z0) / cell - 0.5).ceil() as i64);
-            let c1 = j1.min(((f64::from(bl[o + 5]) / 1000.0 - z0) / cell - 0.5).ceil() as i64 - 1);
-            if c0 > c1 {
-                continue;
-            }
-            let y = (f64::from(bl[o + 4]) / 1000.0) as f32;
-            for j in c0..=c1 {
-                for i in a0..=a1 {
-                    let k = (j * w + i) as usize;
-                    if y > self.top[k] {
-                        self.top[k] = y;
+        let mut m = Sky { x0, z0, w, d, top: vec![0.0; w * d], tiles };
+        m.fill(b, 0, 0, w, d);
+        m
+    }
+    fn fill(&mut self, b: &Core, i0: usize, j0: usize, i1: usize, j1: usize) {
+        let stride = self.w.div_ceil(SKY_TILE);
+        for j in j0..j1 {
+            self.top[j * self.w + i0..j * self.w + i1].fill(SKY_LOW as f32);
+        }
+        // A spanning block occurs once per tile, each copy painting only
+        // its own texels. The touch halo can cross any number of tiles.
+        for tz in j0 / SKY_TILE..j1.div_ceil(SKY_TILE) {
+            for tx in i0 / SKY_TILE..i1.div_ceil(SKY_TILE) {
+                let (x, z) = (tx * SKY_TILE, tz * SKY_TILE);
+                for f in &self.tiles[tz * stride + tx] {
+                    let id = f.id as usize;
+                    if b.level[id] >= clash_core::place::GONE || b.off[id] != 0 {
+                        continue;
+                    }
+                    let left = i0.max(x + usize::from(f.x0));
+                    let right = i1.min(x + usize::from(f.x1));
+                    if left >= right {
+                        continue;
+                    }
+                    let near = j0.max(z + usize::from(f.z0));
+                    let far = j1.min(z + usize::from(f.z1));
+                    let y = (f64::from(b.blocks[7 * id + 4]) / 1000.0) as f32;
+                    for j in near..far {
+                        for h in &mut self.top[j * self.w + left..j * self.w + right] {
+                            if y > *h {
+                                *h = y;
+                            }
+                        }
                     }
                 }
             }
@@ -87,7 +129,7 @@ impl Sky {
         for j in j0..=j1 {
             before.extend_from_slice(&self.top[start(j)..start(j) + width]);
         }
-        self.fill(b, i0, j0, i1, j1);
+        self.fill(b, i0 as usize, j0 as usize, i1 as usize + 1, j1 as usize + 1);
         (j0..=j1).zip(before.chunks_exact(width)).any(|(j, row)| row != &self.top[start(j)..start(j) + width])
     }
     /// Sky.topAt(m, x, z)
@@ -122,6 +164,83 @@ fn sky_touch_matches_a_full_rebuild_at_the_edge_and_across_rows() {
     assert!(m.touch(&b, edge));
     assert_eq!(m.top, Sky::map(&b).top);
     assert!(!m.touch(&b, [10.0, 10.0, 11.0, 11.0]));
+}
+
+#[test]
+fn sky_touch_clips_to_the_requested_halo_across_tiles() {
+    let mut b = Core::new(1, 0, 0, 0, 0, 0);
+    b.field = [-4.0, -1.0, -4.0, 4.0, 8.0, 4.0];
+    b.blocks.copy_from_slice(&[-4000, 0, -4000, 4000, 1000, 4000, 0]);
+    let mut m = Sky::map(&b);
+    b.blocks[4] = 2000;
+    // A point centred on the first texel of a tile also refreshes its
+    // neighbours across both seams. The rest wait for their own touch.
+    assert!(m.touch(&b, [0.125; 4]));
+    for z in 0..m.d {
+        for x in 0..m.w {
+            let changed = (15..=17).contains(&x) && (15..=17).contains(&z);
+            assert_eq!(m.top[z * m.w + x], if changed { 2.0 } else { 1.0 });
+        }
+    }
+    assert!(m.touch(&b, [-4.0, -4.0, 4.0, 4.0]));
+    assert_eq!(m.top, Sky::map(&b).top);
+}
+
+#[test]
+fn sky_tiles_match_cell_centres_across_damage_and_lifts() {
+    // Scan every block for every texel, independently of the tile index.
+    fn reference(b: &Core, m: &Sky) -> Vec<f32> {
+        let mut top = Vec::new();
+        for j in 0..m.d {
+            for i in 0..m.w {
+                let x = (m.x0 + (i as f64 + 0.5) * SKY_CELL) * 1000.0;
+                let z = (m.z0 + (j as f64 + 0.5) * SKY_CELL) * 1000.0;
+                let mut h = SKY_LOW as f32;
+                for (id, a) in b.blocks.chunks_exact(7).enumerate() {
+                    if b.off[id] == 0 && b.level[id] < clash_core::place::GONE
+                        && f64::from(a[0]) <= x && x < f64::from(a[3])
+                        && f64::from(a[2]) <= z && z < f64::from(a[5])
+                    {
+                        h = h.max((f64::from(a[4]) / 1000.0) as f32);
+                    }
+                }
+                top.push(h);
+            }
+        }
+        top
+    }
+    let mut b = Core::new(5, 0, 0, 0, 0, 0);
+    b.field = [-5.0, -1.0, -4.0, 5.25, 10.0, 4.5];
+    b.blocks.copy_from_slice(&[
+        -6000, -100, -6000, 6000, 0, 6000, 0, // ground spans the field
+        -4875, 1500, -125, 5125, 2000, 125, 0, // end faces through texel centres
+        -2000, 3000, -2500, 3500, 4500, 4100, 0, // initially gone
+        -1100, 5000, -200, -800, 6000, 200, 0, // open at four tiles' corner
+        -1000, 0, 0, -900, 9000, 100, 0, // no texel centres
+    ]);
+    b.level[2] = clash_core::place::GONE;
+    b.off[3] = 1;
+    let mut m = Sky::map(&b);
+    assert_eq!(m.top, reference(&b, &m));
+    for (id, off, level, height) in [
+        (3, 0, 0, 6000),
+        (2, 0, 0, 4500),
+        (1, 0, 0, 8000),
+        (1, 0, 0, 1500),
+        (2, 0, clash_core::place::GONE, 4500),
+        (3, 1, 0, 6000),
+    ] {
+        b.off[id] = off;
+        b.level[id] = level;
+        let a = &mut b.blocks[7 * id..];
+        a[4] = height;
+        let bx = [a[0], a[2], a[3], a[5]].map(|v| f64::from(v) / 1000.0);
+        let expected = reference(&b, &m);
+        let changed = m.top != expected;
+        assert_eq!(m.touch(&b, bx), changed);
+        assert_eq!(m.top, expected);
+        assert!(!m.touch(&b, bx));
+    }
 }
 
 // ---- the grid's weather (grid.js: load, change, clock) ----
