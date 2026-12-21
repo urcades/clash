@@ -175,7 +175,7 @@ grid gate-s-bars iron -1950 -5600 -284560 2000 -2600 -284440 200 1000 60 1000 12
 box gate-s-band1 iron -2000 -5600 -284560 2000 -5540 -284440 2000 60 120 0 0
 box gate-s-band2 iron -2000 -4100 -284560 2000 -4040 -284440 2000 60 120 0 0
 box gate-s-band3 iron -2000 -2700 -284560 2000 -2640 -284440 2000 60 120 0 0
-mech gate-s slide gate-s-bars,gate-s-band1,gate-s-band2,gate-s-band3 0 0 0 y -3000 0 -3000 - 0
+mech gate-s slide gate-s-bars,gate-s-band1,gate-s-band2,gate-s-band3 0 0 0 y -3000 0 0 - 0
 grid gate-n-bars iron -1950 -5600 -259560 2000 -2600 -259440 200 1000 60 1000 120
 box gate-n-band1 iron -2000 -5600 -259560 2000 -5540 -259440 2000 60 120 0 0
 box gate-n-band2 iron -2000 -4100 -259560 2000 -4040 -259440 2000 60 120 0 0
