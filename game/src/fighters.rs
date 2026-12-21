@@ -228,7 +228,12 @@ pub(crate) fn unmake(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()>
             now.push((id, row.at));
         }
     }
-    let gone = on_body(&now, body);
+    // Each forget removes (item, voxel) keys in ascending order. Visit
+    // the items in that order too. A lower key after a higher one makes
+    // Fold3 remerge the growing pending run on each subsequent removal,
+    // while a retiring bot still holds the match lock.
+    let mut gone: Vec<_> = on_body(&now, body).into_iter().collect();
+    gone.sort_unstable();
     for hand in [bodies::LEFT, bodies::RIGHT] {
         if r.holds.get(&(body, hand))?.is_some() {
             tx.holds.remove(&(body, hand))?;
@@ -406,6 +411,42 @@ pub fn line(body: BodyId, s: &Stance) -> String {
 mod tests {
     use super::*;
     use crate::schema;
+
+    #[test]
+    fn removing_a_dressed_fighter_publishes_just_its_gear_in_one_commit() {
+        use crate::armour;
+        let db = schema::memory();
+        bodies::ensure_spawned(&db).unwrap();
+        crate::arms::seed(&db).unwrap();
+        let gear = || db.read(|r| (
+            r.items.iter().map(Result::unwrap).collect::<Vec<_>>(),
+            r.item_voxels.iter().map(Result::unwrap).collect::<Vec<_>>(),
+        ));
+        let before = gear();
+        let (body, _) = add(&db, 7).unwrap();
+        db.write(|tx| {
+            armour::set_suit(tx, body, armour::whole(armour::POWER))?;
+            Ok(())
+        }).unwrap();
+        let dressed = gear();
+        let (items, cells) = db.read(|r| (r.items.subscribe(), r.item_voxels.subscribe()));
+        remove(&db, body).unwrap();
+        assert!(gear() == before, "another fighter's gear changed");
+        let lost = items.try_recv().unwrap().unwrap();
+        let edits = cells.try_recv().unwrap().unwrap();
+        assert_eq!(lost.epoch, edits.epoch);
+        assert_eq!(edits.epoch, db.snapshot().epoch());
+        assert!(items.try_recv().unwrap().is_none() && cells.try_recv().unwrap().is_none());
+        assert!(lost.changes.len() > 1 && !edits.changes.is_empty());
+        assert_eq!(lost.changes.len(), dressed.0.len() - before.0.len());
+        assert_eq!(edits.changes.len(), dressed.1.len() - before.1.len());
+        assert!(lost.changes.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(edits.changes.windows(2).all(|w| w[0].0 < w[1].0));
+        for ((item, _), change) in edits.changes {
+            assert!(change.before().is_some() && change.after().is_none());
+            assert!(lost.changes.binary_search_by_key(&item, |(id, _)| *id).is_ok());
+        }
+    }
 
     #[test]
     fn extra_fighters_come_on_free_ids_and_go_whole() {
