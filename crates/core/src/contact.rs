@@ -319,6 +319,10 @@ pub fn preview(samples: &[Blade], body: &Body, reach: &Reach, cap: usize, thrust
 /// Whether the segment a→b meets any of the body's voxels by box profile
 /// `p` (`nearBox`).
 pub fn near_box(a: V3, b: V3, body: &Body, p: &Profile, thrust: bool) -> bool {
+    near_box_range(a, b, body, p, thrust, 0..body.count)
+}
+
+fn near_box_range(a: V3, b: V3, body: &Body, p: &Profile, thrust: bool, cells: std::ops::Range<usize>) -> bool {
     let reach = p.max;
     let r2 = reach * reach;
     let (dx, dy, dz) = (b[0] - a[0], b[1] - a[1], b[2] - a[2]);
@@ -327,7 +331,7 @@ pub fn near_box(a: V3, b: V3, body: &Body, p: &Profile, thrust: bool) -> bool {
     let (y0, y1) = (js::min(a[1], b[1]) - reach, js::max(a[1], b[1]) + reach);
     let (z0, z1) = (js::min(a[2], b[2]) - reach, js::max(a[2], b[2]) + reach);
     let world = &body.world;
-    for i in 0..body.count {
+    for i in cells {
         let (px, py, pz) = (world[3 * i] as f64, world[3 * i + 1] as f64, world[3 * i + 2] as f64);
         if px < x0 || px > x1 || py < y0 || py > y1 || pz < z0 || pz > z1 {
             continue;
@@ -369,16 +373,91 @@ pub fn first_touch(from: Option<&Blade>, to: &Blade, body: &Body, reach: &Reach,
     let Some(from) = from else {
         return if near_r(to.base, to.tip, body, reach, thrust) { 1.0 } else { -1.0 };
     };
+    swept_touch(from, to, reach, |a, b| near_r(a, b, body, reach, thrust))
+}
+
+fn swept_touch(from: &Blade, to: &Blade, reach: &Reach, near: impl Fn(V3, V3) -> bool) -> f64 {
     let n = steps(from, to, reach.least());
     let mut i = 1.0;
     while i <= n {
         let f = i / n;
-        if near_r(mix(from.base, to.base, f), mix(from.tip, to.tip, f), body, reach, thrust) {
+        if near(mix(from.base, to.base, f), mix(from.tip, to.tip, f)) {
             return f;
         }
         i += 1.0;
     }
     -1.0
+}
+
+/// Contiguous ranges keep the original cell order. Split at bone boundaries
+/// while the voxels of a limb are adjacent, and bound long runs in smaller
+/// pieces. A changed body can have cells appended in any order.
+struct Region {
+    cells: std::ops::Range<usize>,
+    lo: V3,
+    hi: V3,
+}
+
+/// Local to one flight against one immutable placement. Build only for a
+/// fighter whose sphere the missile actually enters.
+pub(crate) struct FlightIndex<'a> {
+    body: &'a Body,
+    regions: Vec<Region>,
+}
+
+impl<'a> FlightIndex<'a> {
+    pub(crate) fn new(body: &'a Body) -> Self {
+        const BLOCK: usize = 96;
+        let mut regions = Vec::with_capacity(body.count.div_ceil(BLOCK) + body.axes.len() / 9);
+        let mut start = 0;
+        while start < body.count {
+            let mut end = (start + BLOCK).min(body.count);
+            // Bound fragmentation even for a body with interleaved bones.
+            if regions.len() < body.count / 32 && body.bone.len() >= body.count {
+                let bone = body.bone[start];
+                if let Some(len) = body.bone[start..end].iter().position(|&b| b != bone) {
+                    end = start + len;
+                }
+            }
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for xyz in body.world[3 * start..3 * end].chunks_exact(3) {
+                for k in 0..3 {
+                    let v = f64::from(xyz[k]);
+                    if v.is_nan() {
+                        lo[k] = f64::NEG_INFINITY;
+                        hi[k] = f64::INFINITY;
+                    }
+                    if v < lo[k] { lo[k] = v; }
+                    if v > hi[k] { hi[k] = v; }
+                }
+            }
+            regions.push(Region { cells: start..end, lo, hi });
+            start = end;
+        }
+        Self { body, regions }
+    }
+
+    pub(crate) fn first_touch(&self, from: &Blade, to: &Blade, reach: &Reach) -> f64 {
+        let body = self.body;
+        swept_touch(from, to, reach, |a, b| {
+            // Apply exactly the near / near_box coordinate test to the
+            // region at this substep. An equal bound still needs testing.
+            let r = reach.most();
+            let lo = [0, 1, 2].map(|k| js::min(a[k], b[k]) - r);
+            let hi = [0, 1, 2].map(|k| js::max(a[k], b[k]) + r);
+            self.regions.iter().any(|region| {
+                if (0..3).any(|k| region.hi[k] < lo[k] || region.lo[k] > hi[k]) {
+                    return false;
+                }
+                let cells = region.cells.clone();
+                match reach {
+                    Reach::Sphere(r) => near(a, b, &body.world[3 * cells.start..], cells.len(), *r),
+                    Reach::Box(p) => near_box_range(a, b, body, p, true, cells),
+                }
+            })
+        })
+    }
 }
 
 fn segment_distance(a: V3, b: V3, p: V3) -> f64 {

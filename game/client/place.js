@@ -87,10 +87,12 @@ window.Place = (() => {
     const num = v(gx, gz) * (L - rx) * (L - rz) + v(gx + 1, gz) * rx * (L - rz) + v(gx, gz + 1) * (L - rx) * rz + v(gx + 1, gz + 1) * rx * rz;
     return floorDiv(num, L * L);
   }
-  // [lo, hi) cut into blocks of `size` from lo; `shift`: the first half a block
+  // [lo, hi) cut into blocks of `size` from lo; shifted courses start
+  // with half a block. The hot loop in buildSteps uses the same first span.
+  const firstSpan = (size, shift) => shift ? Math.max(1, floorDiv(size, 2)) : size;
   function tile(lo, hi, size, shift) {
     const out = [];
-    let p = lo, next = lo + (shift ? floorDiv(size, 2) : size);
+    let p = lo, next = lo + firstSpan(size, shift);
     while (p < hi) {
       const q = Math.min(next, hi);
       if (q > p) out.push([p, q]);
@@ -342,25 +344,39 @@ window.Place = (() => {
     const [fx0, , fz0, fx1, , fz1] = plan.field, G = plan.ground, cell = G.cell;
     const gw = (fx1 - fx0) / cell, gd = (fz1 - fz0) / cell;
     if (!Number.isInteger(gw) || !Number.isInteger(gd)) throw new Error("place: the field must be whole ground cells");
-    const cuts = plan.parts.filter((p) => p.cut).map((p) => p.box);
     const list = [], owner = [], boxes = [], groundCell = [];
     const push = (x0, y0, z0, x1, y1, z1, m, box) => { list.push(x0, y0, z0, x1, y1, z1, m); owner.push(box); };
     // the ground: heights (mm, or null where a part stands in it)
-    const heights = new Array(gw * gd).fill(null), groundIndex = new Int32Array(gw * gd).fill(-1);
+    const heights = new Array(gw * gd).fill(null), groundIndex = new Int32Array(gw * gd);
+    const groundTop = new Float64Array(gw * gd).fill(-Infinity);
+    // A cut removes exactly those cells whose centres are in its half-open
+    // box. Mark the spans once instead of testing every cut at every cell.
+    // Unmarked entries get their block index below, in the same row order.
+    const first = (at, start, count) => Math.min(count, Math.max(0, Math.ceil((at - start - cell / 2) / cell)));
+    for (let pi = 0; pi < plan.parts.length; pi++) {
+      if (pi % 4096 === 4095) yield;
+      const part = plan.parts[pi];
+      if (!part.cut) continue;
+      const b = part.box;
+      const i0 = first(b[0], fx0, gw), i1 = first(b[3], fx0, gw);
+      const j0 = first(b[2], fz0, gd), j1 = first(b[5], fz0, gd);
+      for (let j = j0; j < j1; j++) groundIndex.fill(-1, j * gw + i0, j * gw + i1);
+    }
     for (let j = 0; j < gd; j++) {
       if (j % 2 === 1) yield;
       for (let i = 0; i < gw; i++) {
+        const k = j * gw + i;
+        if (groundIndex[k] === -1) continue;
         const cx = fx0 + i * cell + cell / 2, cz = fz0 + j * cell + cell / 2;
-        if (cuts.some((b) => cx >= b[0] && cx < b[3] && cz >= b[2] && cz < b[5])) continue;
-        let h = noise(cx, cz, fx0, fz0, G.lattice, G.amp, G.seed);
+        let h = G.amp === 0 && G.lattice > 0 ? 0 : noise(cx, cz, fx0, fz0, G.lattice, G.amp, G.seed);
         const dist = (f) => Math.max(Math.max(f[0] - cx, 0, cx - f[2]), Math.max(f[1] - cz, 0, cz - f[3]));
         for (const f of plan.flats) { const t = Math.min(dist(f), f[5]); h = floorDiv(f[4] * (f[5] - t) + h * t, f[5]); }
         for (const f of plan.dips) { const t = Math.min(dist(f), f[5]); h -= floorDiv(f[4] * (f[5] - t), f[5]); }
         h = floorDiv(h, Q) * Q;
-        const patch = noise(cx, cz, fx0, fz0, G.patch, 1000, G.seed + 1) + 1000 < 2 * G.share2;
-        heights[j * gw + i] = h;
-        groundIndex[j * gw + i] = owner.length;
-        groundCell.push(j * gw + i);
+        const patch = G.material !== G.material2 && noise(cx, cz, fx0, fz0, G.patch, 1000, G.seed + 1) + 1000 < 2 * G.share2;
+        heights[k] = groundTop[k] = h;
+        groundIndex[k] = owner.length;
+        groundCell.push(k);
         push(cx - cell / 2, G.bottom, cz - cell / 2, cx + cell / 2, h, cz + cell / 2, patch ? G.material2 : G.material, -1);
       }
     }
@@ -374,13 +390,20 @@ window.Place = (() => {
         const id = boxes.length;
         boxes.push({ box, part: pi });
         const [x0, y0, z0, x1, y1, z1] = box, longX = x1 - x0 >= z1 - z0;
-        tile(y0, y1, by, false).forEach(([ya, yb], k) => {
+        // Emit blocks in course order without temporary arrays of tile spans.
+        for (let ya = y0, k = 0; ya < y1; ya += by, k++) {
+          const yb = Math.min(ya + by, y1);
           const shiftCourse = part.kind === "box" && part.bond === 1 && k % 2 === 1;
-          tile(z0, z1, bz, shiftCourse && !longX).forEach(([za, zb], jz) => {
+          for (let za = z0, zb, jz = 0; za < z1; za = zb, jz++) {
+            const shiftZ = shiftCourse && !longX && jz === 0;
+            zb = Math.min(za + firstSpan(bz, shiftZ), z1);
             const shiftX = (shiftCourse && longX) || (part.kind === "box" && part.bond === 2 && jz % 2 === 1);
-            for (const [xa, xb] of tile(x0, x1, bx, shiftX)) push(xa, ya, za, xb, yb, zb, part.material, id);
-          });
-        });
+            for (let xa = x0, xb; xa < x1; xa = xb) {
+              xb = Math.min(xa + firstSpan(bx, shiftX && xa === x0), x1);
+              push(xa, ya, za, xb, yb, zb, part.material, id);
+            }
+          }
+        }
       }
     }
     yield;
@@ -411,17 +434,18 @@ window.Place = (() => {
       if ((b & 4095) === 0) yield;
       if (hard(b)) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
     }
-    const groundTop = Float64Array.from(heights, (h) => (h === null ? -Infinity : h));
     const anchors = new Map([...plan.anchors].map(([k, v]) => [k, v.slice()]));
     // (hazards, slice 4) each part's blocks by name; each block's mechanism
     // (−1 none); each mechanism's, use's, hold's and plate's blocks
     yield;
     const byPart = new Map();
-    for (let id = groundCount; id < count; id++) {
-      if (id % 16384 === 16383) yield;
-      const name = plan.parts[boxes[owner[id]].part].name;
-      if (!byPart.has(name)) byPart.set(name, []);
-      byPart.get(name).push(id);
+    if (plan.mechs.length || plan.uses.length || plan.holds.length || plan.plates.length) {
+      for (let id = groundCount; id < count; id++) {
+        if (id % 16384 === 16383) yield;
+        const name = plan.parts[boxes[owner[id]].part].name;
+        if (!byPart.has(name)) byPart.set(name, []);
+        byPart.get(name).push(id);
+      }
     }
     const partBlocks = (name) => { if (!byPart.has(name)) throw new Error(`place: no part ${name}`); return byPart.get(name); };
     yield;

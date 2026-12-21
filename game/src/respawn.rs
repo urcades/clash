@@ -332,7 +332,7 @@ pub fn spawn_suited(
             ));
         }
         let id = bodies::new_body(tx)?;
-        lay_corpse(tx, CLONE, id, &corpse, now_ms)?;
+        lay_corpse(tx, CLONE, id, &corpse, now_ms, true)?;
         if spared {
             crate::ladder::wait(tx, id, bout, now_ms)?;
         } else if crate::place::ladder_spawn(spawn.at_mm) {
@@ -492,8 +492,9 @@ fn range_of(body: BodyId) -> std::ops::RangeInclusive<VoxelKey> {
 
 /// The clone's voxels (as committed), their paint and its wounds copied to
 /// loose body `id`, with its `bodies` and `pieces` rows. The clone's own
-/// rows are left for `bodies::remake` to clear.
-pub(crate) fn lay_corpse(tx: &mut ArenaWrite<'_>, body: BodyId, id: BodyId, frozen: &Pose, now_ms: u64) -> fold3::Result<()> {
+/// rows are left for `bodies::remake` to clear. A settled pose sleeps on
+/// arrival. A match can instead hand the last standing pose to gravity.
+pub(crate) fn lay_corpse(tx: &mut ArenaWrite<'_>, body: BodyId, id: BodyId, frozen: &Pose, now_ms: u64, rested: bool) -> fold3::Result<()> {
     let r = tx.read();
     let voxels: Vec<(VoxelKey, VoxelRow)> =
         r.voxels.range(range_of(body)).collect::<fold3::Result<_>>()?;
@@ -549,7 +550,7 @@ pub(crate) fn lay_corpse(tx: &mut ArenaWrite<'_>, body: BodyId, id: BodyId, froz
             frozen: frozen.ints(),
             vel: [0; 6],
             at: bodies::STILL,
-            rested: true,
+            rested,
         },
     )
 }
