@@ -104,8 +104,10 @@ test("its_drops_by_its_legs_and_its_wounds", () => {
   assert.equal(Nav.safeDrop(2400, 0), 0);
   const k = Nav.knobs({});
   assert.ok(Math.abs(Nav.maxDrop({ giveMm: 2400, legs: 2, mine: 1000, yours: 1000, below: true }, k) - 2.2) < 1e-9);
-  assert.equal(Nav.maxDrop({ giveMm: 2400, legs: 2, fleeing: true }, k), Infinity);
-  assert.equal(Nav.maxDrop({ giveMm: 2400, legs: 2, below: true, mine: 600, yours: 900 }, k), Infinity, "losing with you below");
+  // (2026-12-21) any drop short of a deadly one (fall.lethal_mm, 15 m unless given)
+  assert.ok(Math.abs(Nav.maxDrop({ giveMm: 2400, legs: 2, fleeing: true }, k) - 14.8) < 1e-9);
+  assert.ok(Math.abs(Nav.maxDrop({ giveMm: 2400, legs: 2, fleeing: true, lethalM: 10 }, k) - 9.8) < 1e-9);
+  assert.ok(Math.abs(Nav.maxDrop({ giveMm: 2400, legs: 2, below: true, mine: 600, yours: 900 }, k) - 14.8) < 1e-9, "losing with you below");
   assert.ok(Nav.maxDrop({ giveMm: 2400, legs: 2, below: false, mine: 600, yours: 900 }, k) < 3, "losing, you not below");
 });
 

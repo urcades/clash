@@ -961,7 +961,7 @@ const duelMain = (DM) => {
     const caps = cb.rec.caps ? cb.rec.caps.caps : null;
     const legs = caps === null ? 2 : ((caps >> 2) & 1) + ((caps >> 3) & 1);
     const blood = (id) => (bloodOf.get(id) ? bloodOf.get(id).pm : 1000);
-    return Nav.maxDrop({ giveMm: Number(tuningValues["fall.give_mm"]) / 1000, legs, fleeing: decision.mode === "flee", below: you[1] < me[1] - 1, mine: blood(cb.id), yours: blood(PLAYER) }, nk);
+    return Nav.maxDrop({ giveMm: Number(tuningValues["fall.give_mm"]) / 1000, legs, fleeing: decision.mode === "flee", below: you[1] < me[1] - 1, mine: blood(cb.id), yours: blood(PLAYER), lethalM: Number(tuningValues["fall.lethal_mm"]) / 1e6 }, nk);
   }
   function cloneGoal(decision, now) {
     const nk = Nav.knobs(tuningValues);
@@ -991,7 +991,7 @@ const duelMain = (DM) => {
         face = Math.atan2(me[0] - you[0], me[2] - you[2]);
       }
     }
-    const r = Nav.route(cb.router, nav, me, goal, { ...navOpts(), maxDrop, danger: hazard ? Hazard.fn(hazard) : null, footing: cloneFooting(WeatherMind.knobs(tuningValues)) }, now); // (weather, slice 8: firmer ground)
+    const r = Nav.route(cb.router, nav, me, goal, { ...navOpts(), maxDrop, lethalM: Number(tuningValues["fall.lethal_mm"]) / 1e6, danger: hazard ? Hazard.fn(hazard) : null, footing: cloneFooting(WeatherMind.knobs(tuningValues)) }, now); // (weather, slice 8: firmer ground)
     // (going its way round, well off you: it faces where it goes)
     if (face === undefined && r.routed && dist > 6) face = Math.atan2(me[0] - r.goal[0], me[2] - r.goal[1]);
     return face === undefined ? r : { ...r, face };
