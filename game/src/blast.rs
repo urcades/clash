@@ -230,6 +230,11 @@ pub(crate) fn blows_in(
 /// burst at `at`): a wide blunt face across the side that faced the burst,
 /// driven `fall::DEPTH_MM` into it at its middle's height.
 fn blow(db: &Db<Arena>, body: BodyId, s: &crate::schema::Stance, at: [i32; 3], d: i64, now_ms: u64, batch: Option<&mut crate::strike::FragmentBatch<'_>>) -> Result<(), String> {
+    // Only hand grenades supply a batch. Avoid even the pressure slab
+    // projection for a spent corpse. The writer also checks at impact.
+    if let Some(b) = &batch && db.read(|r| b.pending.spent(r, body, None)).unwrap_or(false) {
+        return Err("grenade target already dead and spent".into());
+    }
     let pose = Pose::rest(s.pos_mm, s.yaw_mrad);
     let (placed, area) = db
         .read(|r| -> fold3::Result<_> { Ok((crate::pose::place(r, body, &pose)?, crate::matter::Knobs::read(r)?.area)) })

@@ -3108,6 +3108,9 @@ pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms
 /// separate, and only until the outermost call returns. No transaction or
 /// lock spans two strikes.
 pub(crate) struct FragmentBatch<'db> {
+    pub(crate) pending: crate::grenade::Pending,
+    // True only for an early rejection of this fragment by the writer.
+    spent: bool,
     db: &'db Db<Arena>,
     targets: Vec<(BodyId, Box<FragmentGeometry<'db>>)>,
     debris: Option<fragment_debris::Count>,
@@ -3123,7 +3126,10 @@ struct FragmentGeometry<'db> {
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default() }
+        Self {
+            db, pending: Default::default(), spent: false, targets: Vec::new(),
+            debris: None, rules: None, cost: Default::default(),
+        }
     }
 
     pub(crate) fn db(&self) -> &'db Db<Arena> {
@@ -3145,8 +3151,15 @@ impl<'db> FragmentBatch<'db> {
         &mut self.targets.last_mut().unwrap().1
     }
 
-    pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<(), String> {
-        apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self)).map(|_| ())
+    // Ok(false) ends this series. Do not re-read the target after the
+    // writer lets go: it could already have been replaced by a new life.
+    pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<bool, String> {
+        self.spent = false;
+        match apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self)) {
+            Ok(_) => Ok(true), // including a hit whose child ended another series
+            Err(_) if self.spent => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     // Keep the existing one line per burst and target. A nested burst
@@ -3292,14 +3305,23 @@ fn apply_as(
     // (deeper cuts, slice 1: the blow log's line, printed once committed)
     let mut line: Option<String> = None;
     // (crippling, round 2: the hand grenades the blow sets off, once written)
-    let set_off: std::cell::RefCell<Vec<(ItemId, [i32; 3])>> = std::cell::RefCell::new(Vec::new());
+    let mut set_off: Vec<crate::grenade::Trigger> = Vec::new();
     let mut timer = crate::benchstat::StrikeTimer::start();
     // An aborted write does not spend its epoch. Return the rules to this
     // batch only after Fold3 confirms the strike event committed.
     let mut cache = batch.as_deref_mut().and_then(|b| b.rules.take());
     let done = db.write(|tx| {
         if let Some(t) = &mut timer { t.entered(); }
-        set_off.borrow_mut().clear();
+        set_off.clear();
+        // Only hand grenade fragments and their pressure use a batch.
+        // This check precedes settlement and all writes. An unspent
+        // grenade still needs real collision and armour resolution.
+        if let Some(b) = batch.as_deref_mut()
+            && b.pending.spent(&tx.read(), req.targets[0].body, shot.map(|_| req.attacker))?
+        {
+            b.spent = true;
+            return refuse("grenade target already dead and spent".into());
+        }
         let rules = fragment_rules::Rules::for_strike(&mut cache, tx)?;
         let values = rules.values.as_slice();
         let rule = |key: &str| tuning::snapshot_value(values, key);
@@ -4833,7 +4855,9 @@ fn apply_as(
                 continue;
             }
             for hit in crate::grenade::hit_on_belt(&tx.read(), &inventories[body].grenades, &contacts)? {
-                set_off.borrow_mut().push(hit);
+                if let Some(t) = crate::grenade::Trigger::capture(&tx.read(), hit)? {
+                    set_off.push(t);
+                }
             }
         }
         if shot.is_some() {
@@ -4846,8 +4870,10 @@ fn apply_as(
             let tips: Vec<[f64; 3]> = req.path[..=upto.min(last)].iter().map(|p| p.tip.map(f64::from)).collect();
             for (body, _, bones, _) in &placed_bodies {
                 for hit in crate::grenade::grazed_on_belt(&inventories[body].grenades, bones, &tips) {
-                    if !set_off.borrow().iter().any(|(i, _)| *i == hit.0) {
-                        set_off.borrow_mut().push(hit);
+                    if !set_off.iter().any(|t| t.item == hit.0)
+                        && let Some(t) = crate::grenade::Trigger::capture(&tx.read(), hit)?
+                    {
+                        set_off.push(t);
                     }
                 }
             }
@@ -5371,9 +5397,8 @@ fn apply_as(
         if let Some(line) = line {
             crate::blowlog::write(&line);
         }
-        let grenades = set_off.into_inner();
-        if !grenades.is_empty() {
-            crate::grenade::chain(db, batch, grenades, now_ms);
+        if !set_off.is_empty() {
+            crate::grenade::chain(db, batch, set_off, now_ms);
         }
     }
     done
