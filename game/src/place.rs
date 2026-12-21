@@ -1391,11 +1391,15 @@ impl Built {
         best
     }
 
-    /// The lowest top at (x, z), if any block is there.
+    /// The lowest top at (x, z) inside the field, if any block is there.
+    /// (2026-12-21) not a Tower floor's ceiling: a body that fell through a
+    /// hole in Shellshock's wheel with no ground under it was held up onto
+    /// the ceiling's top, 100 m over the floor.
     pub fn lowest_top(&self, x: i32, z: i32) -> Option<i32> {
         let mut best: Option<i32> = None;
+        let roof = self.plan.field[4];
         self.near(x, z, x, z, |b| {
-            if x >= b[0] && x < b[3] && z >= b[2] && z < b[5] && best.is_none_or(|t| b[4] < t) {
+            if x >= b[0] && x < b[3] && z >= b[2] && z < b[5] && b[4] <= roof && best.is_none_or(|t| b[4] < t) {
                 best = Some(b[4]);
             }
         });
@@ -1733,6 +1737,12 @@ mod tests {
         assert_eq!(b.ground_at(-35_000, 0, 2000), Some(0), "the covered walk under it");
         assert_eq!(b.standing_top(64_500, 0, 5000), 1500, "the third of the steps up to the gallery");
         assert_eq!(b.standing_top(-72_000, 0, 5000), b.plan.field[1] + 1000, "a gap in the gallery: the spikes far below");
+        // (2026-12-21) by the gap's edge too: its 4 m ground cell was cut
+        // there, and a body fallen to the field's bottom was held up onto
+        // the ceiling
+        assert_eq!(b.standing_top(-74_500, 2_500, 5000), b.plan.field[1] + 1000, "by a gap's edge: the spikes far below");
+        let fallen = hold(&b, [-74_500, b.plan.field[1], 2_500], None, 0);
+        assert!(fallen[1] <= b.plan.field[1] + 1000, "a fall through a gap stays at the bottom: {fallen:?}");
         assert_eq!(b.ground_at(8_000, -6_000, 8000), Some(3000), "inside the keep, on the plinth");
         assert_eq!(b.ground_at(8_000, 6_000, 14_000), Some(9000), "the keep's second storey");
         assert_eq!(b.ground_at(12_000, 2_000, 40_000), Some(33_000), "the keep's first roof");

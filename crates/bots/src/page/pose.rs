@@ -30,6 +30,12 @@ const LOOK: usize = 8;
 const EDGE: f64 = 0.75;
 const DIRECT: f64 = 12.0;
 const SAFE_PAD: f64 = 0.2;
+/// (2026-12-21, Shellshock's wheel) m looked ahead, and the steps between,
+/// for a deadly drop on a straight walk with no way found (Nav's EDGE_LOOK)
+const EDGE_LOOK: f64 = 2.0;
+const EDGE_STEP: f64 = 0.25;
+/// m of drop deadly when `fall.lethal_mm` is not set
+const LETHAL_M: f64 = 15.0;
 /// main.js: the hull (m each side), the poise's numbers, the boost ramp.
 pub const HULL: f64 = 0.4;
 const POISE_MS: f64 = 100.0;
@@ -203,6 +209,33 @@ impl Default for Spot {
 }
 const SPOT_MS: f64 = 1000.0;
 
+/// (2026-12-21, Shellshock's wheel; Nav.deadlyAhead) Whether a straight
+/// walk from `pos` toward `goal` (x, z) meets, within EDGE_LOOK m, a drop
+/// of more than `most` m or nothing under it at all. A wall on the way
+/// stops the look: no drop that way.
+fn deadly_ahead(b: &clash_core::place::Place, pos: [f64; 3], goal: [f64; 2], step: f64, most: f64) -> bool {
+    let (dx, dz) = (goal[0] - pos[0], goal[1] - pos[2]);
+    let len = js::hypot(dx, dz);
+    if !(len > 1e-6) {
+        return false;
+    }
+    let mut y = pos[1];
+    let mut d = EDGE_STEP;
+    while d <= js::min(EDGE_LOOK, len) + 1e-9 {
+        let (x, z) = (pos[0] + (dx / len) * d, pos[2] + (dz / len) * d);
+        if b.hits([x, y + step, z], 1.2, 0.12) {
+            return false;
+        }
+        match b.ground_at(x, z, y, step) {
+            None => return true,
+            Some(g) if y - g > most => return true,
+            Some(g) => y = g,
+        }
+        d += EDGE_STEP;
+    }
+    false
+}
+
 impl World {
     /// The place's map (Nav.create), grown whole at once (the page grows
     /// it a few ms a frame), and each bot's way forgotten (Place.listen).
@@ -338,11 +371,18 @@ impl World {
         let losing_pm = self.tuned("clone.losing_pm").filter(|v| v.is_finite()).map_or(150.0, |v| v / 1000.0);
         let losing = mine.is_finite() && yours.is_finite() && mine < yours - losing_pm;
         if fleeing || (below && losing) {
-            return f64::INFINITY;
+            // (2026-12-21) never a deadly drop: fleeing on the wheel, a bot's
+            // way went off the gallery's broken spans to the spikes
+            return self.lethal_m() - SAFE_PAD;
         }
         // safeDrop(giveMm, legs)
         let give_m = self.tuned("fall.give_mm").unwrap_or(f64::NAN) / 1000.0 / 1000.0;
         js::max(0.0, give_m * legs as f64 / 2.0 - SAFE_PAD)
+    }
+
+    /// The drop that kills (m): `fall.lethal_mm`, else LETHAL_M.
+    fn lethal_m(&self) -> f64 {
+        self.tuned("fall.lethal_mm").map(|v| v / 1e6).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(LETHAL_M)
     }
 
     /// cloneGoal(decision, now): its goal by its way over the place.
@@ -499,12 +539,18 @@ impl World {
 
     /// Nav.route(r, nav, pos, goal, opts, now)
     fn route(&mut self, i: usize, pos: [f64; 3], goal: [f64; 3], max_drop: f64, now: f64) -> Routed {
-        let direct = Routed { goal: Some([goal[0], goal[2]]), jump: false, routed: false, face: None };
+        let mut direct = Routed { goal: Some([goal[0], goal[2]]), jump: false, routed: false, face: None };
+        let lethal = self.lethal_m();
         let mut r = std::mem::take(&mut self.npcs[i].router);
         let Some(b) = self.place.as_ref() else {
             self.npcs[i].router = r;
             return direct;
         };
+        // (2026-12-21) with no way found it walks straight at its goal: not
+        // off a deadly drop (Shellshock's bots walked off the wheel's edge)
+        if deadly_ahead(&b.core, pos, [goal[0], goal[2]], self.move_c.STEP, lethal) {
+            direct.goal = None;
+        }
         let out = {
             let (step, height) = (self.move_c.STEP, self.move_c.HEIGHT);
             let weigh = self.weigh(pos);
