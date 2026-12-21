@@ -1075,7 +1075,7 @@ fn a_refused_put_is_labelled() {
             "put 0 rack",
             "a put line is `put [<body>] <0|1> <home|feet>`",
         ),
-        ("put 9 0 home", "only a fighter puts down, not 9"),
+        ("put 17 0 home", "only a fighter puts down, not 17"),
         ("put 2 0 feet", "hand 0 holds nothing"),
         ("put 0 feet", "hand 0 holds nothing"),
         ("swap rack 0", "rack place 0 is empty"),
@@ -1145,7 +1145,7 @@ fn stance_is_stored_checked_and_reset() {
     assert!(t.starts_with("error
 ") && t.contains("body 1: down throws nothing"), "{t}");
     for (why, line) in [
-        ("unknown body", "stance 7 300 0 -2500 1500 0 -10 1"),
+        ("unknown body", "stance 17 300 0 -2500 1500 0 -10 1"),
         ("posture 9", "stance 2 300 0 -2500 1500 0 -10 9"),
         ("too far", "stance 2 300 0 100001 1500 0 -10 1"),
     ] {
@@ -1951,7 +1951,7 @@ fn a_refused_guard_is_labelled() {
     })
     .unwrap();
     for (line, why) in [
-        ("guard 9 1", "only a fighter guards, not body 9"),
+        ("guard 17 1", "only a fighter guards, not body 17"),
         ("guard 1", "a guard line is `guard <body> <0|1|2>`"),
         ("guard 1 up", "a guard line is `guard <body> <0|1|2>`"),
         ("guard 2 1", "body 2 is opened"),
@@ -2098,7 +2098,7 @@ fn a_refused_pressed_guard_is_labelled() {
     })
     .unwrap();
     for (line, why) in [
-        ("guard 9 2", "only a fighter guards, not body 9"),
+        ("guard 17 2", "only a fighter guards, not body 17"),
         ("guard 2 2", "body 2 is opened"),
         ("guard 1 3", "a guard line is `guard <body> <0|1|2>`"),
     ] {
