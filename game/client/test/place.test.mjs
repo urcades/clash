@@ -21,6 +21,59 @@ test("the plan builds the server's blocks: its count and digest pinned with plac
   assert.deepEqual([flat.count, flat.digest], [9788, 4144291625]);
 });
 
+test("ground cuts clip to the field, include the low edge and exclude the high edge", () => {
+  // A centre on each edge, overlapping cuts, a cut beyond the field and
+  // a stair. Include odd cell sizes with half-millimetre centres.
+  for (const cell of [100, 101]) {
+    const text = [
+      "plan 1",
+      `field -300 -500 -200 ${6 * cell - 300} 1000 ${5 * cell - 200}`,
+      "material floor stone flag 100 100 100 0 1800",
+      `ground ${cell} -500 4000 0 1 floor floor 4000 0`,
+      "box west floor -400 -50 -150 -50 50 50 500 100 500 0 1",
+      "box east floor -150 -50 -50 150 50 150 500 100 500 0 2",
+      "box outside floor 400 0 0 500 100 100 100 100 100 0 1",
+      "stair stairs floor 150 0 150 450 350 px 3 100 0 100 100 100 1",
+      "box uncut floor 0 0 -200 200 100 0 100 100 100 0 0",
+    ].join("\n");
+    const task = Place.later(text);
+    while (!task.step(0)) {}
+    assert.ifError(task.error);
+    const b = task.value;
+    let next = 0;
+    for (let j = 0; j < 5; j++) for (let i = 0; i < 6; i++) {
+      const k = j * 6 + i, x = -300 + (i + 0.5) * cell, z = -200 + (j + 0.5) * cell;
+      const cut = b.plan.parts.some(({ cut, box: a }) => cut && x >= a[0] && x < a[3] && z >= a[2] && z < a[5]);
+      assert.equal(b.ground.heights[k], cut ? null : 0);
+      assert.equal(b.ground.top[k], cut ? -Infinity : 0);
+      assert.equal(b.ground.index[k], cut ? -1 : next++);
+    }
+    assert.equal(b.groundCount, next);
+  }
+});
+
+test("shifted masonry keeps the original block IDs and partial spans", () => {
+  for (const [dx, dz, bx, bz, bond] of [[10, 6, 5, 4, 1], [6, 10, 4, 5, 1], [9, 6, 3, 2, 2], [6, 6, 1, 1, 1]]) {
+    const b = Place.build(Place.parse([
+      "plan 1",
+      "field 0 -500 0 100 1000 100",
+      "material floor stone flag 100 100 100 0 1800",
+      "ground 100 -500 4000 0 1 floor floor 4000 0",
+      `box wall floor 0 0 0 ${dx} 8 ${dz} ${bx} 3 ${bz} ${bond} 0`,
+    ].join("\n")));
+    const expected = [];
+    for (const [row, [y0, y1]] of Place.tile(0, 8, 3, false).entries()) {
+      const shift = bond === 1 && row % 2 === 1;
+      for (const [depth, [z0, z1]] of Place.tile(0, dz, bz, shift && dz > dx).entries()) {
+        for (const [x0, x1] of Place.tile(0, dx, bx, (shift && dx >= dz) || (bond === 2 && depth % 2 === 1))) {
+          expected.push(x0, y0, z0, x1, y1, z1, 0);
+        }
+      }
+    }
+    assert.deepEqual([...b.blocks.subarray(b.groundCount * 7)], expected);
+  }
+});
+
 test("the starts are at opposite edges of the field, about 55 m apart, on the ground", () => {
   const you = Place.anchor(arena, "player"), it = Place.anchor(arena, "clone");
   assert.ok(Math.abs(Math.hypot(you.pos[0] - it.pos[0], you.pos[2] - it.pos[2]) - 55) < 1);
