@@ -1280,7 +1280,7 @@ impl Match {
                 let died = if last.is_none() && r.deaths.get(&id)?.is_some() { died_pose(&r, id)? } else { None };
                 drop(r);
                 let at = last.or(died).unwrap_or_else(|| stance.map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
-                crate::fighters::lay_in(tx, id, &at, now)
+                crate::fighters::lay_in_match(tx, id, &at, now)
             });
             if let Err(e) = r {
                 eprintln!("could not lay body {id} down: {e}");
@@ -1508,7 +1508,7 @@ impl Match {
         // its respawn finds no body to lay and only makes the new one.
         if inner.slots.get(&id).is_some_and(|s| s.bot.is_some()) && lays_at_death(self.guns) {
             let at = pose.unwrap_or_else(|| Pose::rest([0, 0, 0], 0));
-            let r = self.db.write(|tx| if tx.read().bodies.contains(&id)? && pose.is_some() { crate::fighters::lay_in(tx, id, &at, now) } else { Ok(()) });
+            let r = self.db.write(|tx| if tx.read().bodies.contains(&id)? && pose.is_some() { crate::fighters::lay_in_match(tx, id, &at, now) } else { Ok(()) });
             match r {
                 Ok(()) => {
                     self.anew(id, None, now);
@@ -1684,7 +1684,7 @@ impl Match {
             drop(r);
             if dead {
                 let at = last.unwrap_or_else(|| stance.map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
-                crate::fighters::lay_in(tx, id, &at, now)
+                crate::fighters::lay_in_match(tx, id, &at, now)
             } else {
                 crate::fighters::unmake(tx, id)
             }
@@ -1950,7 +1950,7 @@ fn carry_on(db: &Db<Arena>, now: u64) -> fold3::Result<BTreeMap<BodyId, Slot>> {
             }
             if dead {
                 let at = died.unwrap_or_else(|| stance.map_or(Pose::rest([0, 0, 0], 0), |s| Pose::rest(s.pos_mm, s.yaw_mrad)));
-                crate::fighters::lay_in(tx, id, &at, now)
+                crate::fighters::lay_in_match(tx, id, &at, now)
             } else {
                 crate::fighters::unmake(tx, id)
             }
@@ -2011,7 +2011,7 @@ fn lays_at_death(guns: bool) -> bool {
 }
 
 fn lay_and_seat(db: &Db<Arena>, id: BodyId, corpse: &Pose, now_ms: u64, seat: &DmSeat, build: &crate::build::Build, kit: &crate::kits::Kit, seed: u64, at: Option<[i32; 4]>, outfit: Outfit, guns: bool) -> fold3::Result<crate::schema::Stance> {
-    db.write(|tx| if tx.read().bodies.contains(&id)? { crate::fighters::lay_in(tx, id, corpse, now_ms) } else { Ok(()) })?;
+    db.write(|tx| if tx.read().bodies.contains(&id)? { crate::fighters::lay_in_match(tx, id, corpse, now_ms) } else { Ok(()) })?;
     db.write(|tx| {
         let s = make_dressed(tx, id, &seat.name, build, kit, seed, at, outfit, guns)?;
         tx.dm_seats.upsert(id, seat.clone())?;
@@ -2362,6 +2362,19 @@ mod tests {
         assert_eq!(inner.wanted_bots(6, 1, limit(), 0, now + BOT_REFILL_DELAY), 5);
     }
 
+    #[test]
+    fn a_match_preserves_a_fall_already_shown_by_the_player() {
+        let db = crate::schema::memory();
+        crate::bodies::ensure_spawned(&db).unwrap();
+        for (body, pitch_mrad, roll_mrad) in [(1, -1571, 0), (2, 0, 1571)] {
+            let pose = Pose { pitch_mrad, roll_mrad, ..Pose::rest([0, 0, 0], 300) };
+            db.write(|tx| crate::fighters::lay_in_match(tx, body, &pose, 1)).unwrap();
+            let p = db.read(|r| r.pieces.iter().map(Result::unwrap).find(|(_, p)| p.origin == body && p.kind == crate::schema::Kind::Body)).unwrap().1;
+            assert_eq!(p.frozen, pose.ints());
+            assert!(p.rested, "a prone fighter should stay at rest");
+        }
+    }
+
     /// (Shellshock) A bot made in a drawn outfit wears it in place of its
     /// kit's suit, and dies in it: made again, its corpse still wears the
     /// last life's and the new body a fresh one.
@@ -2385,9 +2398,16 @@ mod tests {
         assert_eq!(first.len(), n, "{first:?}");
         assert!(first.iter().all(|w| w.starts_with("outfit:response-swat:")), "{first:?}");
         assert!(db.read(|r| r.suits.get(&3)).unwrap().is_none());
-        db.write(|tx| crate::fighters::lay_in(tx, 3, &Pose::rest([0, 0, 0], 0), 0)).unwrap();
+        db.write(|tx| crate::fighters::lay_in_match(tx, 3, &Pose::rest([0, 0, 0], 0), 0)).unwrap();
         make(2).unwrap();
         let corpse = db.read(|r| r.bodies.iter().map(|b| b.map(|(id, _)| id)).collect::<fold3::Result<Vec<_>>>()).unwrap().into_iter().max().unwrap();
+        let row = db.read(|r| r.pieces.get(&corpse)).unwrap().unwrap();
+        assert!(!row.rested, "the last standing pose must fall without another hit");
+        let folded = Pose { roll_mrad: 1571, ..Pose::rest([0, 0, 0], 0) };
+        crate::bodies::set_rest_posed(&db, corpse, crate::bodies::STILL, Some(&folded)).unwrap();
+        let saved = db.read(|r| r.pieces.get(&corpse)).unwrap().unwrap();
+        assert!(saved.rested);
+        assert_eq!(saved.frozen, folded.ints());
         assert_eq!(worn(corpse).len(), n, "the corpse keeps its outfit");
         assert_eq!(worn(3).len(), n, "the new body wears a fresh one");
         // every family's names are outfits
@@ -2759,6 +2779,8 @@ mod tests {
         crate::tuning::set(m.db(), "dm.respawn_s", 0).unwrap();
         m.lock().slots.get_mut(&b).unwrap().back_ms = Some(0);
         m.referee(false);
+        let awake = m.db().read(|r| r.pieces.iter().map(Result::unwrap).any(|(_, p)| p.origin == b && p.kind == crate::schema::Kind::Body && !p.rested));
+        assert!(awake, "an upright human at respawn must still fall");
         let laid: Vec<Vec<i32>> = m.db().read(|r| r.pieces.iter().filter_map(|row| row.ok()).filter(|(_, p)| p.origin == b && !p.frozen.is_empty()).map(|(_, p)| p.frozen).collect::<Vec<_>>());
         assert_eq!(laid.iter().map(|f| f[..4].to_vec()).collect::<Vec<_>>(), vec![vec![stood.pos_mm[0], stood.pos_mm[1], stood.pos_mm[2], 300]], "the corpse where it died");
         assert!(m.lock().slots[&b].dead.is_none());
