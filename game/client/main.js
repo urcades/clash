@@ -6429,9 +6429,7 @@ const duelMain = (DM) => {
         reopened = false;
       }
       if (msg.body > CLONE && msg.body <= MAX_FIGHTERS) addNpc(msg.body, null); // (deathmatch, slice 2: an extra fighter on a connect)
-      const set = Voxels.create();
-      for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark);
-      set.dirty = true; // an empty snapshot still replaces what was drawn
+      const set = Voxels.takeSnapshot(msg.voxels);
       set.madeAt = performance.now();
       sets.set(msg.body, set);
     },

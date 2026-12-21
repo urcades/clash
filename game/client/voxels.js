@@ -133,6 +133,15 @@ window.Voxels = (() => {
   }
   const create = () => ({ voxels: new Map(), dirty: false });
 
+  // Net decodes a fresh object for every cell of a body snapshot. Its
+  // sole consumer can take those objects directly, including their marks.
+  function takeSnapshot(cells) {
+    const set = create();
+    for (const v of cells) set.voxels.set(key(v.part, v.x, v.y, v.z), v);
+    set.dirty = true; // an empty snapshot still replaces what was drawn
+    return set;
+  }
+
   // `rgb` (optional, [r, g, b], or null) colours the voxel instead of its
   // tissue: for client-made models such as the weapons. `mark` is the
   // record's mark byte (0 when not given), kept on the voxel.
@@ -817,5 +826,5 @@ window.Voxels = (() => {
   // SKIN_GLSL): an instance's code is 1 (skin) | bruise level << 1 | sore
   // level << 3 | op << 5 (1 crushed, 2 charred, 3 over crushed tissue)
   const SHADE = { PALE, COLD_RGB, COLD_PART, BAND, BAND_STAINED, BRUISE, BRUISE_MIX, SORE, SORE_MIX, CHAR, CHAR_MIX, OVER_DARK };
-  return { cache, forget, MEMO_REACH, SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, shownIndex, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { cache, forget, MEMO_REACH, SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, takeSnapshot, put, remove, origins, exposed, shownIndex, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();

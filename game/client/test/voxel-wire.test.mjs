@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-const { Net } = load(["net.js"]);
+const { Net, Voxels } = load(["net.js", "voxels.js"]);
 const base = (1n << 60n) + 15n;
 const item = 0x87654321;
 const u16 = n => [n & 255, (n >>> 8) & 255];
@@ -26,6 +26,29 @@ test("byte columns preserve signed coordinates, removals and legacy item attribu
     assert.ok(ordinary);
     assert.deepEqual(Net.decode(frame(128 + kind, rows.length, columns(rows))), ordinary);
     assert.deepEqual(Net.decode(frame(128 + kind, 0)), Net.decode(frame(kind, 0)));
+  }
+});
+
+test("a body takes its decoded snapshot once, preserving replacement order and marks", () => {
+  const rows = [[3, 254, 5, 128, 3, 0, 9], [255, 127, 128, 250, 2, 1, 5], [3, 254, 5, 128, 1, 2, 7]];
+  for (const kind of [1, 129]) {
+    const data = frame(kind, rows.length, kind === 1 ? rows.flat() : columns(rows));
+    const { voxels } = Net.decode(data);
+    const set = Voxels.takeSnapshot(voxels);
+    const reference = Voxels.create();
+    for (const v of voxels) Voxels.put(reference, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark);
+    assert.deepEqual([...set.voxels], [...reference.voxels]);
+    assert.equal(set.dirty, true);
+    assert.equal(set.voxels.get(Voxels.key(3, -2, 5, -128)), voxels[2]);
+
+    // A respawn or reconnect starts with fresh cells even if the data are identical.
+    const next = Voxels.takeSnapshot(Net.decode(data).voxels);
+    voxels[2].rgb = [10, 20, 30];
+    Voxels.remove(set, 255, 127, -128, -6);
+    assert.deepEqual(next, reference);
+    const empty = Voxels.takeSnapshot(Net.decode(frame(kind, 0)).voxels);
+    assert.equal(empty.dirty, true);
+    assert.equal(empty.voxels.size, 0);
   }
 });
 
