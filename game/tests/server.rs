@@ -2546,7 +2546,7 @@ fn a_loose_id_is_never_in_the_caps_frame() {
     // (no lung counted at its spawn: whole lungs, 1000)
     assert_eq!(
         f,
-        format!("{FULLY_CAPABLE}3 {} 0 1000\n", 1 << LOWER_LEFT_ARM)
+        format!("{FULLY_CAPABLE}3 {} 0 1000 0 0\n", 1 << LOWER_LEFT_ARM)
     );
 }
 
