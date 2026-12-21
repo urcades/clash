@@ -331,7 +331,7 @@ const duelMain = (DM) => {
   // own: its player is a ghost (GHOST, a body the server never has), and
   // each bot it plays an npc; while a bot is driven, PLAYER and the
   // player's records name its foe, asFoe)
-  const HOST = !!(DM && DM.host), GHOST = 7;
+  const HOST = !!(DM && DM.host), GHOST = 99;
   // (the gun range, slice 1: `/?range=1`, the ring's loop in a long lane
   // for gunfights, in the server's range arenas)
   const RANGE = !DM && typeof location !== "undefined" && new URLSearchParams(location.search).has("range");
@@ -362,7 +362,7 @@ const duelMain = (DM) => {
   // turn within a frame, and the clone's whenever none is (so every rule
   // written for the clone is the duel's as before). The extra fighters'
   // held items, gloves and stowed items are drawn on ids from NPC_DRAW.
-  const MAX_FIGHTERS = 6, NPC_DRAW = 7000000;
+  const MAX_FIGHTERS = 16, NPC_DRAW = 7000000;
   let cb = null;
   const npcs = new Map();
   let dmNames = new Map(); // (deathmatch, slice 3: the match's roster, body → name)

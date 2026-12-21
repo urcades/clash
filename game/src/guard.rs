@@ -790,8 +790,8 @@ mod tests {
     fn only_the_two_bodies_guard() {
         let db = arena();
         assert_eq!(
-            set(&db, 9, true, T0),
-            Err("only a fighter guards, not body 9".to_string())
+            set(&db, 17, true, T0),
+            Err("only a fighter guards, not body 17".to_string())
         );
         assert_eq!(
             set(&db, 1000, false, T0),
@@ -992,10 +992,10 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(refusals(&clashed, PLAYER, T0), "body 1 is recovering");
-        // body 9
+        // body 17
         assert_eq!(
-            refusals(&|_: &Db<Arena>| {}, 9, T0),
-            "only a fighter guards, not body 9"
+            refusals(&|_: &Db<Arena>| {}, 17, T0),
+            "only a fighter guards, not body 17"
         );
         // loose: a `pieces` row under the body's id, written directly
         let loose = |db: &Db<Arena>| {

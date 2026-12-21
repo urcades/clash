@@ -401,9 +401,12 @@ fn splitmix(s: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// (Slice 4) The most bots in a match: "Bot 1" to "Bot 5".
-pub const BOTS: u8 = 5;
+/// (Slice 4) The most bots in a match: "Bot 1" to "Bot 15".
+pub const BOTS: u8 = 15;
 pub(crate) const DEFAULT_BOTS: i64 = 3;
+/// (16 fighters, Ed 2026-12-21) The seats a match offers by default
+/// (`dm.seats`, 2 up to `MAX_FIGHTERS`): humans and bots share them.
+pub(crate) const DEFAULT_SEATS: i64 = 6;
 const BOT_REFILL_DELAY: Duration = Duration::from_secs(3);
 
 /// (Slice 4) The host's body id in the outboxes: the bots' helper's socket,
@@ -583,9 +586,9 @@ impl Inner {
             && self.slots.get(&body).is_some_and(|s| s.bot.is_some())
     }
 
-    fn wanted_bots(&self, humans: usize, limit: i64, current: usize, now: Instant) -> usize {
+    fn wanted_bots(&self, seats: BodyId, humans: usize, limit: i64, current: usize, now: Instant) -> usize {
         let cap = limit.clamp(0, i64::from(BOTS)) as usize;
-        let wanted = (MAX_FIGHTERS as usize).saturating_sub(humans + self.waiting.len()).min(cap);
+        let wanted = (seats as usize).saturating_sub(humans + self.waiting.len()).min(cap);
         // Only delay additions. Even during the grace period, a waiting
         // human or a lower live cap should still retire a bot immediately.
         if self.refill_after.is_some_and(|until| now < until) {
@@ -841,6 +844,11 @@ impl Match {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// (16 fighters) The seats this match offers now: `dm.seats`.
+    fn seat_count(&self) -> BodyId {
+        self.knob("dm.seats", DEFAULT_SEATS).clamp(2, i64::from(MAX_FIGHTERS)) as BodyId
+    }
+
     fn knob(&self, key: &str, default: i64) -> i64 {
         self.db.read(|r| crate::tuning::value_in(r, key)).map_or(default, |v| v / 1000)
     }
@@ -896,7 +904,7 @@ impl Match {
         let had = inner.slots.iter().find(|(_, s)| s.who == who).map(|(id, _)| *id);
         let id = match had {
             Some(id) => id,
-            None => match (1..=MAX_FIGHTERS).find(|id| !inner.slots.contains_key(id)) {
+            None => match (1..=self.seat_count()).find(|id| !inner.slots.contains_key(id)) {
                 Some(id) => id,
                 // (slice 4: a bot makes room: at once when it is out of
                 // the fight, else at its next death; the page asks again)
@@ -1588,7 +1596,6 @@ impl Match {
         inner.waiting.retain(|_, t| t.elapsed() < Duration::from_secs(15));
         let humans = inner.slots.values().filter(|s| s.bot.is_none()).count();
         let port = self.port.load(std::sync::atomic::Ordering::Relaxed);
-        let hosts = crate::bots::hosts();
         if humans == 0 || port == 0 {
             let ids: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some()).map(|(id, _)| *id).collect();
             for id in ids {
@@ -1596,7 +1603,7 @@ impl Match {
             }
         } else {
             let staying: Vec<BodyId> = inner.slots.iter().filter(|(_, s)| s.bot.is_some() && !s.leaving).map(|(id, _)| *id).collect();
-            let want = inner.wanted_bots(humans, self.knob("dm.bots", DEFAULT_BOTS), staying.len(), Instant::now());
+            let want = inner.wanted_bots(self.seat_count(), humans, self.knob("dm.bots", DEFAULT_BOTS), staying.len(), Instant::now());
             if staying.len() > want {
                 self.let_go(inner, &staying, now);
             } else if staying.len() < want && self.match_row().ending_ms.is_none() {
@@ -1612,6 +1619,7 @@ impl Match {
                 }
             }
         }
+        let hosts = crate::bots::hosts(inner.slots.values().filter(|s| s.bot.is_some()).count());
         inner.assign_helpers(hosts);
         for (&part, h) in &mut inner.helpers {
             // Keep retrying after a dropped helper even if the roster is unchanged.
@@ -1694,7 +1702,7 @@ impl Match {
     /// name, the slight body in a form and kit drawn, at the safest spawn);
     /// false when no seat or number is free or its body could not be made.
     fn add_bot(&self, inner: &mut Inner, now: u64) -> bool {
-        let Some(id) = (1..=MAX_FIGHTERS).rev().find(|id| !inner.slots.contains_key(id)) else { return false };
+        let Some(id) = (1..=self.seat_count()).rev().find(|id| !inner.slots.contains_key(id)) else { return false };
         let Some(n) = (1..=BOTS).find(|n| !inner.slots.values().any(|s| s.bot == Some(*n))) else { return false };
         let (form, kit, outfit) = draw_bot(&mut inner.roll, self.guns);
         let Some(b) = crate::build::named(BOT_BUILD) else { return false };
@@ -2336,17 +2344,22 @@ mod tests {
         let mut inner = Inner::default();
         let now = Instant::now();
         assert_eq!(limit(), DEFAULT_BOTS);
-        assert_eq!(inner.wanted_bots(1, limit(), 0, now), 3);
+        assert_eq!(inner.wanted_bots(6, 1, limit(), 0, now), 3);
         crate::tuning::set(&db, "dm.bots", 5000).unwrap();
-        assert_eq!(inner.wanted_bots(1, limit(), 0, now), 5);
-        assert_eq!(inner.wanted_bots(6, limit(), 0, now), 0);
+        assert_eq!(inner.wanted_bots(6, 1, limit(), 0, now), 5);
+        assert_eq!(inner.wanted_bots(6, 6, limit(), 0, now), 0);
         inner.refill_after = Some(now + BOT_REFILL_DELAY);
-        assert_eq!(inner.wanted_bots(3, limit(), 2, now), 2);
-        assert_eq!(inner.wanted_bots(3, limit(), 2, now + BOT_REFILL_DELAY), 3);
+        assert_eq!(inner.wanted_bots(6, 3, limit(), 2, now), 2);
+        assert_eq!(inner.wanted_bots(6, 3, limit(), 2, now + BOT_REFILL_DELAY), 3);
         inner.waiting.insert("next".into(), now);
-        assert_eq!(inner.wanted_bots(4, limit(), 2, now), 1);
+        assert_eq!(inner.wanted_bots(6, 4, limit(), 2, now), 1);
         crate::tuning::set(&db, "dm.bots", 0).unwrap();
-        assert_eq!(inner.wanted_bots(1, limit(), 2, now), 0);
+        assert_eq!(inner.wanted_bots(6, 1, limit(), 2, now), 0);
+        // (16 fighters) sixteen seats: fifteen bots round one human
+        inner.waiting.clear();
+        crate::tuning::set(&db, "dm.bots", 15000).unwrap();
+        assert_eq!(inner.wanted_bots(16, 1, limit(), 0, now + BOT_REFILL_DELAY), 15);
+        assert_eq!(inner.wanted_bots(6, 1, limit(), 0, now + BOT_REFILL_DELAY), 5);
     }
 
     /// (Shellshock) A bot made in a drawn outfit wears it in place of its

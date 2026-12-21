@@ -340,8 +340,8 @@ pub(crate) fn lay_and_make(db: &Db<Arena>, body: BodyId, corpse: &Pose, now_ms: 
 pub const STREW_MAX: u32 = 60;
 
 /// The id a strewn corpse is made on before it is laid down: past every
-/// fighter's and the bots' host's own ghost (7), never a seat's.
-const STREW_BODY: BodyId = MAX_FIGHTERS + 3;
+/// fighter's (up to 16) and the bots' host's own ghost (99), never a seat's.
+const STREW_BODY: BodyId = 98;
 
 /// (Deathmatch, slice 6) A `corpses <n>` line, a test aid to measure what
 /// lying bodies cost: `n` corpses (at most [`STREW_MAX`]) strewn over the
@@ -425,11 +425,10 @@ mod tests {
         for _ in 5..=MAX_FIGHTERS {
             add(&db, 1).unwrap();
         }
-        assert!(add(&db, 1).is_err(), "six at most");
-        remove(&db, 3).unwrap();
-        remove(&db, 4).unwrap();
-        remove(&db, 5).unwrap();
-        remove(&db, 6).unwrap();
+        assert!(add(&db, 1).is_err(), "MAX_FIGHTERS at most");
+        for body in 3..=MAX_FIGHTERS {
+            remove(&db, body).unwrap();
+        }
         db.read(|r| -> fold3::Result<()> {
             assert_eq!(bodies::fighters(r)?, vec![bodies::PLAYER, CLONE]);
             assert_eq!(r.items.iter().count(), before, "its items went with it");

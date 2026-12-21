@@ -22,7 +22,7 @@ pub const CLONE: BodyId = 2;
 /// page's own body), 2 (the duel's clone) and the extra fighters 3 up to
 /// this, which a `fighter` line spawns ([`add_fighter`]). Pieces, items and
 /// corpses are `FIRST_PIECE` and up.
-pub const MAX_FIGHTERS: BodyId = 6;
+pub const MAX_FIGHTERS: BodyId = 16;
 
 /// Every fighter id, 1 to [`MAX_FIGHTERS`] (whether it stands now or not).
 pub const FIGHTERS: std::ops::RangeInclusive<BodyId> = PLAYER..=MAX_FIGHTERS;

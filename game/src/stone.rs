@@ -246,7 +246,7 @@ mod tests {
         assert!(worn(&db, 1) > 0 || after.len() < before, "the edge is marked");
         // the left hand holds nothing
         meet(&db, &Meeting { hand: bodies::LEFT, ..meeting(12_000, 700, 0) }, None, 3000).unwrap();
-        assert!(meet(&db, &Meeting { body: 7, ..meeting(1, 1, 1) }, None, 0).is_err());
+        assert!(meet(&db, &Meeting { body: 17, ..meeting(1, 1, 1) }, None, 0).is_err());
     }
 
     /// Struck at stone again and again at one place, a blade wears on: the

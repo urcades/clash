@@ -1190,10 +1190,10 @@ mod tests {
         let db = arena();
         refused(
             &db,
-            9,
+            17,
             Take::Rack(1),
             T0,
-            "only a fighter swaps, not body 9",
+            "only a fighter swaps, not body 17",
         );
         // (the bow, ranged slice 1: 36 and 37 are the bows')
         refused(&db, PLAYER, Take::Rack(80), T0, "there is no rack place 80"); // (firearms, slice 1: 58, 59 the guns; slice 3: 60..63; the longbows 64, 65)
@@ -2435,10 +2435,10 @@ mod tests {
         let db = arena();
         put_refused(
             &db,
-            9,
+            17,
             RIGHT,
             T0,
-            "only a fighter puts down, not body 9",
+            "only a fighter puts down, not body 17",
         );
         put_refused(&db, PLAYER, 2, T0, "there is no hand 2");
         db.write(|tx| {
@@ -2763,10 +2763,10 @@ mod tests {
         sheathe_refused(
             &db,
             false,
-            9,
+            17,
             RIGHT,
             T0,
-            "only a fighter stows, not body 9",
+            "only a fighter stows, not body 17",
         );
         sheathe_refused(&db, false, PLAYER, 2, T0, "there is no hand 2");
         sheathe_refused(&db, false, PLAYER, LEFT, T0, "hand 0 holds nothing");
@@ -2818,10 +2818,10 @@ mod tests {
         sheathe_refused(
             &db,
             true,
-            9,
+            17,
             RIGHT,
             T0,
-            "only a fighter draws, not body 9",
+            "only a fighter draws, not body 17",
         );
         sheathe_refused(&db, true, PLAYER, 2, T0, "there is no hand 2");
         sheathe_refused(&db, true, PLAYER, LEFT, T0, "nothing is stowed");

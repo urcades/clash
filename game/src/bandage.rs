@@ -701,16 +701,16 @@ mod tests {
         assert_eq!(parse("pry 1 2 2"), Ok(ClientMsg::Strap(PLAYER, WRAP_START, pry, crate::strap::pry_target(CLONE, 2))));
         assert_eq!(parse("pry-done 1 2 15"), Ok(ClientMsg::Strap(PLAYER, WRAP_DONE, pry, crate::strap::pry_target(CLONE, 15))));
         assert_eq!(parse("pry-stop 2"), Ok(ClientMsg::Strap(CLONE, WRAP_STOP, pry, 0)));
-        for bad in ["pry 1 2 16", "pry 1 2", "pry 1 x 2", "pry 9 2 2", "pry-stop"] {
+        for bad in ["pry 1 2 16", "pry 1 2", "pry 1 x 2", "pry 17 2 2", "pry-stop"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert_eq!(parse("belt 1 0"), Ok(ClientMsg::Belt(PLAYER, 0)));
         assert_eq!(parse("unbelt 2 4 1"), Ok(ClientMsg::Unbelt(CLONE, 4, 1)));
-        for bad in ["strip 1 16", "strip 9 0", "strip 1", "wear 1 x", "belt 1 2", "unbelt 1 5 0", "unbelt 1 0", "wrap 1 x"] {
+        for bad in ["strip 1 16", "strip 17 0", "strip 1", "wear 1 x", "belt 1 2", "unbelt 1 5 0", "unbelt 1 0", "wrap 1 x"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert_eq!(parse("clotting 2 1300"), Ok(ClientMsg::Clotting(CLONE, 1300)));
-        for bad in ["wrap 9", "rolls 1 6", "clotting 1 100", "pick 1 x"] {
+        for bad in ["wrap 17", "rolls 1 6", "clotting 1 100", "pick 1 x"] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
