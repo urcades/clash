@@ -39,6 +39,8 @@ enum Frame {
 /// `pieces~` changes, so a test reads whole `pieces` frames as before)
 struct Client(TcpStream, Option<Frame>, std::collections::BTreeMap<u64, String>);
 
+const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl Client {
     fn connect(addr: SocketAddr) -> Client {
         let mut c = TcpStream::connect(addr).unwrap();
@@ -55,7 +57,7 @@ impl Client {
             head.push(b[0]);
         }
         assert!(String::from_utf8(head).unwrap().starts_with("HTTP/1.1 101"));
-        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.set_read_timeout(Some(FRAME_TIMEOUT)).unwrap();
         Client(c, None, Default::default())
     }
 
@@ -78,7 +80,10 @@ impl Client {
         if let Some(f) = self.1.take() {
             return f;
         }
+        // Periodic grid frames can keep the socket readable indefinitely.
+        let start = std::time::Instant::now();
         loop {
+            assert!(start.elapsed() < FRAME_TIMEOUT, "only background frames for {FRAME_TIMEOUT:?}");
             match self.raw_frame() {
                 // (weather, slice 9: the run's weather frame, left out too)
                 Frame::Text(t) if t.starts_with("float\n") || t.starts_with("weather\n") || grid_frame(&t) => continue,
@@ -177,7 +182,7 @@ impl Client {
             }
         };
         self.0
-            .set_read_timeout(Some(Duration::from_secs(5)))
+            .set_read_timeout(Some(FRAME_TIMEOUT))
             .unwrap();
         quiet
     }
@@ -219,6 +224,13 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 }
 
 fn initial(c: &mut Client) -> State {
+    let state = initial_through_mech(c);
+    assert_eq!(c.text(), "grabs\n");
+    state
+}
+
+// A non-default build gets its figures between the mechanisms and the grabs.
+fn initial_through_mech(c: &mut Client) -> State {
     let scale = c.text();
     let place = c.text();
     let anatomy = c.text();
@@ -1122,6 +1134,10 @@ fn a_grip_change_sends_holds() {
     assert!(a.quiet());
 }
 
+fn out_of_bounds_stance() -> String {
+    format!("stance 2 300 0 {} 1500 0 -10 1", pose::MAX_POS_MM + 1)
+}
+
 /// A `stance` line stores the clone's place, sent to the next viewer on
 /// connect. Refusals are labelled `stance: ` and write nothing. Reset
 /// removes it. (The five-a-second limit is `rate::tests`'; this sends no
@@ -1147,7 +1163,7 @@ fn stance_is_stored_checked_and_reset() {
     for (why, line) in [
         ("unknown body", "stance 7 300 0 -2500 1500 0 -10 1"),
         ("posture 9", "stance 2 300 0 -2500 1500 0 -10 9"),
-        ("too far", "stance 2 300 0 100001 1500 0 -10 1"),
+        ("too far", &out_of_bounds_stance()),
     ] {
         a.send(line);
         let t = a.text();
@@ -1174,7 +1190,7 @@ fn the_motion_store_mirrors_kept_stances() {
     a.send("poise 2 150 8");
     a.send("stance 2 300 0 -2500 1500 0 -10 1");
     a.send("stance 1 -300 0 2500 0 0 0 0");
-    a.send("stance 2 300 0 100001 1500 0 -10 1");
+    a.send(&out_of_bounds_stance());
     assert!(a.text().starts_with("error\nstance: "));
     assert!(a.quiet());
     let motion = duel::motion::of(&db);
@@ -1335,7 +1351,11 @@ fn connect_gets_full_state() {
     assert!(get(addr, "/place/field.txt?h=0").0.contains(" 404 "));
     assert!(s.anatomy.starts_with("anatomy\n["));
     assert_eq!(s.tuning[0], "tuning");
-    assert_eq!(s.tuning.len() - 1, 672); // (shellshock: 3) (faster networking: 2) (deeper cuts, slice 4: 1) (deeper cuts, slice 3: 2) (deeper cuts, slice 2: 1) (deeper cuts, slice 6b: 4) (deeper cuts, slice 6: 6) (deeper cuts, slice 1: 1) (instant hits, slice 3: 3) (instant hits, slice 2: 4) (rules as data, slice 6: 3) (rules as data, slice 3: 3) (rules as data, slice 2: 3) (deathmatch, slice 6: 1) (deathmatch, slice 4: clone.target_*: 3) (solid bodies, slice 5: clone.edge_*: 7) (solid bodies, slice 4: 9) (solid bodies, slice 3: meet.*: 4) (solid bodies, slice 2: push.*: 4) (solid bodies, slice 1: body.radius_mm, body.ease_mm_s) (deathmatch, slice 5: 5) (deathmatch, slice 3: 5) (fix 9: 1) (fix 8: 3) (weather, slice 9: 13) (weather, slice 8: 14) (weather, slice 7: 12) (weather, slice 6: 34) (weather, slice 5: 6) (weather, slice 4: 6) (weather, slice 3: 12) (weather, slice 2: 11) (weather, slice 1b: 2; slice 1: 6); (weather and light, slice L4: 3); (the flail, slice 4: 3; slice 3: 1; slice 2: 3; inventory, slice 4: gear.burden_pm)
+    let defaults: Vec<_> = duel::tuning::KNOBS
+        .iter()
+        .map(|k| format!("{} {}", k.key, k.default))
+        .collect();
+    assert_eq!(&s.tuning[1..], defaults);
     assert!(s.tuning.contains(&"move.sv_gravity 27500".to_string()));
     for seed in [
         "sight.shut_1_ms 3000",
@@ -1420,7 +1440,7 @@ fn connect_sends_an_empty_pieces_frame() {
     assert_eq!(s.pieces, "pieces\n");
 }
 
-const FULLY_CAPABLE: &str = "caps\n1 65535 255 1000\n2 65535 255 1000\n";
+const FULLY_CAPABLE: &str = "caps\n1 65535 255 1000 0 0\n2 65535 255 1000 0 0\n";
 
 #[test]
 fn connect_sends_arms_and_caps() {
@@ -1483,14 +1503,18 @@ fn the_arms_frame_names_each_weapons_weight() {
     assert!(json.contains("\"wood\":{\"density\":700,\"shear_y\":60,\"shear_f\":95,\"impact_y\":30,\"impact_f\":85,\"absorb_pm\":300}}"));
     // (the bow, ranged slice 1: the bows' draw weights and speeds, last)
     assert!(json.contains(",\"bows\":{\"bow\":{\"draw_pm\":1000,\"speed_mm_s\":50000,\"span_ms\":0},\"crossbow\":{\"draw_pm\":1000,\"speed_mm_s\":65000,\"span_ms\":2500},\"longbow\":{\"draw_pm\":1500,\"speed_mm_s\":60000,\"span_ms\":0}}"), "{json}");
-    // (firearms, slice 1: then the guns' rows, last)
-    // (slice 3: each fires on when held, or loads a round at a time)
-    assert!(json.contains(",\"guns\":{\"pistol\":{\"round\":\"round\",\"speed_mm_s\":360000,\"mag\":15,\"spare\":30,\"cycle_ms\":120,\"kick_mrad\":60,\"auto\":false,\"round_ms\":0,\"pellets\":1,\"spread_mrad\":10,\"bloom_mrad\":6,\"bloom_most_mrad\":40}"), "{json}");
-    assert!(json.contains("\"revolver\":{\"round\":\"heavy-round\",\"speed_mm_s\":440000,\"mag\":6,\"spare\":18,\"cycle_ms\":250,\"kick_mrad\":120,\"auto\":false,\"round_ms\":500,\"pellets\":1,\"spread_mrad\":8,\"bloom_mrad\":14,\"bloom_most_mrad\":45}"));
-    assert!(json.contains("\"rifle\":{\"round\":\"rifle-round\",\"speed_mm_s\":850000,\"mag\":30,\"spare\":60,\"cycle_ms\":83,\"kick_mrad\":50,\"auto\":true,\"round_ms\":0,\"pellets\":1,\"spread_mrad\":6,\"bloom_mrad\":4,\"bloom_most_mrad\":40}"));
-    // (Shellshock: pellets, spread and bloom on every row; the shotgun and the carbine, last)
-    assert!(json.contains("\"shotgun\":{\"round\":\"pellet\",\"speed_mm_s\":400000,\"mag\":48,\"spare\":144,\"cycle_ms\":700,\"kick_mrad\":150,\"auto\":false,\"round_ms\":450,\"pellets\":8,\"spread_mrad\":45,\"bloom_mrad\":10,\"bloom_most_mrad\":30}"));
-    assert!(json.ends_with("\"carbine\":{\"round\":\"carbine-round\",\"speed_mm_s\":750000,\"mag\":60,\"spare\":120,\"cycle_ms\":100,\"kick_mrad\":32,\"auto\":true,\"round_ms\":0,\"pellets\":1,\"spread_mrad\":7,\"bloom_mrad\":4,\"bloom_most_mrad\":40}}}"));
+    // The original guns share defaults for the later reload, burst, aim and battery fields.
+    let defaults = r#","reload_ms":0,"two_hand":false,"burst":1,"rest_ms":0,"spin_ms":0,"zoom_pm":0,"aimed_pm":0,"battery":false,"charge_ms":0,"charge_cells":0,"vent_shots":0,"vent_ms":0}"#;
+    for gun in [
+        r#","guns":{"pistol":{"round":"round","speed_mm_s":360000,"mag":15,"spare":30,"cycle_ms":120,"kick_mrad":60,"auto":false,"round_ms":0,"pellets":1,"spread_mrad":10,"bloom_mrad":6,"bloom_most_mrad":40"#,
+        r#""revolver":{"round":"heavy-round","speed_mm_s":440000,"mag":6,"spare":18,"cycle_ms":250,"kick_mrad":120,"auto":false,"round_ms":500,"pellets":1,"spread_mrad":8,"bloom_mrad":14,"bloom_most_mrad":45"#,
+        r#""rifle":{"round":"rifle-round","speed_mm_s":850000,"mag":30,"spare":60,"cycle_ms":83,"kick_mrad":50,"auto":true,"round_ms":0,"pellets":1,"spread_mrad":6,"bloom_mrad":4,"bloom_most_mrad":40"#,
+        r#""shotgun":{"round":"pellet","speed_mm_s":400000,"mag":48,"spare":144,"cycle_ms":700,"kick_mrad":150,"auto":false,"round_ms":450,"pellets":8,"spread_mrad":45,"bloom_mrad":10,"bloom_most_mrad":30"#,
+        r#""carbine":{"round":"carbine-round","speed_mm_s":750000,"mag":60,"spare":120,"cycle_ms":100,"kick_mrad":32,"auto":true,"round_ms":0,"pellets":1,"spread_mrad":7,"bloom_mrad":4,"bloom_most_mrad":40"#,
+    ] {
+        assert!(json.contains(&format!("{gun}{defaults}")), "{gun}");
+    }
+    assert!(json.ends_with(r#""flamethrower":{"round":"napalm","speed_mm_s":18000,"mag":100,"spare":100,"cycle_ms":40,"kick_mrad":1,"auto":true,"round_ms":0,"pellets":1,"spread_mrad":35,"bloom_mrad":0,"bloom_most_mrad":0,"reload_ms":3000,"two_hand":true,"burst":1,"rest_ms":0,"spin_ms":0,"zoom_pm":0,"aimed_pm":0,"battery":false,"charge_ms":0,"charge_cells":0,"vent_shots":0,"vent_ms":0}}}"#));
 }
 
 #[test]
@@ -1733,7 +1757,7 @@ fn strike_round_trip() {
     assert_eq!(&fields[6..], [1, 1000]);
     // the clone can no longer grasp with its left hand
     let caps = caps.unwrap();
-    assert!(caps.contains("\n1 65535 255 1000\n"), "{caps}");
+    assert!(caps.contains("\n1 65535 255 1000 0 0\n"), "{caps}");
     let clone_caps: u8 = caps
         .lines()
         .nth(2)
@@ -1881,20 +1905,20 @@ fn a_blow_on_a_raised_guard_reports_the_push() {
     // - the blade meets the clone's sword 522 per mille along its 900 mm,
     //   469 mm from its base, 589 mm from the palm (grip_mm 120);
     // - a cut, so the weight behind that point is the sword's moment about
-    //   the palm over 589² (`clash::behind_g`): 916 g of its 1169;
+    //   the palm over 589² (`clash::behind_g`), 314 072 400 ÷ 589² = 905 g;
     // - that point's speed: the path moves 1300 mm in z over 32 intervals
     //   of 6.25 ms, in whole-mm steps of 40 or 41 (1300 × i / 32 truncated);
     //   the meeting's interval is a 41 mm one, 6560 mm/s;
     // - a light: drive 1000 whatever `clash.drive_pm` is; no knob enters;
-    // - at roll 1000, 916 × 6560 ÷ 100 = 60 089 (truncated), then × the
-    //   server's roll ÷ 1000, truncated: 51 075 at 850, 69 102 at 1150.
+    // - at roll 1000, 905 × 6560 ÷ 100 = 59 368, then × the
+    //   server's roll ÷ 1000, truncated: 50 462 at 850, 68 273 at 1150.
     // None of it moves with Task 7's knobs (a guard's knobs do not touch
     // the blow, and the guard, about 585 000 here, still stops it). The
     // push is that share of guard.push_mm (275 mm) of the sword's weight
     // (1169 g × guard.weight_pm 930 = 1 087 170): 12 to 17 mm.
     let g = db.read(|r| r.guards.get(&2)).unwrap().unwrap();
     assert_eq!(g.since_ms, since);
-    assert!((51_075..=69_102).contains(&g.load), "{g:?}");
+    assert!((850..=1150).any(|roll| 59_368 * roll / 1000 == g.load), "{g:?}");
     let push: i64 = fields[9].parse().unwrap();
     assert_eq!(push, 275 * g.load / 1_087_170, "{fields:?}");
 }
@@ -2006,13 +2030,13 @@ fn a_pressed_guard_then_a_blow_reports_the_parry() {
     // blow and what the guard brings. Risen at once, the sword guard
     // brings far more than a light (about 1087 units), so it takes the
     // whole blow. Stage 3D-2: the blow is the 200 ms line's
-    // (`a_blow_on_a_raised_guard_reports_the_push`: 916 g behind the
+    // (`a_blow_on_a_raised_guard_reports_the_push`: 905 g behind the
     // point, 41 mm a step) over a step of 60 ÷ 32 ms in place of 200 ÷
-    // 32: 41 × 32 000 ÷ 60 = 21 866 mm/s, 916 × 21 866 ÷ 100 = 200 292 at
-    // roll 1000, × 850 and × 1150 per mille: 170 248 to 230 335, whole
-    // units 170 to 230 (the roll is the server's, so any of them).
+    // 32. The speed rounds to 21 867 mm/s, giving 905 × 21 867 ÷ 100 = 197 896 at
+    // roll 1000, × 850 and × 1150 per mille: 168 211 to 227 580, whole
+    // units 168 to 227 (the roll is the server's, so any of them).
     let taken: i64 = fields[11].parse().unwrap();
-    assert!((170..=230).contains(&taken), "{fields:?}");
+    assert!((168..=227).contains(&taken), "{fields:?}");
     assert_eq!(fields[12], "p", "{fields:?}");
     assert_eq!(fields[13], "700", "{fields:?}");
     // the broadsword's one-handed opening: its guard weight (stage 3D-2:
@@ -2375,7 +2399,7 @@ fn rest_is_stored_and_checked() {
         ("unknown id", "rest 4242 10 20 30 0 0 0 10000".to_string()),
         ("not a piece", "rest 2 10 20 30 0 0 0 10000".to_string()),
         ("zero quaternion", format!("rest {id} 10 20 30 0 0 0 0")),
-        ("too far", format!("rest {id} 10 100001 30 0 0 0 10000")),
+        ("too far", format!("rest {id} 10 {} 30 0 0 0 10000", pose::MAX_POS_MM + 1)),
         ("malformed", format!("rest {id} 10 20 30 0 0 0")),
     ] {
         a.send(&line);
@@ -2522,7 +2546,7 @@ fn a_loose_id_is_never_in_the_caps_frame() {
     // (no lung counted at its spawn: whole lungs, 1000)
     assert_eq!(
         f,
-        format!("{FULLY_CAPABLE}3 {} 0 1000\n", 1 << LOWER_LEFT_ARM)
+        format!("{FULLY_CAPABLE}3 {} 0 1000 0 0\n", 1 << LOWER_LEFT_ARM)
     );
 }
 
@@ -2705,7 +2729,7 @@ fn the_eye_message_cycles_the_players_own_eye() {
     a.send("eye left");
     assert_eq!(
         next_caps(&mut a),
-        "caps\n1 65535 191 1000\n2 65535 255 1000\n"
+        "caps\n1 65535 191 1000 0 0\n2 65535 255 1000 0 0\n"
     );
     assert_eq!(left_eye(&db), vec![]);
     let wounds: Vec<schema::Wound> = db.read(|r| {
@@ -2769,7 +2793,7 @@ fn reset_sends_the_caps_an_eye_restores() {
     a.send("eye left");
     assert_eq!(
         next_caps(&mut a),
-        "caps\n1 65535 191 1000\n2 65535 255 1000\n"
+        "caps\n1 65535 191 1000 0 0\n2 65535 255 1000 0 0\n"
     );
     let sent = std::time::Instant::now();
     a.send("reset");
@@ -3006,12 +3030,12 @@ fn a_stopped_blow_reports_what_the_guard_took() {
     // the guard had no load: what it took is its load now
     assert_eq!(taken, g.load / 1000, "{fields:?} {g:?}");
     // stage 3D-2: the guard fully risen brings more than the light, so it
-    // takes the light's blow: 51 075..=69 102 at the rolls, derived in
+    // takes the light's blow: 50 462..=68 273 at the rolls, derived in
     // `a_blow_on_a_raised_guard_reports_the_push` (the same line)
-    assert!((51..=69).contains(&taken), "{fields:?}");
+    assert!((50..=68).contains(&taken), "{fields:?}");
 }
 
-/// The lung share in a caps line: `<body> <parts> <caps> <lungs_pm>`.
+/// The lung share in a caps line: `<body> <parts> <caps> <lungs_pm> <numb> <cut>`.
 fn lungs_of(caps: &str, body: u32) -> i64 {
     let line = caps
         .lines()
@@ -3019,7 +3043,7 @@ fn lungs_of(caps: &str, body: u32) -> i64 {
         .find(|l| l.split(' ').next() == Some(&body.to_string()))
         .unwrap_or_else(|| panic!("{caps:?}"));
     let words: Vec<&str> = line.split(' ').collect();
-    assert_eq!(words.len(), 4, "{caps:?}");
+    assert_eq!(words.len(), 6, "{caps:?}");
     words[3].parse().unwrap()
 }
 
@@ -3061,7 +3085,7 @@ fn a_lung_wound_alone_sends_a_caps_frame() {
     let want = ((lungs.len() - gone) * 1000 / lungs.len()) as i64;
     assert_eq!(
         caps[0],
-        format!("caps\n1 65535 255 1000\n2 65535 255 {want}\n")
+        format!("caps\n1 65535 255 1000 0 0\n2 65535 255 {want} 0 0\n")
     );
 }
 
@@ -3343,8 +3367,9 @@ fn a_chosen_body_starts_a_life_and_unlocks_a_great_weapon_in_one_hand() {
     assert!(h.contains("1 1 25 zweihander\n") && !h.contains("1 0 25 zweihander"), "{h}");
     // a page connecting now gets the usual frames, and then the figures
     let mut b = Client::connect(addr);
-    initial(&mut b);
+    initial_through_mech(&mut b);
     assert!(b.text().starts_with("figures\n1 1200 11000"));
+    assert_eq!(b.text(), "grabs\n");
     b.send("life");
     assert_eq!(until_text(&mut b, "life "), "life 1");
     a.send("reset");
