@@ -6691,7 +6691,8 @@ const duelMain = (DM) => {
       if (!Bout.lastCut(running())) Bout.holdWhole(waiting, "wounds", msg.wounds, performance.now());
       else Blood.wounds(blood, msg.wounds, performance.now());
       // (blood, slice 2: a body whose bands changed is shaded anew)
-      for (const id of bodyIds()) if (JSON.stringify(Belt.bands(Array.from(msg.wounds.values()), id)) !== bandsShown.get(id)) { const set = sets.get(id); if (set) set.look = true; }
+      const wounds = Array.from(msg.wounds.values());
+      for (const id of bodyIds()) if (JSON.stringify(Belt.bands(wounds, id)) !== bandsShown.get(id)) { const set = sets.get(id); if (set) set.look = true; }
     },
     paint(msg) {
       Paint.load(paint, msg.entries);

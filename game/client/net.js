@@ -1075,7 +1075,16 @@ window.Net = (() => {
     const next = new Map(last);
     for (const key of msg.gone) next.delete(key);
     for (const [key, w] of msg.wounds) next.set(key, w);
-    return new Map([...next].sort(([, a], [, b]) => a.body - b.body || a.seq - b.seq));
+    // Replacement preserves insertion order. Most patches only change
+    // existing wounds, so only sort if an insertion broke wire order.
+    let prev;
+    for (const w of next.values()) {
+      if (prev && (prev.body > w.body || (prev.body === w.body && prev.seq > w.seq))) {
+        return new Map([...next].sort(([, a], [, b]) => a.body - b.body || a.seq - b.seq));
+      }
+      prev = w;
+    }
+    return next;
   }
 
   function connect(url, handlers) {

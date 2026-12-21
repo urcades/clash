@@ -253,6 +253,20 @@ test("decodes_a_bare_pieces_frame_and_skips_bad_lines", () => {
   assert.deepEqual([...m.pieces.keys()], [1002]);
 });
 
+test("wound patches preserve held frames and keep body and sequence order", () => {
+  const row = (body, seq, size) => [body, seq, 1, 0, 3, -1, 0, 707, -707, size, 2, 0, 5000].join(" ");
+  const packet = (...lines) => Net.decode(["wounds~", ...lines].join("\n"));
+  const initial = Net.woundsOver(null, Net.decode(["wounds", row(2, 4, 10), row(10, 1, 3)].join("\n")));
+  const replaced = Net.woundsOver(initial, packet(row(2, 4, 12)));
+  assert.deepEqual([...replaced.keys()], ["2:4", "10:1"]);
+  assert.equal(initial.get("2:4").size, 10);
+  assert.equal(replaced.get("2:4").size, 12);
+  const moved = Net.woundsOver(replaced, packet("2 4", row(1001, 4, 12), row(10, 7, 8), row(10, 2, 3)));
+  assert.deepEqual([...moved.keys()], ["10:1", "10:2", "10:7", "1001:4"]);
+  assert.deepEqual([...replaced.keys()], ["2:4", "10:1"]);
+  assert.deepEqual([...Net.woundsOver(moved, packet("10 2")).keys()], ["10:1", "10:7", "1001:4"]);
+});
+
 test("decodes_wounds", () => {
   const m = Net.decode("wounds\n2 1 1 0 3 -1 0 707 -707 9 2 0 1731400000123\n1000 4 10 1 -2 0 1000 0 0 30 0 1 1731400000500\n");
   assert.equal(m.type, "wounds");

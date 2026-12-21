@@ -167,9 +167,11 @@ window.Blood = (() => {
     }
     for (const [key, w] of map) {
       const had = state.wounds.get(key);
-      const seen = gone.get(lineage(w));
-      if (!had) state.wounds.set(key, { w, seenMs: first ? -Infinity : seen !== undefined ? seen : nowMs, acc: 0 });
-      else {
+      if (!had) {
+        // Only a newly seen key can inherit the age of a transferred wound.
+        const seen = gone.size && !first ? gone.get(lineage(w)) : undefined;
+        state.wounds.set(key, { w, seenMs: first ? -Infinity : seen ?? nowMs, acc: 0 });
+      } else {
         if (w.atMs !== had.w.atMs && w.size > had.w.size) had.seenMs = nowMs; // merged with a new cut
         had.w = w;
       }
