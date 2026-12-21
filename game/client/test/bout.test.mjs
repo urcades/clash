@@ -9,7 +9,7 @@ import { rig, VOXEL_MM, PLAYER, CLONE, PATH_SAMPLES, CASES, US, cloneScene, play
 import { load } from "./load.mjs";
 import { ARMS as TOOL_ARMS } from "../tools/record-clash-lines.mjs"; // (the tools' rows: the shields, stage 3D-3)
 
-load(["bout.js"]); // (the rest is loaded by the recording tool)
+load(["bout.js", "bow.js"]); // (the rest is loaded by the recording tool)
 const { Bout, Cut, Pieces } = window;
 
 const recorded = JSON.parse(fs.readFileSync(new URL("./fixtures/player-strike-lines.json", import.meta.url), "utf8"));
@@ -463,6 +463,45 @@ function bodyOf(id, bones) {
   v.placed = true;
   return v;
 }
+// Core.fly indexes the cells of a posed body. Compare every step up to
+// impact with the ordinary, unindexed firstTouch on the very same bodies.
+test("rounds_keep_the_first_touch_through_close_misses_ties_and_reposing", () => {
+  const { Core, Bow } = window;
+  assert.ok(Core.ready);
+  const row = { length_mm: 28, zones: [{ from_mm: 0, to_mm: 28, contact: "piercing", half_thickness_mm: 4, pointed: true }] };
+  const rifle = Cut.reach(row, VOXEL_MM, true);
+  const pose = (x, yaw) => Rig.matrices(rig, { pos: [x, 0, 4], yaw }, Rig.zero(rig));
+  const a = bodyOf(PLAYER, pose(0, 0)), b = bodyOf(CLONE, pose(0, 0));
+  function shoot(bodies, x, reach, wet = null) {
+    const len = 0.015, wind = [7, 0, -3];
+    const segs = Bow.flyTouching({ p: [x, 1.12, 0], v: [0, 0, 400] }, 1 / 60, 0.004, wet, 0.7, wind, len, bodies, reach);
+    let first;
+    for (const { from, to, hit } of segs) {
+      if (first) { assert.equal(hit, undefined); continue; }
+      const prev = Bow.blade(from.p, from.v, len), next = Bow.blade(to.p, to.v, len);
+      for (const body of bodies) {
+        const u = Cut.firstTouchAny(prev, next, [body], reach);
+        if (u >= 0 && (!first || u < first.u)) first = { u, body };
+      }
+      if (!first) assert.equal(hit, null);
+      else {
+        assert.equal(hit.u, first.u);
+        assert.equal(hit.v.id, first.body.id);
+      }
+    }
+    return first?.body.id;
+  }
+  assert.equal(shoot([a, b], 0, rifle), PLAYER);
+  assert.equal(shoot([b, a], 0, rifle), CLONE);
+  assert.equal(shoot([a], 0.5, rifle), undefined);
+  assert.equal(shoot([a], 0, 0.019, p => p[2] > 3.8), PLAYER);
+  // Move the same handle within a deliberately loose outer sphere.
+  Cut.place(a.rigid, pose(0.5, 0.7));
+  a.radius += 0.5;
+  assert.equal(shoot([a, b], 0, rifle), CLONE);
+  assert.equal(shoot([a], 0.5, rifle), PLAYER);
+});
+
 const standingPose = (root) => ({ ...root, speed: 0, stride: 0, air: 0, boost: 0, t: 1, look: { yaw: 0, pitch: 0 }, travel: [0, 1] });
 // holds of body `body` holding `weapon` in `hands`
 function holdsOf(body, weapon, hands) {
