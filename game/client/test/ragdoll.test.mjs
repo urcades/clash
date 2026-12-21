@@ -150,3 +150,58 @@ test("cost_a_tumbling_body_a_frame", () => {
   console.log(`ragdoll: ${ms.toFixed(3)} ms a frame moving (${rd.bodies.reduce((s, B) => s + B.pts.length, 0)} contact points)`);
   assert.ok(ms < 4, `${ms} ms`);
 });
+
+test("a_new_unrested_corpse_falls_without_a_hit_and_reports_its_fold_once", () => {
+  const id = 1001, state = Pieces.create();
+  Pieces.sync(state, new Map(), 0);
+  const row = [id, Pieces.BODY, 2, 1000, "-", 0, 0, 0, 0, 0, 0, 0, 10000, 0, 0, 0, 0, 0, 0, 42, ...ints()];
+  Pieces.sync(state, Net.decode("pieces~\n" + row.join(" ")).pieces, 10);
+  const pc = state.pieces.get(id);
+  const body = wholeBody(), options = { voxelM: VM, density: 1000 };
+  assert.ok(Pieces.setBody(rig, pc, body, HALF, options));
+  const head = rig.bones.findIndex((b) => b.id === "head");
+  const height = (piece) => Pieces.bones(rig, piece)[head * 16 + 13];
+  const step = (s, frame) => Pieces.step(s, 1 / 60, { now: 10 + frame * 1000 / 60, gravity: window.Move.C.sv_gravity, place: env.place });
+  assert.ok(height(pc) > 1.4);
+  for (let i = 1; i <= 300; i++) step(state, i);
+  assert.ok(height(pc) < 0.4);
+  assert.ok(pc.rag.asleep && pc.rested);
+  const rests = Pieces.reports(state).filter((line) => line.startsWith("rest "));
+  assert.equal(rests.length, 1);
+  const [, , ...fold] = rests[0].split(" ");
+  const fresh = Pieces.create();
+  const stored = [id, Pieces.BODY, 2, 1000, "-", 1, ...fold.slice(0, 7), 0, 0, 0, 0, 0, 0, ...fold.slice(7)];
+  Pieces.sync(fresh, Net.decode("pieces\n" + stored.join(" ")).pieces, 10);
+  const saved = fresh.pieces.get(id);
+  assert.ok(Pieces.setBody(rig, saved, body, HALF, options));
+  step(fresh, 1);
+  assert.ok(saved.rag.asleep && saved.rested && height(saved) < 0.4);
+  assert.deepEqual(Pieces.reports(fresh), []);
+  Pieces.blow(fresh, id, Ragdoll.centre(saved.rag), [0, 2, -15], VM ** 3 * 1000);
+  assert.ok(!saved.rag.asleep && !saved.rested);
+});
+
+for (const [kind, other] of [[Pieces.BODY, "another_corpse"], [1, "a_loose_part"]]) test("a_corpse_shares_one_awake_slot_with_" + other, () => {
+  const s = Pieces.create(), body = wholeBody();
+  const rows = [1001, 1002].map((id, i) =>
+    [id, i ? kind : Pieces.BODY, i + 1, 1000, "-", 0, 0, 0, 0, 0, 0, 0, 10000, 0, 0, 0, 0, 0, 0, 42, ...ints([2 * i, 0, 0])].join(" "));
+  Pieces.sync(s, new Map(), 0);
+  Pieces.sync(s, Net.decode("pieces~\n" + rows.join("\n")).pieces, 10);
+  Pieces.release(s, 1002);
+  const head = rig.bones.findIndex((b) => b.id === "head");
+  const k = { ...Ragdoll.DEFAULTS, awakeMax: 1 };
+  for (const p of s.pieces.values()) assert.ok(Pieces.setBody(rig, p, body, HALF, { voxelM: VM, density: 1000 }));
+  const heights = () => [...s.pieces.values()].map((p) => Pieces.bones(rig, p)[head * 16 + 13]);
+  let last = heights();
+  for (let i = 1; i <= 600; i++) {
+    Pieces.step(s, 1 / 60, { now: i * 1000 / 60, gravity: window.Move.C.sv_gravity, place: env.place, rag: k });
+    const next = heights();
+    assert.ok(next.filter((y, j) => y !== last[j]).length <= 1, "only one body advances per frame");
+    if (i === 60) assert.ok(next.every((y) => y < 1.4), "neither body waits for the other's rest");
+    last = next;
+  }
+  const rests = Pieces.reports(s).filter((l) => l.startsWith("rest "));
+  assert.ok(rests.some((l) => l.startsWith("rest 1001 ")));
+  if (kind === Pieces.BODY) assert.equal(rests.length, 2);
+  assert.ok(heights().every((y) => y < 0.4), "neither body was frozen in the air");
+});

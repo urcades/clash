@@ -363,10 +363,10 @@ window.Pieces = (() => {
   // `{ id, kind, at }` (where, metres), for the noise they make.
   function step(state, dt, env) {
     const g = env.gravity, landed = [];
-    awakeAtMost(state, env);
+    const waiting = awakeAtMost(state, env);
     for (const piece of state.pieces.values()) {
       if (!piece.shape || piece.placed === false) continue;
-      if (piece.rag) { stepRag(state, piece, dt, env, landed); continue; }
+      if (piece.rag) { stepRag(state, piece, dt, env, landed, waiting?.has(piece)); continue; }
       if (!piece.sim) {
         if (piece.loaded) start(piece, [0, 0, 0, 0, 0, 0], piece.rested);
         else if (piece.go || env.now - piece.seenAt >= RELEASE_AFTER_MS) start(piece, piece.vel, false);
@@ -452,7 +452,36 @@ window.Pieces = (() => {
     return true;
   }
   const facade = (rd) => ({ asleep: rd.asleep, landed: rd.landed, touch: 0, touchAt: rd.touchAt, c: window.Ragdoll.centre(rd), v: [0, 0, 0], w: [0, 0, 0] });
-  function stepRag(state, piece, dt, env, landed) {
+  // Gravity can keep a joint buzzing faster than the sleep threshold
+  // even with the body flat on the floor. As for a rigid piece, measure
+  // drift over the sleep interval. Weight by mass and inertia like the
+  // ragdoll solver so a twitching finger cannot keep a corpse awake.
+  const SLEEP_COS = Math.cos(SLEEP_SPIN * SLEEP_S / 2);
+  function lyingStill(rd, c, dt) {
+    if (!(rd.touch & 1) || c[1] - rd.touchAt[0][1] > KNEE) {
+      rd.quiet = 0;
+      return false;
+    }
+    const a = rd.anchor || (rd.anchor = new Float64Array(4 * rd.bodies.length));
+    if (rd.quiet) {
+      let turn = 0, inertia = 0;
+      for (let i = 0; i < rd.bodies.length; i++) {
+        const { q, I } = rd.bodies[i], j = i * 4;
+        turn += I * Math.abs(q[0] * a[j] + q[1] * a[j + 1] + q[2] * a[j + 2] + q[3] * a[j + 3]);
+        inertia += I;
+      }
+      const drift = Math.hypot(c[0] - rd.atRest[0], c[1] - rd.atRest[1], c[2] - rd.atRest[2]);
+      if (drift < SLEEP_SPEED * SLEEP_S && turn > inertia * SLEEP_COS) {
+        rd.quiet += dt;
+        return rd.quiet >= SLEEP_S - 1e-9;
+      }
+    }
+    rd.atRest = c;
+    for (let i = 0; i < rd.bodies.length; i++) a.set(rd.bodies[i].q, i * 4);
+    rd.quiet = dt;
+    return false;
+  }
+  function stepRag(state, piece, dt, env, landed, waiting) {
     const R = window.Ragdoll, rd = piece.rag, k = env.rag || R.DEFAULTS;
     if (!piece.sim) {
       if (piece.loaded) {
@@ -464,6 +493,7 @@ window.Pieces = (() => {
     const sim = piece.sim;
     sim.touch = 0;
     if (rd.asleep) { sim.asleep = true; return; }
+    if (waiting) return;
     if (!rd.wokeAt) rd.wokeAt = env.now || 1;
     const place = env.place || window.Place.current();
     const out = R.step(rd, dt, { gravity: env.gravity, place, water: env.water || null }, k);
@@ -483,6 +513,7 @@ window.Pieces = (() => {
       state.falls.push(fallLine(piece.id, top, pa.frozen, pa.at));
       rd.top = c[1];
     }
+    if (piece.kind === BODY && !rd.asleep && lyingStill(rd, c, dt)) R.sleep(rd);
     if (rd.asleep) restRag(state, piece, place);
   }
   // A ragdoll put to sleep: lifted out of the floor, read back, reported.
@@ -496,21 +527,41 @@ window.Pieces = (() => {
     piece.bones = null;
     piece.rested = true;
     rd.wokeAt = 0;
+    rd.quiet = 0;
     rd.top = R.centre(rd)[1];
     if (piece.sim) { piece.sim.asleep = true; piece.sim.c = R.centre(rd); }
     state.queue.push({ id: piece.id, n: piece.shape.n, line: restLine(piece) + " 42 " + pa.frozen.map((v) => Math.round(v) || 0).join(" ") });
   }
-  // At most `rag.awake_max` ragdolls move at once: past that, the ones
-  // woken first are put to sleep where they are.
+  // Keep the awake budget even when several bodies arrive in one frame.
+  // A fall waiting for a slot must never report its standing pose as a rest.
   function awakeAtMost(state, env) {
     const R = window.Ragdoll;
     if (!R) return;
-    const most = Math.round((env.rag || R.DEFAULTS).awakeMax);
+    const most = Math.max(0, Math.round((env.rag || R.DEFAULTS).awakeMax));
     const awake = [];
-    for (const piece of state.pieces.values()) if (piece.rag && piece.sim && !piece.rag.asleep) awake.push(piece);
+    for (const p of state.pieces.values()) {
+      if (!p.rag || !p.shape || p.placed === false) continue;
+      // Include the bodies stepRag will start on this very frame.
+      const ready = p.loaded ? !p.rested : p.go || env.now - p.seenAt >= RELEASE_AFTER_MS;
+      if (p.sim ? !p.rag.asleep : ready) awake.push(p);
+    }
     if (awake.length <= most) return;
-    awake.sort((a, b) => (a.rag.wokeAt || 0) - (b.rag.wokeAt || 0));
-    for (const piece of awake.slice(0, awake.length - Math.max(0, most))) {
+    if (most && awake.some((p) => p.kind === BODY)) {
+      // Share simulation steps with loose limbs. Neither a body in water
+      // nor an unending stream of debris can keep a new corpse upright.
+      const waiting = new Set(awake);
+      let i = (state.nextFall || 0) % awake.length;
+      for (let n = 0; n < most; n++) {
+        waiting.delete(awake[i]);
+        i = (i + 1) % awake.length;
+      }
+      state.nextFall = i;
+      return waiting;
+    }
+    // With just loose parts, keep the existing oldest-first sleep policy.
+    const started = awake.filter((p) => p.sim);
+    started.sort((a, b) => (a.rag.wokeAt || 0) - (b.rag.wokeAt || 0));
+    for (const piece of started.slice(0, Math.max(0, started.length - most))) {
       R.sleep(piece.rag);
       restRag(state, piece, env.place);
     }
@@ -528,6 +579,7 @@ window.Pieces = (() => {
     if (!piece || !piece.sim || !piece.shape) return;
     if (piece.rag) {
       window.Ragdoll.impulse(piece.rag, p, j);
+      piece.rag.quiet = 0;
       piece.rested = false;
       piece.sim.asleep = false;
       return;
@@ -688,7 +740,7 @@ window.Pieces = (() => {
       if (piece.rag) {
         if (!piece.sim) continue;
         const k = window.Ragdoll.push(piece.rag, feet, o.radius || 0.3, o.height || 1.8, vel, o.share === undefined ? NUDGE_SHARE : o.share);
-        if (k > 0) { kg += k; piece.rested = false; piece.sim.asleep = false; }
+        if (k > 0) { kg += k; piece.rag.quiet = 0; piece.rested = false; piece.sim.asleep = false; }
         continue;
       }
       const sim = piece.sim;
