@@ -73,6 +73,8 @@ window.Nav = (() => {
   const DIRECT = 12; // m: a goal nearer than this on one clear level is walked straight to
   const LINE_HULL = 0.2; // m: the hull a straight walk is tried with (Clone.step slides along the rest)
   const SAFE_PAD = 0.2; // m under the legs' give it keeps to
+  const EDGE_LOOK = 2, EDGE_STEP = 0.25; // (2026-12-21) m looked ahead for a deadly drop on a straight walk with no way, and the steps
+  const LETHAL_M = 15; // m of drop deadly when `fall.lethal_mm` is not given
   // (the map's own numbers, its costs and the straight walk's: crates/core/src/nav.rs)
   const DEFAULTS = Object.freeze({ hull: 0.4, height: 1.8, step: 0.3, jump: 1.1, gravity: 27.5, jumpSpeed: Math.sqrt(2 * 27.5 * 1.2) });
 
@@ -141,11 +143,31 @@ window.Nav = (() => {
     const d = typeof o.danger === "function" ? o.danger : null, f = typeof o.footing === "function" ? o.footing : null;
     return d && f ? (x, y, z) => d(x, y, z) + f(x, y, z) : d || f;
   }
+  // (2026-12-21, Shellshock's wheel) Whether a straight walk from `pos`
+  // toward `goal` (x, z) meets, within EDGE_LOOK m, a drop of more than
+  // `most` m or nothing under it at all. A wall on the way stops the look.
+  // crates/bots pose.rs's deadly_ahead.
+  function deadlyAhead(b, pos, goal, step, most) {
+    if (!b) return false;
+    const dx = goal[0] - pos[0], dz = goal[2] - pos[2], len = Math.hypot(dx, dz);
+    if (!(len > 1e-6)) return false;
+    let y = pos[1];
+    for (let d = EDGE_STEP; d <= Math.min(EDGE_LOOK, len) + 1e-9; d += EDGE_STEP) {
+      const x = pos[0] + (dx / len) * d, z = pos[2] + (dz / len) * d;
+      if (P().hits(b, [x, y + step, z], 1.2, 0.12)) return false;
+      const g = P().groundAt(b, x, z, y, step);
+      if (g === null || g === undefined || y - g > most) return true;
+      y = g;
+    }
+    return false;
+  }
   function route(r, nav, pos, goal, opts, now) {
     if (!goal) { r.way = null; return { goal: null, jump: false }; }
     const o = opt(opts), b = nav ? nav.b : P().current();
     const g3 = [goal[0], Number.isFinite(goal[1]) ? goal[1] : NaN, goal[2]];
-    const direct = { goal: [goal[0], goal[2]], jump: false };
+    // (2026-12-21) with no way found it walks straight at its goal: not off
+    // a deadly drop (Shellshock's bots walked off the wheel's edge)
+    const direct = { goal: deadlyAhead(b, pos, goal, o.step, Number.isFinite(o.lethalM) && o.lethalM > 0 ? o.lethalM : LETHAL_M) ? null : [goal[0], goal[2]], jump: false };
     const far = Math.hypot(goal[0] - pos[0], goal[2] - pos[2]);
     if (far < DIRECT && clear(b, pos, g3, o)) { r.way = null; r.direct = true; return direct; }
     if (!nav || !nav.done) return direct;
@@ -245,9 +267,11 @@ window.Nav = (() => {
   // How far it lets itself drop (m): what its legs take unhurt (safeDrop),
   // unless it flees or you are below it and it is losing (by its blood
   // against yours: `losingPm` less): then any drop.
-  function maxDrop({ giveMm, legs, fleeing, below, mine, yours }, k = knobs()) {
+  function maxDrop({ giveMm, legs, fleeing, below, mine, yours, lethalM }, k = knobs()) {
     const losing = Number.isFinite(mine) && Number.isFinite(yours) && mine < yours - k.losingPm;
-    return fleeing || (below && losing) ? Infinity : safeDrop(giveMm, legs);
+    // (2026-12-21) fleeing, never a deadly drop (`fall.lethal_mm`)
+    const lethal = Number.isFinite(lethalM) && lethalM > 0 ? lethalM : LETHAL_M;
+    return fleeing || (below && losing) ? lethal - SAFE_PAD : safeDrop(giveMm, legs);
   }
   // With a bow: the high ground. The place within `maxCost` m of way that
   // is at least highM above you, sees you (your chest from its eye), and

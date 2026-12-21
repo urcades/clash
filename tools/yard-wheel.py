@@ -50,6 +50,7 @@ TOP = 72 * M           # the field's top: over the spire
 BAY = 2 * math.pi / 16
 GAPS = (math.pi / 4, math.pi, 7 * math.pi / 4)   # the gallery's collapsed spans
 GAP_HALF = 3500
+CUT_R = 61 * M        # boxes reaching past this keep the ground under them (the drops)
 
 out = []
 n = [0]
@@ -65,6 +66,13 @@ def box(name, mat, x0, y0, z0, x1, y1, z1, bx=1000, by=1000, bz=1000, cut=1):
     z0, z1 = sorted((int(round(z0)), int(round(z1))))
     if x1 - x0 < 20 or y1 - y0 < 20 or z1 - z0 < 20:
         return
+    # (2026-12-21) the spikes' ground is kept under the wheel's outer ring and
+    # the perches: a 4 m ground cell under a box's middle is cut whole, so
+    # the gallery's edge and a plank cut the ground out from under the gaps
+    # beside them, and a body falling there met nothing (it was held up onto
+    # the ceiling) and the bots' sense of edges saw no drop there
+    if max(math.hypot(x, z) for x in (x0, x1) for z in (z0, z1)) > CUT_R:
+        cut = 0
     n[0] += 1
     line(f"box {name} {mat} {x0} {y0} {z0} {x1} {y1} {z1} {min(bx, x1 - x0)} {min(by, y1 - y0)} {min(bz, z1 - z0)} 0 {cut}")
 
