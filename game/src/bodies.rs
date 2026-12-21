@@ -1701,7 +1701,7 @@ mod tests {
         set_stance(&db, PLAYER, at(crate::down::DOWN)).unwrap();
         assert!(stances(&db).is_empty());
         for (why, body, s) in [
-            ("an unknown body", 7, at(STANDING)),
+            ("an unknown body", 17, at(STANDING)),
             ("a piece id", 1000, at(STANDING)),
             ("posture 9", CLONE, at(9)),
             ("the player's posture 9", PLAYER, at(9)),
