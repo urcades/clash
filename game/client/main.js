@@ -3541,28 +3541,6 @@ const duelMain = (DM) => {
     }
     for (; k < FRAG_FLY_MAX; k++) if (itemShown.has(FRAG_FLY_DRAW + k)) dropSet(FRAG_FLY_DRAW + k);
   }
-  // (Ed 2026-12-18: "a pretty long delay between them exploding near an
-  // enemy and the enemy reflecting the damage") A hand grenade's fragments
-  // seen meeting the bodies near the burst at once, on every page, before
-  // the server's strikes (and their wounds) come back: sparks off each
-  // body in the open within FRAG_SEEN_M (more the nearer), blood from the
-  // nearest.
-  const FRAG_SEEN_M = 6, FRAG_BLOOD_M = 3;
-  function fragsSeen(at, floor) {
-    for (const v of placedAll()) {
-      const mid = boltMiddle(v), w = v.rigid && v.rigid.world, n = v.rigid ? v.rigid.count : 0;
-      if (!mid || !w || !n) continue;
-      const dist = Math.hypot(mid[0] - at[0], mid[1] - at[1], mid[2] - at[2]);
-      if (dist > FRAG_SEEN_M || Bow.meets(at, mid)) continue;
-      const k = Math.max(1, Math.round(8 * (1 - dist / FRAG_SEEN_M)));
-      for (let j = 0; j < k; j++) {
-        const i = Math.floor(Math.random() * n), p = [w[3 * i], w[3 * i + 1], w[3 * i + 2]];
-        const l = Math.hypot(p[0] - at[0], p[1] - at[1], p[2] - at[2]) || 1, d = p.map((c, r) => (c - at[r]) / l);
-        Gun.throwDebris(debris, "spark", p, d.map((c) => -c), 6, 8, 0.8, floor);
-        if (dist < FRAG_BLOOD_M) ghostSpray(v.id, p, d, 4, 1);
-      }
-    }
-  }
   function grenadeBurst(arrow, f, at, m, now, own) {
     f.done = true; f.doneAt = now; f.at = at;
     if (f.trail) Bow.trailPush(f.trail, at.slice(), trailM(f) + 0.1);
@@ -3571,17 +3549,11 @@ const duelMain = (DM) => {
     flashes.push({ p: at.slice(), much: hand ? 3 : 1, born: now, shown: false, key: `b${++flashSeq}`, ms: hand ? Gun.BLAST_FLASH_MS * 1.8 : Gun.BLAST_FLASH_MS, size: hand ? 1.7 : 0 });
     const place = Place.current(), ground = Place.groundAt(place, at[0], at[2], at[1] + 0.2, 0), floor = ground === null || ground === undefined ? -Infinity : ground + 0.01;
     const out = m ? at.map((c, i) => c + m.normal[i] * 0.05) : at;
-    for (const d of [[0, 1, 0], [1, 0.4, 0], [-1, 0.4, 0], [0, 0.4, 1], [0, 0.4, -1]]) {
-      Gun.throwDebris(debris, "spark", out, d, 14, 12, 0.9, floor);
-      Gun.throwDebris(debris, "stone", out, d, 10, 8, 0.9, floor);
-    }
-    Gun.throwDebris(debris, "earth", out, [0, 1, 0], 30, 6, 1.2, floor);
-    if (hand) fragsSeen(at, floor);
-    if (hand) { // (its fragments: fast sparks and scraps of its case every way, a puff of embers, more stone thrown up)
-      Gun.throwDebris(debris, "spark", out, [0, 0.1, 0], 160, 45, 1, floor);
-      Gun.throwDebris(debris, "scrap", out, [0, 0.2, 0], 60, 25, 1, floor);
-      Gun.throwDebris(debris, "ember", out, [0, 0.6, 0], 40, 5, 0.9, floor);
-      Gun.throwDebris(debris, "stone", out, [0, 1, 0], 40, 12, 0.8, floor);
+    if (!HEADLESS) {
+      Gun.burstDebris(debris, out, floor, hand);
+      // Wounds and gibs come from body updates. A nearby fighter may
+      // have been completely protected by cover or armour.
+      if (hand) Gun.fragmentMarks(place, at, (block, face, p) => Paint.hole(paint, block, face, p));
     }
     if (m && m.block !== null && m.block !== undefined && m.block >= 0) {
       const ax = Math.abs(m.normal[0]) > 0.5 ? 0 : Math.abs(m.normal[1]) > 0.5 ? 1 : 2;

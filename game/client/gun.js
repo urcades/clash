@@ -553,6 +553,45 @@ window.Gun = (() => {
   // within BLAST_RADIUS (the server's blast::CUT_MM, RADIUS_MM); its flash
   // lasts BLAST_FLASH_MS.
   const GRENADE = "grenade", BLAST_CUT = 1.4, BLAST_RADIUS = 3.5, BLAST_FLASH_MS = 220;
+  // A hand grenade uses half the remaining space, reserving the last
+  // quarter of the shared pool for injuries and other effects. A fresh
+  // pool gets the original 450 particles. Launcher bursts are unchanged.
+  function burstDebris(st, p, floor, hand) {
+    const room = DEBRIS_MAX * 0.75 - st.count;
+    if (hand && room <= 0) return;
+    const scale = hand ? room / (2 * 450) : 1;
+    const emit = (kind, d, count, speed, spread) => throwDebris(st, kind, p, d, Math.floor(count * scale), speed, spread, floor);
+    for (const d of [[0, 1, 0], [1, 0.4, 0], [-1, 0.4, 0], [0, 0.4, 1], [0, 0.4, -1]]) {
+      emit("spark", d, 14, 12, 0.9);
+      emit("stone", d, 10, 8, 0.9);
+    }
+    emit("earth", [0, 1, 0], 30, 6, 1.2);
+    if (hand) {
+      emit("spark", [0, 0.1, 0], 160, 45, 1);
+      // Dark casing chips. The scrap shade belongs to gibs and bleeds on contact.
+      emit("ceramic", [0, 0.2, 0], 60, 25, 1);
+      emit("ember", [0, 0.6, 0], 40, 5, 0.9);
+      emit("stone", [0, 1, 0], 40, 12, 0.8);
+    }
+  }
+
+  // Cosmetic pits only. Sample one direction per sector around the
+  // burst, using the same millimetres as dm-boom on every page. Only
+  // the first surface gets a mark, even when a block is about to fall.
+  function fragmentMarks(place, at, mark) {
+    const mm = at.map(x => Math.round(x * 1000)), p = mm.map(x => x / 1000);
+    if (window.Place.pen(place, p)) return; // a ray starting inside a block misses its entry
+    const seed = Math.imul(mm[0], 73856093) ^ Math.imul(mm[1], 19349663) ^ Math.imul(mm[2], 83492791);
+    const rays = 16;
+    for (let i = 0; i < rays; i++) {
+      const a = (i + biteRand(seed, 2 * i)) * 2 * Math.PI / rays;
+      const y = 1.5 * (biteRand(seed, 2 * i + 1) - 0.5), r = Math.sqrt(1 - y * y);
+      const m = window.Place.ray(place, p, [r * Math.cos(a), y, r * Math.sin(a)], 6, 2);
+      if (!m) continue;
+      const axis = m.normal[0] ? 0 : m.normal[1] ? 1 : 2;
+      mark(m.block, 2 * axis + (m.normal[axis] < 0 ? 1 : 0), m.at);
+    }
+  }
   // (2026-12-18: craters) the bowl it digs: BLAST_CUT round it and over it,
   // BLAST_CRATER deep under its middle, none at its rim (blast::in_bowl)
   const BLAST_CRATER = 0.6;
@@ -687,7 +726,7 @@ window.Gun = (() => {
 
   return {
     applyAmmo, refused,
-    NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_CRATER, BLAST_FLASH_MS, bursts, toBox, inBowl,
+    NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_CRATER, BLAST_FLASH_MS, bursts, toBox, inBowl, burstDebris, fragmentMarks,
     BEAM_PULSE, BEAM_M, BEAM_MS, BEAM_RANGE_MS, BEAM_RGB, BEAM_WIDTH, boxExit,
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, magOf, canReload, roundKg, dragPerM, leaving,
