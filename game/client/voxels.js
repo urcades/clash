@@ -266,7 +266,14 @@ window.Voxels = (() => {
     const shown = [], caps = [];
     const under = look && look.under && look.under.voxels && origins ? look.under : null;
     const memo = cache && origins && !under ? cache : null;
-    for (const group of groups) surface(group, origins, skin, shown, caps, tone, under, memo);
+    let patched = false;
+    for (const group of groups) patched = surface(group, origins, skin, shown, caps, tone, under, memo);
+    // The painter and renderer read these arrays and tint their own copy.
+    // A small edit shifts the instance indices. Keep the old slot on each
+    // surviving shade, and reuse its packed values only for the same look.
+    const packing = memo && !wear && all.length >= PATCH_MIN
+      ? JSON.stringify([colours, scarRgb, glows, soreOff, pale, cold, bands]) : null;
+    const prev = patched && packing && memo.packing === packing && memo.packed;
     const out = shown.concat(caps), n = out.length;
     const parts = new Uint8Array(n), positions = new Int8Array(3 * n), colors = new Uint8Array(3 * n);
     const normals = new Int8Array(3 * n), ao = new Uint8Array(n);
@@ -278,8 +285,28 @@ window.Voxels = (() => {
     const pre = new Float32Array(3 * n), codes = new Uint8Array(n);
     out.forEach((s, i) => {
       const v0 = s.voxel;
-      // (body cosmetics: a painted skin voxel is drawn as a coloured one)
       const paintRgb = painted && !s.cap && !v0.rgb && v0.tissue === SKIN && v0.state !== CRUSHED ? painted.get(key(v0.part, v0.x, v0.y, v0.z)) : undefined;
+      const old = s.slot;
+      s.slot = i;
+      if (prev && old >= 0 && sameRgb(s.paint, paintRgb)) {
+        parts[i] = prev.parts[old];
+        ao[i] = prev.ao[old];
+        bones[i] = prev.bones[old];
+        bones2[i] = prev.bones2[old];
+        weights[i] = prev.weights[old];
+        codes[i] = prev.codes[old];
+        for (let k = 0; k < 3; k++) {
+          const a = 3 * i + k, b = 3 * old + k;
+          positions[a] = prev.positions[b];
+          colors[a] = prev.colors[b];
+          normals[a] = prev.normals[b];
+          pushes[a] = prev.pushes[b];
+          pre[a] = prev.pre[b];
+        }
+        return;
+      }
+      if (memo) s.paint = paintRgb && paintRgb.slice();
+      // (body cosmetics: a painted skin voxel is drawn as a coloured one)
       const v = paintRgb ? { ...v0, rgb: paintRgb } : v0;
       parts[i] = v.part;
       bones[i] = s.bone; bones2[i] = s.bone2; weights[i] = Math.round(s.w * 255);
@@ -336,7 +363,9 @@ window.Voxels = (() => {
       instance = new Int32Array(all.length).fill(-1);
       for (let i = 0; i < shown.length; i++) instance[shown[i].i] = i;
     }
-    return { count: n, caps: caps.length, parts, positions, colors, normals, ao, bones, bones2, weights, pushes, pre, codes, instance };
+    const mesh = { count: n, caps: caps.length, parts, positions, colors, normals, ao, bones, bones2, weights, pushes, pre, codes, instance };
+    if (memo) { memo.packing = packing; memo.packed = packing && mesh; }
+    return mesh;
   }
 
   // (performance pass, slice 1) For the bots' host, which draws nothing:
@@ -411,7 +440,7 @@ window.Voxels = (() => {
   // dense grid over their bounding box, padded so every neighbourhood lookup
   // stays inside it. Pushes `{ voxel, cap, normal, ao, bone, bone2, w }` to
   // shown or caps.
-  function surface(group, origins, skin, shown, caps, tone, under, memo) {
+  function surface(group, origins, skin, shown, caps, tone, under, memo, active) {
     if (group.length === 0) { forget(memo); return; } // (after the performance pass: was `memo.map.clear()`, a memo with no map: an emptied body threw and kept its last mesh)
     const PAD = CAP_REACH, n = group.length;
     const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
@@ -424,6 +453,16 @@ window.Voxels = (() => {
       x1 = Math.max(x1, bx[i]); y1 = Math.max(y1, by[i]); z1 = Math.max(z1, bz[i]);
     });
     const sx = x1 - x0 + 1 + 2 * PAD, sy = y1 - y0 + 1 + 2 * PAD, sz = z1 - z0 + 1 + 2 * PAD;
+    // Try a small wound before allocating a full-sized grid.
+    let kept = null;
+    if (memo) {
+      const k = n >= PATCH_MIN ? patchKey(skin, tone) : null;
+      const local = k !== null && memo.patchKey === k;
+      memo.patchKey = k;
+      kept = recall(memo, origins, group, bx, by, bz);
+      if (local && kept && patchSurface(group, origins, skin, shown, caps, tone, memo, kept, bx, by, bz)) return true;
+    }
+    const recs = memo || active ? new Array(n) : null;
     const grid = new Int32Array(sx * sy * sz); // voxel index + 1, 0 when empty
     const cell = new Int32Array(n);
     for (let i = 0; i < n; i++) {
@@ -504,17 +543,14 @@ window.Voxels = (() => {
       return result;
     }
     const { bone, bone2, w } = weigh(group, skin, origins ? { grid, cell, faces } : null);
-    // (slice 5) what is kept of each voxel from last time (null: none,
-    // work everything out), and the records made this time
-    const kept = memo ? recall(memo, origins, group, bx, by, bz) : null;
-    const recs = memo ? new Array(n) : null;
+
     const shade = (i, part, cap) => {
       const { normal, outward, cells } = direction(cell[i], part);
       let empty = 0;
       for (let j = 0; j < ROWS; j++) empty += countBits[outward[j] & ~occupied[j]];
       const open = cells === 0 ? 1 : empty / cells;
       const ao = Math.round(255 * (AO_FLOOR + (1 - AO_FLOOR) * open));
-      return { voxel: group[i], i, cap, normal, ao, bone: bone[i], bone2: bone2[i], w: w[i], sore: 0, over: false, tone: undefined };
+      return { voxel: group[i], i, slot: -1, paint: undefined, cap, normal, ao, bone: bone[i], bone2: bone2[i], w: w[i], sore: 0, over: false, tone: undefined };
     };
     // (slice 5) a kept shade, its bones and weight (made afresh) put in
     const again = (i, r) => {
@@ -571,6 +607,10 @@ window.Voxels = (() => {
     const sore = origins ? soreness(group, open, cell, grid.length, sx, sy) : null;
     for (let i = 0; i < n; i++) {
       const c = cell[i], part = group[i].part;
+      if (active && !active[i]) {
+        if (open[i]) isExposed[c] = 1;
+        continue;
+      }
       // (slice 5: a kept voxel's hidden or cap needs no cut test: as it was)
       if (!open[i] && kept && kept.use[i] && kept.recs[i].kind !== 1) {
         if (kept.recs[i].kind === 2) boundary.push(i); else recs[i] = kept.recs[i];
@@ -624,6 +664,53 @@ window.Voxels = (() => {
       } else if (recs) recs[i] = remember(group[i], bx[i], by[i], bz[i], 0, null);
     }
     if (memo) keep(memo, group, recs);
+    if (active) return recs;
+  }
+
+  // A change can affect an open cell, a cap, a normal or the blush
+  // within MEMO_REACH cells. A joint blend walks at most kmax face
+  // neighbours (weigh). Reuse both only when skin and tone are the same.
+  // A jaw split can depend on external state and takes the general path.
+  const PATCH_MIN = 1024; // below this the full grid is already small
+  function patchKey(skin, tone) {
+    if (skin && skin.splits.some((s) => s.where)) return null;
+    return JSON.stringify([skin && skin.parent, skin && skin.radius, skin && skin.splits, tone && tone.define, tone && tone.gaunt]);
+  }
+  // A single wound: build a cropped grid extending one dependency radius
+  // past the affected cells, preserving cell order at overlaps. The halo
+  // contributes to exposure, shading and the weight walk but its own
+  // surface would see an artificial cut, so keep only the centre.
+  function patchSurface(group, origins, skin, shown, caps, tone, memo, kept, bx, by, bz) {
+    if (!kept.consecutive || kept.boxes.length > 1) return false;
+    const box = kept.boxes[0];
+    if (box) {
+      const reach = skin ? Math.max(MEMO_REACH, Math.ceil(Math.max(...skin.radius) + 0.5) - 1) : MEMO_REACH;
+      const region = [], active = [], indices = [], r = 2 * reach;
+      for (let i = 0; i < group.length; i++) {
+        if (bx[i] < box[0] - r || bx[i] > box[3] + r || by[i] < box[1] - r || by[i] > box[4] + r || bz[i] < box[2] - r || bz[i] > box[5] + r) continue;
+        region.push(group[i]);
+        active.push(bx[i] >= box[0] - reach && bx[i] <= box[3] + reach &&
+          by[i] >= box[1] - reach && by[i] <= box[4] + reach &&
+          bz[i] >= box[2] - reach && bz[i] <= box[5] + reach);
+        indices.push(i);
+      }
+      if (region.length * 2 > group.length) return false;
+      if (region.length) {
+        const touched = [], joints = [];
+        const fresh = surface(region, origins, skin, touched, joints, tone, null, null, active);
+        kept.stats.redone += touched.length + joints.length;
+        for (let j = 0; j < region.length; j++) if (active[j]) kept.recs[indices[j]] = fresh[j];
+      }
+    }
+    for (let i = 0; i < group.length; i++) {
+      const r = kept.recs[i];
+      if (r.kind) {
+        r.s.i = i;
+        (r.kind === 1 ? shown : caps).push(r.s);
+      }
+    }
+    keep(memo, group, kept.recs);
+    return true;
   }
 
   // (performance pass, slice 5) A body's memo of its surface (exposed's
@@ -635,11 +722,10 @@ window.Voxels = (() => {
   // MEMO_REACH of it (Chebyshev): its faces (open, cut: 1), the cube of its
   // normal, ao and tone (REACH 2, and the bone two in), the voxel under it
   // (over: 1 past the normal's 2), and for a cap whether any cell within
-  // CAP_REACH is open (one more: 4). Its sore red, bones, blend weights,
-  // colours and its tone from the look now are worked out afresh for every
-  // voxel each time (cheap), so a new look, a new skin (a break) or the
-  // breadth of a joint's blend does not widen it. New origins: everything
-  // is worked out again.
+  // CAP_REACH is open (one more: 4). A local build also preserves the
+  // weights and sore red beyond its radius. The general path recalculates
+  // these, the colours and tone for every voxel. With new origins every
+  // voxel is worked out again.
   const MEMO_REACH = CAP_REACH + 1;
   // Beyond this share of the body's voxels changed, the whole body is
   // worked out again (as cheap, and no marking).
@@ -665,9 +751,13 @@ window.Voxels = (() => {
       st.full++;
       return null;
     }
+    // A cancelled prediction can bring back an object from an older
+    // build. Its old slot is not in the previous mesh: use the general path.
+    let consecutive = true;
     const recs = new Array(n), changed = [];
     for (let i = 0; i < n; i++) {
       const v = group[i], r = v[REC];
+      if (r && r.memo === memo && r.seen !== stamp - 1) consecutive = false;
       if (r && r.memo === memo && r.part === v.part && r.vx === v.x && r.vy === v.y && r.vz === v.z && r.tissue === v.tissue && r.state === v.state && r.mark === v.mark && sameRgb(r.rgb, v.rgb)) { recs[i] = r; r.seen = stamp; }
       else changed.push(bx[i], by[i], bz[i]);
     }
@@ -696,7 +786,7 @@ window.Voxels = (() => {
       for (const b of boxes) if (x >= b[0] - R && x <= b[3] + R && y >= b[1] - R && y <= b[4] + R && z >= b[2] - R && z <= b[5] + R) { near = true; break; }
       if (!near) use[i] = 1;
     }
-    return { use, recs, stats: st };
+    return { use, recs, boxes, consecutive, stats: st };
   }
   // (after the performance pass) A memo let go: its records taken off the
   // voxels they are on (the last build's), so a body that has not changed
@@ -708,6 +798,7 @@ window.Voxels = (() => {
     if (!memo) return;
     for (const v of memo.prev) if (v[REC] && v[REC].memo === memo) v[REC] = undefined;
     memo.prev = [];
+    memo.packed = memo.packing = memo.patchKey = null;
     memo.origins = null;
   }
   // The memo now: this time's records, each on its voxel.

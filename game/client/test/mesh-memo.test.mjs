@@ -222,3 +222,26 @@ test("an_emptied_body_built_from_its_memo_is_drawn_as_without_one", () => {
   for (const v of all.slice(0, 500)) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark);
   same(Voxels.exposed(set, origins, skin, undefined, undefined, memo), whole(set, origins, skin), "filled again");
 });
+
+test("a_local_rebuild_keeps_cell_order_paint_and_blend_weights", () => {
+  const set = fresh(), memo = Voxels.cache(), sk = Rig.skin(rig, MM);
+  const palette = Voxels.COLORS.map((rgb) => rgb.slice()), paint = new Map();
+  const look = { palette, paint, define: 0.2, gaunt: 0.1 };
+  const compare = (s, step) => {
+    const packed = Voxels.exposed(s, origins, sk, undefined, look, memo);
+    same(packed, whole(s, origins, sk, undefined, look), step);
+  };
+  compare(set, "cold");
+  const [k, v] = set.voxels.entries().next().value;
+  paint.set(k, [27, 37, 47]);
+  compare(set, "new paint");
+  paint.get(k)[1] = 200;
+  palette[SKIN][0] = 14;
+  compare(set, "paint and palette changed");
+  sk.radius[ix("head")] += 1;
+  compare(set, "new blend radius");
+  Voxels.remove(set, v.part, v.x, v.y, v.z);
+  compare(set, "cut");
+  put(set, v, { state: CRUSHED, mark: 1 });
+  compare(set, "after insertion at the end");
+});

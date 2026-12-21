@@ -144,3 +144,39 @@ test("the_skins_pre_look_colour_and_code_are_uploaded_whole", () => {
   assert.equal(data[18 * n + 2 * i + 1], 6);
   assert.deepEqual(Array.from(data.subarray(4 * n + 3 * i, 4 * n + 3 * i + 3)), [1, 2, 3]);
 });
+
+test("only_undented_neighbours_with_identical_skinning_hide_faces", () => {
+  const { set, origins, skin } = body();
+  const e = Voxels.exposed(set, origins, skin);
+  const gl = new Proxy({}, { get: () => () => {} });
+  const r = { gl, bodies: new Map([[1, {}]]) };
+  const check = () => {
+    Render.setBody(r, 1, e);
+    const data = r.bodies.get(1).data, mask = data.subarray(17 * e.count, 18 * e.count);
+    const plain = (i) => e.parts[i] < 64 && e.bones[i] < 32 && e.bones2[i] < 32 &&
+      !e.pushes.subarray(3 * i, 3 * i + 3).some(Boolean);
+    const key = (i, axis = -1, d = 0) => [e.parts[i], e.bones[i], e.bones2[i], e.weights[i],
+      ...[0, 1, 2].map((a) => e.positions[3 * i + a] + (axis === a ? d : 0))].join(",");
+    const cells = new Set();
+    for (let i = 0; i < e.count; i++) if (plain(i)) cells.add(key(i));
+    let hidden = 0;
+    for (let i = 0; i < e.count; i++) {
+      let faces = 0;
+      if (plain(i)) for (let f = 0; f < 6; f++) {
+        if (cells.has(key(i, f >> 1, f & 1 ? -1 : 1))) faces |= 1 << f;
+      }
+      assert.equal(mask[i], faces, "voxel " + i);
+      if (faces) hidden++;
+    }
+    assert.ok(hidden > 0);
+  };
+  check();
+  for (let i = 0; i < e.count; i += 7) e.pushes[3 * i] = -4;
+  e.bones[2] = 32;
+  e.bones2[3] = 32;
+  e.parts[4] = 64;
+  check();
+  e.positions.set([-128, -128, -128], 3);
+  e.positions.set([127, 127, 127], 15);
+  check(); // Sparse boxes should use the hash instead of allocating a giant grid.
+});

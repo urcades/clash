@@ -2610,10 +2610,55 @@ void main() {
   // (so the two always move as one and touch face to face). Its key packs
   // part, bones, weight and cell; an open-addressed table finds neighbours.
   const FACE_STEPS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+  // Bodies occupy compact boxes in each part's local coordinates. Use one
+  // padded slice of a dense grid per part: the six adjacent cells are at
+  // constant offsets. Sparse shapes and duplicate cells use the hash below.
+  function gridMasks(e, out) {
+    const n = e.count, p = e.positions, push = e.pushes;
+    const lo = new Int16Array(3 * 64).fill(128), hi = new Int16Array(3 * 64).fill(-129);
+    const key = new Uint32Array(n);
+    for (let i = 0; i < n; i++) {
+      const j = i * 3;
+      if (e.parts[i] >= 64 || e.bones[i] >= 32 || e.bones2[i] >= 32 || push && (push[j] || push[j + 1] || push[j + 2])) continue;
+      key[i] = 1 + ((e.bones[i] * 32 + e.bones2[i]) * 256 + e.weights[i]);
+      const a = 3 * e.parts[i];
+      for (let axis = 0; axis < 3; axis++) {
+        const x = p[j + axis];
+        if (x < lo[a + axis]) lo[a + axis] = x;
+        if (x > hi[a + axis]) hi[a + axis] = x;
+      }
+    }
+    const strides = new Int32Array(64 * 3);
+    let size = 0;
+    for (let a = 0; a < strides.length; a += 3) {
+      if (hi[a] < lo[a]) continue;
+      const dy = hi[a] - lo[a] + 3, dz = dy * (hi[a + 1] - lo[a + 1] + 3);
+      strides[a] = size + 1 - lo[a] + (1 - lo[a + 1]) * dy + (1 - lo[a + 2]) * dz;
+      strides[a + 1] = dy;
+      strides[a + 2] = dz;
+      size += dz * (hi[a + 2] - lo[a + 2] + 3);
+    }
+    if (size > 16 * n) return false;
+    const grid = new Uint32Array(size), cell = new Int32Array(n);
+    for (let i = 0; i < n; i++) if (key[i]) {
+      const a = 3 * e.parts[i], j = i * 3;
+      const at = strides[a] + p[j] + p[j + 1] * strides[a + 1] + p[j + 2] * strides[a + 2];
+      if (grid[at]) return false;
+      grid[at] = key[i];
+      cell[i] = at;
+    }
+    for (let i = 0; i < n; i++) if (key[i]) {
+      const a = 3 * e.parts[i], dy = strides[a + 1], dz = strides[a + 2], c = cell[i], k = key[i];
+      out[i] = (grid[c + 1] === k ? 1 : 0) | (grid[c - 1] === k ? 2 : 0) |
+        (grid[c + dy] === k ? 4 : 0) | (grid[c - dy] === k ? 8 : 0) |
+        (grid[c + dz] === k ? 16 : 0) | (grid[c - dz] === k ? 32 : 0);
+    }
+    return true;
+  }
   function faceMasks(e, out) {
     const n = e.count;
     out.fill(0);
-    if (n < 2) return out;
+    if (n < 2 || (n >= 256 && gridMasks(e, out))) return out;
     const p = e.positions, pu = e.pushes;
     const plain = (i) => e.parts[i] < 64 && e.bones[i] < 32 && e.bones2[i] < 32 && !(pu && (pu[3 * i] || pu[3 * i + 1] || pu[3 * i + 2]));
     // (the key: part 6 bits, bone 5, bone2 5, weight 8 — 24 bits, hi — and the cell, 24 bits, lo)
