@@ -663,58 +663,33 @@ pub const MEETS_PER_SECOND: u32 = 96;
 /// reader waits, and the page's socket with it.
 const LINES_WAITING: usize = 4096;
 
-/// (Deathmatch fix-ups 2) `sock`'s messages, read on a thread of their own
-/// and each stamped with when it came in, so a line that waited while
-/// the connection's thread was busy (a long write elsewhere holding the
-/// store) is judged by its limits as of when it came, not in a heap with
-/// the lines that queued behind it. The reader keeps reading while the
-/// lines are acted on, up to [`LINES_WAITING`].
-fn read_apart(mut sock: Socket) -> std::sync::mpsc::Receiver<(Instant, Message)> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(LINES_WAITING);
-    std::thread::spawn(move || {
-        while let Some(m) = sock.recv() {
-            if tx.send((Instant::now(), m)).is_err() {
-                break;
-            }
-        }
-    });
-    rx
-}
+mod input;
+#[cfg(test)]
+mod chain_tests;
 
-/// (Faster networking) The lines waiting on `lines`, the first one waited
-/// for, with every `dm-at` but each body's newest left out: a connection
+/// Drop every `dm-at` but each body's newest in this batch. A connection
 /// that fell behind (the bots' helper's, five bodies' poses and their
 /// strikes and shots on one socket, on a busy box) catches up at once
 /// rather than handing the match each body's poses seconds late, and a
 /// blow checked meanwhile against them refused ("was not there"). Each
 /// pose kept still carries when it came. `host`: the lines name their
 /// body first (the bots' helper's); a page's poses are all its own body's.
-fn newest_poses(lines: &std::sync::mpsc::Receiver<(Instant, Message)>, host: bool) -> Option<Vec<(Instant, Message)>> {
-    let mut batch = vec![lines.recv().ok()?];
-    while batch.len() < LINES_WAITING
-        && let Ok(m) = lines.try_recv()
-    {
-        batch.push(m);
-    }
-    Some(keep_newest_poses(batch, host))
-}
-
-fn keep_newest_poses(batch: Vec<(Instant, Message)>, host: bool) -> Vec<(Instant, Message)> {
+fn keep_newest_poses(batch: Vec<input::Packet>, host: bool) -> Vec<input::Packet> {
     let whose = |m: &Message| -> Option<String> {
         let Message::Text(line) = m else { return None };
         let rest = line.strip_prefix("dm-at ")?;
         Some(if host { rest.split_whitespace().next().unwrap_or("").to_string() } else { String::new() })
     };
     let mut last: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (i, (_, m)) in batch.iter().enumerate() {
-        if let Some(k) = whose(m) {
+    for (i, p) in batch.iter().enumerate() {
+        if let Some(k) = whose(&p.message) {
             last.insert(k, i);
         }
     }
     batch
         .into_iter()
         .enumerate()
-        .filter(|(i, (_, m))| whose(m).is_none_or(|k| last.get(&k) == Some(i)))
+        .filter(|(i, p)| whose(&p.message).is_none_or(|k| last.get(&k) == Some(i)))
         .map(|(_, l)| l)
         .collect()
 }
@@ -1095,24 +1070,9 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
     let trace_origin = (crate::benchstat::on()
         && std::env::var("CLASH_TRACE_ROUNDS").is_ok_and(|s| s == "1"))
         .then(Instant::now);
-    let lines = read_apart(sock);
-    // (faster networking: in the match, a backlog's stale poses dropped)
+    let mut inbox = input::Inbox::read_apart(sock, trace_origin.is_some());
     let host = seat.as_ref().is_some_and(|s| s.host);
-    let mut waiting = std::collections::VecDeque::new();
-    loop {
-        if waiting.is_empty() {
-            match &seat {
-                Some(_) => match newest_poses(&lines, host) {
-                    Some(b) => waiting.extend(b),
-                    None => break,
-                },
-                None => match lines.recv() {
-                    Ok(l) => waiting.push_back(l),
-                    Err(_) => break,
-                },
-            }
-        }
-        let Some((came, msg)) = waiting.pop_front() else { break };
+    while let Some(input::Packet { came, message: msg, decoded, prior }) = inbox.next(seat.is_some(), host) {
         let Message::Text(line) = msg else { continue };
         let at_ms = now_ms().saturating_sub(u64::try_from(came.elapsed().as_millis()).unwrap_or(0));
         // (deathmatch, slice 3) its body's pose, and its round trip
@@ -1241,7 +1201,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
         // a line for any body but its own refused, a blow whose target was
         // nowhere near refused (before the place holds what it names), the
         // warmth told for its own body only
-        let parsed = match (&seat, wire::parse(&line)) {
+        let parsed = match (&seat, decoded.map_or_else(|| wire::parse(&line), |p| *p)) {
             (Some(seat), Ok(m)) => {
                 if crate::dm::duel_only(&m) {
                     Err("not in the deathmatch".to_string())
@@ -2157,16 +2117,34 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                         crate::benchstat::shot_replied(elapsed);
                     }
                 };
-                let judged = strike::apply_shot_with_reply(&db, arrow, &req, &winds, now_ms(), Some(&reply));
+                let impact_ms = now_ms();
+                let mut chain_schedule = None;
+                let judged = strike::apply_shot_ordered(
+                    &db, arrow, &req, &winds, impact_ms, Some(&reply),
+                    Some(&mut |grenades| {
+                        // Only pure command preparation may overlap this
+                        // callback. The primary shove, later effects and
+                        // even seat teardown still follow the last blast.
+                        let (batch, schedule) = inbox.during_chain(|| {
+                            let before = Schedule::sample();
+                            let mut batch = strike::FragmentBatch::new(&db);
+                            crate::grenade::chain(&db, Some(&mut batch), grenades, impact_ms);
+                            (batch, before.zip(Schedule::sample()))
+                        });
+                        chain_schedule = Some(schedule);
+                        inbox.hand_off(batch);
+                    }),
+                    prior,
+                );
                 let elapsed = start.elapsed();
                 let schedule_end = Schedule::sample();
                 crate::benchstat::shot_judged(elapsed);
-                // The primary result is already enqueued. Secondary strikes
-                // still occupy this session before it can dispatch new input.
+                // Compare CPU samples on the same thread. Dispatch still
+                // includes the wait for permission to change game state.
                 if crate::benchstat::on() && let Some((reply, scheduled)) = replied.get() {
                     let primary = schedule_start.zip(scheduled)
                         .map(|(begin, end)| end.since(begin, "primary")).unwrap_or_default();
-                    let cost = scheduled.zip(schedule_end)
+                    let cost = chain_schedule.unwrap_or_else(|| scheduled.zip(schedule_end))
                         .map(|(begin, end)| end.since(begin, "followup")).unwrap_or_default();
                     println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}{}{primary}",
                         req.attacker, start.saturating_duration_since(came).as_micros(), reply.as_micros(),
@@ -2414,10 +2392,10 @@ mod tests {
     fn a_backlog_keeps_each_bodys_newest_pose() {
         use kit::ws::Message;
         let t = Instant::now();
-        let l = |s: &str| (t, Message::Text(s.to_string()));
-        let text = |v: Vec<(Instant, Message)>| -> Vec<String> {
+        let l = |s: &str| input::Packet { came: t, message: Message::Text(s.to_string()), decoded: None, prior: None };
+        let text = |v: Vec<input::Packet>| -> Vec<String> {
             v.into_iter()
-                .map(|(_, m)| match m {
+                .map(|p| match p.message {
                     Message::Text(s) => s,
                     _ => String::new(),
                 })

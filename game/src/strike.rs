@@ -3063,8 +3063,7 @@ pub fn apply_shot(db: &Db<Arena>, arrow: ItemId, req: &Request, winds: &Winds, n
 }
 
 /// The reply describes only this projectile. Queue it once its transaction
-/// commits, before any grenade it struck. Resolve the secondary strikes in
-/// order on the same thread, including when the shooter's socket is gone.
+/// commits, before any grenade it struck. Non-session callers run inline.
 pub(crate) fn apply_shot_with_reply(
     db: &Db<Arena>,
     arrow: ItemId,
@@ -3072,6 +3071,32 @@ pub(crate) fn apply_shot_with_reply(
     winds: &Winds,
     now_ms: u64,
     reply: Option<&dyn Fn(&Struck)>,
+) -> Result<Struck, String> {
+    apply_shot_ordered(db, arrow, req, winds, now_ms, reply, None, None)
+}
+
+type Detonations = Vec<(ItemId, [i32; 3])>;
+
+struct ShotHooks<'a, 'db> {
+    prior: Option<Box<QueuedTarget<'db>>>,
+    reply: Option<&'a dyn Fn(&Struck)>,
+    chain: Option<&'a mut dyn FnMut(Detonations)>,
+}
+
+/// Only a committed top-level projectile may hand off its entire list.
+/// The callback must finish before the primary shove or the next command.
+/// Child fragments and pressure strikes never have hooks and keep using
+/// their parent's FragmentBatch, depth first, including after a death.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_shot_ordered<'a, 'db>(
+    db: &'db Db<Arena>,
+    arrow: ItemId,
+    req: &Request,
+    winds: &Winds,
+    now_ms: u64,
+    reply: Option<&'a dyn Fn(&Struck)>,
+    chain: Option<&'a mut dyn FnMut(Detonations)>,
+    prior: Option<Box<QueuedTarget<'db>>>,
 ) -> Result<Struck, String> {
     if req.weapon != crate::shot::ARROW && !crate::gun::is_round(&req.weapon) {
         if req.attack != crate::throw::ATTACK || !crate::throw::VARIANTS.contains(&req.variant.as_str()) {
@@ -3092,7 +3117,10 @@ pub(crate) fn apply_shot_with_reply(
             return Err("a shot has no charge".into());
         }
     }
-    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false, reply, None)
+    let prior = prior.filter(|p| std::ptr::eq(p.db, db)
+        && matches!(req.targets.as_slice(), [Target { body, at: Placement::Posed(_) }] if *body == p.body));
+    let hooks = ShotHooks { reply, chain, prior };
+    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false, Some(hooks), None)
 }
 
 /// (Crippling) A body gives in (`crate::givein`): its own round (`shot`)
@@ -3105,7 +3133,7 @@ pub fn apply_give_in(db: &Db<Arena>, shot: Option<ItemId>, req: &Request, now_ms
 
 /// A synchronous chain of grenade detonations. A nested burst can strike
 /// another fighter and then come back to the first. Keep their projections
-/// separate, and only until the outermost call returns. No transaction or
+/// separate. One queued round can inherit its target. No transaction or
 /// lock spans two strikes.
 pub(crate) struct FragmentBatch<'db> {
     db: &'db Db<Arena>,
@@ -3121,7 +3149,23 @@ struct FragmentGeometry<'db> {
     grids: [ContactGrid; 2],
 }
 
+// Only the two projections with change subscriptions can pass to an
+// already decoded follow-up. Never lend it fragment rules, contact grids,
+// timing, inventory, the debris counter or the fragment-only damage path.
+pub(crate) struct QueuedTarget<'db> {
+    db: &'db Db<Arena>,
+    body: BodyId,
+    placement: pose::FragmentPlacement<'db>,
+    layers: Option<fragment_armour::Layers>,
+}
+
 impl<'db> FragmentBatch<'db> {
+    pub(crate) fn into_queued(self, body: BodyId) -> Option<Box<QueuedTarget<'db>>> {
+        let (_, target) = self.targets.into_iter().find(|(b, _)| *b == body)?;
+        let FragmentGeometry { placement, layers, .. } = *target;
+        Some(Box::new(QueuedTarget { db: self.db, body, placement, layers }))
+    }
+
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
         Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default() }
     }
@@ -3245,8 +3289,8 @@ pub(crate) fn landing_in(
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
 /// [`apply_shot`], or with `fall` [`apply_landing`].
 #[allow(clippy::too_many_arguments)]
-fn apply_as(
-    db: &Db<Arena>,
+fn apply_as<'db>(
+    db: &'db Db<Arena>,
     req: &Request,
     winds: &Winds,
     now_ms: u64,
@@ -3256,7 +3300,7 @@ fn apply_as(
     fall: Option<&Ground>,
     flail: Option<FlailBlow<'_>>,
     give_in: bool,
-    reply: Option<&dyn Fn(&Struck)>,
+    mut hooks: Option<ShotHooks<'_, 'db>>,
     mut batch: Option<&mut FragmentBatch<'_>>,
 ) -> Result<Struck, String> {
     // (the flail, slice 3: a head may come back at its own wielder)
@@ -3375,7 +3419,12 @@ fn apply_as(
                     let bones = rig::matrices(&pose);
                     let placed = match batch.as_deref_mut() {
                         Some(b) => b.target(t.body).placement.place(db, tx, t.body, &pose, &bones)?,
-                        None => pose::place_with(&r, t.body, &bones)?,
+                        None => match hooks.as_mut().and_then(|h| h.prior.as_mut()) {
+                            // Drain all edits under this strike's writer, including
+                            // the last blast, other clients and any intervening fire.
+                            Some(p) => p.placement.place(db, tx, t.body, &pose, &bones)?,
+                            None => pose::place_with(&r, t.body, &bones)?,
+                        },
                     };
                     placed_bodies.push((
                         t.body,
@@ -3753,9 +3802,15 @@ fn apply_as(
         // placed with its bones after its own voxels; none worn: the groups
         // are its voxels alone, exactly as before)
         if let Some(t) = &mut timer { t.before_armour(); }
-        let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
         let inventories = target_items(&r, &placed_bodies)?;
+        let layers = match batch.as_deref_mut() {
+            Some(b) => Some(&mut b.target(req.targets[0].body).layers),
+            None => hooks.as_mut().and_then(|h| h.prior.as_mut()).map(|p| &mut p.layers),
+        };
         let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
+        // The input vectors now belong to this strike. No subscription
+        // should outlive its use, especially if another belt goes off.
+        if let Some(h) = &mut hooks { h.prior = None; }
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
@@ -5359,7 +5414,7 @@ fn apply_as(
         if let Some(batch) = batch.as_deref_mut() {
             batch.rules = cache;
         }
-        if let Some(reply) = reply {
+        if let Some(reply) = hooks.as_ref().and_then(|h| h.reply) {
             reply(struck);
         }
         if let Some(cost) = cost {
@@ -5371,7 +5426,10 @@ fn apply_as(
         }
         let grenades = set_off.into_inner();
         if !grenades.is_empty() {
-            crate::grenade::chain(db, batch, grenades, now_ms);
+            match hooks.and_then(|h| h.chain) {
+                Some(run) => run(grenades),
+                None => crate::grenade::chain(db, batch, grenades, now_ms),
+            }
         }
     }
     done

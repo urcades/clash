@@ -108,7 +108,7 @@ thread_local! {
 }
 
 /// The place this thread plays in: its own ([`Here`]), else the process's.
-fn current() -> usize {
+pub(crate) fn current() -> usize {
     HERE.with(|h| h.get()).unwrap_or_else(|| CHOSEN.get().copied().unwrap_or(0))
 }
 
