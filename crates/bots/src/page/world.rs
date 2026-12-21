@@ -15,10 +15,10 @@ use clash_core::val::Val;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The host's player: a ghost, a body the server never has.
-pub const GHOST: i64 = 7;
+pub const GHOST: i64 = 99;
 /// The clone's id in the match (none: 0).
 pub const CLONE: i64 = 0;
-pub const MAX_FIGHTERS: i64 = 6;
+pub const MAX_FIGHTERS: i64 = 16;
 
 pub use super::weapons::Arms;
 use super::weapons::{HoldMap, Weps};
@@ -188,6 +188,9 @@ pub struct World {
     /// `blood.wounds`: the open wounds, by `body:seq`, in the order come
     /// (Blood.wounds keeps a wound where it was).
     pub wounds: Vec<((i64, i64), crate::net::Wound)>,
+    /// The last whole set of wounds the server sent (`wounds~` is applied
+    /// over it), in (body, seq) order.
+    pub wounds_sent: Vec<crate::net::Wound>,
     /// `organsState`: each body's retching (since, every).
     pub organs: HashMap<i64, (Option<f64>, f64)>,
     /// (grappling) the `grabs` frame's rows
@@ -344,7 +347,23 @@ impl World {
             Msg::Organs(rows) => {
                 self.organs = rows.iter().map(|(&b, r)| (b, (if r.every_ms > 0 { Some(now - r.retch_ago_ms as f64) } else { None }, r.every_ms as f64))).collect();
             }
-            Msg::Wounds(list) => self.wounds_heard(list, now),
+            Msg::Wounds(list) => {
+                self.wounds_sent = list.clone();
+                self.wounds_heard(list, now);
+            }
+            Msg::WoundsChanged { wounds, gone } => {
+                let sent = &mut self.wounds_sent;
+                sent.retain(|w| !gone.contains(&(w.body, w.seq)));
+                for w in wounds {
+                    match sent.iter_mut().find(|x| x.body == w.body && x.seq == w.seq) {
+                        Some(x) => *x = w,
+                        None => sent.push(w),
+                    }
+                }
+                sent.sort_by_key(|w| (w.body, w.seq));
+                let list = sent.clone();
+                self.wounds_heard(list, now);
+            }
             Msg::Breaks(b) => self.breaks_heard(b, now),
             Msg::ItemVoxels { item, voxels, baseline } => {
                 let item = i64::from(item);

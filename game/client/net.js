@@ -860,10 +860,14 @@ window.Net = (() => {
       }
       return { type: "blood", blood };
     }
-    if (kind === "wounds") {
-      const wounds = new Map();
+    // `wounds~`: only the wounds new or changed since the last frame, and a
+    // bare `<body> <seq>` line for each wound gone; `connect` applies it
+    // over the last whole set and hands on the whole set
+    if (kind === "wounds" || kind === "wounds~") {
+      const wounds = new Map(), gone = [];
       for (const line of rest.split("\n")) {
         const n = ints(line);
+        if (n && n.length === 2 && kind === "wounds~") gone.push(`${n[0]}:${n[1]}`);
         if (!n || n.length < 13) continue; // later fields, if any, are not known here
         const [body, seq, part, cx, cy, cz, ox, oy, oz, size, cls, severed, atMs] = n;
         const w = { body, seq, part, cell: [cx, cy, cz], out: [ox, oy, oz], size, cls, severed: severed !== 0, atMs };
@@ -879,7 +883,7 @@ window.Net = (() => {
         if (n.length >= 20) w.plugged = n[19] !== 0;
         wounds.set(`${body}:${seq}`, w);
       }
-      return { type: "wounds", wounds };
+      return kind === "wounds" ? { type: "wounds", wounds } : { type: "wounds", wounds, gone, partial: true };
     }
     return null;
   }
@@ -1063,13 +1067,26 @@ window.Net = (() => {
       planText(path);
     }
   }
+  // The whole set of wounds after `msg`: its own, or (`wounds~`) `last`
+  // with its wounds set and its gone ones dropped, in body, sequence order
+  // as a whole frame has them.
+  function woundsOver(last, msg) {
+    if (!msg.partial) return msg.wounds;
+    const next = new Map(last);
+    for (const key of msg.gone) next.delete(key);
+    for (const [key, w] of msg.wounds) next.set(key, w);
+    return new Map([...next].sort(([, a], [, b]) => a.body - b.body || a.seq - b.seq));
+  }
+
   function connect(url, handlers) {
     let socket = null;
     const open = () => {
       const s = socket = new WebSocket(url);
       socket.binaryType = "arraybuffer";
       let held = null; // messages waiting on a plan's fetch, or null
+      let wounds = new Map(); // the last whole set of wounds (`wounds~` is applied over it)
       const hand = (msg) => {
+        if (msg && msg.type === "wounds") msg = { type: "wounds", wounds: wounds = woundsOver(wounds, msg) };
         const handler = msg && handlers[msg.type];
         if (handler) handler(msg);
       };
@@ -1107,5 +1124,5 @@ window.Net = (() => {
     };
   }
 
-  return { decode, applyItemPatch, usableArms, connect, prefetchPlan };
+  return { decode, woundsOver, applyItemPatch, usableArms, connect, prefetchPlan };
 })();

@@ -451,6 +451,9 @@ pub enum Msg {
     Blood(BTreeMap<i64, Blood>),
     /// "body:seq" order as the page's Map (insertion): (body, seq) → wound
     Wounds(Vec<Wound>),
+    /// `wounds~`: the wounds new or changed since the last frame, and the
+    /// (body, seq) of each one gone; applied over the last whole set
+    WoundsChanged { wounds: Vec<Wound>, gone: Vec<(i64, i64)> },
     Paint(Vec<Paint>),
     Poses(Vec<PoseRow>),
     ItemVoxels { item: u32, voxels: Vec<ItemVoxel>, baseline: Option<(u64, Vec<u16>)> },
@@ -1290,11 +1293,15 @@ pub fn decode_text(text: &str) -> Option<Msg> {
             }
             return Some(Msg::Blood(b));
         }
-        "wounds" => {
+        "wounds" | "wounds~" => {
             // (a Map keyed "body:seq": a key seen again keeps its first place)
             let mut wounds: Vec<Wound> = Vec::new();
+            let mut gone = Vec::new();
             for line in rest.split('\n') {
                 let Some(n) = ints(line) else { continue };
+                if n.len() == 2 && kind == "wounds~" {
+                    gone.push((n[0], n[1]));
+                }
                 if n.len() < 13 {
                     continue;
                 }
@@ -1319,7 +1326,7 @@ pub fn decode_text(text: &str) -> Option<Msg> {
                     wounds.push(w);
                 }
             }
-            return Some(Msg::Wounds(wounds));
+            return Some(if kind == "wounds" { Msg::Wounds(wounds) } else { Msg::WoundsChanged { wounds, gone } });
         }
         _ => {}
     }

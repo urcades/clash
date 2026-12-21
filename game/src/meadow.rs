@@ -28,7 +28,8 @@ pub fn ready(db: &Db<Arena>) -> fold3::Result<()> {
         return Ok(());
     }
     beast(db, CLONE)?;
-    for body in CLONE + 1..=crate::bodies::MAX_FIGHTERS {
+    // (the pack stays at four dogs, ids 3 to 6, now fighters go to 16)
+    for body in CLONE + 1..=6 {
         if !db.read(|r| r.bodies.contains(&body))? {
             let (made, _) = crate::fighters::add(db, u64::from(body) * 7919).map_err(|e| fold3::Error::reject(std::io::Error::other(e)))?;
             beast(db, made)?;

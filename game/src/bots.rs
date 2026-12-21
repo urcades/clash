@@ -31,9 +31,17 @@ pub const RETRY: Duration = Duration::from_secs(5);
 /// (1 to 4), else 1: on the live box (two burstable cores) two helpers each
 /// still ran the whole world, cost ~46% more CPU and gave no faster bots
 /// (2026-12-16); 2 may pay off on a box with steady cores.
-pub fn hosts() -> u8 {
-    std::env::var("CLASH_BOT_HOSTS").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4)
+///
+/// (16 fighters, 2026-12-21) Unset, the native bots go on two threads once
+/// a match has more than [`ONE_HOST_BOTS`] bots: each bot costs its thread
+/// ~2.4 ms of a 50 ms beat (cloud core), so fifteen on one thread took
+/// 36-39 ms; on two, ~17.5 ms each for the same total CPU.
+pub fn hosts(bots: usize) -> u8 {
+    std::env::var("CLASH_BOT_HOSTS").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(if bots > ONE_HOST_BOTS { 2 } else { 1 }).clamp(1, 4)
 }
+
+/// The most bots one thread plays when `CLASH_BOT_HOSTS` is unset.
+pub const ONE_HOST_BOTS: usize = 7;
 
 /// The helper process, while it runs, and when it was last started.
 #[derive(Default)]

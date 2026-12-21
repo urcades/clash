@@ -210,6 +210,46 @@ fn changed_blocks(last: &String, now: &String) -> Option<String> {
     Some(if out.len() < now.len() { out } else { now.clone() })
 }
 
+/// The `wounds` frame as `wounds~`: only the wounds whose line is new or
+/// changed since `last`, and a bare `<body> <seq>` line for each wound
+/// gone (a respawn, R, a reset). Whole it went again at every new wound,
+/// every wound of every body each time: with 16 fighters about half of
+/// what a page was sent (a page keeps the last whole set and applies
+/// these over it). Whole (`wounds`) when that is shorter, as after a reset.
+#[allow(clippy::ptr_arg)]
+fn changed_wounds(last: &String, now: &String) -> Option<String> {
+    if last == now {
+        return None;
+    }
+    // a wound's key: its first two words, body and sequence
+    fn key(l: &str) -> &str {
+        let mut w = l.splitn(3, ' ');
+        let (a, b) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+        &l[..(a.len() + 1 + b.len()).min(l.len())]
+    }
+    let was: std::collections::HashMap<&str, &str> = last.lines().skip(1).filter(|l| !l.is_empty()).map(|l| (key(l), l)).collect();
+    let mut out = String::from("wounds~\n");
+    let mut seen = std::collections::HashSet::new();
+    for l in now.lines().skip(1).filter(|l| !l.is_empty()) {
+        let k = key(l);
+        if was.get(k) != Some(&l) {
+            out.push_str(l);
+            out.push('\n');
+        }
+        seen.insert(k);
+    }
+    for k in was.keys() {
+        if !seen.contains(k) {
+            out.push_str(k);
+            out.push('\n');
+        }
+    }
+    if out.len() == "wounds~\n".len() {
+        return None;
+    }
+    Some(if out.len() < now.len() { out } else { now.clone() })
+}
+
 /// The tuning frame: only the knobs that changed (a page sets each knob a
 /// frame names and leaves the rest). It used to go whole at every commit to
 /// `tuning`, where each body's figures are kept too: in a busy deathmatch
@@ -1496,7 +1536,7 @@ impl Hub {
             Feed::new("organs", s::organs_frame, whole),
             Feed::new("grabs", s::grabs_frame, whole),
             Feed::new("pain", s::pain_frame, whole),
-            Feed::new("wounds", s::wounds_frame, whole),
+            Feed::new("wounds", s::wounds_frame, changed_wounds),
             Feed::new("tuning", tuning_read, changed_knobs),
             Feed::new("capabilities", s::caps_frame, whole),
         ];
@@ -1690,6 +1730,29 @@ mod tests {
     use super::*;
     use kit::ws::{Frame, encode};
     use std::sync::mpsc::{Receiver, channel};
+
+    #[test]
+    fn wounds_go_as_changes_and_gone_keys() {
+        let line = |b: u32, q: u32, d: u32| format!("{b} {q} 3 0 0 0 0 0 1 2 1 0 100 {d} 0 0 0 0 0 0\n");
+        let mut last = String::from("wounds\n");
+        for b in 1..=8 {
+            last += &line(b, 1, 5);
+            last += &line(b, 2, 5);
+        }
+        let mut now = last.replace(&line(3, 2, 5), &line(3, 2, 7)).replace(&line(4, 1, 5), "");
+        now += &line(9, 1, 5);
+        let d = changed_wounds(&last, &now).unwrap();
+        assert!(d.starts_with("wounds~\n"), "{d}");
+        let mut got: Vec<&str> = d.lines().skip(1).collect();
+        got.sort();
+        let (c, n) = (line(3, 2, 7), line(9, 1, 5));
+        let mut want = vec!["4 1", c.trim_end(), n.trim_end()];
+        want.sort();
+        assert_eq!(got, want);
+        assert_eq!(changed_wounds(&now, &now), None);
+        // a reset: whole, being shorter
+        assert_eq!(changed_wounds(&now, &"wounds\n".to_string()).as_deref(), Some("wounds\n"));
+    }
 
     #[test]
     fn snapshots_start_immediately_and_a_burst_has_a_fixed_deadline() {

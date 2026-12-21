@@ -1286,7 +1286,7 @@ mod tests {
         choose(&db, PLAYER, NONE).unwrap();
         assert!(wearing(&db, PLAYER).is_empty());
         assert!(choose(&db, PLAYER, 5).is_err());
-        assert!(choose(&db, 7, 1).is_err());
+        assert!(choose(&db, 17, 1).is_err());
     }
 
     /// A body chosen in the chooser wears its suit made for its own shape.
