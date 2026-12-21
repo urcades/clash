@@ -973,7 +973,7 @@ impl World {
         for n in self.npcs.iter_mut() {
             n.minds.hazard = super::minds::hazard_create();
         }
-        self.nav_anew();
+        self.initialize_nav(Some(plan));
     }
 
     /// One JSON line of the bots' state (bots-replay.mjs --dump's).

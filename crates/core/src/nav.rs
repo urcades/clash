@@ -31,7 +31,7 @@ pub struct Body {
     pub jump: f64,
 }
 
-/// The map.
+#[derive(Clone)]
 pub struct Nav {
     pub o: Body,
     pub x0: f64,

@@ -15,6 +15,7 @@ pub mod movement;
 pub mod npc;
 pub mod minds;
 pub mod place;
+mod nav_cache;
 pub mod rack;
 pub mod rig;
 pub mod target;
