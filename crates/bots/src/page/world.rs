@@ -967,13 +967,12 @@ impl World {
             }
         }
         self.place = Some(b);
-        self.place.as_mut().unwrap().apply(changes);
+        self.initialize_nav(Some((plan, changes)));
         // (Place.listen: the hazards made anew, each bot's hazard mind afresh)
         self.zones = Some(super::hazard::zones(self.place.as_ref().unwrap()));
         for n in self.npcs.iter_mut() {
             n.minds.hazard = super::minds::hazard_create();
         }
-        self.initialize_nav(Some(plan));
     }
 
     /// One JSON line of the bots' state (bots-replay.mjs --dump's).

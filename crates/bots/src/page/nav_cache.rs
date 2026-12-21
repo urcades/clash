@@ -1,16 +1,18 @@
-//! A replacement helper gets its own socket, world and navigation graph.
-//! Only a completed graph from the first place frame is reusable. An
-//! ordinary rebuild on a running world may include lifts and open doors.
+//! A replacement helper gets a private copy of the pristine graph. Only
+//! the initial place frame can use this path, before doors or lifts move.
 
 use super::place::Built;
-use clash_core::nav::{Body, Nav};
-use std::sync::{Arc, Mutex};
+use clash_core::nav::{Body, CELL, Nav};
+use clash_core::place::GONE;
+use std::sync::{Arc, Mutex, TryLockError};
+use std::time::Duration;
+
+type Slot = Arc<Mutex<Option<Nav>>>;
 
 struct Entry {
     plan: Box<str>,
     motion: [u64; 4],
-    terrain: Vec<(usize, bool, i32)>,
-    graph: Arc<Nav>,
+    slot: Slot,
 }
 
 #[derive(Default)]
@@ -18,63 +20,116 @@ struct Cache(Mutex<Vec<Entry>>);
 
 static INITIAL: Cache = Cache(Mutex::new(Vec::new()));
 
-/// Called only after parsing the exact plan and applying the initial
-/// changes, before any mechanism or other message has run on this place.
-pub(super) fn initial(plan: &str, b: &Built, body: Body, more: impl Fn() -> bool) -> Option<Nav> {
-    INITIAL.load(plan, b, body, more)
+/// The same hull clearance for replay and for live terrain changes.
+/// Nav::touch adds a second ring for links into affected columns.
+pub(super) fn touch(graph: &mut Nav, [x0, z0, x1, z1]: [f64; 4]) {
+    graph.touch(x0 - 0.5, z0 - 0.5, x1 + 0.5, z1 + 0.5);
+}
+
+/// Apply the first snapshot even when this helper is stopping.
+pub(super) fn initial(
+    plan: &str,
+    b: &mut Built,
+    changes: &[[i64; 3]],
+    body: Body,
+    more: impl Fn() -> bool,
+) -> Option<Nav> {
+    INITIAL.load(plan, b, changes, body, more)
 }
 
 impl Cache {
-    fn load(&self, plan: &str, b: &Built, body: Body, more: impl Fn() -> bool) -> Option<Nav> {
+    fn slot(&self, plan: &str, body: Body) -> Slot {
+        let motion = [body.hull, body.height, body.step, body.jump].map(f64::to_bits);
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = entries
+            .iter()
+            .find(|e| e.motion == motion && &*e.plan == plan)
+        {
+            return Arc::clone(&e.slot);
+        }
+        // One slot per active floor (Hall, Crypt and Yard). No graph
+        // allocation, growth or copying while holding the directory lock.
+        if entries.len() == 3 {
+            entries.remove(0);
+        }
+        let slot = Slot::default();
+        entries.push(Entry {
+            plan: plan.into(),
+            motion,
+            slot: Arc::clone(&slot),
+        });
+        slot
+    }
+
+    fn template(&self, plan: &str, b: &Built, body: Body, more: &impl Fn() -> bool) -> Option<Nav> {
         if !more() {
             return None;
         }
-        let motion = [body.hull, body.height, body.step, body.jump].map(f64::to_bits);
-        // Built::apply changes only levels and vertical offsets. Navigation
-        // tests levels solely against GONE. Use the resulting sorted state,
-        // including removals and drops, irrespective of wire order.
-        let terrain: Vec<_> = b
-            .changed_ids
-            .iter()
-            .filter_map(|&id| {
-                let gone = b.core.level[id] >= clash_core::place::GONE;
-                (gone || b.drop[id] != 0).then_some((id, gone, b.drop[id]))
-            })
-            .collect();
-        let hit = {
-            let entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            entries
-                .iter()
-                .find(|e| e.motion == motion && e.terrain == terrain && &*e.plan == plan)
-                .map(|e| Arc::clone(&e.graph))
-        };
-        // Clone or build outside the lock. Two cold helpers may each build
-        // the same map, so neither depends on the other's cancellation.
-        if let Some(graph) = hit {
-            return Some((*graph).clone());
-        }
-        let mut graph = Nav::new(&b.core, body);
-        if !graph.grow(&b.core, &more) || !more() {
-            return None;
-        }
-        // Bound retention independently of the number of matches and edits.
-        // Two slots cover simultaneous Hall and Yard matches. Larger custom
-        // maps still build normally without keeping an extra copy.
-        if graph.count.len() <= 200_000 && plan.len() <= 2_000_000 && terrain.len() <= 4096 {
-            let entry = Entry {
-                plan: plan.into(),
-                motion,
-                terrain,
-                graph: Arc::new(graph.clone()),
-            };
-            let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            entries.retain(|e| &*e.plan != plan);
-            if entries.len() == 2 {
-                entries.remove(0);
+        let slot = self.slot(plan, body);
+        // A second cold helper waits for the same graph. Keep checking
+        // its own stop flag so shutdown needn't wait for another build.
+        let mut ready = loop {
+            if !more() {
+                return None;
             }
-            entries.push(entry);
+            match slot.try_lock() {
+                Ok(g) => break g,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        };
+        if ready.is_none() {
+            let mut graph = Nav::new(&b.core, body);
+            if !graph.grow(&b.core, more) || !more() {
+                return None;
+            }
+            *ready = Some(graph);
         }
-        Some(graph)
+        ready.clone()
+    }
+
+    fn load(
+        &self,
+        plan: &str,
+        b: &mut Built,
+        changes: &[[i64; 3]],
+        body: Body,
+        more: impl Fn() -> bool,
+    ) -> Option<Nav> {
+        debug_assert!(b.orig.is_none());
+        let p = b.core.field;
+        let w = (p[3] - p[0]) / CELL;
+        let d = (p[5] - p[2]) / CELL;
+        // Bound retained bytes. Nav::touch only refreshes links in the
+        // outermost columns. Those columns cannot fit the bot's hull on
+        // whole-cell fields. Fall back to a fresh build on other grids.
+        let cacheable = plan.len() <= 2_000_000
+            && w * d <= 200_000.0
+            && w.fract() == 0.0
+            && d.fract() == 0.0
+            && body.hull == 0.4;
+
+        let mut graph = if cacheable {
+            let saved = self.template(plan, b, body, &more);
+            let edits = b.apply(changes);
+            let mut graph = saved?;
+            // apply resolves repeated and invalid ids. Partial marks leave
+            // collision unchanged. Drops never change a block's footprint.
+            let p = &b.core;
+            for (id, level, drop, _, _) in edits {
+                if level >= GONE || drop != 0 {
+                    touch(
+                        &mut graph,
+                        [p.lo(id, 0), p.lo(id, 2), p.hi(id, 0), p.hi(id, 2)],
+                    );
+                }
+            }
+            graph
+        } else {
+            b.apply(changes);
+            Nav::new(&b.core, body)
+        };
+        (more() && graph.grow(&b.core, &more) && more()).then_some(graph)
     }
 }
 
@@ -87,7 +142,9 @@ mod tests {
     const PLAN: &str = "plan 1
 field -2000 -1500 -2000 2000 6000 2000
 material floor earth earth 87 92 102 0 1600
-ground 500 -1500 4000 0 1 floor floor 4000 0";
+ground 500 -1500 4000 0 1 floor floor 4000 0
+box wall floor 0 0 0 500 1500 500 500 1500 500 0 0";
+
     const BODY: Body = Body {
         hull: 0.4,
         height: 1.8,
@@ -95,88 +152,132 @@ ground 500 -1500 4000 0 1 floor floor 4000 0";
         jump: 0.9,
     };
 
-    fn place() -> Built {
-        place::parse(PLAN).and_then(place::build).unwrap()
+    fn place(plan: &str) -> Built {
+        place::parse(plan).and_then(place::build).unwrap()
     }
 
-    fn load(cache: &Cache, plan: &str, b: &Built, body: Body, hit: bool) -> Nav {
-        let checks = Cell::new(0);
-        let graph = cache
-            .load(plan, b, body, || {
-                checks.set(checks.get() + 1);
-                true
-            })
-            .unwrap();
-        // Lookup checks for cancellation once. A cold grow checks again.
-        assert_eq!(checks.get() == 1, hit);
-        let mut cold = Nav::new(&b.core, body);
-        assert!(cold.grow(&b.core, || true));
-        assert_eq!(graph.count, cold.count);
-        assert_eq!(graph.links, cold.links);
-        assert!(
-            graph
-                .y
-                .iter()
-                .zip(&cold.y)
-                .all(|(a, b)| a.to_bits() == b.to_bits())
-        );
+    fn fresh(b: &Built, body: Body) -> Nav {
+        let mut graph = Nav::new(&b.core, body);
+        assert!(graph.grow(&b.core, || true));
         graph
     }
 
-    #[test]
-    fn a_cached_graph_is_private_and_matches_the_effective_terrain() {
-        let cache = Cache::default();
-        let mut b = place();
-        let mut first = load(&cache, PLAN, &b, BODY, false);
-        b.apply(&[[27, 4, 0]]);
-        first.touch(-1., -1., 1., 1.);
-        assert!(first.grow(&b.core, || true));
-
-        // A replacement helper sees only a scratch on this block.
-        b.apply(&[[27, 3, 0]]);
-        let mut next = load(&cache, PLAN, &b, BODY, true);
-        assert_ne!(first.digest(), next.digest());
-        // Mutating a hit must also leave the template unchanged.
-        next.touch(-1., -1., 1., 1.);
-        assert!(load(&cache, PLAN, &b, BODY, true).done);
-
-        b.apply(&[[27, 4, 0]]);
-        load(&cache, PLAN, &b, BODY, false);
-        b.apply(&[[27, 4, 0], [28, 0, 200]]);
-        load(&cache, PLAN, &b, BODY, false);
-        b.apply(&[[28, 0, 200], [27, 4, 0], [11, 1, 0]]);
-        load(&cache, PLAN, &b, BODY, true);
-        b.apply(&[]);
-        load(&cache, PLAN, &b, BODY, false);
+    fn check(cache: &Cache, plan: &str, body: Body, changes: &[[i64; 3]]) -> Nav {
+        let mut b = place(plan);
+        let g = cache.load(plan, &mut b, changes, body, || true).unwrap();
+        let mut original = place(plan);
+        original.apply(changes);
+        let cold = fresh(&original, body);
+        assert!(g.done);
+        assert_eq!(g.count, cold.count);
+        assert_eq!(g.links, cold.links);
+        assert!(
+            g.y.iter()
+                .zip(&cold.y)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        g
     }
 
     #[test]
-    fn cancellation_plan_and_dimensions_guard_reuse() {
+    fn cold_and_warm_damage_leave_the_pristine_template_intact() {
         let cache = Cache::default();
-        let b = place();
-        let started = Cell::new(false);
+        let damage = [[18, 4, 0], [19, 0, 200]];
+        let damaged = check(&cache, PLAN, BODY, &damage);
+        let slot = cache.slot(PLAN, BODY);
+        assert_eq!(
+            slot.lock().unwrap().as_ref().unwrap().digest(),
+            fresh(&place(PLAN), BODY).digest()
+        );
+        let mut clean = check(&cache, PLAN, BODY, &[[18, 4, 0], [18, 3, 0], [-1, 4, 0]]);
+        assert_ne!(clean.digest(), damaged.digest());
+        clean.touch(-1., -1., 1., 1.);
+        check(&cache, PLAN, BODY, &[]);
+        check(&cache, PLAN, BODY, &[[19, 0, 200]]);
+        check(&cache, PLAN, BODY, &damage);
+        assert!(Arc::ptr_eq(&cache.slot(PLAN, BODY), &slot));
+        assert_eq!(cache.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_removed_wall_frees_a_neighbouring_hull_outside_its_footprint() {
+        let mut b = place(PLAN);
+        let mut unpadded = fresh(&b, BODY);
+        let damage = [[b.ground_count as i64, 4, 0]];
+        b.apply(&damage);
+        unpadded.touch(0., 0., 0.5, 0.5);
+        assert!(unpadded.grow(&b.core, || true));
+        let cache = Cache::default();
+        check(&cache, PLAN, BODY, &[]);
+        let padded = check(&cache, PLAN, BODY, &damage);
+        assert_ne!(unpadded.count, padded.count);
+    }
+
+    #[test]
+    fn cancellation_while_building_waiting_or_replaying_is_private() {
+        let cache = Cache::default();
+        let slot = cache.slot(PLAN, BODY);
+        let damage = [[18, 4, 0]];
+        let mut b = place(PLAN);
+        let tries = Cell::new(0);
         assert!(
             cache
-                .load(PLAN, &b, BODY, || !started.replace(true))
+                .load(PLAN, &mut b, &damage, BODY, || {
+                    tries.set(tries.get() + 1);
+                    tries.get() < 3
+                })
                 .is_none()
         );
-        assert!(cache.0.lock().unwrap().is_empty());
-        load(&cache, PLAN, &b, BODY, false);
-        assert!(cache.load(PLAN, &b, BODY, || false).is_none());
-        load(
+        assert_eq!(b.core.level[18], GONE);
+        let building = slot.lock().unwrap();
+        assert!(building.is_none());
+        let tries = Cell::new(0);
+        assert!(
+            cache
+                .load(PLAN, &mut place(PLAN), &[], BODY, || {
+                    tries.set(tries.get() + 1);
+                    tries.get() < 3
+                })
+                .is_none()
+        );
+        drop(building);
+        check(&cache, PLAN, BODY, &[]);
+        let calls = Cell::new(0);
+        assert!(
+            cache
+                .load(PLAN, &mut place(PLAN), &damage, BODY, || {
+                    calls.set(calls.get() + 1);
+                    calls.get() < 4
+                })
+                .is_none()
+        );
+        check(&cache, PLAN, BODY, &damage);
+        check(&cache, PLAN, BODY, &[]);
+    }
+
+    #[test]
+    fn reuse_is_bounded_and_plan_and_motion_must_match() {
+        let cache = Cache::default();
+        let first = cache.slot(PLAN, BODY);
+        for suffix in ["\n", "\n\n"] {
+            check(&cache, &format!("{PLAN}{suffix}"), BODY, &[]);
+        }
+        assert!(Arc::ptr_eq(&cache.slot(PLAN, BODY), &first));
+        check(
             &cache,
             PLAN,
-            &b,
             Body {
                 height: 1.9,
                 ..BODY
             },
-            false,
+            &[],
         );
-        for suffix in ["\n", "\n\n", "\n\n\n"] {
-            load(&cache, &format!("{PLAN}{suffix}"), &b, BODY, false);
-        }
-        assert_eq!(cache.0.lock().unwrap().len(), 2);
-        load(&cache, PLAN, &b, BODY, false);
+        assert_eq!(cache.0.lock().unwrap().len(), 3);
+        assert!(!Arc::ptr_eq(&cache.slot(PLAN, BODY), &first));
+        let partial = PLAN
+            .replace("2000 6000 2000", "2250 6000 2250")
+            .replace("ground 500", "ground 250");
+        check(&cache, &partial, BODY, &[[15, 4, 0]]);
+        assert!(cache.0.lock().unwrap().iter().all(|e| &*e.plan != partial));
     }
 }

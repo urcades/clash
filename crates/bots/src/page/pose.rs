@@ -243,12 +243,12 @@ impl World {
         self.initialize_nav(None);
     }
 
-    pub(super) fn initialize_nav(&mut self, plan: Option<&str>) {
-        let Some(b) = self.place.as_ref() else { return };
+    pub(super) fn initialize_nav(&mut self, initial: Option<(&str, &[[i64; 3]])>) {
+        let Some(b) = self.place.as_mut() else { return };
         let o = nav::Body { hull: HULL, height: self.move_c.HEIGHT, step: self.move_c.STEP, jump: self.move_c.JUMP_HEIGHT - 0.1 };
         let more = || !self.stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Relaxed));
-        let n = if let Some(plan) = plan {
-            let Some(graph) = super::nav_cache::initial(plan, b, o, more) else { return };
+        let n = if let Some((plan, changes)) = initial {
+            let Some(graph) = super::nav_cache::initial(plan, b, changes, o, more) else { return };
             graph
         } else {
             let mut graph = nav::Nav::new(&b.core, o);
@@ -288,7 +288,7 @@ impl World {
                 s.touch(&b.core, *bx);
             }
             if let Some(n) = self.nav.as_mut() {
-                n.touch(bx[0] - 0.5, bx[1] - 0.5, bx[2] + 0.5, bx[3] + 0.5);
+                super::nav_cache::touch(n, *bx);
             }
         }
     }
