@@ -187,7 +187,10 @@ for (g, z) in [("s", -12.5), ("n", 12.5)]:
     count += 1
     for i, y in enumerate((3000, 4500, 5900)):
         at(f"gate-{g}-band{i + 1}", "iron", -2000, FLOOR + y, z0, 2000, FLOOR + y + 60, z1, bx=2000, by=60, bz=120)
-    out.append(f"mech gate-{g} slide gate-{g}-bars,gate-{g}-band1,gate-{g}-band2,gate-{g}-band3 0 0 0 y -3000 0 -3000 - 0")
+    # (yours starts up: you walk in from the town to the first opponent,
+    # and the bell lowers it behind you; theirs starts down)
+    start = 0 if g == "s" else -3000
+    out.append(f"mech gate-{g} slide gate-{g}-bars,gate-{g}-band1,gate-{g}-band2,gate-{g}-band3 0 0 0 y -3000 0 {start} - 0")
 at("bell-post", "timber", 2700, FLOOR, -11700, 2860, FLOOR + 2600, -11540, bx=160, by=500, bz=160)
 at("bell-arm", "timber", 2700, FLOOR + 2440, -11540, 2860, FLOOR + 2600, -11200, bx=160, by=160, bz=340)
 at("bell", "iron", 2580, FLOOR + 1900, -11360, 2980, FLOOR + 2380, -11000, bx=400, by=480, bz=360)
