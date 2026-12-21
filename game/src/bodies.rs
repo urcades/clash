@@ -1646,6 +1646,8 @@ mod tests {
     use crate::tuning;
     use crate::voxels::{fills, tissue_named};
 
+    const EDGE_MM: i32 = crate::pose::MAX_POS_MM as i32;
+
     fn total_fill() -> usize {
         fills().iter().map(Vec::len).sum()
     }
@@ -1707,7 +1709,7 @@ mod tests {
                 "too far",
                 CLONE,
                 Stance {
-                    pos_mm: [0, 0, 5_000_001],
+                    pos_mm: [0, 0, EDGE_MM + 1],
                     ..at(STANDING)
                 },
             ),
@@ -1725,7 +1727,7 @@ mod tests {
         assert!(sub.try_recv().unwrap().is_none());
         // angles are wrapped into one turn; the edge positions are fine
         let turned = Stance {
-            pos_mm: [-100_000, 0, 100_000],
+            pos_mm: [-EDGE_MM, 0, EDGE_MM],
             yaw_mrad: 1500 + 6283,
             ..at(CRUMPLED)
         };
@@ -2364,8 +2366,8 @@ mod tests {
             ("unknown id", 5555, here),
             ("not a piece", CLONE, here),
             ("zero quaternion", id, [10, 20, 30, 0, 0, 0, 0]),
-            ("too far", id, [5_000_001, 20, 30, 0, 0, 0, 10000]),
-            ("too far below", id, [10, -5_000_001, 30, 0, 0, 0, 10000]),
+            ("too far", id, [EDGE_MM + 1, 20, 30, 0, 0, 0, 10000]),
+            ("too far below", id, [10, -(EDGE_MM + 1), 30, 0, 0, 0, 10000]),
         ] {
             let err = set_rest(&db, body, at).expect_err(why);
             assert!(!err.is_empty() && err.len() < 200, "{why}: {err}");
@@ -2377,7 +2379,7 @@ mod tests {
         );
 
         // the edge of the arena is allowed
-        set_rest(&db, id, [100_000, 20, -100_000, 0, 7071, 0, 7071]).unwrap();
+        set_rest(&db, id, [EDGE_MM, 20, -EDGE_MM, 0, 7071, 0, 7071]).unwrap();
         set_rest(&db, id, here).unwrap();
         let row = db.read(|r| r.pieces.get(&id)).unwrap().unwrap();
         assert_eq!(row.at, here);
@@ -2421,7 +2423,7 @@ mod tests {
         assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap().unwrap().frozen, folded.clamped().ints());
 
         let before = db.read(|r| r.pieces.get(&id)).unwrap();
-        let far = Pose { pos_mm: [6_000_000, 0, 0], ..folded };
+        let far = Pose { pos_mm: [EDGE_MM + 1, 0, 0], ..folded };
         assert!(set_rest_posed(&db, id, here, Some(&far)).is_err());
         assert_eq!(db.read(|r| r.pieces.get(&id)).unwrap(), before);
         let item = moving_piece(&db, Kind::Item);

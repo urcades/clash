@@ -1122,6 +1122,10 @@ fn a_grip_change_sends_holds() {
     assert!(a.quiet());
 }
 
+fn out_of_bounds_stance() -> String {
+    format!("stance 2 300 0 {} 1500 0 -10 1", pose::MAX_POS_MM + 1)
+}
+
 /// A `stance` line stores the clone's place, sent to the next viewer on
 /// connect. Refusals are labelled `stance: ` and write nothing. Reset
 /// removes it. (The five-a-second limit is `rate::tests`'; this sends no
@@ -1147,7 +1151,7 @@ fn stance_is_stored_checked_and_reset() {
     for (why, line) in [
         ("unknown body", "stance 7 300 0 -2500 1500 0 -10 1"),
         ("posture 9", "stance 2 300 0 -2500 1500 0 -10 9"),
-        ("too far", "stance 2 300 0 100001 1500 0 -10 1"),
+        ("too far", &out_of_bounds_stance()),
     ] {
         a.send(line);
         let t = a.text();
@@ -1174,7 +1178,7 @@ fn the_motion_store_mirrors_kept_stances() {
     a.send("poise 2 150 8");
     a.send("stance 2 300 0 -2500 1500 0 -10 1");
     a.send("stance 1 -300 0 2500 0 0 0 0");
-    a.send("stance 2 300 0 100001 1500 0 -10 1");
+    a.send(&out_of_bounds_stance());
     assert!(a.text().starts_with("error\nstance: "));
     assert!(a.quiet());
     let motion = duel::motion::of(&db);
@@ -1420,7 +1424,7 @@ fn connect_sends_an_empty_pieces_frame() {
     assert_eq!(s.pieces, "pieces\n");
 }
 
-const FULLY_CAPABLE: &str = "caps\n1 65535 255 1000\n2 65535 255 1000\n";
+const FULLY_CAPABLE: &str = "caps\n1 65535 255 1000 0 0\n2 65535 255 1000 0 0\n";
 
 #[test]
 fn connect_sends_arms_and_caps() {
@@ -1733,7 +1737,7 @@ fn strike_round_trip() {
     assert_eq!(&fields[6..], [1, 1000]);
     // the clone can no longer grasp with its left hand
     let caps = caps.unwrap();
-    assert!(caps.contains("\n1 65535 255 1000\n"), "{caps}");
+    assert!(caps.contains("\n1 65535 255 1000 0 0\n"), "{caps}");
     let clone_caps: u8 = caps
         .lines()
         .nth(2)
@@ -2375,7 +2379,7 @@ fn rest_is_stored_and_checked() {
         ("unknown id", "rest 4242 10 20 30 0 0 0 10000".to_string()),
         ("not a piece", "rest 2 10 20 30 0 0 0 10000".to_string()),
         ("zero quaternion", format!("rest {id} 10 20 30 0 0 0 0")),
-        ("too far", format!("rest {id} 10 100001 30 0 0 0 10000")),
+        ("too far", format!("rest {id} 10 {} 30 0 0 0 10000", pose::MAX_POS_MM + 1)),
         ("malformed", format!("rest {id} 10 20 30 0 0 0")),
     ] {
         a.send(&line);
@@ -2705,7 +2709,7 @@ fn the_eye_message_cycles_the_players_own_eye() {
     a.send("eye left");
     assert_eq!(
         next_caps(&mut a),
-        "caps\n1 65535 191 1000\n2 65535 255 1000\n"
+        "caps\n1 65535 191 1000 0 0\n2 65535 255 1000 0 0\n"
     );
     assert_eq!(left_eye(&db), vec![]);
     let wounds: Vec<schema::Wound> = db.read(|r| {
@@ -2769,7 +2773,7 @@ fn reset_sends_the_caps_an_eye_restores() {
     a.send("eye left");
     assert_eq!(
         next_caps(&mut a),
-        "caps\n1 65535 191 1000\n2 65535 255 1000\n"
+        "caps\n1 65535 191 1000 0 0\n2 65535 255 1000 0 0\n"
     );
     let sent = std::time::Instant::now();
     a.send("reset");
@@ -3011,7 +3015,7 @@ fn a_stopped_blow_reports_what_the_guard_took() {
     assert!((51..=69).contains(&taken), "{fields:?}");
 }
 
-/// The lung share in a caps line: `<body> <parts> <caps> <lungs_pm>`.
+/// The lung share in a caps line: `<body> <parts> <caps> <lungs_pm> <numb> <cut>`.
 fn lungs_of(caps: &str, body: u32) -> i64 {
     let line = caps
         .lines()
@@ -3019,7 +3023,7 @@ fn lungs_of(caps: &str, body: u32) -> i64 {
         .find(|l| l.split(' ').next() == Some(&body.to_string()))
         .unwrap_or_else(|| panic!("{caps:?}"));
     let words: Vec<&str> = line.split(' ').collect();
-    assert_eq!(words.len(), 4, "{caps:?}");
+    assert_eq!(words.len(), 6, "{caps:?}");
     words[3].parse().unwrap()
 }
 
@@ -3061,7 +3065,7 @@ fn a_lung_wound_alone_sends_a_caps_frame() {
     let want = ((lungs.len() - gone) * 1000 / lungs.len()) as i64;
     assert_eq!(
         caps[0],
-        format!("caps\n1 65535 255 1000\n2 65535 255 {want}\n")
+        format!("caps\n1 65535 255 1000 0 0\n2 65535 255 {want} 0 0\n")
     );
 }
 
