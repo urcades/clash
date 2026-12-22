@@ -235,7 +235,11 @@ fn a_rifle_shot_explodes_both_carriers_belts_once_even_after_the_first_dies() {
         weapons: Vec::new(),
         hand: None,
     };
+    let start = db.snapshot().epoch();
     strike::apply_shot(&db, fire.round, &req, &Winds::full(), now).unwrap();
+    // This seed used to commit 21 times. The carrier and the bystander
+    // both break up, but their final repeat blows can now be omitted.
+    assert!(db.snapshot().epoch() - start < 21);
     let bursts = grenade::take_booms();
     assert_eq!(bursts.len(), 4);
     assert!(bursts[0][0] < 72_000, "the bullet hits the original carrier first");
@@ -246,7 +250,7 @@ fn a_rifle_shot_explodes_both_carriers_belts_once_even_after_the_first_dies() {
         assert_eq!(death.weapon, gun::RIFLE_ROUND);
         let pieces =
             r.pieces.iter().map(Result::unwrap).filter(|(_, p)| p.kind == schema::Kind::Piece && p.origin == CLONE).count();
-        assert!(pieces > 1, "the carrier's own belt must break up the body ({pieces} pieces)");
+        assert!(pieces >= 12, "the carrier's own belt must break up the body ({pieces} pieces)");
         assert!(r.deaths.contains(&5).unwrap());
         assert!(grenade::worn(r, CLONE).unwrap().is_empty() && grenade::worn(r, 5).unwrap().is_empty());
         assert_eq!(grenade::worn(r, PLAYER).unwrap().len(), 2);

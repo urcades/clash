@@ -223,7 +223,10 @@ pub(crate) fn blows_in(
     now_ms: u64,
     mut batch: Option<&mut crate::strike::FragmentBatch<'_>>,
 ) -> usize {
-    near.iter().filter(|(body, s, d)| blow(db, *body, s, at, *d, now_ms, batch.as_deref_mut()).is_ok()).count()
+    near.iter().filter(|(body, s, d)| {
+        !batch.as_ref().is_some_and(|b| b.spent(*body, crate::grenade::Wave::Pressure))
+            && blow(db, *body, s, at, *d, now_ms, batch.as_deref_mut()).is_ok()
+    }).count()
 }
 
 /// The blast strikes `body` (standing as `s`, its middle `d` mm from the

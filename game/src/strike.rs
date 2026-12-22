@@ -3140,6 +3140,7 @@ pub(crate) struct FragmentBatch<'db> {
 }
 
 struct FragmentGeometry<'db> {
+    breakup: crate::grenade::Breakup,
     placement: pose::FragmentPlacement<'db>,
     layers: Option<fragment_armour::Layers>,
     grids: [ContactGrid; 2],
@@ -3154,6 +3155,12 @@ impl<'db> FragmentBatch<'db> {
         self.db
     }
 
+    pub(crate) fn spent(&self, body: BodyId, wave: crate::grenade::Wave) -> bool {
+        self.targets.iter().find(|(id, _)| *id == body).is_some_and(|(_, target)| {
+            target.breakup.spent(self.db, body, wave)
+        })
+    }
+
     // Both the blast and fragment loops visit only FIGHTERS (at most six).
     // The caller has exactly one posed target. Each cache validates its
     // inputs and drains intervening committed changes under the writer.
@@ -3162,6 +3169,7 @@ impl<'db> FragmentBatch<'db> {
             return &mut self.targets[i].1;
         }
         self.targets.push((body, Box::new(FragmentGeometry {
+            breakup: Default::default(),
             placement: pose::FragmentPlacement::new(self.db),
             layers: None,
             grids: Default::default(),
@@ -3342,6 +3350,7 @@ fn apply_inner(
     let mut timer = crate::benchstat::StrikeTimer::start();
     // An aborted write does not spend its epoch. Return the rules to this
     // batch only after Fold3 confirms the strike event committed.
+    let mut breakup = None;
     let mut cache = batch.as_deref_mut().and_then(|b| b.rules.take());
     let done = db.write(|tx| {
         if let Some(t) = &mut timer { t.entered(); }
@@ -5414,6 +5423,12 @@ fn apply_inner(
                 geometry.placement.recycle(body, pose, placed);
             }
         }
+        if field.is_some() {
+            // Count only detached tissue. Struck::pieces also includes gear.
+            let body = req.targets[0].body;
+            let life = tx.dm_seats.get(&body)?.map(|s| (s.who, s.life_ms));
+            breakup = Some((body, life, pieces.len()));
+        }
         if let Some(t) = &mut timer { t.leaving(); }
         Ok(Struck {
             id: id.raw(),
@@ -5439,6 +5454,12 @@ fn apply_inner(
         let cost = timer.map(crate::benchstat::StrikeTimer::committed);
         if let Some(batch) = batch.as_deref_mut() {
             batch.rules = cache;
+            // Publish before nested detonations, never on a rejected write.
+            if let Some((body, life, count)) = breakup {
+                use crate::grenade::Wave;
+                let wave = if fragments { Wave::Fragments } else { Wave::Pressure };
+                batch.target(body).breakup.record(life, wave, count);
+            }
         }
         if let Some(reply) = reply {
             reply(struck);

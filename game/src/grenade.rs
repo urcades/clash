@@ -760,6 +760,9 @@ fn fragments_in(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, at: [i
         .unwrap_or_default();
     let mut struck = 0;
     for (body, s) in near {
+        if batch.spent(body, Wave::Fragments) {
+            continue;
+        }
         let pose = pose_of(body, &s);
         let Ok(placed) = db.read(|r| crate::pose::place(r, body, &pose)) else { continue };
         let pts: Vec<[f32; 3]> = placed.iter().map(|p| p.world_mm).collect();
@@ -858,6 +861,54 @@ pub(crate) fn grazed_on_belt(belt: &Belt, bones: &crate::strike::Bones, path: &[
         }
     }
     out
+}
+
+/// Diminishing returns on repeatedly tearing apart the same corpse. This
+/// lives in one fighter's scratch space for one chain, never on the body.
+/// The crossing blow finishes in full, so this is a threshold, not a cap.
+const BREAKUP_PIECES: usize = 12;
+
+pub(crate) enum Wave {
+    Fragments,
+    Pressure,
+}
+
+#[derive(Default)]
+pub(crate) struct Breakup {
+    life: Option<(String, u64)>,
+    pieces: usize,
+    fragments: bool,
+    pressure: bool,
+}
+
+impl Breakup {
+    pub(crate) fn record(&mut self, life: Option<(String, u64)>, wave: Wave, pieces: usize) {
+        if self.life != life {
+            *self = Self { life, ..Self::default() };
+        }
+        self.pieces += pieces;
+        match wave {
+            Wave::Fragments => self.fragments = true,
+            Wave::Pressure => self.pressure = true,
+        }
+    }
+
+    pub(crate) fn spent(&self, db: &Db<Arena>, body: BodyId, wave: Wave) -> bool {
+        // Always allow the first field and the first pressure blow, even
+        // on an already dead fighter. Never suppress a possible cook-off.
+        let repeated = match wave {
+            Wave::Fragments => self.fragments,
+            Wave::Pressure => self.pressure,
+        };
+        if !repeated || self.pieces < BREAKUP_PIECES {
+            return false;
+        }
+        db.read(|r| -> fold3::Result<bool> {
+            Ok(r.deaths.contains(&body)?
+                && self.life == r.dm_seats.get(&body)?.map(|s| (s.who, s.life_ms))
+                && !exposed(r, &Belt::read(r, body)?)?)
+        }).unwrap_or(false)
+    }
 }
 
 // A fainted fighter still takes full damage. A dropped fuse is no longer
@@ -1006,6 +1057,60 @@ mod tests {
             variant: "point".into(), cause: Cause::Heart, contact: Contact::Piercing,
             eye: false, at_ms: T0, part: NO_PART, inner: false, how: 0,
         })
+    }
+
+    #[test]
+    fn breakup_only_skips_repeat_waves_on_the_same_dead_fighter() {
+        use crate::schema::DmSeat;
+        let db = crate::schema::memory();
+        let seat = DmSeat { who: "first".into(), life_ms: 1, ..Default::default() };
+        let life = Some((seat.who.clone(), seat.life_ms));
+        db.write(|tx| tx.dm_seats.upsert(CLONE, seat.clone())).unwrap();
+        let mut b = Breakup::default();
+        b.record(life.clone(), Wave::Fragments, BREAKUP_PIECES - 1);
+        db.write(|tx| mark_dead(tx, CLONE)).unwrap();
+        assert!(!b.spent(&db, CLONE, Wave::Fragments));
+        b.record(life.clone(), Wave::Fragments, 1);
+        assert!(b.spent(&db, CLONE, Wave::Fragments));
+        assert!(!b.spent(&db, CLONE, Wave::Pressure));
+        b.record(life, Wave::Pressure, 0);
+        assert!(b.spent(&db, CLONE, Wave::Pressure));
+        assert!(!Breakup::default().spent(&db, CLONE, Wave::Fragments));
+
+        db.write(|tx| { tx.deaths.remove(&CLONE)?; Ok(()) }).unwrap();
+        assert!(!b.spent(&db, CLONE, Wave::Fragments));
+        for next in [DmSeat { life_ms: 2, ..seat.clone() }, DmSeat { who: "other".into(), ..seat }] {
+            db.write(|tx| {
+                mark_dead(tx, CLONE)?;
+                tx.dm_seats.upsert(CLONE, next.clone())
+            }).unwrap();
+            assert!(!b.spent(&db, CLONE, Wave::Pressure));
+        }
+        b.record(Some(("other".into(), 1)), Wave::Pressure, 1);
+        assert!(!b.spent(&db, CLONE, Wave::Pressure));
+    }
+
+    #[test]
+    fn a_shattered_corpse_still_checks_belt_and_primed_grenades() {
+        let db = crate::schema::memory();
+        db.write(|tx| {
+            stock(tx, CLONE, 1)?;
+            mark_dead(tx, CLONE)
+        }).unwrap();
+        let mut b = Breakup::default();
+        b.record(None, Wave::Pressure, BREAKUP_PIECES);
+        b.record(None, Wave::Fragments, 0);
+        assert!(!b.spent(&db, CLONE, Wave::Pressure));
+        let fuse = Loosed { by: CLONE, at_ms: T0, speed_mm_s: 0, from: [0; 3], vel: [0; 3] };
+        db.write(|tx| {
+            let mut item = tx.items.get(&ITEMS_FIRST)?.unwrap();
+            item.at = Place::Belt { body: CLONE, slot: PRIMED };
+            tx.items.upsert(ITEMS_FIRST, item)?;
+            tx.loosed.upsert(ITEMS_FIRST, fuse)
+        }).unwrap();
+        assert!(!b.spent(&db, CLONE, Wave::Fragments));
+        db.write(|tx| tx.loosed.upsert(ITEMS_FIRST, Loosed { speed_mm_s: DROPPED, ..fuse })).unwrap();
+        assert!(b.spent(&db, CLONE, Wave::Fragments));
     }
 
     #[test]
