@@ -1,0 +1,44 @@
+diff --git a/game/src/grenade.rs b/game/src/grenade.rs
+index ad1527d..8c3be30 100644
+--- a/game/src/grenade.rs
++++ b/game/src/grenade.rs
+@@ -402,7 +402,7 @@ fn strike_round(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, item:
+     }).collect::<Vec<_>>());
+     let hits = fragments_in(batch, by, at, u64::from(item) ^ now_ms, now_ms);
+     let frags_ms = t.elapsed().as_millis();
+-    let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch), &dead);
++    let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch), &[]);
+     println!("grenade: {item} burst at {} {} {}: {hits} fragments struck in {frags_ms} ms, the blast {struck} bodies in {} ms more", at[0], at[1], at[2], t.elapsed().as_millis() - frags_ms);
+     struck
+ }
+diff --git a/game/src/strike.rs b/game/src/strike.rs
+index c3a3eca..cc207a3 100644
+--- a/game/src/strike.rs
++++ b/game/src/strike.rs
+@@ -3354,7 +3354,7 @@ fn apply_inner(
+             let Placement::Posed(pose) = &t.at else { unreachable!() };
+             if let Some(gear) = crate::grenade::corpse_hits(&tx.read(), t.body, pose, f.at, f.hits, &mut open)? {
+                 *set_off.borrow_mut() = gear;
+-                if f.hits.is_some() && open.is_empty() { return Ok(None) }
++                
+                 postmortem = true;
+             }
+         }
+@@ -3817,7 +3817,7 @@ fn apply_inner(
+         if let Some(t) = &mut timer { t.before_armour(); }
+         let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
+         let inventories = target_items(&r, &placed_bodies)?;
+-        let (armoured, mut worn) = if postmortem && fragments {
++        let (armoured, mut worn) = if false {
+             (vec![None], None)
+         } else {
+             place_armour(&r, &placed_bodies, &inventories, layers)?
+@@ -3974,7 +3974,7 @@ fn apply_inner(
+         let (outcome, clash) = match met {
+             _ if field.is_some() => {
+                 let f = field.unwrap();
+-                let result = if postmortem && fragments {
++                let result = if false {
+                     f.remains(&placed_bodies[0].1, &open)
+                 } else if fragments {
+                     let mass = crate::arms::weight_in(&r, &weapon)?;
