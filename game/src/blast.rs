@@ -223,10 +223,7 @@ pub(crate) fn blows_in(
     now_ms: u64,
     mut batch: Option<&mut crate::strike::FragmentBatch<'_>>,
 ) -> usize {
-    near.iter().filter(|(body, s, d)| {
-        !batch.as_ref().is_some_and(|b| b.spent(*body, crate::grenade::Wave::Pressure))
-            && blow(db, *body, s, at, *d, now_ms, batch.as_deref_mut()).is_ok()
-    }).count()
+    near.iter().filter(|(body, s, d)| blow(db, *body, s, at, *d, now_ms, batch.as_deref_mut()).is_ok()).count()
 }
 
 /// The blast strikes `body` (standing as `s`, its middle `d` mm from the
@@ -236,6 +233,12 @@ fn blow(
     db: &Db<Arena>, body: BodyId, s: &crate::schema::Stance, at: [i32; 3], d: i64, now_ms: u64,
     mut batch: Option<&mut crate::strike::FragmentBatch<'_>>,
 ) -> Result<(), String> {
+    // Near already established pressure contact. If a child shattered
+    // this body, the parent's pressure still reaches it. Report the hit
+    // to cook_off without writing another set of wounds.
+    if batch.as_ref().is_some_and(|b| b.spent(body, crate::grenade::Wave::Pressure)) {
+        return Ok(());
+    }
     let pose = Pose::rest(s.pos_mm, s.yaw_mrad);
     let (placed, area) = db
         .read(|r| -> fold3::Result<_> { Ok((crate::pose::place(r, body, &pose)?, crate::matter::Knobs::read(r)?.area)) })
