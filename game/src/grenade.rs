@@ -395,14 +395,9 @@ fn set_off_in(
 /// reflecting the damage". The bodies the blast struck.
 fn strike_round(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, item: ItemId, at: [i32; 3], near: &crate::blast::Near, now_ms: u64) -> usize {
     let t = std::time::Instant::now();
-    // The pressure front still reaches someone killed by this burst.
-    // A body already dead on entry only needs the fragment field.
-    let dead = batch.db().read(|r| near.iter().filter_map(|(body, ..)| {
-        r.deaths.contains(body).unwrap_or(false).then_some(*body)
-    }).collect::<Vec<_>>());
     let hits = fragments_in(batch, by, at, u64::from(item) ^ now_ms, now_ms);
     let frags_ms = t.elapsed().as_millis();
-    let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch), &dead);
+    let struck = crate::blast::blows_in(batch.db(), near, at, now_ms, Some(batch));
     println!("grenade: {item} burst at {} {} {}: {hits} fragments struck in {frags_ms} ms, the blast {struck} bodies in {} ms more", at[0], at[1], at[2], t.elapsed().as_millis() - frags_ms);
     struck
 }
@@ -785,8 +780,7 @@ fn fragments_in(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, at: [i
         // settle together, with one set of anatomy and armour per fighter.
         let shooter = if by == 0 { body } else { by };
         batch.series(|batch| match batch.field(shooter, body, pose, at, &hits, now_ms) {
-            Ok(true) => struck += n,
-            Ok(false) => {}
+            Ok(()) => struck += n,
             Err(e) => eprintln!("grenade: body {body} fragment field refused: {e}"),
         });
         println!("grenade: {n} fragments selected for body {body}");
@@ -872,10 +866,10 @@ fn exposed(r: &ArenaRead<'_>, belt: &Belt) -> fold3::Result<bool> {
     Ok(!belt.worn.is_empty() || belt.fuse(r)?.is_some_and(|(_, fuse)| fuse.speed_mm_s != DROPPED))
 }
 
-/// None for a living fighter. A corpse can still carry working explosives.
-/// Trace incoming fragments only as far as the first frozen tissue or armour
-/// cell. Pressure sweeps the same horizontal band as the wide landing blow.
-/// Neither path writes additional wounds or creates projectile items.
+/// Capture working explosives on a dead fighter before the strike
+/// detaches their supports. None means the fighter is alive and the
+/// ordinary strike contacts will check the belt. Both use the same
+/// tissue and armour solver.
 pub(crate) fn corpse(
     r: &ArenaRead<'_>,
     body: BodyId,
@@ -883,34 +877,13 @@ pub(crate) fn corpse(
     at: [i32; 3],
     hits: Option<&[([f64; 3], f64)]>,
 ) -> fold3::Result<Option<Vec<Trigger>>> {
-    corpse_hits(r, body, pose, at, hits, &mut Vec::new())
-}
-
-// Contacts for the postmortem field. A plate can transmit pressure
-// at point blank but a blocked fragment never pierces the body or
-// sets off gear beyond the plate.
-pub(crate) struct CorpseHit {
-    pub dir: [f64; 3],
-    pub distance: f64,
-    pub blocked: bool,
-}
-
-pub(crate) fn corpse_hits(
-    r: &ArenaRead<'_>,
-    body: BodyId,
-    pose: &crate::pose::Pose,
-    at: [i32; 3],
-    hits: Option<&[([f64; 3], f64)]>,
-    open: &mut Vec<CorpseHit>,
-) -> fold3::Result<Option<Vec<Trigger>>> {
     use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND, TORSO};
     if r.deaths.get(&body)?.is_none() {
         return Ok(None);
     }
     let held = crate::items::held(r, crate::schema::Holder::Body(body))?;
     let belt = Belt::from_items(body, &held);
-    let armed = exposed(r, &belt)?;
-    if !armed && hits.is_none() {
+    if !exposed(r, &belt)? {
         return Ok(Some(Vec::new()));
     }
     let bones = crate::rig::matrices(pose);
@@ -950,10 +923,6 @@ pub(crate) fn corpse_hits(
             }
         }
         for (&(d, t), stop) in hits.iter().zip(stops) {
-            if stop == t || t < f64::from(crate::fall::DEPTH_MM) && t - stop < f64::from(crate::voxels::VOXEL_MM * 2) {
-                open.push(CorpseHit { dir: d, distance: t, blocked: stop != t });
-            }
-            if !armed { continue; }
             let end = [0, 1, 2].map(|i| start[i] + d[i] * stop);
             if stop == t {
                 let contacts: Vec<_> = cells
@@ -1059,7 +1028,7 @@ mod tests {
         };
         let mut batch = crate::strike::FragmentBatch::new(&db);
         let near = vec![(CLONE, s, 0)];
-        assert_eq!(crate::blast::blows_in(&db, &near, w, T0, Some(&mut batch), &[]), 1);
+        assert_eq!(crate::blast::blows_in(&db, &near, w, T0, Some(&mut batch)), 1);
         assert!(db.read(|r| worn(r, CLONE)).unwrap().is_empty());
     }
 

@@ -3236,7 +3236,7 @@ pub fn apply_landing_at(
     ground: &Ground,
     now_ms: u64,
 ) -> Result<Struck, String> {
-    landing_in(db, body, at, path, span_ms, ground, now_ms, None).map(|s| s.expect("a landing writes its strike"))
+    landing_in(db, body, at, path, span_ms, ground, now_ms, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3249,7 +3249,7 @@ pub(crate) fn landing_in(
     ground: &Ground,
     now_ms: u64,
     batch: Option<(&mut FragmentBatch<'_>, [i32; 3])>,
-) -> Result<Option<Struck>, String> {
+) -> Result<Struck, String> {
     let req = Request {
         attacker: body,
         weapon: FALL.into(),
@@ -3286,7 +3286,6 @@ fn apply_as(
     batch: Option<&mut FragmentBatch<'_>>,
 ) -> Result<Struck, String> {
     apply_inner(db, req, winds, now_ms, roll_pm, live, shot, fall, flail, give_in, reply, batch, None)
-        .map(|s| s.expect("only grenade fields can settle without a strike"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3304,7 +3303,7 @@ fn apply_inner(
     reply: Option<&dyn Fn(&Struck)>,
     mut batch: Option<&mut FragmentBatch<'_>>,
     field: Option<field::Burst<'_>>,
-) -> Result<Option<Struck>, String> {
+) -> Result<Struck, String> {
     // (the flail, slice 3: a head may come back at its own wielder)
     // (crippling: and a body giving in strikes itself)
     check(req, fall.is_some() || flail.is_some() || give_in)?;
@@ -3348,13 +3347,11 @@ fn apply_inner(
         if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
         let mut postmortem = false;
-        let mut open = Vec::new();
         if let Some(f) = field {
             let t = &req.targets[0];
             let Placement::Posed(pose) = &t.at else { unreachable!() };
-            if let Some(gear) = crate::grenade::corpse_hits(&tx.read(), t.body, pose, f.at, f.hits, &mut open)? {
+            if let Some(gear) = crate::grenade::corpse(&tx.read(), t.body, pose, f.at, f.hits)? {
                 *set_off.borrow_mut() = gear;
-                if f.hits.is_some() && open.is_empty() { return Ok(None) }
                 postmortem = true;
             }
         }
@@ -3817,11 +3814,7 @@ fn apply_inner(
         if let Some(t) = &mut timer { t.before_armour(); }
         let layers = batch.as_deref_mut().map(|b| &mut b.target(req.targets[0].body).layers);
         let inventories = target_items(&r, &placed_bodies)?;
-        let (armoured, mut worn) = if postmortem && fragments {
-            (vec![None], None)
-        } else {
-            place_armour(&r, &placed_bodies, &inventories, layers)?
-        };
+        let (armoured, mut worn) = place_armour(&r, &placed_bodies, &inventories, layers)?;
         if let Some(t) = &mut timer { t.placed(); }
         // (the bow, slice 2: an arrow meets armour by the angle rule, and
         // its point plate by `shot.plate_pm`)
@@ -3974,9 +3967,7 @@ fn apply_inner(
         let (outcome, clash) = match met {
             _ if field.is_some() => {
                 let f = field.unwrap();
-                let result = if postmortem && fragments {
-                    f.remains(&placed_bodies[0].1, &open)
-                } else if fragments {
+                let result = if fragments {
                     let mass = crate::arms::weight_in(&r, &weapon)?;
                     let ck = CavityKnobs::from_rules(&rule, false);
                     f.fragments(
@@ -5424,7 +5415,7 @@ fn apply_inner(
             }
         }
         if let Some(t) = &mut timer { t.leaving(); }
-        Ok(Some(Struck {
+        Ok(Struck {
             id: id.raw(),
             removed,
             crushed,
@@ -5437,14 +5428,14 @@ fn apply_inner(
             shoves,
             turned_pm: outcome.trace.turned_at.iter().copied().min().unwrap_or(-1),
             glanced,
-        }))
+        })
     })
     .map_err(|e| match e.rejected::<Refused>() {
         Some(Refused(why)) => why.clone(),
         None => format!("could not apply the strike: {e}"),
     });
     // Fold3 can reject a write after the closure returns. Send only on commit.
-    if let Ok(Some(struck)) = &done {
+    if let Ok(struck) = &done {
         let cost = timer.map(crate::benchstat::StrikeTimer::committed);
         if let Some(batch) = batch.as_deref_mut() {
             batch.rules = cache;
@@ -5461,7 +5452,7 @@ fn apply_inner(
         }
     }
     // A dead carrier still owns its live gear. Only drain the queue once
-    // the writer is released, including for a gear-only pass.
+    // the writer is released.
     if done.is_ok() && !set_off.borrow().is_empty() {
         crate::grenade::chain(db, batch, set_off.into_inner(), now_ms);
     }

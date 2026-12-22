@@ -371,3 +371,80 @@ fn contact_bursts_keep_immediate_deaths_and_tissue_loss_within_ten_percent() {
         assert!(10 * lost.abs_diff(loss) <= loss, "{h} mm, {lost} cells lost vs {loss}");
     }
 }
+
+#[test]
+fn corpse_bursts_keep_tissue_loss_and_piece_counts_at_range() {
+    use duel::{bandage, build, kits};
+    let _guard = BURSTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _field = place::Here::set(place::index_of("field").unwrap());
+    let slight = build::named("slight").unwrap();
+    let kit = kits::KITS.iter().find(|k| k.name == "trooper").unwrap();
+    // The reviewer's corpse2 fixture. An intact body already marked dead
+    // isolates the second strike from what killed the fighter. Compare
+    // tissue removed from that body and detached pieces larger than one cell.
+    // Reference totals on bf8fac9 over ten bearings, per suit and range.
+    for (power, distance, height, cells, pieces) in [
+        (false, 700, 1000, 58_269_usize, 153_usize),
+        (false, 1500, 100, 44_995, 200),
+        (true, 700, 1000, 50_983, 138),
+        (true, 1500, 100, 38_960, 159),
+    ] {
+        let (mut lost, mut detached) = (0_usize, 0_usize);
+        for i in 0..10 {
+            let db = schema::memory();
+            arms::seed(&db).unwrap();
+            for (body, pos) in [(PLAYER, [-14000, 0, -14000]), (CLONE, [0, 0, 3000])] {
+                db.write(|tx| build::write(tx, body, &slight)).unwrap();
+                bodies::spawn(&db, body, "f").unwrap();
+                db.write(|tx| {
+                    kits::arm(tx, body, kit, &slight)?;
+                    bandage::stock(tx, body, bandage::START)?;
+                    grenade::stock(tx, body, grenade::START)?;
+                    tx.stance.upsert(body, standing(pos, 0))
+                })
+                .unwrap();
+            }
+            let belt = db.read(|r| grenade::worn(r, CLONE)).unwrap();
+            let death = schema::Death {
+                attacker: PLAYER, weapon: "x".into(), attack: "shot".into(), variant: "point".into(),
+                cause: schema::Cause::Heart, contact: schema::Contact::Piercing, eye: false,
+                at_ms: 999_000, part: schema::NO_PART, inner: false, how: 0,
+            };
+            db.write(|tx| {
+                for &(_, item) in &belt {
+                    tx.items.remove(&item)?;
+                }
+                if power {
+                    armour::set_suit(tx, CLONE, armour::whole(armour::POWER))?;
+                } else {
+                    armour::undress(tx, CLONE)?;
+                }
+                tx.deaths.upsert(CLONE, death.clone())
+            })
+            .unwrap();
+            let measure = || db.read(|r| {
+                let mut counts = BTreeMap::new();
+                for (k, _) in r.voxels.iter().map(Result::unwrap) {
+                    *counts.entry(k.body).or_insert(0_usize) += 1;
+                }
+                let parts = r.pieces.iter().map(Result::unwrap)
+                    .filter(|(id, p)| p.origin == CLONE && p.kind == schema::Kind::Piece && counts.get(id).copied().unwrap_or(0) > 1)
+                    .count();
+                (counts.get(&CLONE).copied().unwrap_or(0), parts)
+            });
+            let before = measure();
+            let a = i as f64 * 0.62832; // same rounded angle step and truncation as the paired survey
+            let at = [(f64::from(distance) * a.cos()) as i32, height, 3000 + (f64::from(distance) * a.sin()) as i32];
+            let item = db.read(|r| grenade::worn(r, PLAYER)).unwrap()[0].1;
+            grenade::set_off(&db, item, at, 1_010_000 + i * 977).unwrap();
+            assert_eq!(grenade::take_booms(), [at]);
+            assert_eq!(db.read(|r| r.deaths.get(&CLONE)).unwrap(), Some(death));
+            let after = measure();
+            lost += before.0 - after.0;
+            detached += after.1 - before.1;
+        }
+        println!("corpse power={power} range={distance} mm: lost={lost} pieces={detached}");
+        assert!(lost.abs_diff(cells) * 10 <= cells, "power={power} range={distance} cells={lost} vs {cells}");
+        assert!(detached.abs_diff(pieces) * 10 <= pieces, "power={power} range={distance} pieces={detached} vs {pieces}");
+    }
+}

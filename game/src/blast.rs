@@ -213,7 +213,7 @@ pub fn break_place(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64, chec
 /// [`burst`]'s second half: the blast strikes each body `near` it. The
 /// bodies struck.
 pub fn blows(db: &Db<Arena>, near: &Near, at: [i32; 3], now_ms: u64) -> usize {
-    blows_in(db, near, at, now_ms, None, &[])
+    blows_in(db, near, at, now_ms, None)
 }
 
 pub(crate) fn blows_in(
@@ -222,30 +222,24 @@ pub(crate) fn blows_in(
     at: [i32; 3],
     now_ms: u64,
     mut batch: Option<&mut crate::strike::FragmentBatch<'_>>,
-    dead: &[BodyId],
 ) -> usize {
-    near.iter().filter(|(body, s, d)| blow(db, *body, s, at, *d, now_ms, batch.as_deref_mut(), dead.contains(body)).is_ok()).count()
+    near.iter().filter(|(body, s, d)| blow(db, *body, s, at, *d, now_ms, batch.as_deref_mut()).is_ok()).count()
 }
 
 /// The blast strikes `body` (standing as `s`, its middle `d` mm from the
 /// burst at `at`): a wide blunt face across the side that faced the burst,
 /// driven `fall::DEPTH_MM` into it at its middle's height.
-#[allow(clippy::too_many_arguments)]
 fn blow(
     db: &Db<Arena>, body: BodyId, s: &crate::schema::Stance, at: [i32; 3], d: i64, now_ms: u64,
-    mut batch: Option<&mut crate::strike::FragmentBatch<'_>>, dead: bool,
+    mut batch: Option<&mut crate::strike::FragmentBatch<'_>>,
 ) -> Result<(), String> {
     let pose = Pose::rest(s.pos_mm, s.yaw_mrad);
-    // A carrier already dead when the grenade went off only needs
-    // the slot check. A child burst can also remove the last tissue
-    // under a live belt while the parent is waiting to apply pressure.
-    let (placed, area) = if dead {
-        (Vec::new(), 0)
-    } else {
-        db.read(|r| -> fold3::Result<_> { Ok((crate::pose::place(r, body, &pose)?, crate::matter::Knobs::read(r)?.area)) })
-            .map_err(|e| e.to_string())?
-    };
+    let (placed, area) = db
+        .read(|r| -> fold3::Result<_> { Ok((crate::pose::place(r, body, &pose)?, crate::matter::Knobs::read(r)?.area)) })
+        .map_err(|e| e.to_string())?;
     if placed.is_empty() {
+        // A child burst may have removed the last tissue under a
+        // still-equipped belt before the parent pressure front arrives.
         if let Some(b) = batch.as_deref_mut()
             && let Some(gear) = db.read(|r| crate::grenade::corpse(r, body, &pose, at, None)).map_err(|e| e.to_string())?
         {
