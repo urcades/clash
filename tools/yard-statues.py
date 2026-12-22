@@ -250,93 +250,94 @@ def ground(x, z):
 ARM_L = ("lower-left-arm", "left-hand", "left-fingers"); ARM_R = ("lower-right-arm", "right-hand", "right-fingers")
 HAND_L = ("left-hand", "left-fingers"); HAND_R = ("right-hand", "right-fingers")
 
-c("statues: stone copies of the fighters themselves (the man, the woman, the orc, the skeleton),")
-c("posed and worn; carved voxel by voxel, merged into boxes")
-# -- two broken fountains on the court's diagonals, a saint on each pedestal --
-for n, (fx, fz, body, pose, lost, yaw) in enumerate(((-16000, -16000, "woman", "orant", ARM_L, 45), (16000, 16000, "man", "mourn", HAND_L, 225)), 1):
-    g = ground(fx, fz); p = f"fountain-{n}"
-    FH, FT, FHh = 2100, 300, 560
-    gaps = [(-1, 0.25, 0.45), (1, -0.6, -0.35)] if n == 1 else [(0, 0.1, 0.4)]
-    # rim: four walls, each split where it has broken away
-    for side in range(4):
-        segs = [(-FH, FH)]
-        for (s_, a, b) in gaps:
-            if s_ == side - 1 or (s_ == 0 and side == 2):
-                segs = [(lo, hi) for (lo0, hi0) in segs for (lo, hi) in ((lo0, round(a * FH)), (round(b * FH), hi0)) if hi > lo]
-        for j, (u0, u1) in enumerate(segs):
-            if side == 0: bx_ = (fx + u0, fz - FH, fx + u1, fz - FH + FT)
-            elif side == 1: bx_ = (fx + FH - FT, fz + u0, fx + FH, fz + u1)
-            elif side == 2: bx_ = (fx + u0, fz + FH - FT, fx + u1, fz + FH)
-            else: bx_ = (fx - FH, fz + u0, fx - FH + FT, fz + u1)
-            x0, z0, x1, z1 = bx_
-            if side in (1, 3): z0, z1 = max(z0, fz - FH + FT), min(z1, fz + FH - FT)
-            box(f"{p}-rim{side}{j}", "oldstone", x0, g, z0, x1, g + FHh - (60 if j else 0), z1, 1400, FHh - (60 if j else 0), 1400)
-    box(f"{p}-pool", "pool", fx - FH + FT, g, fz - FH + FT, fx + FH - FT, g + 260, fz + FH - FT, 3600, 260, 3600)
-    box(f"{p}-pedestal", "oldstone", fx - 400, g + 260, fz - 400, fx + 400, g + 1300, fz + 400, 800, 520, 800)
-    box(f"{p}-cap", "oldstone", fx - 520, g + 1300, fz - 520, fx + 520, g + 1420, fz + 520, 1040, 120, 1040)
-    statue(f"{p}-saint", body, pose, (fx, g + 1420, fz), yaw, 1.2, lost, gv=GV_FOUNT, wear=0.45, seed=10 + n)
-    # a fallen piece of the rim
-    box(f"{p}-fallen", "oldstone", fx + (FH + 300 if n == 1 else -FH - 900), g, fz - 200, fx + (FH + 900 if n == 1 else -FH - 300), g + 300, fz + 300, 300, 300, 250)
+if __name__ == "__main__":
+    c("statues: stone copies of the fighters themselves (the man, the woman, the orc, the skeleton),")
+    c("posed and worn; carved voxel by voxel, merged into boxes")
+    # -- two broken fountains on the court's diagonals, a saint on each pedestal --
+    for n, (fx, fz, body, pose, lost, yaw) in enumerate(((-16000, -16000, "woman", "orant", ARM_L, 45), (16000, 16000, "man", "mourn", HAND_L, 225)), 1):
+        g = ground(fx, fz); p = f"fountain-{n}"
+        FH, FT, FHh = 2100, 300, 560
+        gaps = [(-1, 0.25, 0.45), (1, -0.6, -0.35)] if n == 1 else [(0, 0.1, 0.4)]
+        # rim: four walls, each split where it has broken away
+        for side in range(4):
+            segs = [(-FH, FH)]
+            for (s_, a, b) in gaps:
+                if s_ == side - 1 or (s_ == 0 and side == 2):
+                    segs = [(lo, hi) for (lo0, hi0) in segs for (lo, hi) in ((lo0, round(a * FH)), (round(b * FH), hi0)) if hi > lo]
+            for j, (u0, u1) in enumerate(segs):
+                if side == 0: bx_ = (fx + u0, fz - FH, fx + u1, fz - FH + FT)
+                elif side == 1: bx_ = (fx + FH - FT, fz + u0, fx + FH, fz + u1)
+                elif side == 2: bx_ = (fx + u0, fz + FH - FT, fx + u1, fz + FH)
+                else: bx_ = (fx - FH, fz + u0, fx - FH + FT, fz + u1)
+                x0, z0, x1, z1 = bx_
+                if side in (1, 3): z0, z1 = max(z0, fz - FH + FT), min(z1, fz + FH - FT)
+                box(f"{p}-rim{side}{j}", "oldstone", x0, g, z0, x1, g + FHh - (60 if j else 0), z1, 1400, FHh - (60 if j else 0), 1400)
+        box(f"{p}-pool", "pool", fx - FH + FT, g, fz - FH + FT, fx + FH - FT, g + 260, fz + FH - FT, 3600, 260, 3600)
+        box(f"{p}-pedestal", "oldstone", fx - 400, g + 260, fz - 400, fx + 400, g + 1300, fz + 400, 800, 520, 800)
+        box(f"{p}-cap", "oldstone", fx - 520, g + 1300, fz - 520, fx + 520, g + 1420, fz + 520, 1040, 120, 1040)
+        statue(f"{p}-saint", body, pose, (fx, g + 1420, fz), yaw, 1.2, lost, gv=GV_FOUNT, wear=0.45, seed=10 + n)
+        # a fallen piece of the rim
+        box(f"{p}-fallen", "oldstone", fx + (FH + 300 if n == 1 else -FH - 900), g, fz - 200, fx + (FH + 900 if n == 1 else -FH - 300), g + 300, fz + 300, 300, 300, 250)
 
-# -- saints in niches along the colonnade under the walkway, worked into the wall --
-FACE = 47500
-reliefs = [("man", "pray", ()), ("woman", "mourn", HAND_L), ("skeleton", "orant", ()), ("woman", "pray", ("head",)),
-           ("man", "orant", ARM_R), ("brute", "mourn", ())]
-k = 0
-for side, (yaw, keep, place) in enumerate((
-        (0, lambda X, Y, Z: Z >= -FACE, lambda u: (u, -FACE + 60)),
-        (180, lambda X, Y, Z: Z < FACE, lambda u: (-u, FACE - 60)),
-        (90, lambda X, Y, Z: X >= -FACE, lambda u: (-FACE + 60, -u)),
-        (-90, lambda X, Y, Z: X < FACE, lambda u: (FACE - 60, u)))):
-    for j, u in enumerate((-33000, -21000, -9000, 9000, 21000, 33000)):
-        body, pose, lost = reliefs[(j + side * 2) % len(reliefs)]
-        x, z = place(u); k += 1; p = f"relief-{k}"
-        # the niche: a plinth, two pilasters, a lintel, standing proud of the wall
-        if side < 2:
-            sz = 1 if side == 0 else -1
-            zf, zb = (-FACE, -FACE + 160) if side == 0 else (FACE - 160, FACE)
-            box(f"{p}-plinth", "oldstone", x - 650, 0, zf, x + 650, 160, zb + (60 if side == 0 else 0), 1300, 160, 220)
-            for sx in (-1, 1): box(f"{p}-pilaster", "oldstone", x + sx * 650 - (160 if sx > 0 else 0), 160, zf, x + sx * 650 + (0 if sx > 0 else 160), 2700, zb, 160, 1270, 160)
-            box(f"{p}-lintel", "oldstone", x - 800, 2700, zf, x + 800, 2950, zb + (40 if side == 0 else 0) - (40 if side == 1 else 0), 1600, 250, 200)
-        else:
-            xf, xb = (-FACE, -FACE + 160) if side == 2 else (FACE - 160, FACE)
-            box(f"{p}-plinth", "oldstone", xf, 0, z - 650, xb + (60 if side == 2 else 0), 160, z + 650, 220, 160, 1300)
-            for sz_ in (-1, 1): box(f"{p}-pilaster", "oldstone", xf, 160, z + sz_ * 650 - (160 if sz_ > 0 else 0), xb, 2700, z + sz_ * 650 + (0 if sz_ > 0 else 160), 160, 1270, 160)
-            box(f"{p}-lintel", "oldstone", xf, 2700, z - 800, xb, 2950, z + 800, 200, 250, 1600)
-        lat = (lambda X, Z, x=x: X - x) if side < 2 else (lambda X, Z, z=z: Z - z)
-        def kp(X, Y, Z, keep=keep, lat=lat): return keep(X, Y, Z) and Y >= 160 and -490 <= lat(X, Z) and lat(X, Z) + GV_NICHE <= 490 and Y + GV_NICHE <= 2700
-        statue(f"{p}-saint", body, pose, (x, 160, z), yaw, 1.12, lost, gv=GV_NICHE, wear=0.5, seed=100 + k, keep=kp)
+    # -- saints in niches along the colonnade under the walkway, worked into the wall --
+    FACE = 47500
+    reliefs = [("man", "pray", ()), ("woman", "mourn", HAND_L), ("skeleton", "orant", ()), ("woman", "pray", ("head",)),
+               ("man", "orant", ARM_R), ("brute", "mourn", ())]
+    k = 0
+    for side, (yaw, keep, place) in enumerate((
+            (0, lambda X, Y, Z: Z >= -FACE, lambda u: (u, -FACE + 60)),
+            (180, lambda X, Y, Z: Z < FACE, lambda u: (-u, FACE - 60)),
+            (90, lambda X, Y, Z: X >= -FACE, lambda u: (-FACE + 60, -u)),
+            (-90, lambda X, Y, Z: X < FACE, lambda u: (FACE - 60, u)))):
+        for j, u in enumerate((-33000, -21000, -9000, 9000, 21000, 33000)):
+            body, pose, lost = reliefs[(j + side * 2) % len(reliefs)]
+            x, z = place(u); k += 1; p = f"relief-{k}"
+            # the niche: a plinth, two pilasters, a lintel, standing proud of the wall
+            if side < 2:
+                sz = 1 if side == 0 else -1
+                zf, zb = (-FACE, -FACE + 160) if side == 0 else (FACE - 160, FACE)
+                box(f"{p}-plinth", "oldstone", x - 650, 0, zf, x + 650, 160, zb + (60 if side == 0 else 0), 1300, 160, 220)
+                for sx in (-1, 1): box(f"{p}-pilaster", "oldstone", x + sx * 650 - (160 if sx > 0 else 0), 160, zf, x + sx * 650 + (0 if sx > 0 else 160), 2700, zb, 160, 1270, 160)
+                box(f"{p}-lintel", "oldstone", x - 800, 2700, zf, x + 800, 2950, zb + (40 if side == 0 else 0) - (40 if side == 1 else 0), 1600, 250, 200)
+            else:
+                xf, xb = (-FACE, -FACE + 160) if side == 2 else (FACE - 160, FACE)
+                box(f"{p}-plinth", "oldstone", xf, 0, z - 650, xb + (60 if side == 2 else 0), 160, z + 650, 220, 160, 1300)
+                for sz_ in (-1, 1): box(f"{p}-pilaster", "oldstone", xf, 160, z + sz_ * 650 - (160 if sz_ > 0 else 0), xb, 2700, z + sz_ * 650 + (0 if sz_ > 0 else 160), 160, 1270, 160)
+                box(f"{p}-lintel", "oldstone", xf, 2700, z - 800, xb, 2950, z + 800, 200, 250, 1600)
+            lat = (lambda X, Z, x=x: X - x) if side < 2 else (lambda X, Z, z=z: Z - z)
+            def kp(X, Y, Z, keep=keep, lat=lat): return keep(X, Y, Z) and Y >= 160 and -490 <= lat(X, Z) and lat(X, Z) + GV_NICHE <= 490 and Y + GV_NICHE <= 2700
+            statue(f"{p}-saint", body, pose, (x, 160, z), yaw, 1.12, lost, gv=GV_NICHE, wear=0.5, seed=100 + k, keep=kp)
 
-# -- life-size figures standing on the terrace: a player could take them for one, or stand among them --
-for n, (x, z, body, pose, lost) in enumerate(((12000, -42250, "man", "guard", ()), (-12000, 42250, "brute", "guard", ARM_L),
-                                              (-42250, -12000, "woman", "point", ()), (42250, 12000, "skeleton", "rest", ())), 1):
-    yaw = round(math.degrees(math.atan2(-x, -z)) / 90) * 90  # square to the court: a turned body merges into far fewer boxes
-    statue(f"figure-{n}", body, pose, (x, ground(x, z), z), yaw, 1.0, lost, gv=GV_FIG, wear=0.3, seed=200 + n)
+    # -- life-size figures standing on the terrace: a player could take them for one, or stand among them --
+    for n, (x, z, body, pose, lost) in enumerate(((12000, -42250, "man", "guard", ()), (-12000, 42250, "brute", "guard", ARM_L),
+                                                  (-42250, -12000, "woman", "point", ()), (42250, 12000, "skeleton", "rest", ())), 1):
+        yaw = round(math.degrees(math.atan2(-x, -z)) / 90) * 90  # square to the court: a turned body merges into far fewer boxes
+        statue(f"figure-{n}", body, pose, (x, ground(x, z), z), yaw, 1.0, lost, gv=GV_FIG, wear=0.3, seed=200 + n)
 
-# -- a giant orc sinking into the court on the other diagonals, to the thighs --
-for n, (x, z) in enumerate(((-16000, 16000), (16000, -16000)), 1):
-    g = ground(x, z)
-    statue(f"sinking-{n}", "brute", "guard" if n == 1 else "point", (x, g, z), math.degrees(math.atan2(-x, -z)), 1.6,
-           ARM_R if n == 1 else ("head",), gv=GV_GIANT, wear=0.55, seed=300 + n, sink=700, tilt=(6, 0, -7 if n == 1 else 5),
-           keep=lambda X, Y, Z, g=g: Y >= g, center=True)
+    # -- a giant orc sinking into the court on the other diagonals, to the thighs --
+    for n, (x, z) in enumerate(((-16000, 16000), (16000, -16000)), 1):
+        g = ground(x, z)
+        statue(f"sinking-{n}", "brute", "guard" if n == 1 else "point", (x, g, z), math.degrees(math.atan2(-x, -z)), 1.6,
+               ARM_R if n == 1 else ("head",), gv=GV_GIANT, wear=0.55, seed=300 + n, sink=700, tilt=(6, 0, -7 if n == 1 else 5),
+               keep=lambda X, Y, Z, g=g: Y >= g, center=True)
 
-# -- two toppled orcs on their backs, heads broken off and lying beside them --
-for n, (x, z, yaw) in enumerate(((-22000, -8000, 90), (22000, 8000, -90)), 1):
-    g = ground(x, z)
-    statue(f"toppled-{n}", "brute", "fallen", (x, g, z), yaw, 1.35, ("head",) + (ARM_R if n == 1 else ()), gv=GV_GIANT, wear=0.5, seed=400 + n,
-           tilt=(-90, 0, 0), center=True)
-    hx, hz = (x + (1400 if n == 1 else -1400), z + (900 if n == 1 else -900))
-    lost = tuple(p["id"] for p in BODIES["brute"] if p["id"] != "head")
-    statue(f"toppled-{n}-head", "brute", "rest", (hx, g, hz), yaw + 60, 1.35, lost, gv=GV_GIANT, wear=0.4, seed=410 + n, tilt=(70, 0, 30), sink=60,
-           keep=lambda X, Y, Z, g=g: Y >= g, center=True)
+    # -- two toppled orcs on their backs, heads broken off and lying beside them --
+    for n, (x, z, yaw) in enumerate(((-22000, -8000, 90), (22000, 8000, -90)), 1):
+        g = ground(x, z)
+        statue(f"toppled-{n}", "brute", "fallen", (x, g, z), yaw, 1.35, ("head",) + (ARM_R if n == 1 else ()), gv=GV_GIANT, wear=0.5, seed=400 + n,
+               tilt=(-90, 0, 0), center=True)
+        hx, hz = (x + (1400 if n == 1 else -1400), z + (900 if n == 1 else -900))
+        lost = tuple(p["id"] for p in BODIES["brute"] if p["id"] != "head")
+        statue(f"toppled-{n}-head", "brute", "rest", (hx, g, hz), yaw + 60, 1.35, lost, gv=GV_GIANT, wear=0.4, seed=410 + n, tilt=(70, 0, 30), sink=60,
+               keep=lambda X, Y, Z, g=g: Y >= g, center=True)
 
-# -- two great heads half sunk in the court --
-for n, (x, z, body) in enumerate(((-10000, -26000, "man"), (10000, 26000, "skeleton")), 1):
-    g = ground(x, z)
-    lost = tuple(p["id"] for p in BODIES[body] if p["id"] != "head")
-    statue(f"great-head-{n}", body, "rest", (x, g, z), math.degrees(math.atan2(-x, -z)), 7.0, lost, gv=GV_HEAD, wear=0.6, seed=500 + n,
-           tilt=(24, 0, 18 if n == 1 else -22), sink=520, keep=lambda X, Y, Z, g=g: Y >= g, center=True)
-c(f"(statues: {STATUE_COUNT[0]} boxes, {STATUE_COUNT[1]} voxels)")
+    # -- two great heads half sunk in the court --
+    for n, (x, z, body) in enumerate(((-10000, -26000, "man"), (10000, 26000, "skeleton")), 1):
+        g = ground(x, z)
+        lost = tuple(p["id"] for p in BODIES[body] if p["id"] != "head")
+        statue(f"great-head-{n}", body, "rest", (x, g, z), math.degrees(math.atan2(-x, -z)), 7.0, lost, gv=GV_HEAD, wear=0.6, seed=500 + n,
+               tilt=(24, 0, 18 if n == 1 else -22), sink=520, keep=lambda X, Y, Z, g=g: Y >= g, center=True)
+    c(f"(statues: {STATUE_COUNT[0]} boxes, {STATUE_COUNT[1]} voxels)")
 
 
 HEADER = """# The yard's statues (Ed, 2026-12-17, from the viewer "The yard, worn"),
@@ -349,4 +350,5 @@ def write(path):
     open(path, "w").write(HEADER + "\n".join(OUT) + "\n")
     print(f"{path}: {STATUE_COUNT[0]} statue boxes, {sum(l.startswith('box ') for l in OUT)} boxes", file=sys.stderr)
 
-write(sys.argv[1] if len(sys.argv) > 1 else "game/models/yard-statues.txt")
+if __name__ == "__main__":
+    write(sys.argv[1] if len(sys.argv) > 1 else "game/models/yard-statues.txt")
