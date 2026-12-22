@@ -209,6 +209,7 @@ whole yet.
 | #230 | Rounds in flight skip ranges of a body's voxels they cannot reach (`contact::FlightIndex`), with the same hits as before; core.wasm rebuilt | live, gen 124 |
 | #231 | Bots looking for cover or high ground score the spots first and trace sight lines best first; same choice | live, gen 124 |
 | #233 | Map building in the page marks ground cuts once and emits masonry without temporary arrays; all eight places build the same blocks. The Tower gains only about 7% | live, gen 124 |
+| #237 | A bot helper that restarts copies a saved walking map of the undamaged place and replays the damage onto it, instead of building it again (ms rather than 1 to 3.5 s after ordinary damage). Three places are kept, about 30 MB. The first start still pays for a full build | merged, deploy under way |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
