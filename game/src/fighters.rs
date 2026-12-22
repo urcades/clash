@@ -311,21 +311,29 @@ pub fn lay_down(db: &Db<Arena>, body: BodyId, corpse: &Pose, now_ms: u64) -> Res
     .map_err(|e| said(e, "lay the fighter down"))
 }
 
-/// (Deathmatch, slice 3) Body `body` laid down in this transaction as a
-/// corpse in `corpse` (dead or not: a deathmatch body whose page left
-/// falls where it stands), as [`lay_down`] lays one, then [`unmake`].
+/// Lay a corpse in the settled pose supplied by the page or the test aid.
 pub(crate) fn lay_in(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Pose, now_ms: u64) -> fold3::Result<()> {
-    {
-        let corpse = corpse.clone().clamped();
-        let corpse = &corpse;
-        let id = bodies::new_body(tx)?;
-        crate::respawn::lay_corpse(tx, body, id, corpse, now_ms)?;
-        crate::harms::move_to(tx, body, id)?;
-        crate::armour::to_corpse(tx, body, id)?;
-        crate::shot::to_corpse(tx, body, id)?;
-        crate::respawn::drop_belongings(tx, body, &corpse, now_ms)?;
-        unmake(tx, body)
-    }
+    lay_with_rest(tx, body, corpse, now_ms, true)
+}
+
+/// A match can retire a fighter before its fall, including a bot at the
+/// instant of death or a disconnected player. The last pose is the start
+/// of that fall when its root is closer to vertical than horizontal.
+/// Yaw leaves the vertical component of the root's up vector unchanged.
+pub(crate) fn lay_in_match(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Pose, now_ms: u64) -> fold3::Result<()> {
+    let up = (f64::from(corpse.pitch_mrad) / 1000.0).cos() * (f64::from(corpse.roll_mrad) / 1000.0).cos();
+    lay_with_rest(tx, body, corpse, now_ms, up.abs() <= std::f64::consts::FRAC_1_SQRT_2)
+}
+
+fn lay_with_rest(tx: &mut ArenaWrite<'_>, body: BodyId, corpse: &Pose, now_ms: u64, rested: bool) -> fold3::Result<()> {
+    let corpse = corpse.clamped();
+    let id = bodies::new_body(tx)?;
+    crate::respawn::lay_corpse(tx, body, id, &corpse, now_ms, rested)?;
+    crate::harms::move_to(tx, body, id)?;
+    crate::armour::to_corpse(tx, body, id)?;
+    crate::shot::to_corpse(tx, body, id)?;
+    crate::respawn::drop_belongings(tx, body, &corpse, now_ms)?;
+    unmake(tx, body)
 }
 
 /// (Deathmatch, slice 5) Body `body` laid down as a corpse in `corpse`

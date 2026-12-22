@@ -75,6 +75,7 @@ pub fn blade(p: V3, v: V3, len: f64) -> Blade {
 /// takes it (the least; the first body of equals); None for none.
 pub fn touches(steps: &[(State, State)], len: f64, bodies: &[(V3, f64, &Body)], reach: &Reach, out: &mut Vec<Option<(f64, usize)>>) {
     out.clear();
+    let mut indices = Vec::new();
     for (from, to) in steps {
         let (a, b) = (blade(from.p, from.v, len), blade(to.p, to.v, len));
         let samples = [a, b];
@@ -83,7 +84,18 @@ pub fn touches(steps: &[(State, State)], len: f64, bodies: &[(V3, f64, &Body)], 
             if !contact::is_near(&samples, c, r, reach) {
                 continue;
             }
-            let u = contact::first_touch(Some(&a), &b, body, reach, true);
+            // Tiny pieces are cheaper to scan. For larger bodies one
+            // index serves every close pass of this flight, including
+            // turns in wind and water, until the next placement.
+            let u = if body.count < 256 {
+                contact::first_touch(Some(&a), &b, body, reach, true)
+            } else {
+                if indices.is_empty() {
+                    indices.resize_with(bodies.len(), || None);
+                }
+                let index = indices[i].get_or_insert_with(|| contact::FlightIndex::new(body));
+                index.first_touch(&a, &b, reach)
+            };
             if u >= 0.0 && hit.is_none_or(|h| u < h.0) {
                 hit = Some((u, i));
             }
