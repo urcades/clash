@@ -8,6 +8,7 @@ use crate::fxhash::{FxMap, FxSet};
 
 use fold3::schema::Db;
 
+mod field;
 mod fragment_armour;
 mod fragment_debris;
 mod fragment_rules;
@@ -795,7 +796,16 @@ fn resolve_halted(
     debug_assert!((850..=1150).contains(&roll_pm), "roll {roll_pm}");
     debug_assert!((0..=1000).contains(&charge_pm), "charge {charge_pm}");
     let start = start_momentum(weapon, attack, speed_mm_s, roll_pm, charge_pm, knobs);
-    let mut outcome = Outcome {
+    let path = &path[..path.len().min(MAX_SAMPLES)];
+    if path.len() < 2 {
+        return (empty_outcome(start), false);
+    }
+    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids, worn);
+    resolve_contacts(groups, path, weapon, materials, knobs, halt, keen, worn, start, met, instants)
+}
+
+fn empty_outcome(start: i64) -> Outcome {
+    Outcome {
         effects: Vec::new(),
         contacts: Vec::new(),
         momentum: units(start),
@@ -814,13 +824,19 @@ fn resolve_halted(
         angles: Vec::new(),
         blunt_in: Vec::new(),
         trace: Trace::default(),
-    };
-    let path = &path[..path.len().min(MAX_SAMPLES)];
-    if path.len() < 2 {
-        return (outcome, false);
     }
+}
 
-    let (met, instants) = meetings_with_grids(groups, path, weapon, knobs.thrust_cos, arm, grids, worn);
+// Hand grenades supply their own contact fields. Everything from material
+// resistance and armour incidence onward uses the same rules as other blows.
+#[allow(clippy::too_many_arguments)]
+fn resolve_contacts(
+    groups: &[Group<'_>], path: &[Sample], weapon: &Weapon,
+    materials: &dyn Fn(BodyId, Tissue) -> Material, knobs: &Knobs,
+    halt: Option<Halt>, keen: Option<&dyn Fn(i32) -> i64>, worn: Option<&Worn>,
+    start: i64, met: Vec<Met>, instants: Vec<Instant>,
+) -> (Outcome, bool) {
+    let mut outcome = empty_outcome(start);
     // each group's entry in `outcome.per_body`, once it is met
     let mut slot: Vec<Option<usize>> = vec![None; groups.len()];
     // how much of the edge is cutting at once: the voxels of one body first
@@ -1673,14 +1689,21 @@ fn meetings_with_grids(
     let size = f64::from(VOXEL_MM);
     let grow = weapon.zones.iter().map(zone_grow).fold(size / 2.0, f64::max);
     if grow >= 4.0 * size {
-        scan_meetings::<true>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+        scan_meetings::<true>(groups, path, weapon, thrust_cos, arm, cached.map(GridSource::Check), worn, grow)
     } else {
-        scan_meetings::<false>(groups, path, weapon, thrust_cos, arm, cached, worn, grow)
+        scan_meetings::<false>(groups, path, weapon, thrust_cos, arm, cached.map(GridSource::Check), worn, grow)
     }
 }
 
 fn zone_grow(z: &crate::schema::Zone) -> f64 {
     f64::from(VOXEL_MM) / 2.0 + f64::from(z.half_thickness_mm.max(0))
+}
+
+// A field reuses a single immutable pose throughout its transaction.
+// Between strikes the underlying cell layout must always be checked.
+enum GridSource<'a> {
+    Check(&'a mut [ContactGrid; 2]),
+    Prepared([&'a [Option<BoneGrid>]; 2]),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1690,7 +1713,7 @@ fn scan_meetings<const PRUNE: bool>(
     weapon: &Weapon,
     thrust_cos: i64,
     arm: Option<&Arm>,
-    mut cached: Option<&mut [ContactGrid; 2]>,
+    mut cached: Option<GridSource<'_>>,
     worn: Option<&Worn>,
     grow: f64,
 ) -> (Vec<Met>, Vec<Instant>) {
@@ -1893,8 +1916,9 @@ fn scan_meetings<const PRUNE: bool>(
             continue;
         }
         let uncached;
-        let grids = match cached.as_deref_mut() {
-            Some(layers) => layers[layer].get(placed),
+        let grids = match cached.as_mut() {
+            Some(GridSource::Check(layers)) => layers[layer].get(placed),
+            Some(GridSource::Prepared(layers)) => layers[layer],
             None => {
                 uncached = BoneGrid::all(placed);
                 &uncached
@@ -3145,6 +3169,7 @@ impl<'db> FragmentBatch<'db> {
         &mut self.targets.last_mut().unwrap().1
     }
 
+    #[cfg(test)]
     pub(crate) fn strike(&mut self, frag: ItemId, req: &Request, now_ms: u64) -> Result<(), String> {
         apply_as(self.db, req, &Winds::full(), now_ms, 1000, false, Some(frag), None, None, true, None, Some(self)).map(|_| ())
     }
@@ -3223,7 +3248,7 @@ pub(crate) fn landing_in(
     span_ms: i32,
     ground: &Ground,
     now_ms: u64,
-    batch: Option<&mut FragmentBatch<'_>>,
+    batch: Option<(&mut FragmentBatch<'_>, [i32; 3])>,
 ) -> Result<Struck, String> {
     let req = Request {
         attacker: body,
@@ -3239,7 +3264,8 @@ pub(crate) fn landing_in(
         weapons: Vec::new(),
         hand: None,
     };
-    apply_as(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, batch)
+    let (batch, field) = batch.map(|(b, at)| (b, field::Burst { at, hits: None })).unzip();
+    apply_inner(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, batch, field)
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
@@ -3257,7 +3283,26 @@ fn apply_as(
     flail: Option<FlailBlow<'_>>,
     give_in: bool,
     reply: Option<&dyn Fn(&Struck)>,
+    batch: Option<&mut FragmentBatch<'_>>,
+) -> Result<Struck, String> {
+    apply_inner(db, req, winds, now_ms, roll_pm, live, shot, fall, flail, give_in, reply, batch, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_inner(
+    db: &Db<Arena>,
+    req: &Request,
+    winds: &Winds,
+    now_ms: u64,
+    roll_pm: i32,
+    live: bool,
+    shot: Option<ItemId>,
+    fall: Option<&Ground>,
+    flail: Option<FlailBlow<'_>>,
+    give_in: bool,
+    reply: Option<&dyn Fn(&Struck)>,
     mut batch: Option<&mut FragmentBatch<'_>>,
+    field: Option<field::Burst<'_>>,
 ) -> Result<Struck, String> {
     // (the flail, slice 3: a head may come back at its own wielder)
     // (crippling: and a body giving in strikes itself)
@@ -3273,7 +3318,8 @@ fn apply_as(
     // arrow; and whether a point leads it)
     // (firearms, slice 1: a round is neither: a shot of its own, its point
     // leading)
-    let round_shot = shot.is_some() && crate::gun::is_round(&req.weapon);
+    let fragments = field.is_some_and(|f| f.hits.is_some());
+    let round_shot = fragments || shot.is_some() && crate::gun::is_round(&req.weapon);
     // (modern guns, slice 2a: an energy bolt sears: its wound is burnt, so
     // it opens no bleeding wound, what it crushes is charred, and it never
     // lodges: it is spent where it met)
@@ -3292,7 +3338,7 @@ fn apply_as(
     // (deeper cuts, slice 1: the blow log's line, printed once committed)
     let mut line: Option<String> = None;
     // (crippling, round 2: the hand grenades the blow sets off, once written)
-    let set_off: std::cell::RefCell<Vec<(ItemId, [i32; 3])>> = std::cell::RefCell::new(Vec::new());
+    let set_off: std::cell::RefCell<Vec<crate::grenade::Trigger>> = std::cell::RefCell::new(Vec::new());
     let mut timer = crate::benchstat::StrikeTimer::start();
     // An aborted write does not spend its epoch. Return the rules to this
     // batch only after Fold3 confirms the strike event committed.
@@ -3300,6 +3346,15 @@ fn apply_as(
     let done = db.write(|tx| {
         if let Some(t) = &mut timer { t.entered(); }
         set_off.borrow_mut().clear();
+        let mut postmortem = false;
+        if let Some(f) = field {
+            let t = &req.targets[0];
+            let Placement::Posed(pose) = &t.at else { unreachable!() };
+            if let Some(gear) = crate::grenade::corpse(&tx.read(), t.body, pose, f.at, f.hits)? {
+                *set_off.borrow_mut() = gear;
+                postmortem = true;
+            }
+        }
         let rules = fragment_rules::Rules::for_strike(&mut cache, tx)?;
         let values = rules.values.as_slice();
         let rule = |key: &str| tuning::snapshot_value(values, key);
@@ -3437,7 +3492,7 @@ fn apply_as(
         // the striking item, from the named hand or found by its name
         // (the bow: a shot's is its arrow, in flight, loosed by the
         // attacker)
-        let striking = if fall.is_some() {
+        let striking = if fall.is_some() || fragments {
             Striking {
                 item: None,
                 hands: Vec::new(),
@@ -3591,6 +3646,10 @@ fn apply_as(
         } else if let Some(g) = fall {
             // (the arena, slice 2: the landing's, judged by `crate::fall`)
             Some(g.units)
+        } else if fragments {
+            let mass = crate::arms::weight_in(&r, &weapon)?;
+            let speed = field.unwrap().leading_speed();
+            Some(field::units_for(mass, speed, rule("force.fast_mm_s") / 1000))
         } else if live {
             Some(live_blow(&r, req, &weapon, grip, now_ms)?)
         } else if thrown {
@@ -3802,7 +3861,7 @@ fn apply_as(
         // (a landing meets no weapon: the body's own are not in its way)
         // (the flail, slice 3: nor a head come back at its own wielder)
         let own_head = flail.is_some() && req.targets.iter().any(|t| t.body == req.attacker);
-        let met = if fall.is_some() || own_head {
+        let met = if fall.is_some() || fragments || own_head {
             None
         } else {
             first_weapon_met(tx, req, &posed, &weapon, batch.is_some().then_some(&inventories))?
@@ -3903,7 +3962,25 @@ fn apply_as(
         let mut in_shield: Option<crate::shot::Fate> = None;
         // (deeper cuts, slice 1: the weapon the blow met, for the blow log)
         let mut met_note: Option<crate::blowlog::Met> = None;
+        let mut grazes = Vec::new();
+        let mut incoming = Vec::new();
         let (outcome, clash) = match met {
+            _ if field.is_some() => {
+                let f = field.unwrap();
+                let result = if fragments {
+                    let mass = crate::arms::weight_in(&r, &weapon)?;
+                    let ck = CavityKnobs::from_rules(&rule, false);
+                    f.fragments(
+                        tx, req, &posed, &inventories, &placed_bodies, &armoured, &groups,
+                        &weapon, &material_of, &knobs, worn.as_ref(), &ck, mass,
+                        rule("armour.shatter_mm") as f64 / 1000.0, &mut grazes, &mut incoming,
+                        &mut batch.as_deref_mut().unwrap().target(req.targets[0].body).grids,
+                    )?
+                } else {
+                    carve(None).0
+                };
+                (result, None)
+            }
             // (the flail, slice 4: the chain wrapped a weapon or a shield:
             // the head goes on round and lands (its blow already held to
             // what it kept), and that guard takes the chain's pull,
@@ -4236,18 +4313,8 @@ fn apply_as(
         // and tears the tissue round its track; spent, it stops there; one
         // that plate stopped hands the body behind a blow)
         let mut round_stopped = false;
-        if round_shot {
-            let ck = CavityKnobs {
-                fast_mm_s: rule("force.fast_mm_s") / 1000,
-                drag_pm: rule("shot.tissue_drag_pm"),
-                cavity_mj: rule("shot.cavity_j"),
-                neck_mm: rule("shot.neck_mm") / 1000,
-                hollow_pm: if crate::gun::hollow(&req.weapon) { rule("gun.hollow_pm") } else { 1000 }, // (slice 3: a rifle round is jacketed)
-                head_pm: rule("shot.head_cavity_pm"),
-                exit_pm: rule("shot.exit_pm"),
-                fragments: rule("shot.fragments"),
-                fragment_pm: rule("shot.fragment_pm"),
-            };
+        if round_shot && !fragments {
+            let ck = CavityKnobs::from_rules(&rule, crate::gun::hollow(&req.weapon));
             let mass_g = crate::arms::weight_in(&r, &weapon)?;
             let speed = path_speed(&req.path, req.span_ms);
             round_stopped = round_cavity(&mut outcome, &placed_bodies, mass_g, speed, &ck);
@@ -4524,7 +4591,9 @@ fn apply_as(
                     origin,
                     cells,
                 };
-                let (split, gone, made) = freed.commit(tx, req, &outcome, sever_knobs, now_ms, &mut tissue)?;
+                let (split, gone, made) = freed.commit(
+                    tx, req, &outcome, sever_knobs, now_ms, &mut tissue, field.filter(|_| fragments).map(|f| f.at),
+                )?;
                 removed += gone;
                 // (the bow: an arrow lodged in it goes with its part)
                 let lodged = &inventories[body].lodged;
@@ -4572,6 +4641,9 @@ fn apply_as(
                 // where it first met the body)
                 let body_first = first_met_in(&outcome, *body);
                 let blade_of = |part: PartIx| {
+                    if fragments && let Some((_, v)) = incoming.iter().find(|(p, _)| *p == part).or(incoming.first()) {
+                        return *v;
+                    }
                     outcome
                         .parts_met_in
                         .iter()
@@ -4597,6 +4669,7 @@ fn apply_as(
                     now_ms,
                     bleed,
                     (req.attacker, &req.weapon),
+                    !postmortem || !fragments,
                 )?;
                 }
                 // a stored piece that was cut lies where the strike saw it
@@ -4765,7 +4838,7 @@ fn apply_as(
         // a struck body's with any blow that lands; an edge or a point that
         // removes flesh under a band cuts it; a blow near a belt's roll
         // knocks it off (blunt) or ruins it
-        if shot.is_none() {
+        if shot.is_none() && !fragments {
             crate::bandage::interrupt(tx, req.attacker)?;
         }
         for body in &struck_bodies {
@@ -4812,7 +4885,7 @@ fn apply_as(
         // (crippling, round 2) a blow near a worn hand grenade, or on a hand
         // holding one with its pin out, sets it off
         for (body, placed, _, _) in &placed_bodies {
-            if crate::schema::is_loose(*body) {
+            if postmortem || crate::schema::is_loose(*body) {
                 continue;
             }
             // Only the belt and hands can meet a grenade. pose::place
@@ -4833,7 +4906,9 @@ fn apply_as(
                 continue;
             }
             for hit in crate::grenade::hit_on_belt(&tx.read(), &inventories[body].grenades, &contacts)? {
-                set_off.borrow_mut().push(hit);
+                if let Some(trigger) = crate::grenade::Trigger::capture(&tx.read(), hit)? {
+                    set_off.borrow_mut().push(trigger);
+                }
             }
         }
         if shot.is_some() {
@@ -4845,18 +4920,21 @@ fn apply_as(
             };
             let tips: Vec<[f64; 3]> = req.path[..=upto.min(last)].iter().map(|p| p.tip.map(f64::from)).collect();
             for (body, _, bones, _) in &placed_bodies {
-                for hit in crate::grenade::grazed_on_belt(&inventories[body].grenades, bones, &tips) {
-                    if !set_off.borrow().iter().any(|(i, _)| *i == hit.0) {
-                        set_off.borrow_mut().push(hit);
-                    }
-                }
+                grazes.extend(crate::grenade::grazed_on_belt(&inventories[body].grenades, bones, &tips));
+            }
+        }
+        for hit in grazes {
+            if !set_off.borrow().iter().any(|t| t.item == hit.0)
+                && let Some(trigger) = crate::grenade::Trigger::capture(&tx.read(), hit)?
+            {
+                set_off.borrow_mut().push(trigger);
             }
         }
         // (the bow, slice 3) a blow whose path crosses a lodged shaft snaps
         // it there (the shaft falls as debris, the head stays in) and tears
         // its wound (below, once the wounds are written)
         let mut torn: Vec<(BodyId, crate::lodged::In)> = Vec::new();
-        if shot.is_none() {
+        if shot.is_none() && !fragments {
             let last = req.path.len().saturating_sub(1);
             let upto = if outcome.stopped_pm >= 0 {
                 ((i64::from(outcome.stopped_pm) * last as i64 + 999) / 1000).clamp(0, last as i64) as usize
@@ -4986,6 +5064,7 @@ fn apply_as(
         // weapon, a lit arrow or a thrown torch) burns each body where it
         // touched; a thrown oil pot splashes it and breaks
         let burner = match shot {
+            None if field.is_some() => None,
             Some(item) => Some(item),
             None => tx.holds.get(&(req.attacker, req.hand.unwrap_or(crate::bodies::RIGHT)))?,
         };
@@ -5146,7 +5225,7 @@ fn apply_as(
         // (stats and builds, slice 3: a blow that landed or met a weapon
         // grows the striker's muscle, and the muscle of the body whose
         // weapon met it; only in a life, `growth::grow`)
-        if fall.is_none() && (outcome.momentum.saturating_sub(outcome.left) > 0 || clash.is_some()) {
+        if !postmortem && fall.is_none() && (outcome.momentum.saturating_sub(outcome.left) > 0 || clash.is_some()) {
             crate::growth::blow(tx, req.attacker)?;
         }
         if let Some((c, ..)) = &clash {
@@ -5154,7 +5233,7 @@ fn apply_as(
         }
         // the attacker's own clash has run out (it struck); a swing a clash
         // stopped, the defender's or this one, waits out its recovery
-        if fall.is_none() && tx.read().clashes.get(&req.attacker)?.is_some() {
+        if !postmortem && fall.is_none() && tx.read().clashes.get(&req.attacker)?.is_some() {
             tx.clashes.remove(&req.attacker)?;
         }
         let mut opened_until = None;
@@ -5371,10 +5450,11 @@ fn apply_as(
         if let Some(line) = line {
             crate::blowlog::write(&line);
         }
-        let grenades = set_off.into_inner();
-        if !grenades.is_empty() {
-            crate::grenade::chain(db, batch, grenades, now_ms);
-        }
+    }
+    // A dead carrier still owns its live gear. Only drain the queue once
+    // the writer is released.
+    if done.is_ok() && !set_off.borrow().is_empty() {
+        crate::grenade::chain(db, batch, set_off.into_inner(), now_ms);
     }
     done
 }
@@ -5793,6 +5873,22 @@ struct CavityKnobs {
     /// ...tearing this per mille of what the bone took from it (over
     /// 1000: the bone's own mass flung on).
     fragment_pm: i64,
+}
+
+impl CavityKnobs {
+    fn from_rules(rule: &dyn Fn(&str) -> i64, hollow: bool) -> Self {
+        CavityKnobs {
+            fast_mm_s: rule("force.fast_mm_s") / 1000,
+            drag_pm: rule("shot.tissue_drag_pm"),
+            cavity_mj: rule("shot.cavity_j"),
+            neck_mm: rule("shot.neck_mm") / 1000,
+            hollow_pm: if hollow { rule("gun.hollow_pm") } else { 1000 }, // (slice 3: a rifle round is jacketed)
+            head_pm: rule("shot.head_cavity_pm"),
+            exit_pm: rule("shot.exit_pm"),
+            fragments: rule("shot.fragments"),
+            fragment_pm: rule("shot.fragment_pm"),
+        }
+    }
 }
 
 /// The fastest the tip goes over a step of `path` (over `span_ms`), mm/s.
@@ -7586,6 +7682,7 @@ const STILL: [i32; 7] = [0, 0, 0, 0, 0, 0, 10000];
 /// transform it takes (the body's own pose and the identity for a posed
 /// body; a piece's kept pose and the transform the strike sent for it),
 /// and which group of the body stays.
+#[derive(Clone)]
 struct Origin {
     frozen: Vec<i32>,
     at: [i32; 7],
@@ -7671,6 +7768,7 @@ impl Freed<'_> {
         knobs: &SeverKnobs,
         now_ms: u64,
         tissue: &mut Vec<(VoxelKey, Option<VoxelRow>)>,
+        burst: Option<[i32; 3]>,
     ) -> fold3::Result<(sever::Split, u32, Vec<(BodyId, Vec<VoxelKey>)>)> {
         let cells = self.cells;
         // skin holds in a row nothing has been taken from (against the
@@ -7750,7 +7848,13 @@ impl Freed<'_> {
             if kind != crate::creature::HUMAN {
                 tx.profiles.upsert(id, crate::schema::Profile { kind, ..Default::default() })?;
             }
-            let vel = start_velocity(blade, left, &world_of(group), &rest, knobs);
+            let piece = world_of(group);
+            // A field has no single blade. Fling each piece radially.
+            let direction = match burst {
+                Some(at) => centroid(&piece).map_or(blade, |c| [0, 1, 2].map(|k| c[k] - f64::from(at[k]))),
+                None => blade,
+            };
+            let vel = start_velocity(direction, left, &piece, &rest, knobs);
             tx.pieces.upsert(
                 id,
                 PieceRow {
@@ -7877,6 +7981,7 @@ impl Cut<'_> {
         now_ms: u64,
         k: &crate::blood::Knobs,
         maker: (BodyId, &str),
+        faces: bool,
     ) -> fold3::Result<()> {
         let named = |w: Wound| Wound {
             by: maker.0,
@@ -7928,7 +8033,10 @@ impl Cut<'_> {
         }
         // There is no pair of wound faces without a detached piece.
         // Avoid indexing the whole body for an ordinary puncture.
-        if !split.free.is_empty() {
+        // A field on an existing corpse transfers the original wounds
+        // and opens contact wounds below. It needs no new drains between
+        // each pair of detached pieces.
+        if faces && !split.free.is_empty() {
             let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
             let emptied: HashSet<[i32; 3]> = opened
                 .iter()

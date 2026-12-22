@@ -285,41 +285,69 @@ fn where_primed(r: &ArenaRead<'_>, body: BodyId, item: ItemId) -> fold3::Result<
 pub fn cook_off(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(usize, usize), String> {
     let found = db
         .read(|r| -> fold3::Result<_> {
-            for (id, item) in crate::items::held(r, crate::schema::Holder::Body(body))? {
-                if item.at == (Place::Belt { body, slot: PRIMED }) && item.weapon == FRAG {
-                    let at = where_primed(r, body, id)?;
-                    let l = r.loosed.get(&id)?;
-                    return Ok(at.zip(l).map(|(at, l)| (id, at, l.at_ms)));
-                }
-            }
-            Ok(None)
+            let Some((item, fuse)) = primed(r, body)? else { return Ok(None) };
+            let Some(at) = where_primed(r, body, item)? else { return Ok(None) };
+            let life = r.dm_seats.get(&body)?.map(|s| (s.who, s.life_ms));
+            Ok(Some((Trigger { item, at, body, slot: PRIMED, life, fuse: Some(fuse) }, fuse.at_ms)))
         })
         .map_err(|e| e.to_string())?;
-    let Some((item, at, pinned)) = found else { return Err(format!("body {body} has no grenade with its pin out")) };
+    let Some((hit, pinned)) = found else { return Err(format!("body {body} has no grenade with its pin out")) };
     if now_ms + EARLY_MS < pinned + COOK_MS {
-        return Err(format!("grenade {item} has not cooked yet"));
+        return Err(format!("grenade {} has not cooked yet", hit.item));
     }
-    set_off(db, item, at, now_ms)
+    set_off_in(&mut crate::strike::FragmentBatch::new(db), hit.item, hit.at, now_ms, Some(&hit))
 }
 
-/// Hand grenade `item` (worn, primed or dropped: still a [`FRAG`]) bursts
-/// at `at` (mm): the blast ([`crate::blast::explode`]), then its
-/// fragments ([`fragments`]).
+/// A hand grenade breaks the level, then sends fragments followed by pressure.
 pub fn set_off(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
-    set_off_in(&mut crate::strike::FragmentBatch::new(db), item, at, now_ms)
+    set_off_in(&mut crate::strike::FragmentBatch::new(db), item, at, now_ms, None)
 }
 
-// A first detonation owns the scratch space. Nested detonations borrow it
-// after the triggering strike has committed and returned its projections.
-pub(crate) fn chain(
-    db: &Db<Arena>,
-    batch: Option<&mut crate::strike::FragmentBatch<'_>>,
-    grenades: Vec<(ItemId, [i32; 3])>,
-    now_ms: u64,
-) {
+// The caller records this identity with the contact. The writer which
+// consumes it checks again, since a child blast or another session can
+// remove, reassign or reissue the same item number before we get there.
+pub(crate) struct Trigger {
+    pub(crate) item: ItemId,
+    at: [i32; 3],
+    body: BodyId,
+    slot: u8,
+    life: Option<(String, u64)>,
+    fuse: Option<Loosed>,
+}
+
+impl Trigger {
+    pub(crate) fn capture(r: &ArenaRead<'_>, (item, at): (ItemId, [i32; 3])) -> fold3::Result<Option<Self>> {
+        let Some(row) = r.items.get(&item)? else { return Ok(None) };
+        let Place::Belt { body, slot } = row.at else { return Ok(None) };
+        if row.weapon != FRAG || !(is_worn_slot(slot) || slot == PRIMED) {
+            return Ok(None);
+        }
+        let fuse = if slot == PRIMED {
+            let Some(l) = r.loosed.get(&item)? else { return Ok(None) };
+            if l.speed_mm_s == DROPPED {
+                return Ok(None);
+            }
+            Some(l)
+        } else {
+            None
+        };
+        let life = r.dm_seats.get(&body)?.map(|s| (s.who, s.life_ms));
+        Ok(Some(Self { item, at, body, slot, life, fuse }))
+    }
+
+    fn matches(&self, r: &ArenaRead<'_>, place: &Place) -> fold3::Result<bool> {
+        Ok(*place == Place::Belt { body: self.body, slot: self.slot }
+            && self.life == r.dm_seats.get(&self.body)?.map(|s| (s.who, s.life_ms))
+            && (self.slot != PRIMED || self.fuse == r.loosed.get(&self.item)?))
+    }
+}
+
+// Nested calls drain their own triggers (including pressure) before
+// returning to this list. No lock or transaction spans two detonations.
+pub(crate) fn chain(db: &Db<Arena>, batch: Option<&mut crate::strike::FragmentBatch<'_>>, grenades: Vec<Trigger>, now_ms: u64) {
     let run = |batch: &mut crate::strike::FragmentBatch<'_>| {
-        for (item, at) in grenades {
-            let _ = set_off_in(batch, item, at, now_ms);
+        for hit in grenades {
+            let _ = set_off_in(batch, hit.item, hit.at, now_ms, Some(&hit));
         }
     };
     match batch {
@@ -328,31 +356,40 @@ pub(crate) fn chain(
     }
 }
 
-fn set_off_in(batch: &mut crate::strike::FragmentBatch<'_>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+fn set_off_in(
+    batch: &mut crate::strike::FragmentBatch<'_>,
+    item: ItemId,
+    at: [i32; 3],
+    now_ms: u64,
+    trigger: Option<&Trigger>,
+) -> Result<(usize, usize), String> {
     let db = batch.db();
-    let by = db.read(|r| -> fold3::Result<BodyId> {
-        Ok(match r.items.get(&item)?.map(|i| i.at) {
-            Some(Place::Belt { body, .. }) => body,
-            _ => r.loosed.get(&item)?.map_or(0, |l| l.by),
-        })
-    });
-    let by = by.unwrap_or(0);
+    let by = std::cell::Cell::new(0);
     let (blocks, near) = crate::blast::break_place(db, item, at, now_ms, |r| {
-        Ok(match r.items.get(&item)? {
-            Some(row) if row.weapon == FRAG => None,
-            _ => Some(format!("item {item} is no hand grenade")),
-        })
+        let Some(row) = r.items.get(&item)?.filter(|row| row.weapon == FRAG) else {
+            return Ok(Some(format!("item {item} is no hand grenade")));
+        };
+        if let Some(hit) = trigger
+            && !hit.matches(r, &row.at)?
+        {
+            return Ok(Some(format!("grenade {item} changed hands or fuse")));
+        }
+        by.set(match row.at {
+            Place::Belt { body, .. } => body,
+            _ => r.loosed.get(&item)?.map_or(0, |l| l.by),
+        });
+        Ok(None)
     })?;
     if let Ok(mut b) = BOOMS.lock()
         && b.len() < 64
     {
         b.push(at);
     }
-    Ok((blocks, strike_round(batch, by, item, at, &near, now_ms)))
+    Ok((blocks, strike_round(batch, by.get(), item, at, &near, now_ms)))
 }
 
 /// A hand grenade `item` (thrown by `by`) has burst at `at` and broken the
-/// place: its fragments strike first (each a quick blow), then the blast
+/// place: its fragment fields settle first, then the blast
 /// pushes the bodies `near` (a slow, wide one): Ed, 2026-12-18, "a pretty
 /// long delay between them exploding near an enemy and the enemy
 /// reflecting the damage". The bodies the blast struck.
@@ -682,13 +719,12 @@ fn trace<const CAPPED: bool>(
 }
 
 /// A grenade's fragments from `at` (mm), thrown by `by` (0: none), strike
-/// every body they meet. The strikes made.
+/// every body they meet. Returns the number of selected contacts settled.
 pub fn fragments(db: &Db<Arena>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u64) -> usize {
     fragments_in(&mut crate::strike::FragmentBatch::new(db), by, at, seed, now_ms)
 }
 
 fn fragments_in(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, at: [i32; 3], seed: u64, now_ms: u64) -> usize {
-    use crate::strike::{Placement, Request, Sample, Target};
     let db = batch.db();
     let dirs = directions(seed);
     let a = at.map(f64::from);
@@ -740,76 +776,12 @@ fn fragments_in(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, at: [i
         if n == 0 {
             continue;
         }
-        // (each fragment an item in flight, all made in one write and
-        // the spent ones taken in one more: a burst's commits are its
-        // strikes, not three a fragment)
+        // The count still denotes selected fragment contacts. They now
+        // settle together, with one set of anatomy and armour per fighter.
         let shooter = if by == 0 { body } else { by };
-        let shots: Vec<([f64; 3], f64, f64)> = hits.into_iter().map(|(d, t)| (d, t, (f64::from(FRAG_MM_S) * (-t / FRAG_FADE_MM).exp()).max(1000.0))).collect();
-        let made = db.write(|tx| {
-            let mut ids = Vec::with_capacity(shots.len());
-            let mut id = ITEMS_FIRST + (1 << 20);
-            for (d, _, speed) in &shots {
-                if !ids.is_empty() {
-                    id += 1; // Skip the id we just filled.
-                }
-                while tx.items.get(&id)?.is_some() {
-                    id += 1;
-                }
-                tx.items.upsert(id, ItemRow { weapon: FRAG_ROUND.into(), home: -1, at: Place::Flying { by: shooter } })?;
-                crate::items::restore(tx, id, FRAG_ROUND)?;
-                tx.loosed.upsert(id, Loosed { by: shooter, at_ms: now_ms.saturating_sub(1), speed_mm_s: *speed as i32, from: at, vel: d.map(|c| (c * speed) as i32) })?;
-                ids.push(id);
-            }
-            Ok(ids)
-        });
-        let Ok(frags) = made else { continue };
-        // The target and weapon are common to all the shots. Refill
-        // the path in place after the preceding strike has returned.
-        let span_ms = 1;
-        let mut req = Request {
-            attacker: shooter,
-            weapon: FRAG_ROUND.into(),
-            attack: crate::shot::ATTACK.into(),
-            variant: crate::shot::VARIANT.into(),
-            speed_mm_s: 0,
-            charge_pm: 0,
-            span_ms,
-            path: Vec::with_capacity(41),
-            targets: vec![Target { body, at: Placement::Posed(pose) }],
-            weapons: Vec::new(),
-            hand: None,
-        };
-        batch.series(|batch| {
-            for (&(d, t, speed), &frag) in shots.iter().zip(&frags) {
-                // a fragment: a slug in flight (slowed by how far it came), its
-                // line through the body
-                // (the path's span a whole number of ms at the fragment's speed,
-                // so the speed the strike reads from it is the fragment's)
-                let len = speed * f64::from(span_ms) / 1000.0;
-                let after = (len * 0.5).min(300.0);
-                let before = len - after;
-                req.path.clear();
-                for i in 0..41 {
-                    let u = t - before + (before + after) * f64::from(i) / 40.0;
-                    let tip = [0, 1, 2].map(|k| (a[k] + d[k] * u) as f32);
-                    let base = [0, 1, 2].map(|k| tip[k] - (d[k] * 13.0) as f32);
-                    req.path.push(Sample { base, tip });
-                }
-                if batch.strike(frag, &req, now_ms).is_ok() {
-                    struck += 1;
-                }
-            }
-        });
-        // (spent: whatever is left of them goes)
-        let _ = db.write(|tx| {
-            for &frag in &frags {
-                if tx.items.get(&frag)?.is_some_and(|i| matches!(i.at, Place::Flying { .. })) {
-                    tx.items.remove(&frag)?;
-                    tx.loosed.remove(&frag)?;
-                    crate::items::forget(tx, frag)?;
-                }
-            }
-            Ok(())
+        batch.series(|batch| match batch.field(shooter, body, pose, at, &hits, now_ms) {
+            Ok(()) => struck += n,
+            Err(e) => eprintln!("grenade: body {body} fragment field refused: {e}"),
         });
         println!("grenade: {n} fragments selected for body {body}");
     }
@@ -860,16 +832,20 @@ pub fn grazed(r: &ArenaRead<'_>, body: BodyId, bones: &crate::strike::Bones, pat
     Ok(grazed_on_belt(&Belt::read(r, body)?, bones, path))
 }
 
+fn slot_world(slot: u8, bones: &crate::strike::Bones) -> Option<[f64; 3]> {
+    let (part, mm) = slot_at(slot)?;
+    let m = &bones[crate::rig::bone_of(part, 0)];
+    let l = mm.map(f64::from);
+    Some([0, 1, 2].map(|i| f64::from(m[i]) * l[0] + f64::from(m[4 + i]) * l[1] + f64::from(m[8 + i]) * l[2] + f64::from(m[12 + i])))
+}
+
 pub(crate) fn grazed_on_belt(belt: &Belt, bones: &crate::strike::Bones, path: &[[f64; 3]]) -> Vec<(ItemId, [i32; 3])> {
     let mut out = Vec::new();
     if path.len() < 2 || belt.worn.is_empty() {
         return out;
     }
     for &(slot, item) in &belt.worn {
-        let Some((part, mm)) = slot_at(slot) else { continue };
-        let m = &bones[crate::rig::bone_of(part, 0)];
-        let l = mm.map(f64::from);
-        let w = [0, 1, 2].map(|i| f64::from(m[i]) * l[0] + f64::from(m[4 + i]) * l[1] + f64::from(m[8 + i]) * l[2] + f64::from(m[12 + i]));
+        let Some(w) = slot_world(slot, bones) else { continue };
         let near = path.windows(2).any(|s| {
             let d = [0, 1, 2].map(|k| s[1][k] - s[0][k]);
             let dd = d.iter().map(|c| c * c).sum::<f64>();
@@ -882,6 +858,118 @@ pub(crate) fn grazed_on_belt(belt: &Belt, bones: &crate::strike::Bones, path: &[
         }
     }
     out
+}
+
+// A fainted fighter still takes full damage. A dropped fuse is no longer
+// on the body, but remains eligible for its own cook-off.
+fn exposed(r: &ArenaRead<'_>, belt: &Belt) -> fold3::Result<bool> {
+    Ok(!belt.worn.is_empty() || belt.fuse(r)?.is_some_and(|(_, fuse)| fuse.speed_mm_s != DROPPED))
+}
+
+/// Capture working explosives on a dead fighter before the strike
+/// detaches their supports. None means the fighter is alive and the
+/// ordinary strike contacts will check the belt. Both use the same
+/// tissue and armour solver.
+pub(crate) fn corpse(
+    r: &ArenaRead<'_>,
+    body: BodyId,
+    pose: &crate::pose::Pose,
+    at: [i32; 3],
+    hits: Option<&[([f64; 3], f64)]>,
+) -> fold3::Result<Option<Vec<Trigger>>> {
+    use crate::anatomy::{HIPS, LEFT_FINGERS, LEFT_HAND, RIGHT_FINGERS, RIGHT_HAND, TORSO};
+    if r.deaths.get(&body)?.is_none() {
+        return Ok(None);
+    }
+    let held = crate::items::held(r, crate::schema::Holder::Body(body))?;
+    let belt = Belt::from_items(body, &held);
+    if !exposed(r, &belt)? {
+        return Ok(Some(Vec::new()));
+    }
+    let bones = crate::rig::matrices(pose);
+    let placed = crate::pose::place_with(r, body, &bones)?;
+    let cells = placed.iter().filter(|p| matches!(p.key.part, HIPS | TORSO | LEFT_FINGERS | LEFT_HAND | RIGHT_FINGERS | RIGHT_HAND));
+    let contact = |p: &crate::pose::Placed| (p.key.part, [p.key.x, p.key.y, p.key.z], p.world_mm);
+    let mut triggers: Vec<Trigger> = Vec::new();
+    let mut record = |hit: (ItemId, [i32; 3])| -> fold3::Result<()> {
+        if !triggers.iter().any(|t| t.item == hit.0)
+            && let Some(t) = Trigger::capture(r, hit)?
+        {
+            triggers.push(t);
+        }
+        Ok(())
+    };
+    if let Some(hits) = hits {
+        let start = at.map(f64::from);
+        // The ordinary cover and first-body tests have already run. Intact
+        // plates may shorten a graze, never extend one behind that hit.
+        let mut stops: Vec<_> = hits.iter().map(|&(_, t)| t).collect();
+        for (item, row) in held {
+            if !matches!(row.at, Place::Armour { body: b, .. } if b == body) {
+                continue;
+            }
+            for voxel in r.item_voxels.range((item, 0)..=(item, u16::MAX)) {
+                let (_, v) = voxel?;
+                let bone = crate::rig::bone_of(v.part, v.y);
+                let w = crate::pose::cell_world(&bones[bone], v.x, v.y, v.z);
+                let q = [0, 1, 2].map(|i| f64::from(w[i]) - start[i]);
+                let norm = q[0] * q[0] + q[1] * q[1] + q[2] * q[2];
+                for (&(d, _), stop) in hits.iter().zip(&mut stops) {
+                    let t = q[0] * d[0] + q[1] * d[1] + q[2] * d[2];
+                    if t > 0.0 && t < *stop && norm - t * t < FRAG_MEET_MM * FRAG_MEET_MM {
+                        *stop = t;
+                    }
+                }
+            }
+        }
+        for (&(d, t), stop) in hits.iter().zip(stops) {
+            let end = [0, 1, 2].map(|i| start[i] + d[i] * stop);
+            if stop == t {
+                let contacts: Vec<_> = cells
+                    .clone()
+                    .filter(|p| {
+                        let q = [0, 1, 2].map(|i| f64::from(p.world_mm[i]) - end[i]);
+                        q[0] * q[0] + q[1] * q[1] + q[2] * q[2] < FRAG_MEET_MM * FRAG_MEET_MM
+                    })
+                    .map(contact)
+                    .collect();
+                for hit in hit_on_belt(r, &belt, &contacts)? {
+                    record(hit)?;
+                }
+            }
+            for hit in grazed_on_belt(&belt, &bones, &[start, end]) {
+                record(hit)?;
+            }
+        }
+    } else if !placed.is_empty() {
+        let c = [0, 1, 2].map(|i| placed.iter().map(|p| p.world_mm[i]).sum::<f32>() / placed.len() as f32);
+        let (dx, dz) = (c[0] - at[0] as f32, c[2] - at[2] as f32);
+        let len = dx.hypot(dz);
+        let (x, z) = if len < 1.0 { (0.0, 1.0) } else { (dx / len, dz / len) };
+        let depth = |w: [f32; 3]| (w[0] - c[0]) * x + (w[2] - c[2]) * z;
+        let near = placed.iter().map(|p| depth(p.world_mm)).fold(0.0f32, f32::min);
+        let half = (crate::fall::SLAB_HALF_MM + crate::voxels::VOXEL_MM / 2) as f32;
+        let contacts: Vec<_> = cells
+            .filter(|p| (p.world_mm[1] - c[1]).abs() <= half && depth(p.world_mm) - near <= crate::fall::DEPTH_MM as f32 - 5.0)
+            .map(contact)
+            .collect();
+        for hit in hit_on_belt(r, &belt, &contacts)? {
+            record(hit)?;
+        }
+    }
+    if hits.is_none() {
+        // The killing blow may have severed the very cells underneath
+        // a still-equipped grenade. At contact range the pressure front
+        // can strike the equipment itself, even on a missing hip.
+        for &(slot, item) in &belt.worn {
+            let Some(w) = slot_world(slot, &bones) else { continue };
+            let distance2 = (0..3).map(|k| (w[k] - f64::from(at[k])).powi(2)).sum::<f64>();
+            if distance2 <= f64::from(crate::fall::DEPTH_MM).powi(2) {
+                record((item, w.map(|c| c as i32)))?;
+            }
+        }
+    }
+    Ok(Some(triggers))
 }
 
 #[cfg(test)]
@@ -909,6 +997,116 @@ mod tests {
         ]);
         assert_eq!(belt.worn, vec![(FIRST, 2), (FIRST, 3), (FIRST + 1, 1)]);
         assert_eq!(belt.primed, Some(6));
+    }
+
+    fn mark_dead(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
+        use crate::schema::{Cause, Contact, Death, NO_PART};
+        tx.deaths.upsert(body, Death {
+            attacker: PLAYER, weapon: FRAG_ROUND.into(), attack: "shot".into(),
+            variant: "point".into(), cause: Cause::Heart, contact: Contact::Piercing,
+            eye: false, at_ms: T0, part: NO_PART, inner: false, how: 0,
+        })
+    }
+
+    #[test]
+    fn pressure_reaches_exposed_gear_on_a_missing_hip_only_at_contact_range() {
+        let db = crate::schema::memory();
+        let pose = crate::pose::Pose::rest([0; 3], 0);
+        db.write(|tx| {
+            stock(tx, CLONE, 1)?;
+            mark_dead(tx, CLONE)
+        }).unwrap();
+        let w = slot_world(FIRST, &crate::rig::matrices(&pose)).unwrap().map(|x| x.round() as i32);
+        let trigger = |d| db.read(|r| corpse(r, CLONE, &pose, [w[0] + d, w[1], w[2]], None)).unwrap().unwrap();
+        assert_eq!(trigger(crate::fall::DEPTH_MM - 1)[0].item, ITEMS_FIRST);
+        assert!(trigger(crate::fall::DEPTH_MM + 1).is_empty());
+
+        // The parent sampled a living fighter. A child has killed
+        // them and removed the entire body before pressure arrives.
+        let s = crate::schema::Stance {
+            pos_mm: [0; 3], yaw_mrad: 0, pitch_mrad: 0, roll_mrad: 0, posture: crate::bodies::STANDING,
+        };
+        let mut batch = crate::strike::FragmentBatch::new(&db);
+        let near = vec![(CLONE, s, 0)];
+        assert_eq!(crate::blast::blows_in(&db, &near, w, T0, Some(&mut batch)), 1);
+        assert!(db.read(|r| worn(r, CLONE)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn corpse_belt_has_a_pressure_contact_and_a_graze_stops_at_armour() {
+        use crate::schema::{ItemVoxel, Tissue, VoxelKey, VoxelRow, VoxelState};
+        let db = crate::schema::memory();
+        let pose = crate::pose::Pose::rest([0; 3], 0);
+        let part = crate::anatomy::HIPS;
+        let key = VoxelKey { body: CLONE, part, x: -7, y: -1, z: 5 };
+        db.write(|tx| {
+            tx.voxels.upsert(key, VoxelRow { tissue: Tissue::Skin, state: VoxelState::Intact, mark: 0 })?;
+            tx.down.upsert(CLONE, crate::blood::FAINT)?;
+            stock(tx, CLONE, 1)
+        }).unwrap();
+        assert!(db.read(|r| corpse(r, CLONE, &pose, [0; 3], None)).unwrap().is_none());
+        let w = db.read(|r| crate::pose::place(r, CLONE, &pose)).unwrap()[0].world_mm.map(|x| x.round() as i32);
+        let at = [w[0], w[1], w[2] - 200];
+        db.write(|tx| mark_dead(tx, CLONE)).unwrap();
+        let sweep = |hits: Option<&[([f64; 3], f64)]>| db.read(|r| corpse(r, CLONE, &pose, at, hits)).unwrap().unwrap();
+        let hits = [([0.0, 0.0, 1.0], 200.0); 2];
+        assert_eq!(sweep(None)[0].item, ITEMS_FIRST);
+        assert_eq!(sweep(Some(&hits)).len(), 1, "one contact despite a graze and two fragments");
+        assert!(sweep(Some(&[([0.0, 0.0, 1.0], 100.0)])).is_empty(), "no graze beyond a nearer hit");
+        db.write(|tx| {
+            tx.items.upsert(10, ItemRow { weapon: "plate".into(), home: -1, at: Place::Armour { body: CLONE, piece: 0 } })?;
+            tx.item_voxels.upsert((10, 0), ItemVoxel {
+                part, x: -7, y: -1, z: 10, material: 0, purpose: 0, zone: 0, state: crate::items::WHOLE,
+                mark: 0, rgb: [0; 3], matter: Vec::new(),
+            })
+        }).unwrap();
+        assert!(sweep(Some(&hits)).is_empty(), "plate still screens the belt after death");
+    }
+
+    #[test]
+    fn a_primed_hand_remains_exposed_only_until_the_grenade_drops() {
+        use crate::schema::{Tissue, VoxelKey, VoxelRow, VoxelState};
+        let db = crate::schema::memory();
+        let pose = crate::pose::Pose::rest([0; 3], 0);
+        let item = ITEMS_FIRST;
+        let fuse = Loosed { by: CLONE, at_ms: T0, speed_mm_s: 0, from: [0; 3], vel: [0; 3] };
+        db.write(|tx| {
+            mark_dead(tx, CLONE)?;
+            let hand = VoxelKey { body: CLONE, part: crate::anatomy::LEFT_HAND, x: 0, y: 0, z: 0 };
+            tx.voxels.upsert(hand, VoxelRow { tissue: Tissue::Skin, state: VoxelState::Intact, mark: 0 })?;
+            tx.items.upsert(item, ItemRow { weapon: FRAG.into(), home: -1, at: Place::Belt { body: CLONE, slot: PRIMED } })?;
+            tx.loosed.upsert(item, fuse)
+        }).unwrap();
+        let hits = db.read(|r| corpse(r, CLONE, &pose, [0; 3], None)).unwrap().unwrap();
+        assert_eq!(hits[0].item, item);
+        db.write(|tx| tx.loosed.upsert(item, Loosed { speed_mm_s: DROPPED, ..fuse })).unwrap();
+        assert!(db.read(|r| corpse(r, CLONE, &pose, [0; 3], None)).unwrap().unwrap().is_empty());
+        let epoch = db.snapshot().epoch();
+        chain(&db, None, hits, T0);
+        assert_eq!(db.snapshot().epoch(), epoch);
+        assert_eq!(db.read(|r| primed(r, CLONE)).unwrap().unwrap().1.speed_mm_s, DROPPED);
+    }
+
+    #[test]
+    fn queued_contacts_cannot_consume_reassigned_or_restocked_items() {
+        use crate::schema::DmSeat;
+        let db = crate::schema::memory();
+        let item = ITEMS_FIRST;
+        let equip = |body, slot, life_ms| {
+            db.write(|tx| {
+                tx.dm_seats.upsert(body, DmSeat { who: "fighter".into(), life_ms, ..Default::default() })?;
+                tx.items.upsert(item, ItemRow { weapon: FRAG.into(), home: -1, at: Place::Belt { body, slot } })
+            }).unwrap();
+        };
+        equip(CLONE, FIRST, T0);
+        for (body, slot, life) in [(CLONE, FIRST, T0 + 1), (CLONE, MORE_FIRST + MORE - 1, T0 + 1), (PLAYER, MORE_FIRST + MORE - 1, T0 + 1)] {
+            let hit = db.read(|r| Trigger::capture(r, (item, [0; 3]))).unwrap().unwrap();
+            equip(body, slot, life);
+            let before = db.snapshot().epoch();
+            chain(&db, None, vec![hit], T0 + 2);
+            assert_eq!(db.snapshot().epoch(), before);
+            assert_eq!(db.read(|r| worn(r, body)).unwrap(), [(slot, item)]);
+        }
     }
 
     fn alive(db: &Db<Arena>, body: BodyId) -> bool {

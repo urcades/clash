@@ -182,7 +182,7 @@ window.Gun = (() => {
   const GIB_FIRST = 18, GIB_LAST = 21; // (the gibs that pop)
   const EMBER = 14, EMBER_STEPS = 4; // (a gib cools through shades 14..17, the last 40% of its life as char)
   function debrisNew() {
-    return { count: 0, next: 0, pos: new Float32Array(3 * DEBRIS_MAX), vel: new Float32Array(3 * DEBRIS_MAX), age: new Float32Array(DEBRIS_MAX), life: new Float32Array(DEBRIS_MAX), floor: new Float32Array(DEBRIS_MAX), shades: new Uint8Array(DEBRIS_MAX), rnd: 0x2545f491 };
+    return { count: 0, next: 0, fresh: false, pos: new Float32Array(3 * DEBRIS_MAX), vel: new Float32Array(3 * DEBRIS_MAX), age: new Float32Array(DEBRIS_MAX), life: new Float32Array(DEBRIS_MAX), floor: new Float32Array(DEBRIS_MAX), shades: new Uint8Array(DEBRIS_MAX), rnd: 0x2545f491 };
   }
   const rand = (st) => { st.rnd ^= st.rnd << 13; st.rnd ^= st.rnd >>> 17; st.rnd ^= st.rnd << 5; return (st.rnd >>> 0) / 4294967296; };
   // `n` bits of `kind` (stone, timber, earth, spark) thrown from `p` about
@@ -191,7 +191,13 @@ window.Gun = (() => {
   function throwDebris(st, kind, p, d, n, speed, spread, floor = -Infinity) {
     const shade = SHADE[kind] ?? 5, life = DEBRIS_S[shade - 5] ?? 1;
     for (let c = 0; c < n; c++) {
-      const i = st.count < DEBRIS_MAX ? st.count++ : (st.next = (st.next + 1) % DEBRIS_MAX);
+      let i;
+      if (st.count < DEBRIS_MAX) i = st.count++;
+      else {
+        // Same-frame gibs can wrap the ring several times. Only fragsSeen
+        // reserves slots until the first draw, always below BURST_LIMIT.
+        do { i = st.next = (st.next + 1) % DEBRIS_MAX; } while (st.fresh && st.age[i] < 0);
+      }
       const s = speed * (0.3 + 0.7 * rand(st));
       for (let a = 0; a < 3; a++) {
         st.pos[3 * i + a] = p[a];
@@ -212,6 +218,7 @@ window.Gun = (() => {
   const SCRAP = 22, p0 = [0, 0, 0], p1 = [0, 0, 0], v0 = [0, 0, 0];
   function debrisStep(st, dt, wall = null) {
     for (let i = 0; i < st.count; ) {
+      if (st.age[i] < 0) { i++; continue; } // fresh impact, even after swap removal
       st.age[i] += dt;
       if (st.age[i] > st.life[i]) {
         const j = --st.count;
@@ -276,6 +283,10 @@ window.Gun = (() => {
     if (drops && drops.count) { out.positions.set(drops.positions.subarray(0, 3 * drops.count), 0); out.shades.set(drops.shades.subarray(0, drops.count), 0); k = drops.count; }
     out.positions.set(st.pos.subarray(0, 3 * st.count), 3 * k);
     out.shades.set(st.shades.subarray(0, st.count), k);
+    if (st.fresh) {
+      for (let i = 0; i < st.count; i++) if (st.age[i] < 0) st.age[i] = 0;
+      st.fresh = false;
+    }
     out.count = n;
     return out;
   }
@@ -553,6 +564,69 @@ window.Gun = (() => {
   // within BLAST_RADIUS (the server's blast::CUT_MM, RADIUS_MM); its flash
   // lasts BLAST_FLASH_MS.
   const GRENADE = "grenade", BLAST_CUT = 1.4, BLAST_RADIUS = 3.5, BLAST_FLASH_MS = 220;
+  // A hand grenade uses half the remaining space, reserving the last
+  // quarter of the shared pool for injuries and other effects. A fresh
+  // pool gets the original 450 particles. Launcher bursts are unchanged.
+  const BURST_LIMIT = DEBRIS_MAX * 0.75;
+  function burstDebris(st, p, floor, hand) {
+    const room = BURST_LIMIT - st.count;
+    if (hand && room <= 0) return;
+    const scale = hand ? room / (2 * 450) : 1;
+    const emit = (kind, d, count, speed, spread) => throwDebris(st, kind, p, d, Math.floor(count * scale), speed, spread, floor);
+    for (const d of [[0, 1, 0], [1, 0.4, 0], [-1, 0.4, 0], [0, 0.4, 1], [0, 0.4, -1]]) {
+      emit("spark", d, 14, 12, 0.9);
+      emit("stone", d, 10, 8, 0.9);
+    }
+    emit("earth", [0, 1, 0], 30, 6, 1.2);
+    if (hand) {
+      emit("spark", [0, 0.1, 0], 160, 45, 1);
+      // Dark casing chips. The scrap shade belongs to gibs and bleeds on contact.
+      emit("ceramic", [0, 0.2, 0], 60, 25, 1);
+      emit("ember", [0, 0.6, 0], 40, 5, 0.9);
+      emit("stone", [0, 1, 0], 40, 12, 0.8);
+    }
+  }
+
+  // Show nearby impacts immediately, even before the first wound update.
+  // Sparks alone imply no injury. Leave room for the next burst in a chain.
+  const FRAG_SEEN_M = 6;
+  function fragsSeen(st, place, at, floor, bodies, middle) {
+    const limit = st.count + Math.ceil((BURST_LIMIT - st.count) / 2);
+    for (const v of bodies) {
+      if (st.count >= limit) return;
+      const mid = middle(v);
+      if (!mid) continue;
+      const dist = Math.hypot(mid[0] - at[0], mid[1] - at[1], mid[2] - at[2]);
+      if (dist > FRAG_SEEN_M || window.Place.segment(place, at, mid)) continue;
+      const k = Math.max(1, Math.round(8 * (1 - dist / FRAG_SEEN_M))), w = v.rigid.world;
+      for (let j = 0; j < k && st.count < limit; j++) {
+        const i = 3 * Math.floor(rand(st) * v.rigid.count), p = [w[i], w[i + 1], w[i + 2]];
+        const l = Math.hypot(p[0] - at[0], p[1] - at[1], p[2] - at[2]) || 1;
+        const first = st.count;
+        throwDebris(st, "spark", p, p.map((c, r) => (at[r] - c) / l), Math.min(6, limit - st.count), 8, 0.8, floor);
+        st.age.fill(-1, first, st.count);
+        st.fresh = true;
+      }
+    }
+  }
+
+  // Cosmetic pits only. Sample one direction per sector around the
+  // burst, using the same millimetres as dm-boom on every page. Only
+  // the first surface gets a mark, even when a block is about to fall.
+  function fragmentMarks(place, at, mark) {
+    const mm = at.map(x => Math.round(x * 1000)), p = mm.map(x => x / 1000);
+    if (window.Place.pen(place, p)) return; // a ray starting inside a block misses its entry
+    const seed = Math.imul(mm[0], 73856093) ^ Math.imul(mm[1], 19349663) ^ Math.imul(mm[2], 83492791);
+    const rays = 16;
+    for (let i = 0; i < rays; i++) {
+      const a = (i + biteRand(seed, 2 * i)) * 2 * Math.PI / rays;
+      const y = 1.5 * (biteRand(seed, 2 * i + 1) - 0.5), r = Math.sqrt(1 - y * y);
+      const m = window.Place.ray(place, p, [r * Math.cos(a), y, r * Math.sin(a)], 6, 2);
+      if (!m) continue;
+      const axis = m.normal[0] ? 0 : m.normal[1] ? 1 : 2;
+      mark(m.block, 2 * axis + (m.normal[axis] < 0 ? 1 : 0), m.at);
+    }
+  }
   // (2026-12-18: craters) the bowl it digs: BLAST_CUT round it and over it,
   // BLAST_CRATER deep under its middle, none at its rim (blast::in_bowl)
   const BLAST_CRATER = 0.6;
@@ -687,7 +761,7 @@ window.Gun = (() => {
 
   return {
     applyAmmo, refused,
-    NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_CRATER, BLAST_FLASH_MS, bursts, toBox, inBowl,
+    NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_CRATER, BLAST_FLASH_MS, bursts, toBox, inBowl, burstDebris, fragsSeen, fragmentMarks,
     BEAM_PULSE, BEAM_M, BEAM_MS, BEAM_RANGE_MS, BEAM_RGB, BEAM_WIDTH, boxExit,
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
     knobs, rowOf, held, rounds, magOf, canReload, roundKg, dragPerM, leaving,
