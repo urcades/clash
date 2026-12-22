@@ -51,8 +51,13 @@ const RANGE: &str = include_str!("../models/range.txt");
 /// keep amid rings out to the Tower's arched wall, then the wall and the
 /// torn ceiling round it and the `tower-floor` anchor the page draws the
 /// land and the drum by (`yard-floor.txt`, written by tools/yard-floor.py).
+/// The carvings go last so the Wheel's original blocks retain their IDs.
 pub const YARD_FILE: &str = "game/models/yard-wheel.txt";
-const YARD: &str = concat!(include_str!("../models/yard-wheel.txt"), include_str!("../models/yard-floor.txt"));
+const YARD: &str = concat!(
+    include_str!("../models/yard-wheel.txt"),
+    include_str!("../models/yard-floor.txt"),
+    include_str!("../models/yard-carvings.txt")
+);
 
 /// (The Tower's world, 2026-12-19) the Mausoleum (`game/models/crypt.txt`,
 /// written by tools/crypt-floor.py): the second melee deathmatch floor,

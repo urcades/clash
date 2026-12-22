@@ -8,7 +8,7 @@ import { shadowScene } from "../test/shadow-scene.mjs";
 
 const { Place, Mat, Render, FireLight } = load(["mat.js", "sight.js", "noise.js", "firelight.js", "render.js"]);
 // Complete plans in server order (game/src/place.rs).
-const maps = { hall: ["hall", "hall-floor"], yard: ["yard-wheel", "yard-floor"], crypt: ["crypt"] };
+const maps = { hall: ["hall", "hall-floor"], yard: ["yard-wheel", "yard-floor", "yard-carvings"], crypt: ["crypt"] };
 const triangles = list => list.reduce((sum, c) => sum + c.count / 3, 0);
 const sun = { key: [0.36, 0.8, 0.48], color: [1, 1, 1] };
 

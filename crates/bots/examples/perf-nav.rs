@@ -12,7 +12,7 @@ fn main() {
     for (name, files) in [
         ("hall", &["hall", "hall-floor"][..]),
         ("crypt", &["crypt"][..]),
-        ("yard", &["yard-wheel", "yard-floor"][..]),
+        ("yard", &["yard-wheel", "yard-floor", "yard-carvings"][..]),
     ] {
         if !maps.is_empty() && !maps.iter().any(|m| m == name) {
             continue;

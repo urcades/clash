@@ -466,10 +466,32 @@ window.Place = (() => {
     const soft = new Set(plan.soft), hard = (b) => !soft.has(blocks[7 * b + 6]);
     for (let b = groundCount; b < count; b++) { if ((b & 4095) === 0) yield; if (hard(b)) each(b, (k) => fill[k + 1]++); }
     for (let k = 1; k <= cw * cd; k++) fill[k] += fill[k - 1];
+    const fittings = [];
     const at = fill.slice(), ids = new Int32Array(fill[cw * cd]), colTop = new Float64Array(cw * cd).fill(-Infinity);
     for (let b = groundCount; b < count; b++) {
       if ((b & 4095) === 0) yield;
       if (hard(b)) each(b, (k) => { ids[at[k]++] = b; colTop[k] = Math.max(colTop[k], blocks[7 * b + 4] / 1000); });
+      else if (plan.parts[boxes[owner[b]].part].name.includes("@")) fittings.push(b);
+    }
+    // A soft box named 'detail@x,y,z' is fitted to the solid stone at
+    // that point (mm). Resolve it in the finished index only once. Its
+    // drawings go with the stone, without making the fitting solid too.
+    const attached = fittings.length ? new Map() : null;
+    for (const id of fittings) {
+      if ((id & 511) === 0) yield;
+      const name = plan.parts[boxes[owner[id]].part].name;
+      const atPoint = /@(-?\d+),(-?\d+),(-?\d+)$/.exec(name);
+      if (!atPoint) continue;
+      const x = +atPoint[1], y = +atPoint[2], z = +atPoint[3];
+      const col = (floorDiv(z, COL) - cz0) * cw + floorDiv(x, COL) - cx0;
+      for (let q = fill[col]; q < fill[col + 1]; q++) {
+        const host = ids[q], o = 7 * host;
+        if (x < blocks[o] || y < blocks[o + 1] || z < blocks[o + 2] ||
+            x >= blocks[o + 3] || y >= blocks[o + 4] || z >= blocks[o + 5]) continue;
+        if (!attached.has(host)) attached.set(host, []);
+        attached.get(host).push(id);
+        break;
+      }
     }
     const anchors = new Map([...plan.anchors].map(([k, v]) => [k, v.slice()]));
     // (hazards, slice 4) each part's blocks by name; each block's mechanism
@@ -502,7 +524,7 @@ window.Place = (() => {
     const off = new Uint8Array(count);
     plan.mechs.forEach((m, i) => { if (m.kind === "hinge" && hingeOpen(m, m.start)) for (const id of mechBlocks[i]) off[id] = 1; });
     return {
-      plan, blocks, count, groundCount, owner: Int32Array.from(owner), boxes, digest, groundCell: Int32Array.from(groundCell),
+      plan, blocks, count, groundCount, attached, owner: Int32Array.from(owner), boxes, digest, groundCell: Int32Array.from(groundCell),
       ground: { x0: fx0, z0: fz0, cell, w: gw, d: gd, heights, index: groundIndex, bottom: G.bottom, top: groundTop },
       cols: { x0: cx0, z0: cz0, w: cw, d: cd, start: fill, ids, top: colTop },
       half: Math.min(fx1, -fx0, fz1, -fz0) / 1000, zMore: Math.max(0, Math.min(fz1, -fz0) - Math.min(fx1, -fx0)) / 1000, field: plan.field.map((v) => v / 1000), anchors,
@@ -922,6 +944,8 @@ window.Place = (() => {
     for (const c of changes) {
       const o = 7 * c.id, orig = b.orig || b.blocks;
       keys.add(chunkKey(b, c.id));
+      const fittings = b.attached?.get(c.id);
+      if (fittings) for (const id of fittings) keys.add(chunkKey(b, id));
       const was = [orig[o], orig[o + 1] - c.was.drop, orig[o + 2], orig[o + 3], orig[o + 4] - c.was.drop, orig[o + 5]];
       const now = [orig[o], orig[o + 1] - c.drop, orig[o + 2], orig[o + 3], orig[o + 4] - c.drop, orig[o + 5]];
       for (const bx of [was, now]) for (const n of touching(b, bx, c.id)) keys.add(chunkKey(b, n));
@@ -1102,8 +1126,14 @@ window.Place = (() => {
     const CH = chunkMm(b);
     // (the blocks a gone or fallen block touched, as the plan built them)
     const open = new Set();
+    let detached;
     for (const id of b.changedIds || []) {
       if (!(b.level[id] >= GONE || b.drop[id])) continue;
+      const fittings = b.attached?.get(id);
+      if (fittings) {
+        detached ??= new Set();
+        for (const child of fittings) detached.add(child);
+      }
       const o = 7 * id, orig = b.orig || B;
       for (const n of touching(b, [orig[o], orig[o + 1], orig[o + 2], orig[o + 3], orig[o + 4], orig[o + 5]], id)) open.add(n);
     }
@@ -1191,7 +1221,7 @@ window.Place = (() => {
     }
     // the parts' blocks
     for (let id = b.groundCount; id < b.count; id++) {
-      if (b.level[id] >= GONE) continue;
+      if (b.level[id] >= GONE || detached?.has(id)) continue;
       if (only ? !only.has(id) : skip && skip.has(id)) continue;
       if (!only && b.mechOf && b.mechOf[id] >= 0 && !b.mechLoose[b.mechOf[id]]) continue; // (hazards, slice 4: drawn moving, by itself)
       if (keys && !only && !keys.has(chunkKey(b, id))) continue;
