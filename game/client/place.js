@@ -115,16 +115,56 @@ window.Place = (() => {
   function* parseSteps(text) {
     const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], climbs: [], catches: [], burn: [], rooms: [], lit: [], soft: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
+    const fail = (n, why) => { throw new Error(`place line ${n + 1}: ${why}`); };
+    const material = (name, n) => byName.get(name) ?? fail(n, `no material ${name}`);
+    const box = (name, mat, values, n) => {
+      const [x0, y0, z0, x1, y1, z1, bx, by, bz, bond, cut] = values;
+      if (!(x1 > x0 && y1 > y0 && z1 > z0 && bx > 0 && by > 0 && bz > 0)) fail(n, "an empty box or block");
+      // (cut 2, hazards slice 1: a ceiling over a cellar, its underside drawn)
+      plan.parts.push({ kind: "box", name, material: material(mat, n), box: [x0, y0, z0, x1, y1, z1], block: [bx, by, bz], bond, cut: !!cut, ceiling: cut === 2 });
+    };
+    // Almost every line of the Tower is a generated box. Read its eleven
+    // integers into one reusable buffer instead of splitting each line into
+    // words. Let the usual tokenizer handle comments, other spacing, other
+    // number formats and bad lines. Both paths validate the same box.
+    const fields = Array(11).fill(0);
+    const generatedBox = (raw, n) => {
+      const a = raw.indexOf(" ", 4), b = raw.indexOf(" ", a + 1);
+      if (a <= 4 || b <= a + 1) return false;
+      const name = raw.slice(4, a), mat = raw.slice(a + 1, b);
+      if (/[#\s]/.test(name) || /[#\s]/.test(mat)) return false;
+      let i = b + 1;
+      for (let k = 0; k < fields.length; k++) {
+        const negative = raw.charCodeAt(i) === 45;
+        if (negative) i++;
+        const start = i;
+        let x = 0;
+        while (i < raw.length) {
+          const digit = raw.charCodeAt(i) - 48;
+          if (digit < 0 || digit > 9) break;
+          if (i - start === 9) return false; // larger numbers go through Number
+          x = x * 10 + digit;
+          i++;
+        }
+        if (i === start || (negative && x === 0)) return false;
+        if (k === fields.length - 1 ? i !== raw.length : raw.charCodeAt(i) !== 32) return false;
+        fields[k] = negative ? -x : x;
+        i++;
+      }
+      box(name, mat, fields, n);
+      return true;
+    };
     const each = (raw, n) => {
+      if (raw.startsWith("box ") && generatedBox(raw, n)) return;
       const line = raw.replace(/#.*/, "").trim();
       if (!line) return;
-      const w = line.split(/\s+/), bad = (why) => { throw new Error(`place line ${n + 1}: ${why}`); };
+      const w = line.split(/\s+/), bad = (why) => fail(n, why);
       const ints = (from, k) => {
         const out = w.slice(from, from + k).map(Number);
         if (out.length !== k || !out.every(Number.isInteger)) bad(`${w[0]} wants ${k} integers from word ${from + 1}`);
         return out;
       };
-      const mat = (name) => (byName.has(name) ? byName.get(name) : bad(`no material ${name}`));
+      const mat = (name) => material(name, n);
       switch (w[0]) {
         case "plan": plan.version = ints(1, 1)[0]; break;
         case "field": plan.field = ints(1, 6); break;
@@ -149,10 +189,7 @@ window.Place = (() => {
         case "dip": plan.dips.push(ints(1, 6)); break;
         case "box": {
           if (w.length !== 14) bad("box <name> <material> <x0> <y0> <z0> <x1> <y1> <z1> <bx> <by> <bz> <bond> <cut>");
-          const [x0, y0, z0, x1, y1, z1, bx, by, bz, bond, cut] = ints(3, 11);
-          if (!(x1 > x0 && y1 > y0 && z1 > z0 && bx > 0 && by > 0 && bz > 0)) bad("an empty box or block");
-          // (cut 2, hazards slice 1: a ceiling over a cellar, its underside drawn)
-          plan.parts.push({ kind: "box", name: w[1], material: mat(w[2]), box: [x0, y0, z0, x1, y1, z1], block: [bx, by, bz], bond, cut: !!cut, ceiling: cut === 2 });
+          box(w[1], w[2], ints(3, 11), n);
           break;
         }
         case "grid": {
