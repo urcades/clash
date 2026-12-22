@@ -63,7 +63,7 @@ impl FragmentBatch<'_> {
             hand: None,
         };
         let field = Burst { at, hits: Some(hits) };
-        apply_inner(self.db, &req, &Winds::full(), now_ms, 1000, false, None, None, None, true, None, Some(self), Some(field))
+        apply_inner(self.db, &req, &Winds::full(), now_ms, 1000, false, None, None, None, true, None, Some(self), Some(field), None)
             .map(|_| ())
     }
 }
