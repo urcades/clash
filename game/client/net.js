@@ -1064,8 +1064,9 @@ window.Net = (() => {
     // Only a successful authoritative place frame can use this text. A
     // failed hint is evicted by planText so a later frame can retry.
     if (typeof path === "string" && /^\/place\/[a-z]+\.txt\?h=[0-9a-f]{16}$/.test(path) && typeof fetch === "function") {
-      planText(path);
+      return planText(path); // (its text, or the promise of it)
     }
+    return null;
   }
   // The whole set of wounds after `msg`: its own, or (`wounds~`) `last`
   // with its wounds set and its gone ones dropped, in body, sequence order

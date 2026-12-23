@@ -5944,7 +5944,8 @@ const duelMain = (DM) => {
     }
   }
   // Load in the background (2026-12-18). A new place (the `place` frame)
-  // is built here a slice at a time, PLACE_SLICE_MS a frame (Place.later),
+  // is built here a slice at a time, PLACE_SLICE_MS a frame (Place.later;
+  // PLACE_COVERED_MS while the loading cover hides the frames anyway),
   // while the place's worker (/place-worker.js) builds it too and draws its
   // chunks, nearest the player first; they are put on the GPU a few at a
   // frame (PLACE_UPLOAD_FACES) as they come. Until it is built the page
@@ -5956,7 +5957,7 @@ const duelMain = (DM) => {
   // (`placeLoad`: { id, msg, task, b (once built), changes (the `blocks`
   // frames come while building), came (the worker's chunks not yet uploaded),
   // local (keys drawn here), done (the worker has sent all), t0 })
-  const PLACE_SLICE_MS = 8, PLACE_UPLOAD_FACES = 60000, PLACE_UPLOAD_CHUNKS = 96;
+  const PLACE_SLICE_MS = 8, PLACE_COVERED_MS = 60, PLACE_UPLOAD_FACES = 60000, PLACE_UPLOAD_CHUNKS = 96;
   let placeLoad = null, placeWorker = null, placeJobs = 0;
   // Damage drawn by the worker too: once the place is all drawn, the chunks
   // a change touches are asked of the worker (drawPlaceChunks), which keeps
@@ -5974,7 +5975,7 @@ const duelMain = (DM) => {
     if (placeWorker !== null) return placeWorker || null;
     placeWorker = false;
     if (HEADLESS || typeof Worker !== "function") return null;
-    try { placeWorker = new Worker(placeWorkerUrl()); } catch { placeWorker = false; return null; }
+    try { placeWorker = (placeAhead && !placeAhead.dead && placeAhead.worker) || new Worker(placeWorkerUrl()); } catch { placeWorker = false; return null; }
     placeWorker.onmessage = (e) => placeWorkerSaid(e.data);
     placeWorker.onerror = (e) => {
       if (e && e.preventDefault) e.preventDefault();
@@ -5986,11 +5987,29 @@ const duelMain = (DM) => {
     };
     return placeWorker;
   }
+  // (Shellshock's arena loads sooner) The place begun before the match was
+  // joined (Dm.takeAhead): the worker drawing it already, and here its
+  // text built as soon as it is there, not when the `place` frame comes.
+  // loadPlace takes both over when that frame names the same plan.
+  let placeAhead = (!HEADLESS && window.Dm && Dm.takeAhead && Dm.takeAhead()) || null;
+  if (placeAhead) {
+    const a = placeAhead;
+    Promise.resolve(a.text).then((text) => { if (placeAhead === a) { a.plan = text; a.task = Place.later(text); } }, () => {});
+  }
   function loadPlace(msg) {
     // (the same place still being built: its changes the newer)
     if (placeLoad && !placeLoad.b && placeLoad.msg.digest === msg.digest && placeLoad.msg.blocks === msg.blocks) { placeLoad.msg = msg; placeLoad.changes = []; return; }
     if (placeLoad && placeWorker) placeWorker.postMessage({ t: "stop", id: placeLoad.id });
-    const w = placeWorkerOf();
+    const w = placeWorkerOf(), a = placeAhead;
+    placeAhead = null;
+    if (w && a) {
+      if (a.path === msg.from && !a.said.some((m) => m.t === "error")) {
+        placeLoad = { id: a.id, msg, task: a.plan === msg.plan && a.task ? a.task : Place.later(msg.plan), b: null, changes: [], came: [], local: new Set(), done: false, t0: performance.now() };
+        for (const m of a.said) placeWorkerSaid(m);
+        return;
+      }
+      w.postMessage({ t: "stop", id: a.id });
+    }
     if (!w) {
       // (no worker: built and drawn here at once, as before)
       placeLoad = null;
@@ -6048,10 +6067,13 @@ const duelMain = (DM) => {
   // a frame of the load: the place built on a slice, then the chunks
   // come uploaded, a few at a time
   function placeLoadFrame() {
-    const L = placeLoad;
-    if (!L) return;
+    const L = placeLoad, slice = placeCover ? PLACE_COVERED_MS : PLACE_SLICE_MS;
+    if (!L) {
+      if (placeAhead && placeAhead.task) placeAhead.task.step(slice);
+      return;
+    }
     if (!L.b) {
-      if (!L.task.step(PLACE_SLICE_MS)) return;
+      if (!L.task.step(slice)) return;
       if (L.task.error) { console.error("place: the plan does not build", L.task.error); if (placeCover) placeCover.textContent = "The place did not load (see the console)"; placeLoad = null; if (placeWorker) placeWorker.postMessage({ t: "stop", id: L.id }); return; }
       // Avoid uncovering an empty world if collision builds first.
       if (!L.came.length && !L.done && !L.failed) return;

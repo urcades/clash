@@ -154,7 +154,7 @@ window.Chooser = (() => {
       if (enter && !s.tower && !s.range && !s.meadow && typeof location !== "undefined" && location.pathname === "/") { location.href = "/?tower=1&new=1"; return null; }
       if (enter) { s.dm = false; s.guns = false; fitKit(s); next(s); }
       if (code === "KeyD") { s.dm = true; s.guns = false; fitKit(s); next(s); } // (deathmatch, slice 3)
-      if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); } // (shellshock: the guns-only match)
+      if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); try { Promise.resolve(window.Net?.prefetchPlan?.(window.CLASH_PLANS?.guns)).catch(() => {}); } catch { /* (a hint) */ } } // (shellshock: the guns-only match)
       // (the gun range: its own page, `/?range=1`; from there, back to the
       // title. Ed 2026-12-20: its duels are the Shooting Gallery's now, the
       // crews' night gun yard in the Tower town, found there, not on the title)

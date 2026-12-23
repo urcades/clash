@@ -252,6 +252,30 @@ window.Dm = (() => {
   // Where the host's ghost stands: a corner of the field, off the island.
   const GHOST_AT = [30.5, 0, 30.5];
 
+  // (Shellshock's arena loads sooner, 2026-12-23) The guns-only match's
+  // place asked for before the join is answered (`path`, CLASH_PLANS): its
+  // text (Net keeps it for the `place` frame) and the place's worker, which
+  // fetches it for itself and draws the chunks meanwhile. What the worker
+  // says is kept (`said`) until the page takes it over (loadPlace in
+  // main.js), if the server's place is this one. null where it can't be.
+  const AHEAD_ID = 0; // (the worker's job; the page's own count from 1)
+  let ahead = null;
+  function lookAhead(path) {
+    if (!path || typeof Worker !== "function" || !window.CLASH_WORKERS) return;
+    const text = window.Net?.prefetchPlan?.(path);
+    if (!text) return;
+    Promise.resolve(text).catch(() => {}); // (the `place` frame asks again)
+    try {
+      const a = { id: AHEAD_ID, path, text, said: [], worker: new Worker(window.CLASH_WORKERS.place) };
+      a.worker.onmessage = (e) => { a.said.push(e.data); };
+      a.worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); a.dead = true; a.said.push({ t: "error", id: AHEAD_ID, message: "the worker failed" }); };
+      a.worker.postMessage({ t: "build", id: AHEAD_ID, path, lod: new URLSearchParams(window.location?.search || "").get("lod") !== "0", sharedQuads: true, focus: null });
+      ahead = a;
+    } catch { ahead = null; }
+  }
+  // The place begun ahead, once: the page's to use or stop.
+  const takeAhead = () => { const a = ahead; ahead = null; return a; };
+
   // Joins (retrying while the match is full), then starts the game.
   // (slice 4: the bots' host joins no seat: it starts at once)
   function boot(loc, start) {
@@ -280,12 +304,14 @@ window.Dm = (() => {
       setTimeout(tryJoin, waiting ? delay : 3000);
       delay = waiting ? Math.min(1000, delay * 2) : 100;
     };
+    if (guns(loc)) lookAhead(window.CLASH_PLANS?.guns);
     const tryJoin = () => {
       fetch(joinUrl(c, w, guns(loc))).then(async (r) => {
         const text = await r.text(), j = r.ok ? joined(text) : null;
         if (!j) return retry(text);
         // Overlap the map transfer with renderer startup and the handshake.
         window.Net?.prefetchPlan?.(r.headers?.get("X-Clash-Plan"));
+        if (ahead) ahead.worker.postMessage({ t: "focus", id: ahead.id, at: [j.pos[0], j.pos[2]], y: j.pos[1] });
         if (note) note.remove();
         // (once: a game that fails to start is not started again)
         setTimeout(() => start({ ...j, who: w, name: c.name }), 0);
@@ -329,5 +355,5 @@ window.Dm = (() => {
       : { key: title, text: `${left} left${board.goal > 0 ? `, first to ${board.goal} kills` : ""}`, head, rows };
   }
 
-  return { frameBudget, wanted, guns, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, boardLines, boardTable, bodyOf, hostLine, hostKey, POSES, KEY };
+  return { frameBudget, wanted, guns, who, load, save, randomName, joinUrl, joined, wsUrl, decode, track, push, at, angles, atLine, mine, boot, takeAhead, boardLines, boardTable, bodyOf, hostLine, hostKey, POSES, KEY };
 })();
