@@ -11432,6 +11432,8 @@ const duelMain = (DM) => {
   // along its wall, 1 m out), drawn as a dark iron anvil on a stump.
   const ANVIL_DRAW = 870, ANVIL_RGB = [52, 54, 60], ANVIL_FACE_RGB = [92, 96, 104], STUMP_RGB = [104, 74, 46];
   function anvilAt() {
+    const own = Place.anchor(Place.current(), "anvil"); // (the Mausoleum's, by its rails)
+    if (own) return own.pos;
     const a = Place.anchor(Place.current(), "rack"), z = a ? a.pos[2] : -12;
     return [7.5, a ? a.pos[1] : 0, z + (z < 0 ? 1 : -1)];
   }

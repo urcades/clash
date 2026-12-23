@@ -80,7 +80,7 @@ def raw_box(name, mat, x0, y0, z0, x1, y1, z1, bx=1500, by=1000, bz=1500, cut=0)
 # the diorama's materials, as the game's
 MAT = {"grave": "grave", "marble": "marble", "saint": "statue", "stone2": "oldstone", "bone": "bone",
        "soot": "dark", "gold": "gold", "candle": "wax", "rubble": "rock", "flags": "flags", "iron": "iron",
-       "timber": "timber", "leaf": "leaf", "towerstone": "towerstone"}
+       "timber": "timber", "ladder": "ladder-iron", "leaf": "leaf", "towerstone": "towerstone"}
 
 
 class Out:
@@ -231,16 +231,6 @@ def grave_pillar(O, x, z, i, j):
         plate(0.6, HH - 1.0, 1.1, HH - 0.3, 0.5, 0.6, "marble")
 
 
-def rack(O, x, z, a, y=0, n=5):
-    c, s = math.cos(a), math.sin(a)
-    for i in range(n):
-        u = (i - (n - 1) / 2) * 0.9
-        px, pz = x - s * u, z + c * u
-        O.box(px - 0.08, y + 0.3, pz - 0.08, px + 0.08, y + 2.2, pz + 0.08, "iron")
-    O.box(min(x - s * n * 0.5, x + s * n * 0.5) - 0.15, y, min(z - c * n * 0.5, z + c * n * 0.5) - 0.15,
-          max(x - s * n * 0.5, x + s * n * 0.5) + 0.15, y + 0.3, max(z - c * n * 0.5, z + c * n * 0.5) + 0.15, "timber")
-
-
 def anchor(name, x, y, z, yaw=0.0):
     """x, y, z in metres, yaw in radians"""
     out.append(f"anchor {name} {mm(x)} {mm(y)} {mm(z)} {int(round(yaw * 1000))}")
@@ -282,6 +272,9 @@ for line in [
     "matter timber 90 140 120 250 4 5000",
     "matter leaf 40 120 60 100 4 3000",
     "matter towerstone 0 0 0 1000 3 0",
+    "material ladder-iron stone iron 70 68 66 10 7800",
+    "matter ladder-iron 0 0 0 1200 0 0",
+    "soft ladder-iron",
     "burn timber 700 120 30000 0 6",
 ]:
     out.append(line)
@@ -299,14 +292,26 @@ O = Out()
 O.part = "shaft"
 
 
+# the stair down the shaft's wall (Ed, 2026-12-23: "once down there, you're
+# basically stuck"): from a gap in the parapet at STAIR_A, down and round
+STAIR_A = 1.5 * math.pi
+STAIR_IN = 5.35                       # its inner edge (m); the shaft's wall is its outer
+STAIR_TURN = 1.39 * math.pi           # how far round it goes
+STAIR_TOP, STAIR_FOOT = -1.2, BOTTOM / 1000 + 0.4
+STAIR_N = 48                          # treads: 217 mm up, about 560 mm along (the bots' map needs 500)
+LADDER_A = math.pi                    # the ladder: up the wall past the stair's foot
+
+
 def shaft_cell(x, z):
     r = math.hypot(x, z)
     if r < 7:
         return ((BOTTOM / 1000, BOTTOM / 1000 + 0.4, "bone"),)
+    if r < 8 and (adiff(ang(x, z), STAIR_A) * r < 1.6 or (x < 0 and -2 < z < 0)):
+        return ((BOTTOM / 1000, -1.2, "flags"),)  # the ways through the parapet, to the stair's head and the ladder's
     if r < 8:
         return ((BOTTOM / 1000, 0.7 if h(int(ang(x, z) * 10)) > 0.25 else 0.0, "grave"),)
     if r < 14:
-        step = -1.2 if r < 10 else (-0.8 if r < 12 else -0.4)
+        step = -1.2 if r < 10 else -1.2 + 0.24 * (int(r) - 9)  # (under the 300 mm a body steps up)
         return ((BOTTOM / 1000, step, "flags"),)
     return ()
 
@@ -329,12 +334,12 @@ for j in range(28):
 # skulls on the parapet, and the dead heaped on the shaft's floor
 for k in range(40):
     a = k / 40 * TAU
-    if h(int(a * 10)) <= 0.25:
+    if h(int(a * 10)) <= 0.25 or adiff(a, STAIR_A) * 7.5 < 1.8 or adiff(a, LADDER_A) * 7.5 < 2.2:
         continue
     x, z = math.cos(a) * 7.5, math.sin(a) * 7.5
     O.box(x - 0.15, 0.7, z - 0.15, x + 0.15, 0.98, z + 0.15, "bone")
 for k in range(30):
-    a, r = h(k, 51) * TAU, h(k, 52) * 6
+    a, r = h(k, 51) * TAU, h(k, 52) * 4.8
     x, z = math.cos(a) * r, math.sin(a) * r
     O.box(x - 0.13, BOTTOM / 1000 + 0.4, z - 0.13, x + 0.13, BOTTOM / 1000 + 0.65, z + 0.13, "bone")
     O.box(x + 0.2, BOTTOM / 1000 + 0.4, z - 0.05, x + 0.8, BOTTOM / 1000 + 0.48, z + 0.05, "bone")
@@ -342,6 +347,43 @@ for k in range(4):
     a = k * math.pi / 2 + math.pi / 4
     face = 0 if abs(math.cos(a)) > abs(math.sin(a)) and math.cos(a) > 0 else 1 if math.sin(a) > 0 else 2
     figure(O, math.cos(a) * 9.6, math.sin(a) * 9.6, -1.2, "skeleton", face, 1.0)
+
+# ---- the stair, on 250 mm cells against the wall; its underside follows it
+# down, so there is room to stand (and hide) beneath ----
+O.part = "well-stair"
+
+
+def in_shaft(x, z):
+    """whether (x, z) m is in one of the shaft's own 1 m cells"""
+    return math.hypot(math.floor(x) + 0.5, math.floor(z) + 0.5) < 7
+
+
+def well_stair(x, z):
+    r = math.hypot(x, z)
+    if r < STAIR_IN or not in_shaft(x, z):
+        return ()
+    t = (ang(x, z) - STAIR_A + 0.24) % TAU
+    if t < 0.48:
+        return ((STAIR_TOP - 0.6, STAIR_TOP, "grave"),)  # the landing at its head
+    k = int((t - 0.48) / (STAIR_TURN / STAIR_N))
+    if k >= STAIR_N - 1:
+        return ()
+    y = STAIR_TOP - (k + 1) * (STAIR_TOP - STAIR_FOOT) / STAIR_N
+    return ((max(STAIR_FOOT, y - 0.65), y, "grave"),)
+
+
+raster(O, 0.25, -7.25, 7.25, -7.25, 7.25, well_stair)
+
+# ---- the ladder, on the west wall past the stair's foot, up to the bowl (a
+# quick way out; the bots keep to the stair) ----
+O.part = "well-ladder"
+LX, LZ = -7.0, -1.0  # the wall's face there, the ladder's middle along it
+for u in (-0.3, 0.26):
+    O.box(LX + 0.09, STAIR_FOOT, LZ + u, LX + 0.14, STAIR_TOP + 1.0, LZ + u + 0.04, "ladder")
+for k in range(1, int((STAIR_TOP - STAIR_FOOT) / 0.3) + 1):
+    y = STAIR_FOOT + k * 0.3
+    O.box(LX + 0.1, y, LZ - 0.26, LX + 0.13, y + 0.04, LZ + 0.26, "ladder")
+out.append(f"climb ladder-well {mm(LX - 0.1)} {mm(STAIR_FOOT)} {mm(LZ - 0.36)} {mm(LX + 0.7)} {mm(STAIR_TOP + 0.05)} {mm(LZ + 0.36)}")
 
 # ---- the hall's wall: a wall of loculi, eight doorways ----
 O.part = "wall"
@@ -374,7 +416,9 @@ for k in range(160):
 holes = set()
 for i in range(-7, 8):
     for j in range(-7, 8):
-        if h(i, j, 5) < 0.16 and 16 < math.hypot(i * 9, j * 9) < 50:
+        # (none beside the twelve pillars nearest the well: the grave goods hang on them)
+        inner = any(math.hypot(a * 9, b * 9) < 21 for a in (i, i + 1) for b in (j, j + 1))
+        if h(i, j, 5) < 0.16 and 16 < math.hypot(i * 9, j * 9) < 50 and not inner:
             holes.add((i, j))
 O.part = "vault"
 
@@ -408,6 +452,8 @@ for i in range(-7, 8):
         r = math.hypot(x, z)
         if r < 16 or r > RH - 7:
             continue
+        if r > 38 and min(abs(x), abs(z)) < 8:
+            continue  # (none stands in a saint's enclosure, before the saint)
         if any((a, b) in holes for a in (i - 1, i) for b in (j - 1, j)):
             O.box(x - 1.2, 0, z - 1.2, x + 1.2, 1 + 3 * h(i, j), z + 1.2, "grave")
             for k in range(5):
@@ -420,6 +466,50 @@ for i in range(-7, 8):
             O.box(x + 1, 0, z - 1.0, x + 7, 2.2, z + 1.0, "grave")
             continue
         grave_pillar(O, x, z, i, j)
+
+# ---- the grave goods (Ed, 2026-12-23: the weapons hung in the air over the
+# shaft): the twelve pillars nearest the well each carry an iron rail across
+# the face toward it, the arms of its dead hung there to be taken. A
+# `shop-<place>` anchor (x y z yaw: rack.js) hangs that rack place's weapon:
+# the first copy's on six pillars, the second's on the six across the well.
+# (rack.js's places: 0.. broadsword mace morning-star spear dagger gloves
+# round-shield kite-shield buckler; 18.. scimitar falchion machete katana
+# rapier zweihander executioner's axe-and-hammer; 36 bow; 48.. epee ice-pick
+# pickaxe glaive colossal; 64 longbow 66 crossbow; 68 70 72 knives, 74 76 78
+# javelins. The second copy: + 9, + 9, + 1, + 5, + 1, + 1.)
+O.part = "goods"
+
+
+def second(p):
+    return p + 9 if p < 36 else p + 5 if 48 <= p < 58 else p + 1
+
+
+RAILS = [  # (the pillar, the way its rail faces, height, places)
+    ((2, 0), (-1, 0), 1.65, (0, 18, 19, 21, 22, 48)),        # swords
+    ((2, 1), (-1, 0), 2.15, (23, 24, 51, 52)),               # the great blades
+    ((1, 2), (0, -1), 1.65, (1, 2, 25, 26, 50)),             # hafts and hammers
+    ((0, 2), (0, -1), 1.35, (3, 6, 7, 8, 5)),                # spear, shields, gloves
+    ((-1, 2), (0, -1), 1.75, (36, 64, 66, 74, 76, 78)),      # bows, javelins
+    ((-2, 1), (1, 0), 1.35, (4, 20, 49, 68, 70, 72)),        # small blades
+]
+RAILS += [((-i, -j), (-fx, -fz), y, tuple(map(second, ps))) for ((i, j), (fx, fz), y, ps) in RAILS]
+RAIL_OFF = 1.72  # m from the pillar's middle to the rail: clear of its foot
+for q, ((i, j), (fx, fz), y, places) in enumerate(RAILS):
+    x, z = i * 9 + fx * RAIL_OFF, j * 9 + fz * RAIL_OFF
+    px, pz = -fz, fx
+    step = 3.0 / len(places)
+    for u in (-1.6, 1.6):  # posts up from the floor, tied back to the pillar
+        O.box(x + px * u - 0.04, 0, z + pz * u - 0.04, x + px * u + 0.04, y + 0.2, z + pz * u + 0.04, "iron")
+        O.box(min(x + px * u, x + px * u - fx * 0.55) - 0.03, y - 0.05, min(z + pz * u, z + pz * u - fz * 0.55) - 0.03,
+              max(x + px * u, x + px * u - fx * 0.55) + 0.03, y + 0.01, max(z + pz * u, z + pz * u - fz * 0.55) + 0.03, "iron")
+    O.box(min(x - px * 1.6, x + px * 1.6) - 0.03, y + 0.02, min(z - pz * 1.6, z + pz * 1.6) - 0.03,
+          max(x - px * 1.6, x + px * 1.6) + 0.03, y + 0.09, max(z - pz * 1.6, z + pz * 1.6) + 0.03, "iron")
+    for k, place in enumerate(places):
+        u = (k + 0.5) * step - 1.5
+        anchor(f"shop-{place}", x + fx * 0.08 + px * u, y, z + fz * 0.08 + pz * u, math.atan2(-fx, -fz))
+    if 36 in places or 37 in places:  # its arrows lie at its foot
+        anchor(f"bundle-{1 if 36 in places else 2}", x + fx * 0.5, 0, z + fz * 0.5)
+anchor("anvil", 15.2, 0, 12.4)
 
 # ---- sarcophagi and statues between the pillars ----
 O.part = "dead"
@@ -462,6 +552,11 @@ for k in range(4):
             return ((0, 0.6, "grave"),)
         return ()
     raster(O, 0.5, -52, 52, -52, 52, dais)
+    # a step up to it, along its front
+    O.box(*[v for v in (min(math.cos(c) * 39.5 - math.sin(c) * -6.5, math.cos(c) * 40.5 - math.sin(c) * 6.5), 0,
+                        min(math.sin(c) * 39.5 + math.cos(c) * -6.5, math.sin(c) * 40.5 + math.cos(c) * 6.5),
+                        max(math.cos(c) * 39.5 - math.sin(c) * -6.5, math.cos(c) * 40.5 - math.sin(c) * 6.5), 0.3,
+                        max(math.sin(c) * 39.5 + math.cos(c) * -6.5, math.sin(c) * 40.5 + math.cos(c) * 6.5))], "grave")
     cx, cz = math.cos(c), math.sin(c)
     sx, sz = -cz, cx
     for u in range(-13, 14):
@@ -487,13 +582,14 @@ for k in range(4):
         anchor(f"wick-{n_candle}-{q}", qx, top + 0.03, qz)
     anchor(f"candle-{n_candle}", px - cx * 2.2, 1.0, pz - cz * 2.2)
     O.box(px - cx * 3.4 - 0.5, 0.6, pz - cz * 3.4 - 0.5, px - cx * 3.4 + 0.5, 1.4, pz - cz * 3.4 + 0.5, "gold")
-    rack(O, cx * 46 + sx * 4.5, cz * 46 + sz * 4.5, c, y=0.6, n=5)
-    rack(O, cx * 46 - sx * 4.5, cz * 46 - sz * 4.5, c, y=0.6, n=5)
     for side in (-1, 1):
         figure(O, cx * 41.5 + sx * side * 2.4, cz * 41.5 + sz * side * 2.4, 0.6, "angel", [2, 3, 0, 1][k], 1.15)
 
 # ---- the gallery 5.4 m up round the wall's inside, mourners on its balustrade; four stairs ----
 O.part = "gallery"
+
+
+STAIRS = [math.pi / 4 + k * math.pi / 2 + 0.16 for k in range(4)]
 
 
 def mezz(x, z):
@@ -503,6 +599,8 @@ def mezz(x, z):
     a = ang(x, z)
     if any(adiff(a, d) * r < 3 for d in DOORS):
         return ()
+    if 53.2 <= r <= 55.8 and any(0.10 < (a - s) % TAU < 0.295 for s in STAIRS):
+        return ()  # the opening over each stair: headroom to come up through
     o = [(5.4, 6.0, "grave")]
     if r < 52.6 and h(int(a * 40)) > 0.3:
         o.append((6.0, 7.0, "grave"))
@@ -519,11 +617,11 @@ for k in range(48):
     figure(O, x, z, 6.0, "mourner" if k % 3 else "angel", face, 1.0, "saint")
 O.part = "stair"
 for k in range(4):
-    a = math.pi / 4 + k * math.pi / 2 + 0.16
-    for st in range(13):
-        aa = a + st * 0.024
+    a = STAIRS[k]
+    for st in range(27):
+        aa = a + st * 0.0105
         x, z = math.cos(aa) * 54.5, math.sin(aa) * 54.5
-        O.box(x - 1, 0, z - 1, x + 1, 0.42 * (st + 1), z + 1, "grave")
+        O.box(x - 1, 0, z - 1, x + 1, 6.0 / 27 * (st + 1), z + 1, "grave")
 
 # ---- the graveyard out to the Tower's wall: stelae, cypresses, figures ----
 O.part = "yard"
@@ -558,7 +656,7 @@ tower_shell.ceiling_slab(raw_box)
 # ---- the marks: the duel's, the rack's and the stand's, and the spawns ----
 anchor("player", -3, 0, -22, math.pi)
 anchor("clone", 3, 0, 22, 0)
-anchor("rack", 46, 0.6, -4.5, 0)
+anchor("rack", 0, 0, -57, 0)  # (every place has its own `shop-` anchor: only the bots' room reads this)
 anchor("stand", -46, 0.6, 4.5, 0)
 anchor("great-rack", 0, 0.6, -46, 0)
 n = 0
