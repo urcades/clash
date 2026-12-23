@@ -144,3 +144,32 @@ test("shared quad indices grow in place, survive chunk removal, and leave explic
   assert.ok(!deleted.includes(shared));
   assert.ok(deleted.includes(uploads[2]));
 });
+
+test("a fight's changes drawn again by the worker match the page's own drawing", () => {
+  const mine = Place.build(Place.parse(plan)), w = worker();
+  mine.stirred = new Set();
+  w.post({ t: "build", id: 7, text: plan, lod: false, sharedQuads: true });
+  w.drain();
+  const first = mine.groundCount;
+  const asks = [
+    [[first, 2, 0], [first + 1, Place.GONE, 0]],
+    [[first + 1, Place.GONE, 0], [first + 2, 1, 700]],
+    [], // (the arena put back)
+  ];
+  // each answered by itself, then all of them waiting drawn as one
+  for (const together of [false, true]) {
+    asks.forEach((list, i) => {
+      const changes = Place.apply(mine, list), { keys } = Place.redraw(mine, changes);
+      const skip = i === 1 ? [first + 2] : [];
+      w.post({ t: "redraw", id: 7, seq: i + 1, keys: [...keys], rows: Place.stirrings(mine), skip, loose: [] });
+      if (together && i < asks.length - 1) return;
+      w.drain();
+      const m = w.messages.at(-1);
+      assert.deepEqual([m.t, m.id, m.seq], ["redrawn", 7, i + 1]);
+      const all = Place.mesh(mine, { keys: new Set(m.keys), skip: new Set(skip), sharedQuads: true }).filter((c) => c.faces).map(Place.pack);
+      const by = (list) => new Map(list.map((c) => [c.key, c]));
+      assert.ok(m.keys.length > 0);
+      assert.deepEqual(by(m.chunks), by(all));
+    });
+  }
+});

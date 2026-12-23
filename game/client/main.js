@@ -5929,8 +5929,9 @@ const duelMain = (DM) => {
     }
     const { keys, box, boxes } = Place.redraw(b, changes);
     if (grid) Grid.placeChanged(grid, changes); // (weather, slice 1: the grid's floors again)
-    for (const k of mechChanged(changes) || []) keys.add(k); // (hazards, slice 4)
-    drawPlaceChunks(keys);
+    const loosed = mechChanged(changes) || []; // (hazards, slice 4)
+    for (const k of loosed) keys.add(k);
+    drawPlaceChunks(keys, loosed.size > 0); // (a part come loose is drawn by itself no more: its chunk at once)
     const skyPatches = [];
     for (const bx of skyMap ? boxes : []) Sky.touch(skyMap, b, bx, skyPatches);
     if (skyPatches.length) Render.setSkyMap(renderer, skyMap, skyPatches); // (L1: a roof broken lets the sky in)
@@ -5957,6 +5958,17 @@ const duelMain = (DM) => {
   // local (keys drawn here), done (the worker has sent all), t0 })
   const PLACE_SLICE_MS = 8, PLACE_UPLOAD_FACES = 60000, PLACE_UPLOAD_CHUNKS = 96;
   let placeLoad = null, placeWorker = null, placeJobs = 0;
+  // Damage drawn by the worker too: once the place is all drawn, the chunks
+  // a change touches are asked of the worker (drawPlaceChunks), which keeps
+  // the same place, and replaced when they come (placeRedrawn); a few
+  // frames later at most, the page never waiting. A piece that falls is
+  // shown by itself only from when its chunks come without it (`wait`), and
+  // one landed until they come with it (`until`), so it is never missing.
+  // Without the worker the page draws them itself, at once.
+  // (`placeDraw`: { id (its job's), seq (asks sent), done (the last
+  // answered), asked (chunk → its last ask unanswered), over (chunk → the
+  // asks a drawing here has made old), landed (pieces shown until) })
+  let placeDraw = null;
   const placeWorkerUrl = () => window.CLASH_WORKERS?.place || "/place-worker.js";
   function placeWorkerOf() {
     if (placeWorker !== null) return placeWorker || null;
@@ -5970,6 +5982,7 @@ const duelMain = (DM) => {
       placeWorker.terminate();
       placeWorker = false;
       if (placeLoad) placeWorkerSaid({ t: "error", id: placeLoad.id, message: "the worker failed" });
+      placeDrawHere();
     };
     return placeWorker;
   }
@@ -5994,6 +6007,8 @@ const duelMain = (DM) => {
   function takePlace(msg, b, meshes, later) {
     if (b.count !== msg.blocks || b.digest !== msg.digest) console.error(`place: built ${b.count} blocks (digest ${b.digest}), the server ${msg.blocks} (${msg.digest})`);
     serverPlace = b;
+    placeDraw = placeWorker && placeLoad && placeLoad.b === b && !placeLoad.failed ? { id: placeLoad.id, seq: 0, done: 0, asked: new Map(), over: new Map(), landed: [] } : null;
+    b.stirred = placeDraw ? new Set() : null;
     usePlace(b, meshes);
     // (the tower greybox, Ed 2026-12-18: it opens mid-morning in his thick
     // fog, ebbing: towerFog; and the hours run, a day in Tower.FOG.dayMin
@@ -6014,6 +6029,11 @@ const duelMain = (DM) => {
     if (placeCover) { placeCover.remove(); placeCover = null; }
   }
   function placeWorkerSaid(m) {
+    if (m.t === "redrawn") { placeRedrawn(m); return; }
+    if (m.t === "redrawFailed") {
+      if (placeDraw && placeDraw.id === m.id) { console.warn("place worker:", m.message); placeDrawHere(); }
+      return;
+    }
     const L = placeLoad;
     if (!L || m.id !== L.id) return;
     if (m.t === "chunks") { for (const c of m.chunks) L.came.push(c); return; }
@@ -6053,14 +6073,62 @@ const duelMain = (DM) => {
     }
   }
   // The place's chunks `keys` built again (a piece still falling is drawn
-  // by itself), and the falling pieces handed to the renderer.
-  function drawPlaceChunks(keys) {
+  // by itself), and the falling pieces handed to the renderer. By the
+  // place's worker where it can (placeDraw), or `here` at once.
+  function drawPlaceChunks(keys, here = false) {
     if (placeLoad && placeLoad.b && keys) for (const k of keys) placeLoad.local.add(k); // (load in the background: the worker's not put over it)
     const skip = new Set();
     for (const f of fallingPieces) for (const id of f.ids) skip.add(id);
-    if (keys && keys.size) { lodIndex = null; Render.updateChunks(renderer, Place.mesh(serverPlace, { keys, skip })); }
-    Render.setFalling(renderer, fallingPieces.map((f) => ({ key: f.key, mesh: f.mesh, lift: f.lift })));
-    for (const f of fallingPieces) f.mesh = null; // (uploaded once)
+    const D = placeDraw;
+    if (keys && keys.size) {
+      lodIndex = null;
+      if (D && placeWorker && !placeLoad && !here) {
+        D.seq++;
+        for (const k of keys) D.asked.set(k, D.seq);
+        for (const f of fallingPieces) if (f.mesh && !f.wait) f.wait = D.seq;
+        const loose = [];
+        serverPlace.mechLoose.forEach((on, i) => { if (on) loose.push(i); });
+        placeWorker.postMessage({ t: "redraw", id: D.id, seq: D.seq, keys: [...keys], rows: Place.stirrings(serverPlace), skip: [...skip], loose });
+      } else {
+        Render.updateChunks(renderer, Place.mesh(serverPlace, { keys, skip }));
+        if (D) {
+          for (const k of keys) { D.over.set(k, D.seq); D.asked.delete(k); }
+          D.landed = D.landed.filter((f) => f.until <= D.seq); // (those just landed are drawn)
+        }
+        for (const f of fallingPieces) f.wait = 0;
+      }
+    }
+    drawFalling();
+  }
+  // The worker's answer: its chunks in place of the old, but those drawn
+  // here since it was asked.
+  function placeRedrawn(m) {
+    const D = placeDraw;
+    if (!D || m.id !== D.id) return;
+    D.done = m.seq;
+    const keys = new Set(m.keys);
+    for (const [k, seq] of D.over) {
+      if (seq >= m.seq) keys.delete(k);
+      else D.over.delete(k);
+    }
+    for (const [k, seq] of D.asked) if (seq <= m.seq) D.asked.delete(k);
+    D.landed = D.landed.filter((f) => f.until > m.seq);
+    Render.replaceChunks(renderer, keys, m.chunks.filter((c) => keys.has(c.key)));
+    drawFalling();
+  }
+  // The worker gone: what it still owed drawn here, and all after it.
+  function placeDrawHere() {
+    const D = placeDraw;
+    if (!D) return;
+    placeDraw = null;
+    serverPlace.stirred = null;
+    drawPlaceChunks(new Set(D.asked.keys()));
+  }
+  // The falling pieces, and those landed but not yet in their chunks.
+  function drawFalling() {
+    const D = placeDraw, shown = (D ? fallingPieces.concat(D.landed) : fallingPieces).filter((f) => !D || !(f.wait > D.done));
+    Render.setFalling(renderer, shown.map((f) => ({ key: f.key, mesh: f.mesh, lift: f.lift })));
+    for (const f of shown) f.mesh = null; // (uploaded once)
   }
   // Each falling piece a frame on, at Move's gravity (so a body on it falls
   // with it); landed, it is drawn in its chunks, and a body under it is
@@ -6073,7 +6141,7 @@ const duelMain = (DM) => {
       f.lift = Math.max(0, f.from - 0.5 * g * t * t);
       if (f.lift <= 0) landed.push(f);
     }
-    if (!landed.length) { Render.setFalling(renderer, fallingPieces.map((f) => ({ key: f.key, lift: f.lift }))); return; }
+    if (!landed.length) { drawFalling(); return; }
     fallingPieces = fallingPieces.filter((f) => f.lift > 0);
     const keys = new Set();
     for (const f of landed) {
@@ -6081,6 +6149,7 @@ const duelMain = (DM) => {
       pieceLands(f);
       try { rubbleHeard(f); } catch { /* (the sound pass, slice 5: heard; never stops the game) */ }
     }
+    if (placeDraw) for (const f of landed) { f.until = placeDraw.seq + 1; placeDraw.landed.push(f); }
     drawPlaceChunks(keys);
   }
   // Piece `f` lands: each body under it (its hull under one of its blocks,
