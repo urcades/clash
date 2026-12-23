@@ -1105,6 +1105,13 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
         let at_ms = now_ms().saturating_sub(u64::try_from(came.elapsed().as_millis()).unwrap_or(0));
         // (deathmatch, slice 3) its body's pose, and its round trip
         if let Some(seat) = &seat {
+            // (a page gone on in its new body: heard from here)
+            if let Some(life) = line.strip_prefix("dm-anew ") {
+                if let Ok(life) = life.trim().parse::<u64>() {
+                    seat.m.anew_heard(seat.body, seat.conn, life);
+                }
+                return None;
+            }
             // (slice 5: a page whose body was made anew is loading again)
             if seat.m.stale(seat.body, seat.conn) {
                 return None;

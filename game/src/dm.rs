@@ -445,8 +445,9 @@ struct Slot {
     dead: Option<u64>,
     back_ms: Option<u64>,
     /// The last connection made before its body was made anew: a page's
-    /// socket up to it played the body before (it is loading again), and
-    /// what it says is not heard ([`Match::stale`]).
+    /// socket up to it played the body before, and what it says is not
+    /// heard ([`Match::stale`]) until it loads again or answers for the
+    /// new one ([`Match::anew_heard`]).
     made_conn: u64,
     /// (Solid bodies, slice 2) Its last shove: when (ms), and the speed
     /// (mm/s) of the shoves since then summed, which the move check allows
@@ -1122,6 +1123,20 @@ impl Match {
         self.lock().slots.get(&body).is_some_and(|s| s.bot.is_none() && conn <= s.made_conn)
     }
 
+    /// (Respawn on the same page) Body `body`'s page on socket `conn` has
+    /// put itself in the body made at `life_ms` (its `dm-respawn`'s last
+    /// number, said back as `dm-anew`): it is heard again. Not one that
+    /// answers for a life since ended.
+    pub fn anew_heard(&self, body: BodyId, conn: u64, life_ms: u64) {
+        if let Some(s) = self.lock().slots.get_mut(&body)
+            && s.bot.is_none()
+            && s.life_ms == life_ms
+            && conn <= s.made_conn
+        {
+            s.made_conn = conn.saturating_sub(1);
+        }
+    }
+
     /// A page's round trip measured (its `dm-pong`).
     /// (Deathmatch fix-ups 2: `came_ms`, when the pong came in.)
     pub fn pong(&self, body: BodyId, sent_ms: u64, came_ms: u64) {
@@ -1530,7 +1545,7 @@ impl Match {
 
     /// (Slice 5) Body `id` back: its corpse laid where it lies, a fresh body
     /// in the body and kit it chose, under its name, at the safest spawn;
-    /// its page told (`dm-respawn`: it loads again, and finds it).
+    /// its page told (`dm-respawn`: where, and it goes on in it).
     fn respawn(&self, inner: &mut Inner, id: BodyId, now: u64) {
         let at = self.safest(inner, id);
         let Some(slot) = inner.slots.get(&id) else { return };
@@ -1572,7 +1587,9 @@ impl Match {
                     slot.seen.push_back((now, Pose::rest(s.pos_mm, s.yaw_mrad)));
                     send_to(inner, id, &respawn_line(id, &s));
                 } else {
-                    send_to(inner, id, "dm-respawn");
+                    // (a page goes on in the new body where it stands, and
+                    // says so with its life's start: `anew_heard`)
+                    send_to(inner, id, &format!("{} {now}", respawn_line(id, &s)));
                 }
             }
             Err(e) => {
@@ -2723,6 +2740,32 @@ mod tests {
         if let Ok(p) = std::env::var("DM_SCRIPT_OUT") {
             std::fs::write(p, &text).unwrap();
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// (Respawn on the same page) A page whose body was made anew is not
+    /// heard until it answers for that life, on the socket it has.
+    #[test]
+    fn a_page_is_heard_again_once_it_answers_for_its_new_body() {
+        let dir = std::env::temp_dir().join(format!("dm-anew-{}-{}", std::process::id(), now_ms()));
+        let m = Match::open(&dir.join("deathmatch")).unwrap();
+        crate::tuning::set(m.db(), "dm.respawn_s", 0).unwrap();
+        let (a, _) = m.join("aaa", "Ana", "slight", 0, 0).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let seat = m.attach("aaa", Outbox::test(tx)).unwrap();
+        assert!(!m.stale(a, seat.conn));
+        kill(&m, a, 0, Cause::Brain, 0, &[]);
+        m.referee(false);
+        m.referee(false);
+        assert!(m.stale(a, seat.conn));
+        let told = drained(&rx).into_iter().find_map(|t| t.strip_prefix("dm-respawn\n").map(str::to_string)).expect("told of its new body");
+        let ints: Vec<u64> = told.split_whitespace().filter_map(|w| w.parse::<i64>().ok()).map(i64::unsigned_abs).collect();
+        assert_eq!((ints.len(), ints[0]), (6, u64::from(a)));
+        m.anew_heard(a, seat.conn, ints[5] - 1);
+        assert!(m.stale(a, seat.conn));
+        m.anew_heard(a, seat.conn, ints[5]);
+        assert!(!m.stale(a, seat.conn));
+        drop(seat);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
