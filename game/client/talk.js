@@ -89,10 +89,24 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Sit, if you like. The stew's yesterday's and the ale's last month's, but the fire's tonight's.", choices: [
+          { say: "I'm hungry.", to: "order" },
+          { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "I need to sit a while.", to: "sit", if: "mindShaken", calm: 0.5 },
           { say: "Any news?", to: "news" },
           { say: "Who drinks here?", to: "who" },
           BYE ] },
+        order: { say: "Then you're in luck, and so's the stew. What'll you have?", choices: [
+          { say: "A bowl of the stew.", to: "served", give: "stew" },
+          { say: "A mug of ale.", to: "served", give: "ale" },
+          { say: "Bread.", to: "served", give: "bread" },
+          { say: "Nothing, thanks.", to: "hi" } ] },
+        served: { say: "Take it to the fire, love, and eat it while it argues with you.", choices: [ BYE ] },
+        stay: { say: "Room or bunk? A room's quiet. A bunk's company.", choices: [
+          { say: "A room.", to: "room", set: ["innBed", "innRoom"] },
+          { say: "A bunk will do.", to: "bunk", set: ["innBunk", "innRoom"] },
+          { say: "Not tonight.", to: "hi" } ] },
+        room: { say: "The third, then. First floor, end of the passage. Lie down when you like, I'll not let anyone up after you.", choices: [ BYE ] },
+        bunk: { say: "Off the stairs, first floor. Take a low one. Somebody'll snore. It might be you.", choices: [ BYE ] },
         news: { say: "The bell in the gate rang twice last week. Nobody pulled it. Wardens say the wind. Wardens say a lot of things.", choices: [
           { say: "What does the bell mean?", to: "bell" },
           { say: "Something else.", to: "hi" },
@@ -114,10 +128,24 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "What'll it be? No, don't tell me. You've the look of someone who asks questions first.", choices: [
+          { say: "What have you got?", to: "order" },
+          { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "Whose tab is the longest?", to: "tab" },
           { say: "What's upstairs?", to: "up" },
           { say: "This place is bigger than it looks.", to: "big" },
           BYE ] },
+        order: { say: "Stew, ale, bread. It's a short song but we know all the words.", choices: [
+          { say: "A bowl of the stew.", to: "served", give: "stew" },
+          { say: "A mug of ale.", to: "served", give: "ale" },
+          { say: "Bread.", to: "served", give: "bread" },
+          { say: "Nothing, thanks.", to: "hi" } ] },
+        served: { say: "There. Mind, it's hot, or it's heavy, or it's yesterday's. Sit anywhere that's empty.", choices: [ BYE ] },
+        stay: { say: "Wenna's the one for beds, but I know where the hooks are. Room or bunk?", choices: [
+          { say: "A room.", to: "room", set: ["innBed", "innRoom"] },
+          { say: "A bunk will do.", to: "bunk", set: ["innBunk", "innRoom"] },
+          { say: "Not tonight.", to: "hi" } ] },
+        room: { say: "Three. First floor, far end of the passage. There's a warming pan if you ask the bed nicely.", choices: [ BYE ] },
+        bunk: { say: "First floor, straight off the stairs. The upper ones creak, the lower ones get creaked at.", choices: [ BYE ] },
         tab: { say: "Fellow named Orrin. Went up in the spring, owes for eleven suppers. I've not rubbed it out. You rub it out, that's you saying it.", choices: [
           { say: "Saying what?", to: "saying" },
           BYE ] },
@@ -145,6 +173,133 @@ window.Talk = (() => {
           BYE ] },
         good: { say: "It smells of bones and patience. Stand by the range a minute if you're cold. A minute.", choices: [ BYE ] },
         eats: { say: "Quay men at noon, Wardens at dusk. And one plate goes up the back stair at night and comes down clean. I don't cook for talkers, so don't ask me who.", choices: [ BYE ] },
+      },
+    },
+    // (the inn's regulars, inn.js: met here first, their stories come later)
+    "keeper-inn-porter": {
+      name: "Odo, the night porter",
+      start: "hi",
+      nodes: {
+        hi: { say: "Mind the third stair. It isn't loose. It just doesn't like being surprised.", choices: [
+          { say: "Anything left to eat?", to: "order" },
+          { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
+          { say: "Quiet night?", to: "quiet" },
+          { say: "You keep the keys?", to: "keys" },
+          BYE ] },
+        order: { say: "There's the pot, there's the barrel, there's the heel of the loaf.", choices: [
+          { say: "A bowl of the stew.", to: "served", give: "stew" },
+          { say: "A mug of ale.", to: "served", give: "ale" },
+          { say: "Bread.", to: "served", give: "bread" },
+          { say: "Nothing, thanks.", to: "hi" } ] },
+        served: { say: "I'll have the bowl back. I count those, too.", choices: [ BYE ] },
+        stay: { say: "At this hour? Room or bunk.", choices: [
+          { say: "A room.", to: "room", set: ["innBed", "innRoom"] },
+          { say: "A bunk will do.", to: "bunk", set: ["innBunk", "innRoom"] },
+          { say: "Not tonight.", to: "hi" } ] },
+        room: { say: "The third. First floor, the end. If you hear walking above you, you didn't.", choices: [ BYE ] },
+        bunk: { say: "Off the stairs. Go in soft, they've only just stopped talking.", choices: [ BYE ] },
+        quiet: { say: "Four hundred and twelve. Sorry. I count. You get in the way of it, in my old work, and then the work stops and the counting doesn't.", choices: [
+          { say: "What was your old work?", to: "work" },
+          BYE ] },
+        work: { say: "Rope. I pulled a rope. Is that your cup? I'll take that cup.", choices: [ BYE ] },
+        keys: { say: "From last bell till bread. Then they go back to Wenna and she counts them too. There's one she counts twice.", choices: [
+          { say: "The seventh room's?", to: "seventh", if: "innSeventh" },
+          BYE ] },
+        seventh: { say: "Who's been talking? Joss. It'd be Joss. There's no lamp in there and I've never seen one, and that's all I've never seen.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-potboy": {
+      name: "Pell, with the pots",
+      start: "hi",
+      nodes: {
+        hi: { say: "Are you a climber? You are. You've got the boots. How far up have you been?", choices: [
+          { say: "Not far yet.", to: "far" },
+          { say: "Would you go?", to: "go" },
+          BYE ] },
+        far: { say: "It gets quiet past the second landing. That's, I mean, people say. It gets so quiet you hear your own teeth.", choices: [
+          { say: "Which people?", to: "people" },
+          BYE ] },
+        people: { say: "Just people. I've pots to do.", set: ["innPell"], choices: [ BYE ] },
+        go: { say: "Tomorrow, if she'd let me. I've a rope. I've half a rope. Don't tell Marta about the rope.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-scholar": {
+      name: "Corvin, a scholar",
+      start: "hi",
+      nodes: {
+        hi: { say: "If you've come about the ink, it was like that when I sat down.", choices: [
+          { say: "What are you reading?", to: "books" },
+          { say: "Which room is yours?", to: "room" },
+          BYE ] },
+        books: { say: "Guest books. Two hundred years of who slept here and what they owed. It's the only honest history in the town, because nobody thought it was one.", choices: [
+          { say: "Found anything?", to: "found" },
+          BYE ] },
+        found: { say: "A gap. One page, cut close with a good knife, in the year the bell stopped. Wenna says mice. I've never met a mouse with a good knife.", set: ["innPage"], choices: [ BYE ] },
+        room: { say: "The fifth, over the taproom. I hear every song twice: once through the floor, and once in my sleep.", choices: [
+          { say: "And who has the seventh?", to: "seventh", if: "innSeventh" },
+          BYE ] },
+        seventh: { say: "Someone who walks lightly and pays on time. It's in the book every month, with a line where the name goes.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-widow": {
+      name: "Aldis",
+      start: "hi",
+      nodes: {
+        hi: { say: "You're letting the draught at me. No, stay. You can see the Tower door from here, if you sit straight.", choices: [
+          { say: "Are you waiting for someone?", to: "wait" },
+          { say: "Do you stay here?", to: "stay" },
+          BYE ] },
+        wait: { say: "My husband. Orrin. He went up in the spring. They call me the widow, and I let them, it saves an argument.", choices: [
+          { say: "You think he's alive?", to: "alive" },
+          { say: "Joss still keeps his tab.", to: "tab" },
+          BYE ] },
+        alive: { say: "He'd a ring that never came off, not for soap, not for the healer. If he were dead, somebody would be selling it by now. I look at a great many hands.", set: ["innRing"], choices: [ BYE ] },
+        tab: { say: "Eleven suppers. I could pay it. I'd rather he did.", choices: [ BYE ] },
+        stay: { say: "The fourth room. It has the window. I asked for the window.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-sergeant": {
+      name: "Sergeant Hask, of the Wardens",
+      start: "hi",
+      nodes: {
+        hi: { say: "I'm not on watch. If something's on fire, tell the man in the square. If it's a small fire, tell him slowly.", choices: [
+          { say: "Is the town safe at night?", to: "night" },
+          { say: "What do you make of this place?", to: "inn" },
+          BYE ] },
+        night: { say: "The lit parts are. We light the parts that are.", choices: [ BYE ] },
+        inn: { say: "Good chair, good stew. Deep cellar, for a house that says it hasn't got one. But I sit up here, don't I, so what would I know.", choices: [
+          { say: "What's in the cellar?", to: "cellar" },
+          BYE ] },
+        cellar: { say: "Cellar? You've had enough. Or I have.", set: ["innCellar"], choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-singer": {
+      name: "Linnet, who sings",
+      start: "hi",
+      nodes: {
+        hi: { say: "Give me a name that rhymes with stair. I've used up all the honest ones.", choices: [
+          { say: "Where do the songs come from?", to: "songs" },
+          { say: "When do you sing?", to: "when" },
+          BYE ] },
+        songs: { say: "Whoever goes up gets a verse. Name, boots, which door. If they come down, I take it out again. It's a long song, now.", choices: [
+          { say: "How many have you taken out?", to: "out" },
+          { say: "Is Orrin in it?", to: "orrin", if: "innRing" },
+          BYE ] },
+        out: { say: "One. A boy. He asked me not to say, so don't you ask me who washes your cup.", set: ["innPell"], choices: [ BYE ] },
+        orrin: { say: "Verse forty. I sing it quiet when she's in the room. She taps the time with one finger. She's always a little ahead of me.", choices: [ BYE ] },
+        when: { say: "After supper, till they stop throwing pennies, and then a bit more, for spite.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-booth": {
+      name: "Someone in the back booth",
+      start: "hi",
+      nodes: {
+        hi: { say: "That seat is taken.", choices: [
+          { say: "There's nobody in it.", to: "nobody" },
+          { say: "Who are you waiting for?", to: "wait" },
+          BYE ] },
+        nobody: { say: "No. There isn't, is there.", choices: [ BYE ] },
+        wait: { say: "For a light to go on, upstairs, in a room this house says it doesn't have. You'd tell me if you saw one. You have that sort of face.", set: ["innSeventh"], choices: [ BYE ] },
       },
     },
     // (the Shooting Gallery, Ed 2026-12-20: the crews' night gun yard in
@@ -363,7 +518,7 @@ window.Talk = (() => {
 
   function scriptFor(f) {
     if (!f) return null;
-    if (f.kind === "keeper") return S[f.name] ? f.name : WALK[0];
+    if (f.kind === "keeper" || (f.kind === "inn" && f.name)) return S[f.name] ? f.name : WALK[0];
     const list = f.kind === "browse" ? BROWSE : WALK;
     return list[(f.seed >>> 0) % list.length];
   }
@@ -390,11 +545,14 @@ window.Talk = (() => {
     // (the carried slots: a line for the server, a sale or a handing over;
     // the page sends what collects here)
     if (c.send) (talk.sends || (talk.sends = [])).push(c.send);
+    if (c.give) talk.give = c.give; // (the inn: a dish put in your hand, board.js)
     // (nerve) a kind word that steadies: the page eases the player's nerve by it
     if (c.calm) talk.calm = Math.max(talk.calm || 0, c.calm);
     if (talk.remark && talk.remark.shun) return false;
     if (c.end || !c.to || !S[talk.key].nodes[c.to]) return false;
     talk.node = c.to;
+    const said = S[talk.key].nodes[c.to].set; // (a line heard sets its flags too)
+    if (said && flags) for (const f of [].concat(said)) flags[f] = true;
     return true;
   }
   // (the errand) the outfitter's parcel, left by the healer's door across

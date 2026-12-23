@@ -344,6 +344,8 @@ struct Kept {
 struct State {
     bodies: HashMap<BodyId, Kept>,
     last_ms: u64,
+    /// (the inn) a hot dish's heat in a body, and until when (server ms)
+    fed: HashMap<BodyId, (f64, u64)>,
 }
 
 type Entry = (Weak<Db<Arena>>, Arc<Mutex<State>>);
@@ -358,6 +360,23 @@ fn state_of(db: &Arc<Db<Arena>>) -> Arc<Mutex<State>> {
     let s = Arc::new(Mutex::new(State::default()));
     all.push((Arc::downgrade(db), s.clone()));
     s
+}
+
+/// (the inn, [`crate::board`]) `body` has had a hot dish: `heat` is added
+/// to the fires' till `until_ms`.
+pub fn fed(db: &Arc<Db<Arena>>, body: BodyId, heat: f64, until_ms: u64) {
+    let s = state_of(db);
+    let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+    s.fed.insert(body, (heat, until_ms));
+}
+
+/// (the inn) `body` slept dry: its soak gone, its effort at rest.
+pub fn dried(db: &Arc<Db<Arena>>, body: BodyId) {
+    let s = state_of(db);
+    let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = s.bodies.get_mut(&body) {
+        (k.rain, k.snow, k.effort) = (0.0, 0.0, 0.0);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -545,6 +564,7 @@ fn work_out(db: &Arc<Db<Arena>>, now_ms: u64, keep: bool) -> Result<(u16, Vec<(B
     let state = state_of(db);
     let mut kept = state.lock().unwrap_or_else(|e| e.into_inner());
     let mut st = kept.clone();
+    let meals = st.fed.clone(); // (the inn: a hot dish within)
     let since: HashMap<BodyId, u64> = st.bodies.iter().map(|(b, k)| (*b, k.at_ms)).collect();
     let out = db
         .read(|r| -> fold3::Result<(u16, Vec<(BodyId, Facts)>)> {
@@ -686,7 +706,8 @@ fn work_out(db: &Arc<Db<Arena>>, now_ms: u64, keep: bool) -> Result<(u16, Vec<(B
                     Some((_, loose)) => loose,
                     None => 0.0,
                 };
-                let f = facts_of(wet(k.rain.max(k.snow), s.wading, legs, 0.4), wind_felt, heat(&lit, chest, s.aflame), k.effort, roofed);
+                let within = meals.get(&s.body).filter(|(_, until)| now_ms < *until).map_or(0.0, |(h, _)| *h);
+                let f = facts_of(wet(k.rain.max(k.snow), s.wading, legs, 0.4), wind_felt, heat(&lit, chest, s.aflame) + within, k.effort, roofed);
                 k.facts = f;
                 out.push((s.body, f));
             }
