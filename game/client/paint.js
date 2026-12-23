@@ -151,6 +151,7 @@ window.Paint = (() => {
       near: new Map(), // a top cell's neighbour across its edge, found once (id × 4 + way → id, BLOCKED, DRIP)
       drips: [], // world points a drop leaves from (takeDrips)
       basins: [], // [x0, z0, x1, z1] (m): where water may be (setBasins), for washing
+      loadedLook: 2, // the look the last load came in
       loadedFaces: [], // the last loaded face entries (laid again if the place changes)
       outBody: new Map(), outArena: new Map(), outWash: new Map(), // waiting to be sent: key → entry
       weapons: new Map(), // weapon id → Map(voxel key → level): a weapon's paint while it is not in the hand
@@ -266,7 +267,7 @@ window.Paint = (() => {
     state.full = true;
     for (const e of state.loadedFaces) {
       const id = faceCell(state, e.block, e.face, e.u, e.v);
-      if (id >= 0) setCell(state, id, e.s, false, 2);
+      if (id >= 0) setCell(state, id, e.s, false, state.loadedLook);
     }
     return b;
   }
@@ -1014,7 +1015,11 @@ window.Paint = (() => {
       if (j < 0) {
         // nothing below: it drips (a drop leaves its underside), or dries
         if (wet >= DRIP_WET && body !== BLADE) {
-          drip(state, [view.world[3 * i], view.world[3 * i + 1] - view.half - 0.002, view.world[3 * i + 2]]);
+          // (with the body it leaves, an armour shell's own: Blood.drip lets
+          // it fall clear of it. It leaves within a voxel's reach, so
+          // without that it lands where it left, wets it again and never
+          // comes to the ground)
+          drip(state, [view.world[3 * i], view.world[3 * i + 1] - view.half - 0.002, view.world[3 * i + 2], body >= OVERLAY ? body - OVERLAY : body]);
           setBody(state, body, k, L, wet - DRIP_WET, false, 0);
         } else setBody(state, body, k, L, 0, false);
         continue;
@@ -1347,7 +1352,7 @@ window.Paint = (() => {
   function load(state, entries, opts = {}) {
     forgetStored(state, true);
     layout(state);
-    const look = opts.look ?? 2;
+    const look = state.loadedLook = opts.look ?? 2;
     for (const e of entries) {
       const s = Math.max(0, Math.min(3, e.s | 0));
       if (!s) continue;
@@ -1357,7 +1362,11 @@ window.Paint = (() => {
         setBody(state, e.body, k, s, 0, false, look);
       } else if (e.kind === "face") {
         const id = faceCell(state, e.block, e.face, e.u, e.v);
-        if (id >= 0) { setCell(state, id, s, false, look); state.loadedFaces.push({ block: e.block, face: e.face, u: e.u, v: e.v, s }); }
+        // (kept though its block is not here yet: a page builds its place in
+        // the background and this frame comes first, so the paint is laid
+        // when the place is in, `layout`)
+        state.loadedFaces.push({ block: e.block, face: e.face, u: e.u, v: e.v, s });
+        if (id >= 0) setCell(state, id, s, false, look);
       } else if (e.kind === "floor" || e.surface === 0) {
         const id = topCell(state, (e.u + 0.5) * CELL_M, (e.v + 0.5) * CELL_M);
         if (id >= 0) setCell(state, id, s, false, look);

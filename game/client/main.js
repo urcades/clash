@@ -3463,12 +3463,46 @@ const duelMain = (DM) => {
     ghostMets.push({ body, at, d, t: now, power });
     while (ghostMets.length && (ghostMets.length > 32 || now - ghostMets[0].t > GHOST_MS)) ghostMets.shift();
   }
+  // (Hand grenades) A burst does the same for the bodies in the open round
+  // it: spots on each (more the nearer), kept till the server takes flesh
+  // from it, then all sprayed at once by what was torn. A body its armour
+  // or a wall kept whole sprays nothing.
+  const FRAG_BLOOD_M = 6, BLAST_MS = 1500, blastMets = new Map(); // body → { at, spots, t }
+  function blastMet(at, now) {
+    const place = Place.current();
+    for (const v of placedAll()) {
+      const mid = boltMiddle(v);
+      if (!mid) continue;
+      const dist = Math.hypot(mid[0] - at[0], mid[1] - at[1], mid[2] - at[2]);
+      if (dist > FRAG_BLOOD_M || (place && Place.segment(place, at, mid))) continue;
+      const w = v.rigid.world, spots = [];
+      for (let k = Math.max(1, Math.round(8 * (1 - dist / FRAG_BLOOD_M))); k > 0; k--) {
+        const i = 3 * Math.floor(Math.random() * v.rigid.count);
+        spots.push([w[i], w[i + 1], w[i + 2]]);
+      }
+      const met = { at: at.slice(), spots, t: now }, torn = ghostTears.get(v.id);
+      if (torn && now - torn.t <= GHOST_MS) { ghostTears.delete(v.id); blastSpray(v.id, met, torn.n); }
+      else blastMets.set(v.id, met);
+    }
+    for (const [id, m] of blastMets) if (now - m.t > BLAST_MS) blastMets.delete(id);
+  }
+  function blastSpray(body, met, torn) {
+    for (const p of met.spots) {
+      const l = Math.hypot(p[0] - met.at[0], p[1] - met.at[1], p[2] - met.at[2]) || 1;
+      ghostSpray(body, p, p.map((c, r) => (c - met.at[r]) / l), Math.ceil(torn / met.spots.length), Math.min(1, torn / 40));
+    }
+  }
   function ghostTorn(body, changes) {
     if (HEADLESS || !Array.isArray(changes)) return;
     let n = 0;
     for (const c of changes) if (c.removed && c.tissue !== Hits.ARMOR) n++;
     if (!n) return;
-    const now = performance.now(), i = ghostMets.findIndex((m) => m.body === body && now - m.t <= GHOST_MS);
+    const now = performance.now(), blast = blastMets.get(body);
+    if (blast) {
+      blastMets.delete(body);
+      if (now - blast.t <= BLAST_MS) { blastSpray(body, blast, n); return; }
+    }
+    const i = ghostMets.findIndex((m) => m.body === body && now - m.t <= GHOST_MS);
     if (i < 0) { ghostTears.set(body, { n, t: now }); if (ghostTears.size > 32) ghostTears.delete(ghostTears.keys().next().value); return; }
     const m = ghostMets.splice(i, 1)[0];
     ghostSpray(body, m.at, m.d, n, m.power);
@@ -3558,6 +3592,7 @@ const duelMain = (DM) => {
       // have been completely protected by cover or armour.
       if (hand) {
         Gun.fragsSeen(debris, place, at, floor, placedAll(), boltMiddle);
+        blastMet(at, now); // (its blood, once flesh is torn)
         Gun.fragmentMarks(place, at, (block, face, p) => Paint.hole(paint, block, face, p));
       }
     }
@@ -6750,7 +6785,7 @@ const duelMain = (DM) => {
       for (const id of bodyIds()) if (JSON.stringify(Belt.bands(Array.from(msg.wounds.values()), id)) !== bandsShown.get(id)) { const set = sets.get(id); if (set) set.look = true; }
     },
     paint(msg) {
-      Paint.load(paint, msg.entries);
+      Paint.load(paint, msg.entries, DM ? { look: 1 } : {}); // (a deathmatch page loads again at every respawn: its blood is minutes old, dark, not dried brown)
       rewear(); // (the stored paint was replaced; weapons put on their kept stains again)
     },
     holds(msg) {
@@ -8664,19 +8699,20 @@ const duelMain = (DM) => {
       if (rec && rec.out && sets.has(w.body)) { bones = rec.out; sim = rec.sim; }
     }
     // (items as matter, slice 3a-2: a wound under whole armour drips
-    // nowhere; through a hole in it, or a gap, it does)
+    // nowhere; through a hole in it, or a gap, it does; cloth, leather and
+    // the like soak and let it through)
     if (bones && underArmour(w)) return null;
     return bones && skin ? Blood.placeWound(w, bones, bodySkin, metres, sim) : null;
   }
   // Whether wound `w` (its part, cell and outward `out`, × 1000) lies under
-  // its body's armour: an armour voxel on its cell, or one or two cells out
+  // its body's hard armour: a hard armour voxel on its cell, or one or two cells out
   // along `out`.
   const coverCache = new Map();
   function underArmour(w) {
     const c = w.cell ? coverOf(w.body) : null;
     if (!c) return false;
     const o = (w.out || [0, 0, 0]).map((k) => Math.round(k / 1000));
-    for (const n of [0, 1, 2]) if (c.keys.has(Voxels.key(w.part, w.cell[0] + o[0] * n, w.cell[1] + o[1] * n, w.cell[2] + o[2] * n))) return true;
+    for (const n of [0, 1, 2]) if (c.hard.has(Voxels.key(w.part, w.cell[0] + o[0] * n, w.cell[1] + o[1] * n, w.cell[2] + o[2] * n))) return true;
     return false;
   }
   // Body `body`'s worn armour cells ({ keys: Voxels.key's, hard: those of
@@ -8792,7 +8828,7 @@ const duelMain = (DM) => {
     // and its drops land dark: Creature.oozeOf, Paint's tacky look)
     // (slice 4: an automaton's drops are oil, near black, and land in
     // Paint's oil look, never drying)
-    Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs, oozeOf, (id) => Creature.row(kindOf(id)).oil);
+    Blood.emit(blood, dt, now, (w) => placeWound(w, posed, metres), bloodKnobs, oozeOf, (id) => Creature.row(kindOf(id)).oil, (id) => pieceKind(id) === 0); // (0: a corpse, Pieces' BODY)
     for (const l of Blood.takeLandings(blood)) {
       // (slice 3) a drop into water reddens it; the rest paint
       if (l.kind === "water") { Dye.add(dye, l.point[0], l.point[2], 1); continue; }

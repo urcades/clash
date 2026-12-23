@@ -127,6 +127,16 @@ window.Blood = (() => {
     return w.artery && Number.isFinite(ageMs) ? r * pulse(ageMs / 1000) : r;
   }
 
+  // A corpse (a fighter's body laid down as a piece when it comes back) runs
+  // out by what its wounds drained, falling to nothing over CORPSE_DRY_MS,
+  // with no pulse: a cut-off part's few seconds (`piece_dry_ms`) were spent
+  // before it was laid, and it left no pool.
+  const CORPSE_DRY_MS = 30000;
+  function corpseRate(w, ageMs, k) {
+    if (w.inner) return 0;
+    return drained({ drain: w.drain, artery: false }, ageMs, k, null) * pressure(ageMs, true, k);
+  }
+
   // Drops per second from wound `w` at `ageMs` (Infinity: an old wound);
   // `ooze` (creatures, slice 2): its body's share of a man's, or null.
   function rate(w, ageMs, onPiece, k, ooze = null) {
@@ -249,15 +259,18 @@ window.Blood = (() => {
   // of a man's drops (0..1), or null for one that bleeds as a man does.
   // `oilOf(body)` (optional; creatures, slice 4): whether its drops are
   // oil (OIL_SHADE), thrown as blood is.
-  function emit(state, dt, nowMs, placeWound, k, oozeOf, oilOf) {
+  // `corpseOf(body)` (optional): whether a piece is a corpse (corpseRate).
+  function emit(state, dt, nowMs, placeWound, knobs, oozeOf, oilOf, corpseOf) {
+    const corpseKnobs = { ...knobs, piece_dry_ms: CORPSE_DRY_MS };
     dt = Math.min(MAX_DT, Math.max(0, dt));
-    const cap = Math.max(0, Math.floor(k.max_drops));
+    const cap = Math.max(0, Math.floor(knobs.max_drops));
     const rnd = state.random;
     for (const rec of state.wounds.values()) {
       const w = rec.w, onPiece = w.body >= FIRST_LOOSE;
       const age = rec.seenMs === -Infinity ? Infinity : nowMs - rec.seenMs;
       const ooze = oozeOf ? oozeOf(w.body) : null, oozing = ooze !== null && ooze !== undefined;
-      rec.acc = Math.min(MAX_PER_FRAME, rec.acc + (oozing ? rate(w, age, onPiece, k, ooze) : rate(w, age, onPiece, k) * burst(age, Math.max(0, Math.min(2, w.cls | 0)))) * dt);
+      const corpse = onPiece && !oozing && Number.isFinite(w.drain) && !!corpseOf && corpseOf(w.body), k = corpse ? corpseKnobs : knobs;
+      rec.acc = Math.min(MAX_PER_FRAME, rec.acc + (corpse ? corpseRate(w, age, k) : oozing ? rate(w, age, onPiece, k, ooze) : rate(w, age, onPiece, k) * burst(age, Math.max(0, Math.min(2, w.cls | 0)))) * dt);
       if (rec.acc < 1) continue;
       const at = placeWound(w);
       if (!at || cap === 0) { rec.acc = 0; continue; }
@@ -423,7 +436,8 @@ window.Blood = (() => {
   // (Bodies, slice 3) A drop leaves world point p of its own (a run off an
   // edge, an underside, a body's lowest wet voxel: Paint.takeDrips),
   // falling from still with a little sideways jitter; at most `cap` drops
-  // in the air (the `blood.max_drops` knob).
+  // in the air (the `blood.max_drops` knob). `p[3]` (optional): the body it
+  // leaves, which it does not land on while young (OWN_BODY_S).
   function drip(state, p, cap) {
     if (!(cap > 0)) return;
     const rnd = state.random, i = slot(state, Math.floor(cap)), j = 3 * i;
@@ -432,7 +446,7 @@ window.Blood = (() => {
     state.vel[j + 1] = -0.05;
     state.vel[j + 2] = (rnd() - 0.5) * 0.05;
     state.age[i] = 0;
-    state.from[i] = -1;
+    state.from[i] = p[3] ?? -1;
     state.shade[i] = Math.floor(rnd() * SHADES);
   }
 
