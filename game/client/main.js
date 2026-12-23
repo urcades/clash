@@ -1324,11 +1324,12 @@ const duelMain = (DM) => {
     for (const l of list) {
       const dx = l.p[0] - eye[0], dz = l.p[2] - eye[2], d2 = dx * dx + (l.p[1] - eye[1]) ** 2 + dz * dz;
       if (d2 > LAMPS_REACH * LAMPS_REACH) continue;
-      const reach = l.kind === "brazier" ? FireLight.BRAZIER.reach : 12;
+      const reach = l.kind === "brazier" ? FireLight.BRAZIER.reach : l.kind === "hearth" ? FireLight.HEARTH.reach : 12;
       if (dx * fx + dz * fz < -reach && d2 > reach * reach) continue; // (behind, its pool too)
       const d = Math.sqrt(d2);
       if (l.kind === "candle" && d > CANDLES_FAR) continue; // (an indoor lamp or a hearth: a small pool, behind walls from out here)
-      if (d <= LAMPS_WHOLE || l.kind !== "lamp") { scored.push({ l, s: l.kind === "brazier" ? d2 / 4 : d2 }); continue; }
+      if (l.kind === "hearth" && d > 2 * CANDLES_FAR) continue; // (seen across the square through a window or an open door)
+      if (d <= LAMPS_WHOLE || l.kind !== "lamp") { scored.push({ l, s: l.kind === "brazier" || l.kind === "hearth" ? d2 / 4 : d2 }); continue; }
       const size = d > LAMPS_FAR ? 2 * LAMPS_CELL : LAMPS_CELL;
       const key = `${size}:${Math.floor(l.p[0] / size)}:${Math.floor(l.p[1] / size)}:${Math.floor(l.p[2] / size)}`;
       let c = cells.get(key);
@@ -1427,6 +1428,7 @@ const duelMain = (DM) => {
     // their sconces), lit by the hour: drawn as a carried torch is, and heard
     const lamps = nearLamps(FireLight.lamps(b), eye, input.yaw), share = FireLight.lampShare(light);
     for (const l of lamps) if (l.kind === "brazier") for (const [ox, oz, sz] of BRAZIER_FIRE) fireExtra.push({ p: [l.p[0] + ox, l.p[1] - 0.45, l.p[2] + oz], size: sz * (0.6 + 0.4 * share) }); // (the precinct's fire bowls: a heap of flames, day and night)
+    for (const l of lamps) if (l.kind === "hearth") for (const [ox, oz, sz] of BRAZIER_FIRE) fireExtra.push({ p: [l.p[0] + ox, l.p[1] - 0.45, l.p[2] + oz], size: sz * 0.9 }); // (the inn's hearths, burning day and night)
     if (share > 0) for (const l of lamps) {
       if (l.kind !== "lamp" || l.cell) continue; // (a cell of far lamps: their own flames not drawn, too far to see)
       fireExtra.push({ p: [l.p[0], l.p[1] - 0.1, l.p[2]], size: 0.22 * share });
@@ -5792,7 +5794,7 @@ const duelMain = (DM) => {
       grip: here.grip, footName: here.name,
       air: you ? Air.through(air, eye, [you[0], you[1] + 1.2, you[2]]) : 1,
       lit: carriesLight(cb.id), shiver: coldOf(cb.id, now).shiver,
-      fires: flameLights.filter((l) => l.kind === "block" || l.kind === "lamp"),
+      fires: flameLights.filter((l) => l.kind === "block" || l.kind === "lamp" || l.kind === "hearth"),
       fireNear: !!b && Fire.near(fire, b, [me[0], me[1] + 1.2, me[2]], fireKnobs.reach) !== null,
       signs: cloneSigns(now, k, eyes, eye),
       night: Sight.adapted(lastDaylight) >= Sight.LIGHT_FULL * 0.7,
@@ -9284,10 +9286,13 @@ const duelMain = (DM) => {
   // A body's drawn instances, uploaded, with its paint put back on them.
   function showBody(id, set, exposed) {
     if (HEADLESS) return; // (perf 1: nothing drawn)
-    const index = new Map();
-    const p = exposed.positions;
-    for (let i = 0; i < exposed.count - exposed.caps; i++) index.set(Paint.key(exposed.parts[i], p[3 * i], p[3 * i + 1], p[3 * i + 2]), i);
-    drawn.set(id, { exposed, index });
+    let at = exposed.at; // (cheap wounds: a body built from its memo knows where each voxel is drawn)
+    if (!at) {
+      const index = new Map(), p = exposed.positions;
+      for (let i = 0; i < exposed.count - exposed.caps; i++) index.set(Paint.key(exposed.parts[i], p[3 * i], p[3 * i + 1], p[3 * i + 2]), i);
+      at = (k) => index.get(k);
+    }
+    drawn.set(id, { exposed, at });
     Render.setBody(renderer, id, exposed);
     tintBody(id, Paint.bodyPaint(paint, id).keys());
   }
@@ -9299,7 +9304,7 @@ const duelMain = (DM) => {
     if (!d) return;
     const changes = [], c = d.exposed.colors;
     for (const k of keys) {
-      const i = d.index.get(k);
+      const i = d.at(k);
       if (i === undefined) continue; // hidden: kept in the paint, shown if a cut opens it
       const level = Paint.bodyLevel(paint, id, k), look = Paint.bodyLook(paint, id, k);
       // (performance pass, slice 2: and the level and look, for a skin the renderer shades: Render.setLook)
@@ -15274,7 +15279,10 @@ const duelMain = (DM) => {
       // worked out whole, as it would be anyway; the same arrays.
       if (now - memoSweptAt >= 1000) {
         memoSweptAt = now;
-        for (const set of sets.values()) {
+        for (const [id, set] of sets) {
+          // (cheap wounds: a living fighter keeps its own, or the first blow
+          // after a lull would work out its whole body)
+          if ((id === PLAYER || npcs.has(id)) && !deaths.has(id)) continue;
           if (set.memoIdle || !(now - (set.builtAt || 0) >= MEMO_IDLE_MS)) continue;
           Voxels.forget(set.memo);
           Voxels.forget(set.shellMemo);

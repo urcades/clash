@@ -78,9 +78,12 @@ const MEADOW: &str = include_str!("../models/meadow.txt");
 /// tools/tower-pit.py; tools/tower-city.mjs carves its basin). (2026-12-20)
 /// The Shooting Gallery, the crews' night gun yard in the Rag Warren
 /// (`tower-gallery.txt`, written by tools/tower-gallery.py;
-/// tools/tower-city.mjs carves its block).
+/// tools/tower-city.mjs carves its block). (2026-12-23) The inn on Hall
+/// Square (`tower-inn.txt`, written by tools/tower-inn.py;
+/// tools/tower-city.mjs clears its ground); last, so its mechanisms come
+/// after the ones already kept.
 pub const TOWER_FILE: &str = "game/models/tower.txt";
-const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-gallery.txt"));
+const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-gallery.txt"), include_str!("../models/tower-inn.txt"));
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range, (Shellshock) the yard, (beasts) the
@@ -1681,8 +1684,8 @@ mod tests {
         assert_eq!(b.ground_at(p[0], p[1], 2000).map(|y| (-200..=400).contains(&y)), Some(true), "the parcel's spot by the healer");
         let peg = b.anchor("shop-0").unwrap();
         assert_eq!(b.ground_at(peg[0] + 1000, peg[2], 1000).map(|y| (-200..=400).contains(&y)), Some(true), "the smithy's floor under its first peg");
-        assert_eq!(b.ground_at(0, 10000, 10000), Some(8400), "floor 1, on the podium");
-        assert_eq!(b.ground_at(0, 0, 101000), Some(8400), "under floor 2's deck's middle opening");
+        assert_eq!(b.ground_at(0, 10000, 10000), Some(8450), "floor 1, on the podium: the avenue's flags");
+        assert_eq!(b.ground_at(0, 0, 101000), Some(8450), "under floor 2's deck's middle opening");
         assert_eq!(b.ground_at(-8000, -30000, 100300), Some(100000), "the floor jump spot on deck 2");
         // (the 100 floors, 2026-12-20) the jump spots up the lean: floor 60
         // in the open side, floor 99 in the spire,
@@ -1699,7 +1702,7 @@ mod tests {
         assert_eq!(b.ground_at(mid[0], mid[2] - 30_000, 0).map(|y| (-8600..0).contains(&y)), Some(true), "a terrace down into it");
         assert_eq!(b.ground_at(mid[0] - 30_000, mid[2] + 70_000, 500), Some(0), "the street north of it");
         let start = b.anchor("pit-start").unwrap();
-        assert_eq!(b.standing_top(start[0], start[2], 2000), 0, "New Game's start on the Pit's north rim");
+        assert_eq!(b.standing_top(start[0], start[2], 2000), 50, "New Game's start on the Pit's north rim");
         let clone = b.anchor("clone").unwrap();
         assert_eq!(b.standing_top(clone[0], clone[2], 2000), -8600, "your opponent in the Pit's ring");
         // (2026-12-20) the Shooting Gallery's block in the Rag Warren: the
@@ -1714,6 +1717,12 @@ mod tests {
         assert_eq!(b.standing_top(theirs[0], theirs[2], 2000), 0, "the opponent's end of the lane");
         let mid = b.anchor("gallery-middle").unwrap();
         assert_eq!(b.standing_top(mid[0], mid[2], 2000), 0, "the lane's floor");
+        // (2026-12-23) the inn on Hall Square: its three floors, by its anchors
+        for (name, top) in [("inn-hearth-warm", 150), ("keeper-inn", 150), ("inn-bed-1", 4350), ("inn-wenna", 7850)] {
+            let a = b.anchor(name).unwrap();
+            let got = b.ground_at(a[0], a[2], a[1] + 100);
+            assert!(got.is_some_and(|y| (top - 10..=top + 40).contains(&y)), "{name}: {got:?}");
+        }
     }
 
     /// (Shellshock) The yard (the wheel, tools/yard-wheel.py) builds, with
