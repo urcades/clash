@@ -1747,7 +1747,7 @@ const duelMain = (DM) => {
     const stuck = (id) => { const s = stuckBy.get(id); return s ? { block: s.block, hand: s.hand } : null; };
     const bodies = [{ id: PLAYER, p: player.p, hull: HULL, height: Move.C.HEIGHT, stuck: stuck(PLAYER) }];
     for (const n of npcs.values()) if (sets.has(n.id) && n.state.pos) bodies.push({ id: n.id, p: n.state.pos, hull: HULL, height: Move.C.HEIGHT, stuck: stuck(n.id) });
-    const r = Mech.step(mech, now, bodies);
+    const r = Mech.step(mech, now, bodies, innDoors);
     if (nav) for (const a of r.touched) Nav.touch(nav, a[0], a[1], a[2], a[3]);
     // each part where it is now (the meshes as they were built)
     const list = [];
@@ -11610,6 +11610,9 @@ const duelMain = (DM) => {
       // water or fire nothing else may have told it lately)
       tellStanceNow(performance.now());
       net.send(`use ${PLAYER} ${offer.use}`);
+      // (a pair of doors opens and shuts together: one leaf's way is a tight fit)
+      const other = door ? Mech.pair(mech, offer.use, player.p, performance.now()) : -1;
+      if (other >= 0) net.send(`use ${PLAYER} ${other}`);
     }
     return true;
   }

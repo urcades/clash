@@ -1338,11 +1338,12 @@ def inner(x0, z0, x1, z1, y0, y1, ds=(), m="limewash", trim=True):
 C1, C2 = F2 - 0.3, TOP - 0.24       # the ceilings' undersides
 # ground: the doors of the shell
 # (a leaf and a half: one hold of E lets a body through)
-door("front", X1 - W / 2, FRONT[0], "z", 1.2, G, 2.0, "lo", -1)
-door("front-half", X1 - W / 2, FRONT[0] + 1.2, "z", 0.6, G, 2.0, "hi", -1)
-box("timber", X1 - 0.42, G + 2.0, FRONT[0], X1 - 0.18, G + 2.1, FRONT[1])      # the transom, a fanlight over it
+FD = 2.15                           # its leaves' height: over a head and a step
+door("front", X1 - W / 2, FRONT[0], "z", 1.2, G, FD, "lo", -1)
+door("front-half", X1 - W / 2, FRONT[0] + 1.2, "z", 0.6, G, FD, "hi", -1)
+box("timber", X1 - 0.42, G + FD, FRONT[0], X1 - 0.18, G + FD + 0.1, FRONT[1])      # the transom, a fanlight over it
 for k in range(5):
-    box("iron", X1 - 0.33, G + 2.1, FRONT[0] + 0.3 + k * 0.3, X1 - 0.27, FRONT[3], FRONT[0] + 0.32 + k * 0.3)
+    box("iron", X1 - 0.33, G + FD + 0.1, FRONT[0] + 0.3 + k * 0.3, X1 - 0.27, FRONT[3], FRONT[0] + 0.32 + k * 0.3)
 door("quay", QUAY[0], Z0 + 0.3, "x", 1.1, G, H, "lo", 1)
 door("yard", YARD[0], KZ1 - 0.3, "x", 1.1, G, H, "hi", -1)
 door("stairs", PDOOR[0][0], ZB + 0.3, "x", 1.1, G, H, "hi", -1)    # (into the taproom: the hall before the stair is 1.3 m deep)
