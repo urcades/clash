@@ -6,7 +6,10 @@
 // the choices the player has, each going to another node or ending the talk.
 // A choice may carry `if` (a flag that must be set, or "!flag" unset),
 // `unless` (a flag that hides it) and `set` (flags set when it is chosen), so later talks can change
-// with what was said or done (the quests). The flags are the caller's. A
+// with what was said or done (the quests); `if` and `unless` may each be a
+// list (all must hold; any hides it), and `drop` clears flags. A node's
+// `when` is a list of [condition, words]: the first that holds is said in
+// place of `say` (a script's `names`, the same for its speaker's name). The flags are the caller's. A
 // choice's `send` is a line for the server (a sale, a handing over): it
 // collects in the talk's `sends` for the page to send. A choice's `go`
 // names something the page then does (main.js talkGo): it is left in the
@@ -14,7 +17,7 @@
 //
 //   Talk.scriptFor(folk) → the script's key for one of the town's folk
 //     (Town: a keeper by its anchor's name, the rest by kind and seed)
-//   Talk.start(key) → a talk { key, node, sends } at the script's first node, or null
+//   Talk.start(key, bearing, flags) → a talk { key, node, sends } at the script's first node, or null
 //   Talk.view(talk, flags) → { name, text, choices: [text] } (the choices
 //     whose `if` holds, in order)
 //   Talk.choose(talk, k, flags) → true while the talk goes on (k: the index
@@ -90,7 +93,15 @@ window.Talk = (() => {
       name: "Old Wenna, at the inn",
       start: "hi",
       nodes: {
-        hi: { say: "Sit, if you like. The stew's yesterday's and the ale's last month's, but the fire's tonight's.", choices: [
+        hi: { say: "Sit, if you like. The stew's yesterday's and the ale's last month's, but the fire's tonight's.", when: [
+          ["sevenNamedDay", "Sit where you like. There's a Vessaly by my window in broad day, eating my stew, and nobody's come for her. I keep going to the door to look."],
+          ["sevenSoldDay", "What'll you have. ... No. No news. I've a room to strip, that's all, and I can't seem to get up the stair."],
+          ["pageWennaDay", "Sit by the fire, love. The scholar's gone back where he came from. He left his ink. I've had worse left."],
+          ["pageCorvinDay", "They've all read it. Every soul on the quay. I kept that door thirty-one years, and it took one night and a good clear hand."],
+        ], choices: [
+          { say: "I found the missing page.", to: "page", if: "pageHeld" },
+          { say: "There's someone in the seventh room.", to: "known", if: "sevenKnown", unless: ["sevenSoldDay", "sevenNamedDay", "wennaKnows"] },
+          { say: "Why is there a page out of the guest book?", to: "mice", if: "innPage", unless: ["pageHeld", "pageGiven"] },
           { say: "I'm hungry.", to: "order" },
           { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "I need to sit a while.", to: "sit", if: "mindShaken", calm: 0.5 },
@@ -122,6 +133,27 @@ window.Talk = (() => {
           { say: "That's grim.", to: "grim" },
           BYE ] },
         grim: { say: "That's the town. It was grand once. It's still grand, if you squint and don't count the empty windows.", choices: [ BYE ] },
+        mice: { say: "Mice.", choices: [
+          { say: "Mice with a good knife?", to: "knife" },
+          BYE ] },
+        knife: { say: "There's all sorts of mice. Some of them have been here a long time, and do no harm, and pay by the month. Eat something.", set: "innSeventh", choices: [ BYE ] },
+        known: { say: "Is there. ... Then you've seen her and she's seen you, and here we both still are. She was nine days old when I shut that door. She cut her first teeth on my bar. I'll ask you once. Don't.", set: "wennaKnows", choices: [
+          { say: "I won't say a word.", to: "word" },
+          { say: "Where's her mother now?", to: "mother" },
+          BYE ] },
+        word: { say: "Words aren't the trouble. It's faces. There's a man in my back booth who reads them. Go past him looking bored.", set: "innBooth", choices: [ BYE ] },
+        mother: { say: "Up. The girl was six. The bell had gone quiet, but quiet isn't the same as finished, and she thought if somebody went, that'd be the account settled. We put a loaf on the stair. It's gone every morning. So's the plate.", choices: [
+          { say: "Who takes it?", to: "loaf" },
+          BYE ] },
+        loaf: { say: "I'm old. I go to bed.", choices: [ BYE ] },
+        page: { say: "Give me that. ... No. You found it, so I'll ask, and you'll say. I cut it. I couldn't burn it: it's the only place she's written down. Let me put it back in that cradle and we'll all go on not knowing.", choices: [
+          { say: "Here. Put it back.", to: "back", set: ["pageWenna", "pageGiven"], drop: "pageHeld" },
+          { say: "Doesn't she get a say?", to: "say" },
+          { say: "Not yet.", end: true } ] },
+        say: { say: "She does. She's never said it. You ask her, if you've the nerve. I've had thirty-one years and I've always had a pot on.", choices: [
+          { say: "Here. Put it back.", to: "back", set: ["pageWenna", "pageGiven"], drop: "pageHeld" },
+          { say: "Then I'll ask her.", end: true } ] },
+        back: { say: "There. That's that. I'll tell the scholar it was mice, and I'll tell him to his face, and he can take his ruler home.", choices: [ BYE ] },
       },
     },
     // (the way into the deathmatches, 2026-12-23: a teleporter in
@@ -157,7 +189,11 @@ window.Talk = (() => {
       name: "Joss, behind the bar",
       start: "hi",
       nodes: {
-        hi: { say: "What'll it be? No, don't tell me. You've the look of someone who asks questions first.", choices: [
+        hi: { say: "What'll it be? No, don't tell me. You've the look of someone who asks questions first.", when: [
+          ["sevenNamedDay", "What'll it be? She's paid Orrin's tab. The Vessaly girl. Walked up, asked what was owing, put it on the wood. I said I'd leave the name up. She said she'd want that too."],
+          ["sevenSoldDay", "What'll it be? Somebody left a purse on the end of the bar for you. No name. I threw it in the canal, so don't ask me for it."],
+          ["pageCorvinDay", "What'll it be? You'll want to be quick, they're reading it aloud at noon again."],
+        ], choices: [
           { say: "What have you got?", to: "order" },
           { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "Whose tab is the longest?", to: "tab" },
@@ -197,12 +233,20 @@ window.Talk = (() => {
       name: "Marta, in the kitchen",
       start: "hi",
       nodes: {
-        hi: { say: "Out. Unless you're carrying onions.", choices: [
+        hi: { say: "Out. Unless you're carrying onions.", when: [
+          ["sevenSoldDay", "Out. ... I made the plate up last night. I'd the cloth over it before I remembered."],
+          ["sevenNamedDay", "Out. Unless you're carrying onions. She came in here! By the front! She said it was better hot."],
+        ], choices: [
+          { say: "Is the plate for the seventh room?", to: "plate", if: "innSeventh", unless: ["innPlate", "sevenSoldDay", "sevenNamedDay", "pageCorvinDay"] },
           { say: "It smells good.", to: "good" },
           { say: "Who eats all this?", to: "eats" },
           BYE ] },
         good: { say: "It smells of bones and patience. Stand by the range a minute if you're cold. A minute.", choices: [ BYE ] },
         eats: { say: "Quay men at noon, Wardens at dusk. And one plate goes up the back stair at night and comes down clean. I don't cook for talkers, so don't ask me who.", choices: [ BYE ] },
+        plate: { say: "I said I don't cook for talkers. ... My knees and that stair have come to an understanding, which is I don't. You could take it. After midnight. Two knocks, a wait, one knock, and set it down and don't look surprised.", choices: [
+          { say: "I'll take it up.", to: "take", set: "innPlate" },
+          { say: "Not tonight.", end: true } ] },
+        take: { say: "Under the cloth, there. Second floor. The door with nothing on its tally. If it goes cold, that's on you.", choices: [ BYE ] },
       },
     },
     // (the inn's regulars, inn.js: met here first, their stories come later)
@@ -210,7 +254,13 @@ window.Talk = (() => {
       name: "Odo, the night porter",
       start: "hi",
       nodes: {
-        hi: { say: "Mind the third stair. It isn't loose. It just doesn't like being surprised.", choices: [
+        hi: { say: "Mind the third stair. It isn't loose. It just doesn't like being surprised.", when: [
+          ["sevenSoldDay", "There's one key she doesn't count any more. I still do. Six hundred and four. Sorry."],
+          ["sevenNamedDay", "Mind the third stair. She came down it last night with a candle, in shoes. In shoes. I lost count. I sat there and I'd lost count."],
+          ["innKeysBack", "They were on the hook at dawn. I counted. Then I counted them again, for the pleasure of it."],
+        ], choices: [
+          { say: "You rang the bell in the gate.", to: "bell", if: "innBell", unless: "odoBell" },
+          { say: "Lend me the keys. Just tonight.", to: "lend", if: ["odoBell", "innSeventh"], unless: ["innKeys", "sevenSoldDay", "sevenNamedDay"] },
           { say: "Anything left to eat?", to: "order" },
           { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "Quiet night?", to: "quiet" },
@@ -236,6 +286,18 @@ window.Talk = (() => {
           { say: "The seventh room's?", to: "seventh", if: "innSeventh" },
           BYE ] },
         seventh: { say: "Who's been talking? Joss. It'd be Joss. There's no lamp in there and I've never seen one, and that's all I've never seen.", choices: [ BYE ] },
+        bell: { say: "... Who said? No. It doesn't matter who said. Yes. You pull it when the word comes down, and you don't ask who for. Then one night it was a name I knew. She'd stood me a supper the night before. Baby on her arm.", choices: [
+          { say: "Did you ring it?", to: "rang" },
+          BYE ] },
+        rang: { say: "Once. Twice. You're meant to give it three. I stood there with the rope in my hand and I let go of the rope. And the word never came down again, for anyone, so you tell me what I stopped. I've been counting to three ever since. I go straight past it.", set: "odoBell", choices: [
+          { say: "Lend me the keys. Just tonight.", to: "lend", if: "innSeventh", unless: "innKeys" },
+          { say: "You did right.", to: "right", calm: 0.2 },
+          BYE ] },
+        right: { say: "That's kind. I'd like it to be a number.", choices: [ BYE ] },
+        lend: { say: "She counts them at dawn. I count them at dawn. If there's one short at dawn I'll have to say why, and I'm no good at why. ... Till dawn. That one sticks. Lift, then turn.", choices: [
+          { say: "Till dawn.", to: "lent", set: "innKeys", drop: "innKeysBack" },
+          { say: "Keep them.", end: true } ] },
+        lent: { say: "If she's in, knock anyway. It's her door. It's the only thing that is.", choices: [ BYE ] },
       },
     },
     "keeper-inn-potboy": {
@@ -257,7 +319,13 @@ window.Talk = (() => {
       name: "Corvin, a scholar",
       start: "hi",
       nodes: {
-        hi: { say: "If you've come about the ink, it was like that when I sat down.", choices: [
+        hi: { say: "If you've come about the ink, it was like that when I sat down.", when: [
+          ["pageCorvinDay", "Sit, sit! They've asked for a second copy at the Hall. A second copy! The Vessalys have asked for the first one back. ... I'd have liked to thank the lady. Nobody seems to know where she's gone."],
+          ["sevenNamedDay", "She came up and asked me for the pen. I turned the book round and she wrote it herself, on the line, and blotted it. Two hundred years of history, and I've finally seen some."],
+        ], choices: [
+          { say: "Is this your missing page?", to: "page", if: "pageHeld" },
+          { say: "Where would a page like that go?", to: "where", if: "innPage", unless: ["pageHeld", "pageGiven"] },
+          { say: "Who rang the bell, before it stopped?", to: "ringer", if: "innPage", unless: "innBell" },
           { say: "What are you reading?", to: "books" },
           { say: "Which room is yours?", to: "room" },
           BYE ] },
@@ -269,6 +337,19 @@ window.Talk = (() => {
           { say: "And who has the seventh?", to: "seventh", if: "innSeventh" },
           BYE ] },
         seventh: { say: "Someone who walks lightly and pays on time. It's in the book every month, with a line where the name goes.", choices: [ BYE ] },
+        where: { say: "Not far. You burn a page with your bare hands, in a temper. You cut one with a straight edge because you mean to keep it. It's in this house. I've looked everywhere I've been let.", choices: [
+          { say: "And where haven't you been let?", to: "let" },
+          BYE ] },
+        let: { say: "Wenna's room. The cook's flour. And there's a door along the passage that they tell me is a cupboard.", set: "innSeventh", choices: [ BYE ] },
+        ringer: { say: "He signed in here every payday. 'O. Tarn, ringer.' A great looped O. And then one spring he stops being a ringer, and the same looped O turns up under the wages. Night porter.", set: "innBell", choices: [ BYE ] },
+        page: { say: "Where did you... Don't tell me. Hold it to the light. 'Called twice, not gone.' The Vessalys have sat on the Hall's bench for thirty-one years on the strength of a daughter who answered the bell. They were given a seat for it. And she was here. Eating soup.", choices: [
+          { say: "What will you do with it?", to: "do" },
+          { say: "It's yours. Print it.", to: "print", set: ["pageCorvin", "pageGiven"], drop: "pageHeld" },
+          { say: "I'm still deciding.", end: true } ] },
+        do: { say: "Copy it fair, and nail it to the Hall's own door. It's true, you see. I've read eleven thousand suppers to get to one true thing. ... Yes. I know there's someone at the end of it. I do hear her walking.", choices: [
+          { say: "It's yours. Print it.", to: "print", set: ["pageCorvin", "pageGiven"], drop: "pageHeld" },
+          { say: "Then you know why I can't.", end: true } ] },
+        print: { say: "Shut the door. No, open it. No. Fetch me a candle. It'll be up by morning.", choices: [ BYE ] },
       },
     },
     "keeper-inn-widow": {
@@ -292,7 +373,10 @@ window.Talk = (() => {
       name: "Sergeant Hask, of the Wardens",
       start: "hi",
       nodes: {
-        hi: { say: "I'm not on watch. If something's on fire, tell the man in the square. If it's a small fire, tell him slowly.", choices: [
+        hi: { say: "I'm not on watch. If something's on fire, tell the man in the square. If it's a small fire, tell him slowly.", when: [
+          ["pageCorvinDay", "I'm not on watch. If I were, I'd be outside the Vessalys' house, keeping people from throwing cabbages at it. Good arm, some of them."],
+          ["sevenSoldDay", "I'm not on watch. A carriage came round to the yard before light, blinds down. Papers all in order. I looked at them a long time and they went on being in order."],
+        ], choices: [
           { say: "Is the town safe at night?", to: "night" },
           { say: "What do you make of this place?", to: "inn" },
           BYE ] },
@@ -307,7 +391,10 @@ window.Talk = (() => {
       name: "Linnet, who sings",
       start: "hi",
       nodes: {
-        hi: { say: "Give me a name that rhymes with stair. I've used up all the honest ones.", choices: [
+        hi: { say: "Give me a name that rhymes with stair. I've used up all the honest ones.", when: [
+          ["sevenNamedDay", "I took a verse out last night. The second one ever. She asked if she could have the tune anyway, so now it's just her walking down a stair, and no words. It's the best thing in the song."],
+          ["sevenSoldDay", "I'd a verse for someone going up. I haven't got one for someone being fetched."],
+        ], choices: [
           { say: "Where do the songs come from?", to: "songs" },
           { say: "When do you sing?", to: "when" },
           BYE ] },
@@ -324,12 +411,142 @@ window.Talk = (() => {
       name: "Someone in the back booth",
       start: "hi",
       nodes: {
-        hi: { say: "That seat is taken.", choices: [
+        hi: { say: "That seat is taken.", when: [
+          ["sevenNamedDay", "I've been told to stand up when she comes in. I'd got to my feet before I remembered being told."],
+          ["sevenKnown", "You've been upstairs. You came down looking very bored."],
+        ], choices: [
+          { say: "There's a woman in the seventh room.", to: "sold", if: "sevenKnown", unless: ["sevenSold", "sevenKept", "sevenNamed"], set: "sevenSold" },
+          { say: "I looked. It's a cupboard.", to: "kept", if: "sevenKnown", unless: ["sevenSold", "sevenKept", "sevenNamed"], set: "sevenKept" },
+          { say: "Who do you serve?", to: "serve", if: "innBooth", unless: "sevenNamedDay" },
+          { say: "What happens now?", to: "now", if: "sevenNamedDay" },
           { say: "There's nobody in it.", to: "nobody" },
           { say: "Who are you waiting for?", to: "wait" },
           BYE ] },
         nobody: { say: "No. There isn't, is there.", choices: [ BYE ] },
-        wait: { say: "For a light to go on, upstairs, in a room this house says it doesn't have. You'd tell me if you saw one. You have that sort of face.", set: ["innSeventh"], choices: [ BYE ] },
+        wait: { say: "For a light to go on, upstairs, in a room this house says it doesn't have. You'd tell me if you saw one. You have that sort of face.", set: ["innSeventh", "innBooth"], choices: [ BYE ] },
+        serve: { say: "A house on the Hall steps, with a very good name. They mislaid something here, before my time. They'd like to be sure it's still mislaid.", choices: [
+          { say: "And if it isn't?", to: "isnt" },
+          BYE ] },
+        isnt: { say: "Then a carriage, and a dry room a long way from here, and nobody unkind. They've thought about it a great deal. They've had thirty-one years to think of the word 'comfortable'.", choices: [ BYE ] },
+        sold: { say: "Thank you. You needn't look like that. You'll find something on the bar, and by tomorrow you won't find me.", choices: [
+          { say: "Wait.", to: "wait2" },
+          BYE ] },
+        wait2: { say: "No. You see, I've been doing that.", choices: [ BYE ] },
+        kept: { say: "A cupboard. ... Eight winters in this booth, and it's a cupboard. They'll be so relieved. Do you know, I believe I am.", choices: [ BYE ] },
+        now: { say: "She walked over, in front of everyone, and said 'Tell them I'm in.' So I went and told them. There was a very long silence. I enjoyed it more than I should.", choices: [ BYE ] },
+      },
+    },
+    // (the inn's first stories, 2026-12-23: tale.js) The one in the seventh room
+    "keeper-inn-seventh": {
+      name: "Someone who isn't here",
+      names: [["ilseTold", "Ilse"], ["sevenNamedDay", "Ilse"]],
+      start: "hi",
+      nodes: {
+        hi: { say: "You haven't seen me, and I haven't heard you on the stair. Shall we leave it there? People generally do.", when: [
+          ["sevenNamedDay", "Ilse Vessaly. I've been practising. It comes out louder than I mean it to. Will you sit? I've never had to ask anyone that, either."],
+          ["sevenKeptDay", "Sit down, it isn't taken. He's gone, did you see? Eight winters. I've come to find out what's so good about this booth. It's the stew. It's hot, down here."],
+        ], choices: [
+          { say: "This was in the cradle.", to: "page", if: "pageHeld" },
+          { say: "Who are you?", to: "who", unless: "sevenNamedDay" },
+          { say: "There's a man downstairs, watching for a light.", to: "man", if: "innBooth", unless: ["sevenKeptDay", "sevenNamedDay"] },
+          { say: "I brought your supper.", to: "supper", if: "innPlate", drop: "innPlate" },
+          { say: "Who's the loaf on the stair for?", to: "loaf", if: "innLoaf" },
+          { say: "What will you do now?", to: "next", if: "sevenNamedDay" },
+          { say: "Goodnight.", end: true } ] },
+        supper: { say: "Marta's knees again. It's still warm. It's never still warm. Sit, there's another plate. There's always another plate. I don't know which of us Wenna does that for.", choices: [
+          { say: "Who are you?", to: "who" },
+          { say: "Goodnight.", end: true } ] },
+        who: { say: "I'm a line in the guest book with nothing written on it. I come in when the porter's back is turned and I'm gone before the bread. I mend nets on the far quay. I'm quite good. They think I'm called Ann.", choices: [
+          { say: "And what are you called?", to: "called", set: "ilseTold" },
+          { say: "Goodnight.", end: true } ] },
+        called: { say: "Ilse. My mother was called up when I was nine days old, and stayed. You aren't supposed to be able to stay. Her family told the Hall she'd gone like a good daughter, and they were given something for it. So she couldn't be here. So I'm not.", choices: [
+          { say: "Is it written down anywhere?", to: "written" },
+          { say: "I'll keep it to myself.", to: "keep" },
+          { say: "Goodnight.", end: true } ] },
+        written: { say: "Once. It's in the cradle, under the linen. It's been there as long as I have. I never could decide about it. You might have a look. You might be better at it.", choices: [
+          { say: "Goodnight.", end: true } ] },
+        keep: { say: "Then you're the fourth. It's getting to be a crowd.", choices: [ { say: "Goodnight.", end: true } ] },
+        man: { say: "In the booth. Yes. I've watched him watching. He's got a hole in his left glove. If he asked you, you could say it's a cupboard. It is, nearly.", choices: [
+          { say: "He'll ask.", to: "ask" },
+          { say: "Goodnight.", end: true } ] },
+        ask: { say: "Then you'll say something, and I'll find out what by whether there's a carriage in the yard. That isn't a threat. It's just how I find things out.", choices: [ { say: "Goodnight.", end: true } ] },
+        loaf: { say: "She went up in the end. I was six. She said if somebody went, nobody would come. Wenna puts it out. It's always gone. I've never sat up to see what takes it. I think if it were birds I'd have to stop.", choices: [ { say: "Goodnight.", end: true } ] },
+        page: { say: "So you picked it up. I've had my hand on it a hundred times. If Wenna has it, I'm safe till I die of it. If the scholar has it, I'm famous by breakfast. What did you mean to do?", choices: [
+          { say: "Give it to you. It's your name.", to: "name", set: ["pageIlse", "sevenNamed", "pageGiven"], drop: "pageHeld" },
+          { say: "I don't know yet.", to: "dont" } ] },
+        dont: { say: "No. It's heavy, for paper.", choices: [ { say: "Goodnight.", end: true } ] },
+        name: { say: "'Oriel Vessaly, and a daughter.' And a daughter. ... I think I'll go down to breakfast. I've never seen that room with the sun in it. What does one wear?", choices: [
+          { say: "Shoes.", to: "shoes" },
+          { say: "Goodnight, Ilse.", end: true } ] },
+        shoes: { say: "Shoes! Yes. They'll hear me coming.", choices: [ { say: "Goodnight, Ilse.", end: true } ] },
+        next: { say: "Eat something hot. Answer to it when I'm called. The bell rang twice last week, did you hear? Nobody pulled it. They always leave out that there's a third.", choices: [ { say: "Goodbye, Ilse.", end: true } ] },
+      },
+    },
+    // (things in the inn that can be looked at, tale.js THINGS: the same box)
+    "thing-ledger": {
+      name: "The guest book",
+      start: "hi",
+      nodes: {
+        hi: { say: "This month's page, in Wenna's square hand. The fourth: Aldis, widow, by the month. The fifth: Corvin, scholar, by the month, in arrears. The sixth: Linnet, paid in songs, crossed out, paid in songs.", choices: [
+          { say: "Who has the third?", to: "third" },
+          { say: "Read further down.", to: "down" },
+          { say: "Close it.", end: true } ] },
+        third: { say: "The third: let by the night. The last few names have been written small, to leave room for more.", when: [
+          ["innBed", "The third: let tonight. Where your name should go Wenna has drawn, quite carefully, a pair of boots."],
+        ], choices: [
+          { say: "Read further down.", to: "down" },
+          { say: "Close it.", end: true } ] },
+        down: { say: "Under the sixth there is one more line. No number. No name, only a rule drawn where one would go. Paid. Last month the same. The month before, the same. Paid, paid, paid.", set: "innSeventh", when: [
+          ["sevenNamedDay", "Under the sixth there is one more line. The seventh: Ilse Vessaly. It is in a different hand, very upright, and the ink has been blotted twice."],
+          ["sevenSoldDay", "Under the sixth there is one more line. No number, no name. It says: gone. The pen has gone through the paper."],
+          ["pageCorvinDay", "Under the sixth there is one more line. No number, no name. Someone has written a name there, in pencil, and a question mark, and somebody else has rubbed it out."],
+        ], choices: [ { say: "Close it.", end: true } ] },
+      },
+    },
+    "thing-old-book": {
+      name: "An old guest book",
+      start: "hi",
+      nodes: {
+        hi: { say: "Thirty-one years back, by the date. It lies open where the scholar left it. A ruler marks the place.", choices: [
+          { say: "Look where the ruler is.", to: "gap" },
+          { say: "Turn back a page.", to: "before" },
+          { say: "Leave it.", end: true } ] },
+        gap: { say: "A stub, a finger wide, cut dead straight. The page before it ends in spring. The page after begins in spring. Whatever is missing, it was nine or ten nights long.", set: "innPage", when: [
+          ["sevenNamedDay", "The page is back. It has been pasted in along the stub, a little crooked, by someone who had never pasted anything."],
+        ], choices: [
+          { say: "Turn back a page.", to: "before" },
+          { say: "Leave it.", end: true } ] },
+        before: { say: "Paydays. 'O. Tarn, ringer, ale and a bed.' Every month, a great looped O. After the gap the same O is in the wages, with the other word gone: 'O. Tarn, nights.'", set: "innBell", choices: [
+          { say: "Look where the ruler is.", to: "gap" },
+          { say: "Leave it.", end: true } ] },
+      },
+    },
+    "thing-table": {
+      name: "A table laid for two",
+      start: "hi",
+      nodes: {
+        hi: { say: "Two plates, two cups. One of each is worn soft at the rim. The other has never been used. The candle has been pinched out, not burned down, and the chair is still warm.", set: "sevenKnown", when: [
+          ["sevenSoldDay", "Two plates, two cups, both clean. The candle is new. Nobody has thought to take the second chair away."],
+          ["sevenNamedDay", "Two plates, two cups. Both have been used."],
+        ], choices: [
+          { say: "Look at the wall by the bed.", to: "wall" },
+          { say: "Leave it as it is.", end: true } ] },
+        wall: { say: "Scratches, in tens. Thirty-one of them. The first ones are low down, about as high as a child of four could reach, and go back for the years before.", choices: [ { say: "Leave it as it is.", end: true } ] },
+      },
+    },
+    "thing-cradle": {
+      name: "A cradle",
+      start: "hi",
+      nodes: {
+        hi: { say: "Clean linen, folded square, though nothing has slept here in a very long time. Something under it crackles.", when: [
+          ["pageGiven", "Clean linen, folded square. Nothing under it now."],
+          ["pageHeld", "Clean linen, folded square. You have what was under it."],
+        ], choices: [
+          { say: "Look under the linen.", to: "page", unless: ["pageHeld", "pageGiven"] },
+          { say: "Leave it.", end: true } ] },
+        page: { say: "A page, cut dead straight. 'The seventh. Oriel Vessaly, and a daughter, nine days old. A year paid ahead, in rings. Called once by the bell: not gone. Called twice: not gone.' And under that, in Wenna's hand: 'The house on the steps says she went. We have agreed not to correct them.'", set: ["innPage", "sevenKnown"], choices: [
+          { say: "Take it.", end: true, set: "pageHeld" },
+          { say: "Put it back.", end: true } ] },
       },
     },
     // (the Shooting Gallery, Ed 2026-12-20: the crews' night gun yard in
@@ -419,7 +636,10 @@ window.Talk = (() => {
       name: "Steward Aldric, of the Hall",
       start: "hi",
       nodes: {
-        hi: { say: "The Hall keeps what you leave with it, under seal, in the vaults below. That is all the Hall does now. It used to do a great deal more.", choices: [
+        hi: { say: "The Hall keeps what you leave with it, under seal, in the vaults below. That is all the Hall does now. It used to do a great deal more.", when: [
+          ["pageCorvinDay", "Good day. The bench is one family shorter this morning. There was a paper on my door. The Hall has no opinion of it. I have read it four times."],
+          ["sevenNamedDay", "Good day. A lady came in, wrote her name in the roll and asked for nothing whatever. The roll had her down as gone up. I have had to rule a line through it. My hand shook."],
+        ], choices: [
           { say: "What did it used to do?", to: "used" },
           { say: "Tell me about the Court.", to: "court" },
           BYE ] },
@@ -561,26 +781,35 @@ window.Talk = (() => {
     const list = f.kind === "browse" ? BROWSE : WALK;
     return list[(f.seed >>> 0) % list.length];
   }
-  const holds = (cond, flags) => !cond || (cond[0] === "!" ? !(flags && flags[cond.slice(1)]) : !!(flags && flags[cond]));
+  const holds = (cond, flags) => !cond || (Array.isArray(cond) ? cond.every((c) => holds(c, flags)) : cond[0] === "!" ? !(flags && flags[cond.slice(1)]) : !!(flags && flags[cond]));
+  const hidden = (c, flags) => !!c.unless && [].concat(c.unless).some((k) => flags && flags[k]);
+  function mark(n, flags) {
+    if (!flags) return;
+    for (const f of [].concat(n.set || [])) flags[f] = true;
+    for (const f of [].concat(n.drop || [])) flags[f] = false;
+  }
   // (nerve) `bearing`: the player's (Nerve.bearing), remarked on at the first node
-  function start(key, bearing = null) {
+  function start(key, bearing = null, flags = null) {
     const s = S[key];
+    if (s) mark(s.nodes[s.start], flags);
     return s ? { key, node: s.start, sends: [], remark: remarkOf(key, bearing), calm: 0 } : null;
   }
   function choicesOf(talk, flags) {
     if (talk.remark && talk.remark.shun) return [BYE];
     const n = S[talk.key].nodes[talk.node];
-    return n.choices.filter((c) => holds(c.if, flags) && !(c.unless && flags && flags[c.unless]));
+    return n.choices.filter((c) => holds(c.if, flags) && !hidden(c, flags));
   }
   function view(talk, flags) {
     const s = S[talk.key], n = s.nodes[talk.node], r = talk.remark;
-    const text = r && talk.node === s.start ? (r.shun ? r.say : `${r.say} ${n.say}`) : n.say;
-    return { name: s.name, text, choices: choicesOf(talk, flags).map((c) => c.say) };
+    const now = (n.when || []).find(([cond]) => holds(cond, flags)), said = now ? now[1] : n.say;
+    const text = r && talk.node === s.start ? (r.shun ? r.say : `${r.say} ${said}`) : said;
+    const known = (s.names || []).find(([cond]) => holds(cond, flags));
+    return { name: known ? known[1] : s.name, text, choices: choicesOf(talk, flags).map((c) => c.say) };
   }
   function choose(talk, k, flags) {
     const c = choicesOf(talk, flags)[k];
     if (!c) return true;
-    if (c.set && flags) for (const f of [].concat(c.set)) flags[f] = true;
+    mark(c, flags);
     // (the carried slots: a line for the server, a sale or a handing over;
     // the page sends what collects here)
     if (c.send) (talk.sends || (talk.sends = [])).push(c.send);
@@ -591,8 +820,7 @@ window.Talk = (() => {
     if (c.go) { talk.go = c.go; return false; }
     if (c.end || !c.to || !S[talk.key].nodes[c.to]) return false;
     talk.node = c.to;
-    const said = S[talk.key].nodes[c.to].set; // (a line heard sets its flags too)
-    if (said && flags) for (const f of [].concat(said)) flags[f] = true;
+    mark(S[talk.key].nodes[c.to], flags); // (a line heard sets its flags too)
     return true;
   }
   // (the errand) the outfitter's parcel, left by the healer's door across
@@ -613,7 +841,7 @@ window.Talk = (() => {
     }
     return out;
   }
-  return { scriptFor, start, view, choose, remarkOf, PARCEL, parcelCells, SCRIPTS: S, REMARKS };
+  return { scriptFor, start, holds, view, choose, remarkOf, PARCEL, parcelCells, SCRIPTS: S, REMARKS };
 })();
 
 // The box a talk is shown in, along the bottom of the view: the speaker's
@@ -622,6 +850,7 @@ window.Talk = (() => {
 //   TalkBox.show(view, now) shows (or updates to) a view; TalkBox.hide()
 //   TalkBox.frame(now) types on; TalkBox.typed() → whether all is shown
 //   TalkBox.finish() shows the rest at once
+//   TalkBox.heard(name, text | null) a line overheard
 window.TalkBox = (() => {
   // (Ed, 2026-12-18: the look of the HUD's bar, bar.js, and the match-over
   // card: no panel, its 11 px type with the dark shadow, 22 px rows with a
@@ -692,5 +921,21 @@ window.TalkBox = (() => {
     const t = noteEl.lastChild;
     if (text && t.textContent !== text) t.textContent = text;
   }
-  return { show, frame, hide, finish, typed, note };
+  // (the inn: what two others say to each other, near by) one line, low in
+  // the view and dimmer than a talk's; null: none
+  let heardEl = null;
+  function heard(name, text) {
+    if (typeof document === "undefined" || (!heardEl && !text)) return;
+    if (!heardEl) {
+      heardEl = document.createElement("div");
+      heardEl.style.cssText = `position:fixed;left:50%;bottom:${BOTTOM + ROW}px;transform:translateX(-50%);width:min(520px,70vw);z-index:14;pointer-events:none;text-align:center;font:italic 11px/16px ${FONT};color:rgba(236,233,225,0.8);text-shadow:${SHADOW}`;
+      const k = document.createElement("span"), t = document.createElement("span");
+      k.style.cssText = `font-style:normal;${KEY}margin-right:8px;`;
+      heardEl.append(k, t);
+      document.body.appendChild(heardEl);
+    }
+    heardEl.style.display = text ? "block" : "none";
+    if (text && heardEl.lastChild.textContent !== text) { heardEl.firstChild.textContent = name; heardEl.lastChild.textContent = text; }
+  }
+  return { show, frame, hide, finish, typed, note, heard };
 })();
