@@ -185,6 +185,7 @@ window.Render = (() => {
   // (fix 5, 2026-12-09: 32, so every lamp of the ring and the fires with
   // them light wherever the eye is; 16 left the far walls unlit)
   const FLAMES_MAX = 32; // the most flames lighting a frame: the brightest at the eye
+  const NEAR = new Int32Array(FLAMES_MAX); // (nearFlames) those that reach the piece being drawn
   const FLAME_EDGE = 0.6; // (the last ones fade in over this share of the first left out's rank)
   const FLAME_SHADOWS = 8; // of those, the most casting shadows (the brightest)
   const CUBE_SIZE = 256; // texels a side of each of a flame's six shadow faces
@@ -316,6 +317,12 @@ uniform highp vec4 uSkyBox; // the sky map's x0, z0 and 1 / its size (m); z 0: n
 uniform highp vec4 uFlame[${FLAMES_MAX}];
 uniform vec4 uFlameColor[${FLAMES_MAX}];
 uniform int uFlames;
+#ifdef NEAR_FLAMES
+// (the cheaper wall shader) which of them reach the piece being drawn
+// (nearFlames): the only ones its pixels look at
+uniform int uNear[${FLAMES_MAX}];
+uniform int uNearCount;
+#endif
 uniform float uFlameKnee; // (the Tower's lamps, 2026-12-18) where bright flame light starts to roll off (0: never, as it was)
 uniform float uShadowLeast; // (deathmatch, slice 6c) FLAME_SHADOW_LEAST (below 0 with r.leastOff: every one looked up)
 uniform highp sampler2DShadow uCube;
@@ -450,8 +457,14 @@ float flameShadowSoft(float slot, highp vec3 v, vec3 f, highp float far, float s
 // by it (Sight.lightOn's: no shadow, no turn of the face)
 vec3 flamesAt(vec3 n, vec3 f, highp vec3 p, float wrap, inout vec3 seen) {
   vec3 sum = vec3(0.0);
-  for (int i = 0; i < ${FLAMES_MAX}; i++) {
-    if (i >= uFlames) break;
+  for (int k = 0; k < ${FLAMES_MAX}; k++) {
+#ifdef NEAR_FLAMES
+    if (k >= uNearCount) break;
+    int i = uNear[k];
+#else
+    if (k >= uFlames) break;
+    int i = k;
+#endif
     highp vec3 v = p - uFlame[i].xyz;
     highp float r = uFlame[i].w, d2 = dot(v, v);
     if (d2 >= r * r) continue;
@@ -474,11 +487,15 @@ vec3 flamesAt(vec3 n, vec3 f, highp vec3 p, float wrap, inout vec3 seen) {
 // (fix 2) the darkness's share of the last lightAt (for a sheen or a
 // reflection laid over the lit colour)
 float litSeen = 1.0;
+// (and the sky it saw and its share of the sun, for the same)
+float litSky = 1.0, litSun = 0.0;
 vec3 lightAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
   float sees = skySeen(p, f);
+  litSky = sees;
   vec3 amb = mix(uGroundAmb, uSkyAmb, n.y * 0.5 + 0.5) * mix(max(uOpenHall, ${AMBIENT_FLOOR.toFixed(2)}), 1.0, sees);
   float d = max((dot(n, uKey) + wrap) / (1.0 + wrap), 0.0);
   float sh = d > 0.0 && dot(uKeyColor, vec3(1.0)) > 0.0 ? shadowAt(p, f) : 1.0;
+  litSun = d > 0.0 ? sh : 0.0;
   vec3 light = amb + uKeyColor * d * sh;
   vec3 seen = vec3(0.0);
   vec3 fl = uFlames > 0 ? flamesAt(n, f, p, wrap, seen) : vec3(0.0);
@@ -881,6 +898,7 @@ void main() {
   gl_Position = uViewProj * world;
 }`;
   const PLACE_FS = `#version 300 es
+#define NEAR_FLAMES
 precision highp float;
 ${HEARD}${LIT}
 in vec3 vPos;
@@ -983,6 +1001,16 @@ vec3 worn(vec3 col, int kind, int pattern, vec2 uv, vec2 wh) {
   }
   return col;
 }
+// The same sum, stopped as soon as the rest of it cannot matter: past what
+// it is asked against ([lo, hi]), or settled on its step of 1/n
+float wFbmBy(vec2 p, float lo, float hi) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * wNoise(p); if (s > hi || s + a < lo) break; p = p * 2.03 + 17.1; a *= 0.5; } return s; }
+float wFbmStep(vec2 p, float n) { float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { s += a * wNoise(p); if (floor(s * n) == floor((s + a) * n)) break; p = p * 2.03 + 17.1; a *= 0.5; } return floor(s * n); }
+// how thick the moss is (above 0 some), by the two noises: more of either, more moss
+float mossCover(float wide, float mid, bool up, float edgeC, float joint, float foot, float lip) {
+  if (up) return (wide - 0.27) * 1.9 + (mid - 0.5) * 1.1 + 0.3 * (1.0 - smoothstep(0.0, 7.0, edgeC));
+  float climb = 1.0 - smoothstep(0.0, 0.35 + 1.1 * wide, foot), over = 1.0 - smoothstep(0.0, 2.0 + 14.0 * mid * wide, lip);
+  return max(climb * (wide + 0.12), over * (wide + 0.25) * 0.95) - 0.3 + (mid - 0.5) * 0.5 + 0.12 * joint;
+}
 // (the worn wheel, 2026-12-23) The weather of a whole place, laid across it
 // and not stone by stone (a plan's wear line with a fifth number, 1): rain
 // stains that start under every 3 m storey's ledge and cross the joints,
@@ -990,6 +1018,9 @@ vec3 worn(vec3 col, int kind, int pattern, vec2 uv, vec2 wh) {
 // over the lips and up the walls' feet. Voxel by voxel as worn() is, in the
 // diorama's own light (powers of 1.6) so it reads as it did there. kind: 1
 // stone, 2 carved, 3 iron (its own pattern kept: moss only).
+// (the cheaper wall shader) The moss is found first: what it covers shows
+// through by 6 in 100, so the stains under it are left out; and each noise
+// is worked out only where what it is for could show.
 vec3 wornWorld(vec3 base, vec3 c, int kind, int m, int pattern, vec2 uv, vec2 wh) {
   bool carved = kind == 2, iron = kind == 3, side = abs(vNormalL.y) < 0.5, up = vNormalL.y > 0.5;
   uint block = vFace / 6u;
@@ -1007,78 +1038,103 @@ vec3 wornWorld(vec3 base, vec3 c, int kind, int m, int pattern, vec2 uv, vec2 wh
     if (pattern == 2) { // flags: joints a voxel wide on 1.5 x 1 m
       vec2 q = mod(uc, vec2(75.0, 50.0));
       joint = q.x < 1.0 || q.y < 1.0 ? 1.0 : 0.0;
-      col *= 1.0 - 0.05 * floor(wFbm(wq * 3.0) * 3.0);
+      col *= 1.0 - 0.05 * wFbmStep(wq * 3.0, 3.0);
     } else if (pattern == 4) { // ashlar: 400 mm courses of 900 mm stones
       float row = floor(uc.y / 20.0), u = uc.x + mod(row, 2.0) * 22.0;
       joint = mod(uc.y, 20.0) < 1.0 || mod(u, 45.0) < 1.0 ? 1.0 : 0.0;
       col *= 0.94 + 0.12 * wH(vec2(floor(u / 45.0), row) + bid * 0.01);
-    } else if (pattern == 5) col *= 0.82 + 0.3 * floor(wFbm(wq * 2.2 + (carved ? 0.0 : bid * 0.37)) * 4.0) / 4.0;
-    else col *= 0.93 + 0.12 * floor(wFbm(wq * 4.0) * 3.0) / 3.0;
+    } else if (pattern == 5) col *= 0.82 + 0.3 * wFbmStep(wq * 2.2 + (carved ? 0.0 : bid * 0.37), 4.0) / 4.0;
+    else col *= 0.93 + 0.12 * wFbmStep(wq * 4.0, 3.0) / 3.0;
     col *= 1.0 + 0.04 * fine * (wHash(vc, bid) - 0.5);
     if (carved) joint = 0.0;
     col *= 1.0 - 0.35 * joint;
-    if (!carved) {
+    if (!carved && edgeC < 5.0) {
       vec2 g2 = floor(vc / 2.0);
       float reach = floor(edge * 3.5 * wHash(g2, bid + 11.0) + 0.4 * edge), w = edgeC < reach ? 1.0 : 0.0;
       float chip = edgeC < reach + 1.0 && wHash(g2, bid + 1.0) > 1.0 - 0.3 * edge ? 1.0 : 0.0;
       col = mix(col, col * 1.1 + 0.02, w * 0.5 * edge);
-      col *= 1.0 - 0.4 * edge * chip * (1.0 - w) * fine - 0.06 * edge * (1.0 - fine);
+      col *= 1.0 - 0.4 * edge * chip * (1.0 - w) * fine;
     }
+    if (!carved) col *= 1.0 - 0.06 * edge * (1.0 - fine);
     col *= up ? vec3(0.8, 0.76, 0.66) : vec3(0.96, 0.93, 0.84); // rain-darkened, a little warm
   }
-  if (streak > 0.0 && side) {
-    float cid = vc.x, heavy = wNoise(vec2(cid * 0.021, 3.7 + vNormalL.x * 2.0 + vNormalL.z * 5.0));
-    for (int k = 0; k < 2; k++) {
-      float P = k == 0 ? 3.0 : 6.0, fk = float(k), top = (floor(wq.y / P) + 1.0) * P, down = top - wq.y;
-      float seed = floor(top) + face + fk * 31.0, lane = floor(cid / (1.0 + fk));
-      float on = step(1.0 - (0.2 + 0.5 * heavy) * streak, wHash(vec2(lane, seed), 3.0));
-      float len = P * (0.12 + 0.95 * pow(wHash(vec2(lane, seed), 4.0), 1.6)) * (0.35 + 0.8 * heavy);
-      float run = on * step(down, len), dry = smoothstep(0.0, len, down);
-      float broken = step(0.12 + 0.5 * dry, wHash(vec2(cid, floor(vc.y / 3.0)), seed + 105.0)); // it thins out to drips
-      col *= 1.0 - streak * (0.52 - 0.24 * fk) * run * broken * (1.0 - 0.45 * dry) * mix(0.45, 1.0, fine);
-      col = mix(col, col * vec3(0.82, 1.02, 0.8), streak * run * 0.5);
-      float tide = step(0.42, wNoise(vec2(cid * 0.017, seed * 1.7))) * step(down, (0.1 + 1.1 * heavy * wNoise(vec2(cid * 0.09, seed))) * (1.0 + fk));
-      col *= 1.0 - 0.2 * streak * tide;
-      float lime = step(0.86, wHash(vec2(floor(cid / 9.0), seed), 6.0)) * step(down, len * 1.6) * step(0.35, wHash(vec2(cid, floor(vc.y / 5.0)), 8.0));
-      col = mix(col, vec3(0.62, 0.62, 0.52), 0.3 * streak * lime * (1.0 - dry * 0.6));
+  float mo = 0.0, cover = 0.0;
+  if (moss > 0.0 && (up || side || carved)) { // (none grows on an underside)
+    float thick = moss * (iron ? 0.55 : 1.0), least = wHash(vc, 8.0) * 0.62 + 0.02; // this voxel takes moss where cover * thick reaches it
+    if (carved) { // in patches, not on every fold
+      float from = up ? 0.42 : 0.56, k = up ? 2.2 : 1.6, need = from + least / (k * thick);
+      cover = (wFbmBy(wq * 1.1 + vLocal.y * 0.3 + 5.0, need, 2.0) - from) * k;
+    } else {
+      float foot = mod(wq.y + 0.001, 3.0), lip = whc.y - 1.0 - uc.y;
+      if (mossCover(1.0, 1.0, up, edgeC, joint, foot, lip) * thick >= least) {
+        float wide = wFbm(wq * 0.11 + 7.0);
+        if (mossCover(wide, 1.0, up, edgeC, joint, foot, lip) * thick >= least) cover = mossCover(wide, wFbm(floor(wq * 4.0) / 4.0 * 0.8), up, edgeC, joint, foot, lip);
+      }
     }
-    for (int k = 0; k < 2; k++) { // the great stains: curtains a stride wide, metres long
-      float P = 12.0, fk = float(k), wide = 14.0 + 22.0 * fk, g = floor(cid / wide), top = (floor(wq.y / P + 0.37 * fk) + 1.0 - 0.37 * fk) * P, down = top - wq.y;
-      float seed = floor(top) + face + 60.0 + fk * 9.0, on = step(0.66, wHash(vec2(g, seed), 3.0)), len = P * (0.25 + 0.75 * wHash(vec2(g, seed), 4.0));
-      float x = abs(fract(cid / wide) - 0.5) * 2.0, taper = 1.0 - smoothstep(len * 0.2, len, down);
-      float inside = step(x + 0.55 * wHash(vec2(cid, floor(vc.y / 9.0)), seed + 100.0), 0.35 + 0.75 * taper) * step(down, len) * on;
-      col = mix(col, col * (k == 0 ? vec3(0.6, 0.6, 0.54) : vec3(0.7, 0.8, 0.6)), 0.75 * streak * inside);
-    }
-    float damp = step(mod(wq.y + 0.001, 3.0), 0.12 + 0.7 * wNoise(vec2(cid * 0.05, floor(wq.y / 3.0) * 7.0 + 2.0)) * heavy * 1.6);
-    col *= 1.0 - 0.2 * streak * damp;
-  } else if (streak > 0.0 && up) {
-    float w1 = wFbm(wq * 0.16 + 3.0), w2 = wFbm(wq * 0.55 + 11.0), j = 0.05 * (wHash(vc, 21.0) - 0.5);
-    float pool = step(0.53, w1 + j), rim = step(0.515, w1 + j) - pool, bleach = step(0.6, w2 + j);
-    col *= 1.0 - streak * (0.2 * pool + 0.3 * rim);
-    col = mix(col, col * 1.12 + 0.02, 0.6 * streak * bleach);
-    col *= 1.0 - 0.3 * streak * step(0.97 - 0.1 * bleach, wHash(vc, 22.0)) * fine;
+    mo = step(least, cover * thick);
   }
-  if (pit > 0.0) {
-    float cl = step(0.62 - 0.2 * pit, wFbm(floor(wq * 3.0) / 3.0));
-    float p = cl * max(step(1.0 - 0.05 * pit, wHash(floor(vc / 2.0), 12.0)), step(1.0 - 0.07 * pit, wHash(vc, 7.0)));
-    float lip = cl * step(1.0 - 0.05 * pit, wHash(floor((vc + vec2(0, 2)) / 2.0), 12.0)) * (1.0 - p) * step(1.0, mod(vc.y, 2.0));
-    col *= 1.0 - (0.5 * p - 0.1 * lip) * fine - 0.04 * pit * cl * (1.0 - fine);
-  }
-  float mo = 0.0;
-  if (moss > 0.0) {
-    float wide = wFbm(wq * 0.11 + 7.0), mid = wFbm(floor(wq * 4.0) / 4.0 * 0.8), cover;
-    if (carved) { float pt = wFbm(wq * 1.1 + vLocal.y * 0.3 + 5.0); cover = up ? (pt - 0.42) * 2.2 : (pt - 0.56) * 1.6; } // in patches, not on every fold
-    else if (up) cover = (wide - 0.27) * 1.9 + (mid - 0.5) * 1.1 + 0.3 * (1.0 - smoothstep(0.0, 7.0, edgeC));
-    else if (side) {
-      float climb = 1.0 - smoothstep(0.0, 0.35 + 1.1 * wide, mod(wq.y + 0.001, 3.0)), over = 1.0 - smoothstep(0.0, 2.0 + 14.0 * mid * wide, whc.y - 1.0 - uc.y);
-      cover = max(climb * (wide + 0.12), over * (wide + 0.25) * 0.95) - 0.3 + (mid - 0.5) * 0.5 + 0.12 * joint;
-    } else cover = -0.4 + (mid - 0.5) * 0.4;
-    mo = step(wHash(vc, 8.0) * 0.62 + 0.02, cover * moss * (iron ? 0.55 : 1.0));
+  if (mo > 0.0) {
     float t = wHash(vc, 9.0);
     vec3 mc = mix(vec3(0.31, 0.33, 0.13), vec3(0.13, 0.19, 0.06), clamp(cover * 1.3, 0.0, 1.0));
     mc *= t < 0.33 ? 0.78 : t < 0.72 ? 1.0 : 1.32; // three greens, voxel by voxel
     mc = mix(mc, vec3(0.44, 0.4, 0.2), step(0.93, wHash(floor(vc / 2.0), 10.0)) * 0.6); // dead tufts
-    col = mix(col, mc, mo * 0.94);
+    col = mix(col, mc, 0.94);
+  } else {
+    if (streak > 0.0 && side) {
+      float cid = vc.x, heavy = wNoise(vec2(cid * 0.021, 3.7 + vNormalL.x * 2.0 + vNormalL.z * 5.0));
+      for (int k = 0; k < 2; k++) {
+        float P = k == 0 ? 3.0 : 6.0, fk = float(k), top = (floor(wq.y / P) + 1.0) * P, down = top - wq.y;
+        float seed = floor(top) + face + fk * 31.0, lane = floor(cid / (1.0 + fk));
+        bool on = wHash(vec2(lane, seed), 3.0) >= 1.0 - (0.2 + 0.5 * heavy) * streak, limed = wHash(vec2(floor(cid / 9.0), seed), 6.0) >= 0.86;
+        float len = 0.0, dry = 0.0;
+        if (on || limed) {
+          len = P * (0.12 + 0.95 * pow(wHash(vec2(lane, seed), 4.0), 1.6)) * (0.35 + 0.8 * heavy);
+          dry = smoothstep(0.0, len, down);
+        }
+        if (on && down <= len) {
+          float broken = step(0.12 + 0.5 * dry, wHash(vec2(cid, floor(vc.y / 3.0)), seed + 105.0)); // it thins out to drips
+          col *= 1.0 - streak * (0.52 - 0.24 * fk) * broken * (1.0 - 0.45 * dry) * mix(0.45, 1.0, fine);
+          col = mix(col, col * vec3(0.82, 1.02, 0.8), streak * 0.5);
+        }
+        if (down <= (0.1 + 1.1 * heavy) * (1.0 + fk) && wNoise(vec2(cid * 0.017, seed * 1.7)) >= 0.42) {
+          float tide = step(down, (0.1 + 1.1 * heavy * wNoise(vec2(cid * 0.09, seed))) * (1.0 + fk));
+          col *= 1.0 - 0.2 * streak * tide;
+        }
+        if (limed && down <= len * 1.6) {
+          float lime = step(0.35, wHash(vec2(cid, floor(vc.y / 5.0)), 8.0));
+          col = mix(col, vec3(0.62, 0.62, 0.52), 0.3 * streak * lime * (1.0 - dry * 0.6));
+        }
+      }
+      for (int k = 0; k < 2; k++) { // the great stains: curtains a stride wide, metres long
+        float P = 12.0, fk = float(k), wide = 14.0 + 22.0 * fk, g = floor(cid / wide), top = (floor(wq.y / P + 0.37 * fk) + 1.0 - 0.37 * fk) * P, down = top - wq.y;
+        float seed = floor(top) + face + 60.0 + fk * 9.0;
+        if (wHash(vec2(g, seed), 3.0) < 0.66) continue;
+        float len = P * (0.25 + 0.75 * wHash(vec2(g, seed), 4.0));
+        if (down > len) continue;
+        float x = abs(fract(cid / wide) - 0.5) * 2.0, taper = 1.0 - smoothstep(len * 0.2, len, down);
+        float inside = step(x + 0.55 * wHash(vec2(cid, floor(vc.y / 9.0)), seed + 100.0), 0.35 + 0.75 * taper);
+        col = mix(col, col * (k == 0 ? vec3(0.6, 0.6, 0.54) : vec3(0.7, 0.8, 0.6)), 0.75 * streak * inside);
+      }
+      float foot = mod(wq.y + 0.001, 3.0);
+      if (foot <= 0.12 + 1.12 * heavy) {
+        float damp = step(foot, 0.12 + 0.7 * wNoise(vec2(cid * 0.05, floor(wq.y / 3.0) * 7.0 + 2.0)) * heavy * 1.6);
+        col *= 1.0 - 0.2 * streak * damp;
+      }
+    } else if (streak > 0.0 && up) {
+      float j = 0.05 * (wHash(vc, 21.0) - 0.5), w1 = wFbmBy(wq * 0.16 + 3.0, 0.515 - j, 0.53 - j), w2 = wFbmBy(wq * 0.55 + 11.0, 0.6 - j, 0.6 - j);
+      float pool = step(0.53, w1 + j), rim = step(0.515, w1 + j) - pool, bleach = step(0.6, w2 + j);
+      col *= 1.0 - streak * (0.2 * pool + 0.3 * rim);
+      col = mix(col, col * 1.12 + 0.02, 0.6 * streak * bleach);
+      col *= 1.0 - 0.3 * streak * step(0.97 - 0.1 * bleach, wHash(vc, 22.0)) * fine;
+    }
+    if (pit > 0.0) {
+      float p = max(step(1.0 - 0.05 * pit, wHash(floor(vc / 2.0), 12.0)), step(1.0 - 0.07 * pit, wHash(vc, 7.0)));
+      float lip = step(1.0 - 0.05 * pit, wHash(floor((vc + vec2(0, 2)) / 2.0), 12.0)) * (1.0 - p) * step(1.0, mod(vc.y, 2.0));
+      if (p + lip > 0.0 || fine < 1.0) {
+        float from = 0.62 - 0.2 * pit, cl = step(from, wFbmBy(floor(wq * 3.0) / 3.0, from, from));
+        col *= 1.0 - cl * ((0.5 * p - 0.1 * lip) * fine + 0.04 * pit * (1.0 - fine));
+      }
+    }
   }
   float grade = 0.7 * (1.0 - 0.6 * mo), l = dot(col, vec3(0.3, 0.55, 0.15)); // the diorama's bleached grade
   col = mix(col, vec3(l) * vec3(1.02, 1.0, 0.9) + 0.03, 0.6 * grade);
@@ -1177,7 +1233,12 @@ void main() {
   vec3 cellP = floor(vLocal * 20.0 + vNormalL * 0.5);
   float speck = h21(cellP.xz + cellP.y * 17.0);
   vec3 c = base * tone;
-  if (pattern == 0) {
+  int wearKind = uMatWear[m];
+  // (the cheaper wall shader) stone in a worn place is coloured by its
+  // weather alone (wornWorld; iron keeps its pattern): none is laid here
+  bool weathered = uWorld > 0.5 && wearKind > 0 && wearKind != 3;
+  if (weathered) {
+  } else if (pattern == 0) {
     // grass: speckled green on top; its sides earth, a band of green at the lip
     float lip = wh.y - uv.y;
     vec3 earth = vec3(0.44, 0.34, 0.23);
@@ -1262,12 +1323,11 @@ void main() {
     float stripe = 0.5 + 0.5 * sin(across * 180.0 + vShade * 40.0 + sin((wh.x >= wh.y ? uv.x : uv.y) * 3.0) * 2.0);
     c *= (0.84 + 0.2 * stripe) * mix(0.6, 1.0, smoothstep(0.004 - px, 0.004 + px, e));
   }
-  if (uPaint > 0.5) {
+  if (uPaint > 0.5 && !weathered) {
     // (painted look) per 20 mm cell and mottled, by the pattern
     float grain = pattern == 0 ? 1.2 : pattern == 1 || pattern == 5 ? 1.3 : pattern == 12 ? 0.0 : pattern == 6 || pattern == 9 || pattern == 10 ? 0.6 : 0.85;
     c = paintColour(c, vLocal, ivec3(floor(vLocal * 50.0 + vNormalL * 0.5)), grain);
   }
-  int wearKind = uMatWear[m];
   if (wearKind > 0) c = uWorld > 0.5 ? wornWorld(base, c, wearKind, m, pattern, uv, wh) : worn(c, wearKind, pattern, uv, wh);
   if (vHurt > 0.5) {
     // (slices 4-5) a hurt block: darker, and cracks across its face, more
@@ -1323,11 +1383,12 @@ void main() {
     highp vec3 v = normalize(uDark.xyz - vPos);
     vec3 rf = reflect(-v, vNormal);
     float fres = 0.04 + 0.96 * pow(1.0 - max(dot(v, vNormal), 0.0), 5.0);
-    sheen = uSkyAmb * fres * 0.55 * skySeen(vPos, vNormal);
-    if (dot(uKeyColor, vec3(1.0)) > 0.0) sheen += uKeyColor * pow(max(dot(rf, uKey), 0.0), 60.0) * 0.9 * shadowAt(vPos, vNormal);
+    sheen = uSkyAmb * fres * 0.55 * litSky;
+    if (dot(uKeyColor, vec3(1.0)) > 0.0) sheen += uKeyColor * pow(max(dot(rf, uKey), 0.0), 60.0) * 0.9 * litSun;
     vec3 fs = vec3(0.0);
-    for (int i = 0; i < ${FLAMES_MAX}; i++) {
-      if (i >= uFlames) break;
+    for (int k = 0; k < ${FLAMES_MAX}; k++) {
+      if (k >= uNearCount) break;
+      int i = uNear[k];
       highp vec3 f = uFlame[i].xyz - vPos;
       highp float r = uFlame[i].w, d2 = dot(f, f);
       if (d2 >= r * r) continue;
@@ -2666,7 +2727,7 @@ void main() {
         ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], visible: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, biteAtlas, biteUnit: gl.getUniformLocation(walls, "uBite"), dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
-        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), wear: gl.getUniformLocation(walls, "uWear"), world: gl.getUniformLocation(walls, "uWorld"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
+        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), near: gl.getUniformLocation(walls, "uNear"), nearCount: gl.getUniformLocation(walls, "uNearCount"), wear: gl.getUniformLocation(walls, "uWear"), world: gl.getUniformLocation(walls, "uWorld"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
         materials: null, fieldBox: [-12, -12, 12, 12],
       },
       cubeBuf, cubeIdx, cubeCount: cubeData.length / 6,
@@ -4102,6 +4163,21 @@ void main() {
     for (let k = 0; k < 3; k++) { const e = Math.max(c.lo[k] - p[k], 0, p[k] - c.hi[k]); d2 += e * e; }
     return d2 > reach * reach;
   };
+  // (the cheaper wall shader) The flames (chooseFlames' `f`) that reach the
+  // box lo..hi (m; none given: all of them), in their order, into out; how many
+  function nearFlames(f, lo, hi, out) {
+    let n = 0;
+    for (let i = 0; i < f.count; i++) {
+      const at = 4 * i, reach = f.pos[at + 3];
+      if (lo && hi) {
+        let d2 = 0;
+        for (let k = 0; k < 3; k++) { const e = Math.max(lo[k] - f.pos[at + k], 0, f.pos[at + k] - hi[k]); d2 += e * e; }
+        if (d2 >= (reach + 0.01) * (reach + 0.01)) continue;
+      }
+      out[n++] = i;
+    }
+    return n;
+  }
   function visibleChunks(chunks, planes, out = []) {
     out.length = 0;
     next: for (const c of chunks) {
@@ -4352,11 +4428,22 @@ void main() {
       gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);
       gl.uniformMatrix4fv(r.arena.model, false, IDENTITY);
       gl.uniform1f(r.arena.snowCap, 0);
+      // (sent only as the list changes from one piece to the next)
+      let nearWas = null;
+      const setNear = (lo, hi) => {
+        const n = nearFlames(flames, lo, hi, NEAR), key = NEAR.subarray(0, n).join();
+        if (key === nearWas) return;
+        nearWas = key;
+        gl.uniform1i(r.arena.nearCount, n);
+        if (n) gl.uniform1iv(r.arena.near, NEAR, 0, n);
+      };
       if (depthFirst) gl.depthFunc(gl.LEQUAL);
       for (const c of visible) {
+        setNear(c.lo, c.hi);
         gl.bindVertexArray(c.vao);
         gl.drawElements(gl.TRIANGLES, c.draws, gl.UNSIGNED_INT, 0);
       }
+      setNear(null, null); // (what moves is not where its box was)
       // (slice 5) the pieces falling, each lifted above where it will lie
       for (const c of r.arena.falling) {
         if (!c.count) continue;
