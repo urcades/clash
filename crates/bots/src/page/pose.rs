@@ -434,7 +434,12 @@ impl World {
         } else if js::hypot(g[0] - you[0], g[1] - you[2]) < 4.0 {
             you[1]
         } else {
-            b.ground_at(g[0], g[1], f64::INFINITY, 0.0).unwrap_or(me[1])
+            // The storey it stands on, or its foe's where the goal lies nearer
+            // to them: not the top of the column, which under a Tower floor's
+            // ceiling is a roof no way leads to.
+            let near_me = js::hypot(g[0] - me[0], g[1] - me[2]) <= js::hypot(g[0] - you[0], g[1] - you[2]);
+            let level = if near_me { me[1] } else { you[1] };
+            b.ground_at(g[0], g[1], level, self.move_c.STEP).unwrap_or(me[1])
         };
         let mut goal = [g[0], goal_y, g[1]];
         let mut face = None;
@@ -585,7 +590,9 @@ impl World {
                 }
                 let Some(navm) = self.nav.as_ref().filter(|n| n.done) else { return direct };
                 let moved = r.goal.is_none_or(|rg| js::hypot(rg[0] - goal[0], rg[2] - goal[2]) > GOAL_MOVED);
-                let mut stray = true;
+                // (with no way there is none to stray from: looked for again as
+                // it falls due, not every beat)
+                let mut stray = r.way.is_some();
                 if let Some(w) = r.way.as_ref() {
                     for q in r.at.saturating_sub(1)..w.len().min(r.at + 3) {
                         if js::hypot(w[q].at[0] - pos[0], w[q].at[2] - pos[2]) < STRAY {

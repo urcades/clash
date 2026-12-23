@@ -2091,53 +2091,48 @@ void main() {
 }`;
   // (painted look) what was drawn off screen, onto the screen through a
   // painterly filter: a generalised Kuwahara (8 sectors, polynomial
-  // weights; Kyprianidis et al.), uRadius pixels: flat patches like brush
-  // strokes, edges kept
-  const PAINT_FS = `#version 300 es
+  // weights; Kyprianidis et al.), `r` pixels: flat patches like brush
+  // strokes, edges kept. Every weight depends on the tap's place alone, so
+  // each radius gets its own shader with them worked out here, and a tap
+  // adds only to the two or three sectors it lies in.
+  const paintFs = (r) => {
+    const zeta = 2 / r, sz = Math.sin(0.58), eta = (zeta + Math.cos(0.58)) / (sz * sz);
+    const sq = (z) => Math.max(0, z) ** 2;
+    const taps = [], sums = Array(8).fill(0);
+    for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
+      const v = [x / r, y / r], far = v[0] * v[0] + v[1] * v[1];
+      if (far > 1) continue;
+      const w = Array(8);
+      // the even sectors along the axes, the odd ones along the diagonals
+      for (const [k, a, b] of [[0, v[0], v[1]], [1, Math.SQRT1_2 * (v[0] - v[1]), Math.SQRT1_2 * (v[0] + v[1])]]) {
+        const across = zeta - eta * a * a, along = zeta - eta * b * b;
+        w[k] = sq(b + across); w[k + 2] = sq(along - a); w[k + 4] = sq(across - b); w[k + 6] = sq(a + along);
+      }
+      const g = Math.exp(-3.125 * far) / Math.max(w.reduce((p, q) => p + q, 0), 1e-5);
+      w.forEach((z, k) => { sums[k] += z * g; });
+      taps.push({ x, y, w: w.map((z) => z * g) });
+    }
+    const lines = taps.map(({ x, y, w }) => {
+      const adds = w.map((z, k) => (z > 0 ? ((f) => ` m${k} += c * ${f}; s${k} += d * ${f};`)((z / sums[k]).toExponential(8)) : "")).join("");
+      return `  c = textureLodOffset(uColor, uv, 0.0, ivec2(${x}, ${y})).rgb; d = c * c;${adds}`;
+    });
+    const ks = sums.map((_, k) => k);
+    return `#version 300 es
 precision highp float;
-uniform sampler2D uColor;
-uniform int uRadius;
+uniform sampler2D uColor; // (nearest, clamped to its edge)
 out vec4 outColor;
 void main() {
-  ivec2 at = ivec2(gl_FragCoord.xy);
-  int r = uRadius;
-  vec4 m[8];
-  vec3 s[8];
-  for (int k = 0; k < 8; k++) { m[k] = vec4(0.0); s[k] = vec3(0.0); }
-  float zeta = 2.0 / float(r), sz = sin(0.58);
-  float eta = (zeta + cos(0.58)) / (sz * sz);
-  ivec2 size = textureSize(uColor, 0) - 1;
-  for (int y = -r; y <= r; y++) for (int x = -r; x <= r; x++) {
-    vec2 v = vec2(x, y) / float(r);
-    if (dot(v, v) > 1.0) continue;
-    vec3 c = texelFetch(uColor, clamp(at + ivec2(x, y), ivec2(0), size), 0).rgb;
-    float w[8];
-    float vxx = zeta - eta * v.x * v.x, vyy = zeta - eta * v.y * v.y, z;
-    z = max(0.0, v.y + vxx); w[0] = z * z;
-    z = max(0.0, -v.x + vyy); w[2] = z * z;
-    z = max(0.0, -v.y + vxx); w[4] = z * z;
-    z = max(0.0, v.x + vyy); w[6] = z * z;
-    vec2 u = 0.70710678 * vec2(v.x - v.y, v.x + v.y);
-    vxx = zeta - eta * u.x * u.x; vyy = zeta - eta * u.y * u.y;
-    z = max(0.0, u.y + vxx); w[1] = z * z;
-    z = max(0.0, -u.x + vyy); w[3] = z * z;
-    z = max(0.0, -u.y + vxx); w[5] = z * z;
-    z = max(0.0, u.x + vyy); w[7] = z * z;
-    float sum = 0.0;
-    for (int k = 0; k < 8; k++) sum += w[k];
-    float g = exp(-3.125 * dot(v, v)) / max(sum, 1e-5);
-    for (int k = 0; k < 8; k++) { float wk = w[k] * g; m[k] += vec4(c * wk, wk); s[k] += c * c * wk; }
-  }
+  vec2 uv = gl_FragCoord.xy / vec2(textureSize(uColor, 0));
+  vec3 c, d, v;
   vec4 o = vec4(0.0);
-  for (int k = 0; k < 8; k++) {
-    if (m[k].w <= 0.0) continue;
-    vec3 mean = m[k].rgb / m[k].w;
-    vec3 var = abs(s[k] / m[k].w - mean * mean);
-    float wk = 1.0 / (1.0 + pow(8000.0 * (var.r + var.g + var.b), 4.0));
-    o += vec4(mean * wk, wk);
-  }
-  outColor = vec4(o.w > 0.0 ? o.rgb / o.w : texelFetch(uColor, at, 0).rgb, 1.0);
+  float q;
+  vec3 ${ks.map((k) => `m${k} = vec3(0.0), s${k} = vec3(0.0)`).join(", ")};
+${lines.join("\n")}
+${ks.map((k) => `  v = abs(s${k} - m${k} * m${k}); q = 8000.0 * (v.r + v.g + v.b); q *= q; q = 1.0 / (1.0 + q * q); o += vec4(m${k} * q, q);`).join("\n")}
+  outColor = vec4(o.rgb / o.w, 1.0);
 }`;
+  };
+  const PAINT_LEAST = 2, PAINT_MOST = 5; // pixels: the filter's radii (~3 CSS pixels, by the screen's density)
   const PAINTED = Object.freeze({ look: true, filter: true }); // (the owner: always, no switch)
   // (L3) what was drawn off screen, onto the screen
   const AIR_COPY_FS = `#version 300 es
@@ -2259,7 +2254,15 @@ void main() {
     const airProg = window.Air ? program(gl, SKY_VS, airFs(window.Air.GLSL), "light in the air", warnOptional) : null;
     const airJoin = airProg ? program(gl, SKY_VS, AIR_JOIN_FS, "light in the air's join", warnOptional) : null;
     const airCopy = airJoin ? program(gl, SKY_VS, AIR_COPY_FS, "light in the air's copy", warnOptional) : null;
-    const paintProg = airCopy ? program(gl, SKY_VS, PAINT_FS, "painterly filter", warnOptional) : null; // (painted look: drawn off screen as the air is)
+    // (painted look: drawn off screen as the air is) a radius's program is made when the screen first asks for it
+    const paints = new Map();
+    const paintOf = (radius) => {
+      if (!paints.has(radius)) {
+        const p = program(gl, SKY_VS, paintFs(radius), "painterly filter", warnOptional);
+        paints.set(radius, p ? { prog: p, color: gl.getUniformLocation(p, "uColor") } : null);
+      }
+      return paints.get(radius);
+    };
     // the fire's points: 6 floats a point (x, y, z, size, kind, shade)
     const fireVao = gl.createVertexArray(), fireBuf = gl.createBuffer();
     gl.bindVertexArray(fireVao);
@@ -2502,7 +2505,7 @@ void main() {
           fall: gl.getUniformLocation(airProg, "uAirFall"), fog: gl.getUniformLocation(airProg, "uAirFog"), fogMix: gl.getUniformLocation(airProg, "uAirFogMix"), bank: gl.getUniformLocation(airProg, "uAirBank"), banks: gl.getUniformLocation(airProg, "uAirBanks") }, // (weather, slice 5: the fog's lie)
         join: { ...murk(airJoin), depth: gl.getUniformLocation(airJoin, "uDepth"), scatter: gl.getUniformLocation(airJoin, "uScatter"), div: gl.getUniformLocation(airJoin, "uDiv"), full: gl.getUniformLocation(airJoin, "uFull"), low: gl.getUniformLocation(airJoin, "uLow"), invViewProj: gl.getUniformLocation(airJoin, "uInvViewProj"), projZ: gl.getUniformLocation(airJoin, "uProjZ") },
         copy: { prog: airCopy, color: gl.getUniformLocation(airCopy, "uColor") },
-        paint: paintProg ? { prog: paintProg, color: gl.getUniformLocation(paintProg, "uColor"), radius: gl.getUniformLocation(paintProg, "uRadius") } : null,
+        paint: paintOf,
         vao: gl.createVertexArray(), half: !!gl.getExtension("EXT_color_buffer_float"), size: [0, 0], t: null, failed: false,
       } : null,
       heaven: heaven && { prog: heaven, invViewProj: gl.getUniformLocation(heaven, "uInvViewProj"), eye: gl.getUniformLocation(heaven, "uEye"), zenith: gl.getUniformLocation(heaven, "uZenith"), horizon: gl.getUniformLocation(heaven, "uHorizon"), sunDir: gl.getUniformLocation(heaven, "uSunDir"), sunColor: gl.getUniformLocation(heaven, "uSunColor"), moonDir: gl.getUniformLocation(heaven, "uMoonDir"), moonColor: gl.getUniformLocation(heaven, "uMoonColor"), stars: gl.getUniformLocation(heaven, "uStars"), bolt: gl.getUniformLocation(heaven, "uBolt"), boltOnly: gl.getUniformLocation(heaven, "uBoltOnly"), vao: gl.createVertexArray() },
@@ -3994,7 +3997,8 @@ void main() {
     // things, then all of it onto the screen; with nothing in it, as before
     const airOn = !!(r.air && frame.air && window.Air && window.Air.active(frame.air));
     // (painted look) the painterly filter draws off screen too, in the air's targets
-    const filterOn = !!(paint.filter && r.air && r.air.paint);
+    const brush = paint.filter && r.air ? r.air.paint(Math.max(PAINT_LEAST, Math.min(PAINT_MOST, Math.round((3 * gl.drawingBufferWidth) / Math.max(1, r.canvas.clientWidth || gl.drawingBufferWidth))))) : null;
+    const filterOn = !!brush;
     // (the tower greybox) its far view's clouds read the scene's depth: off screen too
     const vista = frame.vista && window.Vista ? frame.vista : null;
     const offT = airOn || filterOn || vista ? airTargets(r, gl.drawingBufferWidth, gl.drawingBufferHeight, airDiv) : null;
@@ -4621,12 +4625,11 @@ void main() {
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, offT.colorFb.fb);
       gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      const q = filterOn ? r.air.paint : r.air.copy;
+      const q = brush || r.air.copy;
       gl.useProgram(q.prog);
       gl.activeTexture(gl.TEXTURE7);
       gl.bindTexture(gl.TEXTURE_2D, offT.color);
       gl.uniform1i(q.color, 7);
-      if (filterOn) gl.uniform1i(q.radius, Math.max(2, Math.min(5, Math.round(3 * w / Math.max(1, r.canvas.clientWidth || w)))));
       gl.activeTexture(gl.TEXTURE0);
       gl.disable(gl.DEPTH_TEST);
       gl.depthMask(false);
