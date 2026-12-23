@@ -515,6 +515,7 @@ const duelMain = (DM) => {
     town.T.hour = lightState.hour;
     Town.step(town.T, dt, player && player.p ? [player.p[0], player.p[2]] : null);
     Inn.ajar(town.T.folk, innDoors, dt);
+    taleFrame(dt);
     if (town.made.length < town.T.folk.length) {
       try { const m0 = performance.now(); if (now < (town.tryAt || 0)) { /* (one made every TOWN_EVERY ms: each takes a frame's worth) */ } else if (!makeTownFolk(town.made.length)) town.tryAt = now + 500; else { town.makeMs.push(Math.round(performance.now() - m0)); town.tryAt = now + TOWN_EVERY; } } catch (e) { logOnce("townsfolk", e); town.T.folk.length = town.made.length; }
     }
@@ -635,7 +636,7 @@ const duelMain = (DM) => {
   }
   function talkEnd() {
     if (!talking) return;
-    Town.hold(talking.f, null);
+    if (talking.f) Town.hold(talking.f, null);
     talking = null;
     TalkBox.hide();
   }
@@ -651,7 +652,9 @@ const duelMain = (DM) => {
     if (!m || !TalkBox.typed()) return;
     const k = Number(m[1]) - 1, v = Talk.view(talking.talk, talkFlags);
     if (k >= v.choices.length) return;
-    const go = Talk.choose(talking.talk, k, talkFlags);
+    const held = talkFlags.pageHeld, keys = talkFlags.innKeys, go = Talk.choose(talking.talk, k, talkFlags);
+    if (talkFlags.pageHeld && !held) boardSay("tale", "You fold the page inside your coat.");
+    if (talkFlags.innKeys && !keys) boardSay("tale", "A ring of seven keys, each one worn a different way.");
     if (talking.talk.calm) { Nerve.calm(nerve, talking.talk.calm, Date.now()); talking.talk.calm = 0; nerveBearing(); nerveSave(0, true); } // (nerve: a kind word steadies)
     if (talking.talk.give) { board.dish = { kind: talking.talk.give, left: Board.DISHES[talking.talk.give].bites }; board.bitAt = -Infinity; talking.talk.give = null; } // (the inn: served)
     if (talking.talk.go) { const what = talking.talk.go; talkEnd(); talkGo(what); return; }
@@ -667,7 +670,7 @@ const duelMain = (DM) => {
   function talkFrame(dt, rackTarget) {
     if (talking) {
       if (!town || fp.locked || deaths.has(PLAYER)) { talkEnd(); return false; }
-      Town.hold(talking.f, [player.p[0], player.p[2]]);
+      if (talking.f) Town.hold(talking.f, [player.p[0], player.p[2]]); // (none: a thing looked at, thingFrame)
       TalkBox.frame(performance.now());
       swapTarget = null; putOffer = null; swapOffer = null;
       return true;
@@ -675,7 +678,7 @@ const duelMain = (DM) => {
     if (!town || fp.locked || !Down.allows(downOf(PLAYER).state, "stand")) return false;
     const near = Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE, player.p[1]);
     if (!near || (rackTarget && rackTarget.d <= near.d)) return false;
-    const key = Talk.scriptFor(near.f), talk = key && Talk.start(key, nerveBearing()); // (nerve: the folk read your face)
+    const key = Talk.scriptFor(near.f), talk = key && Talk.start(key, nerveBearing(), talkFlags); // (nerve: the folk read your face)
     if (!talk) return false;
     const who = Talk.view(talk, talkFlags).name;
     swapTarget = null; putOffer = null;
@@ -685,6 +688,30 @@ const duelMain = (DM) => {
     for (const k of ["KeyW", "KeyA", "KeyS", "KeyD", "KeyE", "ShiftLeft", "ShiftRight", "Space"]) input.held.delete(k);
     Town.hold(near.f, [player.p[0], player.p[2]]);
     TalkBox.show(Talk.view(talk, talkFlags), performance.now());
+    return true;
+  }
+  // (the inn's stories, Tale) Each frame: the dawn that settles them, and
+  // what two of the house's people say to each other near you, a line at a
+  // time under the view
+  const tale = { hear: Tale.create(), hour: null };
+  function taleFrame(dt) {
+    Tale.dawn(talkFlags, tale.hour, lightState.hour);
+    tale.hour = lightState.hour;
+    const line = talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Tale.hear(tale.hear, town.T.folk, player.p, !!board.seat, talkFlags, dt);
+    TalkBox.heard(line && line.name, line && line.text);
+  }
+  // E at a thing looked at (a book, a table, a cradle): it opens in the talk's box
+  function thingFrame(dt, rackTarget) {
+    if (!town || talking || fp.locked || !player.p || player.p[0] > -16.5 || player.p[0] < -39 || player.p[2] < 195 || player.p[2] > 215) return false;
+    const cp = Math.cos(input.pitch), dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
+    const it = Tale.thing(town.T.folk, [player.p[0], player.p[1] + (board.seat ? 1.25 : 1.65), player.p[2]], dir, player.p);
+    if (!it || (rackTarget && rackTarget.d <= it.d)) return false;
+    swapTarget = null; putOffer = null;
+    swapOffer = { text: `hold E: ${it.name}`, take: true };
+    if (!Rack.hold(holdE, input.held.has("KeyE"), dt, true, it.key, null)) return true;
+    talking = { talk: Talk.start(it.key, null, talkFlags), f: null };
+    for (const k of ["KeyW", "KeyA", "KeyS", "KeyD", "KeyE", "ShiftLeft", "ShiftRight", "Space"]) input.held.delete(k);
+    TalkBox.show(Talk.view(talking.talk, talkFlags), performance.now());
     return true;
   }
   // (the inn, 2026-12-23: "to eat or to consume or to order food" ... "a way
@@ -781,6 +808,7 @@ const duelMain = (DM) => {
     if (!town || talking || fp.locked || !Down.allows(downOf(PLAYER).state, "stand")) return false;
     if (board.seat) {
       if (board.nightAt !== null) { swapTarget = null; putOffer = null; swapOffer = null; return true; }
+      if (thingFrame(dt, rackTarget)) return true;
       if (eatFrame(dt)) return true;
       if (talkFrame(dt, rackTarget)) return true;
       swapTarget = null; putOffer = null;
@@ -1037,10 +1065,10 @@ const duelMain = (DM) => {
       : talkFlags.parcelGot ? "Bring the parcel back to Isaura, the outfitter, on the quay row."
       : "Fetch Isaura's parcel from Sister Maelis, the healer, across the canal.");
   }
-  window.duelTalk = () => (talking ? { ...Talk.view(talking.talk, talkFlags), flags: { ...talkFlags } } : { flags: { ...talkFlags } }); // (browser checks)
+  window.duelTalk = (patch) => (Object.assign(talkFlags, patch || {}), talking ? { ...Talk.view(talking.talk, talkFlags), flags: { ...talkFlags } } : { flags: { ...talkFlags } }); // (browser checks)
   // (?folk=N: at most N of them, 0 none; for the checks)
   const FOLK_MAX = (() => { const v = typeof location !== "undefined" && new URLSearchParams(location.search).get("folk"); return v === null || v === false || v === "" ? Infinity : Number(v) || 0; })();
-  if (TOWER && !HEADLESS) Place.listen((b) => { talkEnd(); dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871, lightState.hour); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
+  if (TOWER && !HEADLESS) Place.listen((b) => { talkEnd(); dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871, lightState.hour, talkFlags); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
   window.duelTownStats = () => (town ? { ms: +town.ms.toFixed(2), made: town.made.length, makeMs: town.makeMs.slice(0, 30), voxels: town.made.reduce((n, m) => n + m.ids.reduce((k, id) => k + (drawn.get(id) ? drawn.get(id).exposed.count : 0), 0), 0) } : null);
   window.duelTown = () => (town ? town.T.folk.map((f, i) => ({ kind: f.kind, route: f.route, x: +f.x.toFixed(2), z: +f.z.toFixed(2), speed: +f.speed.toFixed(2), made: i < town.made.length, ...(f.kind === "inn" ? { name: f.name, y: +f.y.toFixed(2), spot: f.spot, to: f.way ? f.to : null, away: f.away } : {}) })) : null);
   // Pose states, reused every frame (see Motion.angles), each with its
@@ -11554,10 +11582,23 @@ const duelMain = (DM) => {
     if (fp.locked || !Down.allows(downOf(PLAYER).state, "stand") || !Rack.allowed(input.panel, !!fp.swing, !!net && net.connected())) return false;
     const offer = mechOffer();
     if (!offer || (rackTarget && rackTarget.d <= offer.d)) return false;
+    // (one of the townsfolk faced, and the door not: a word with them, not the door)
+    if (town && offer.at && Math.abs(wrap(Math.atan2(player.p[0] - offer.at[0], player.p[2] - offer.at[1]) - bodyYaw())) > 0.5
+      && Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, 0.5, player.p[1])) return false;
     swapTarget = null;
     putOffer = null;
     swapOffer = { text: offer.text, take: true };
     const eHeld = input.held.has("KeyE");
+    // (the inn's stories: the seventh room is locked, and E knocks; what is open can always be shut)
+    const at = Place.current(), door = town && at.plan.uses[offer.use] && at.plan.uses[offer.use].action === "door" ? at.plan.mechs[at.plan.uses[offer.use].target] : null;
+    if (door && offer.text.endsWith("open the door") && Tale.locked(door.name, talkFlags)) {
+      swapOffer = { text: "locked. hold E: knock", take: true };
+      if (!Rack.hold(holdE, eHeld, dt, true, `knock:${offer.use}`, null)) return true;
+      const k = Tale.knock(town.T.folk, talkFlags);
+      boardSay("tale", k.say);
+      if (k.open && net) { tellStanceNow(performance.now()); net.send(`use ${PLAYER} ${offer.use}`); }
+      return true;
+    }
     const isTerminal = (b0) => b0 && b0.plan.uses[offer.use] && b0.plan.uses[offer.use].action === "terminal";
     if (isTerminal(Place.current())) {
       if (Rack.hold(holdE, eHeld, dt, true, `use:${offer.use}`, null)) openTerminal();
@@ -11902,6 +11943,7 @@ const duelMain = (DM) => {
     if (bowFetch(dt, swapTarget)) return;
     // (hazards, slice 4) by a lever, a door, the windlass or a hung thing,
     // nothing nearer to take: holding E works it
+    if (!board.seat && thingFrame(dt, swapTarget)) return; // (the inn: a book or the like, looked straight at)
     if (boardFrame(dt, swapTarget)) return; // (the inn: a seat or a bed nearer than any door; seated, or abed)
     if (mechUseFrame(dt, swapTarget)) return;
     // (the hub, talk) by one of the townsfolk, nothing nearer: holding E talks

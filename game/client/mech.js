@@ -312,7 +312,7 @@ window.Mech = (() => {
     const b = m.b, chest = [p[0] * 1000, p[1] * 1000 + 1200, p[2] * 1000];
     let best = null;
     b.plan.uses.forEach((u, k) => {
-      let dmin = Infinity;
+      let dmin = Infinity, mid = null;
       for (const id of b.useBlocks[k]) {
         if (b.level[id] >= Place.GONE) continue;
         const mi = b.mechOf[id];
@@ -324,11 +324,11 @@ window.Mech = (() => {
         }
         let d2 = 0;
         for (let a = 0; a < 3; a++) d2 += Math.max(0, Math.abs(at.mid[a] - chest[a]) - at.half[a]) ** 2;
-        dmin = Math.min(dmin, Math.sqrt(d2));
+        if (Math.sqrt(d2) < dmin) { dmin = Math.sqrt(d2); mid = at.mid; }
       }
       const dm = dmin / 1000;
       // (a little short of the server's reach: a moment's walk is forgiven there)
-      if (dm <= m.knobs.reach * 0.9 && (!best || dm < best.d)) best = { use: k, text: `hold E: ${VERB[u.action] || "use it"}`, d: dm };
+      if (dm <= m.knobs.reach * 0.9 && (!best || dm < best.d)) best = { use: k, text: `hold E: ${VERB[u.action] || "use it"}`, d: dm, at: [mid[0] / 1000, mid[2] / 1000] };
     });
     if (best) {
       const u = b.plan.uses[best.use], d = b.plan.mechs[u.target], tp = pose(m, u.target, t);
