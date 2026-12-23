@@ -47,9 +47,6 @@ window.Town = (() => {
   // (the rest are drawn) form 1: a woman
   const KEEPER_LOOKS = {
     "keeper-smith": { outfit: "peasant", dye: "russet" },
-    "keeper-inn": { form: 1, outfit: "peasant", dye: "murrey", trim: "linen" },
-    "keeper-inn-barkeep": { outfit: "peasant", dye: "green", trim: "linen" },
-    "keeper-inn-cook": { form: 1, outfit: "peasant", dye: "linen", trim: "madder" },
   };
 
   function rng(seed) {
@@ -101,8 +98,8 @@ window.Town = (() => {
     return [offset(pts, off), offset(pts.slice().reverse(), off)];
   }
 
-  function create(anchors, seed) {
-    const P = plan(anchors);
+  function create(anchors, seed, hour = 12) {
+    const P = plan(anchors), inn = window.Inn ? window.Inn.create(anchors, hour) : [];
     if (!P) return null;
     const R = rng(seed || 1), folk = [];
     const add = (f) => folk.push({
@@ -112,7 +109,8 @@ window.Town = (() => {
       dye: DYES[Math.floor(R() * DYES.length)], trim: DYES[Math.floor(R() * DYES.length)],
       pace: PACE[0] + R() * (PACE[1] - PACE[0]), ...f,
     });
-    for (const k of P.keepers) add({ kind: "keeper", name: k.name, x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(KEEPER_LOOKS[k.name] || {}) });
+    // (the inn's own people, inn.js, are not keepers standing still)
+    for (const k of P.keepers) if (!inn.some((f) => f.name === k.name)) add({ kind: "keeper", name: k.name, x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(KEEPER_LOOKS[k.name] || {}) });
     // a browser per shop, two in the biggest (the Hall)
     const shops = P.shops.slice().sort((a, b) => b.length - a.length);
     shops.forEach((shop, n) => {
@@ -131,7 +129,8 @@ window.Town = (() => {
         add({ kind: "walk", route: name, ways, way, loop, next: p.next, x: p.x, z: p.z, yaw: p.yaw, wait: R() < 0.5 ? 0 : R() * 3 });
       }
     }
-    return { folk, rand: R, plan: P };
+    for (const f of inn) add(f);
+    return { folk, rand: R, plan: P, hour };
   }
   function length(pts) { let l = 0; for (let i = 1; i < pts.length; i++) l += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return l; }
   // the point `at` m along a line: { x, z, yaw, next (index of the point ahead) }
@@ -160,7 +159,7 @@ window.Town = (() => {
     const fx = -Math.sin(f.yaw), fz = -Math.cos(f.yaw);
     const ahead = (x, z) => { const dx = x - f.x, dz = z - f.z, d = Math.hypot(dx, dz); return d > 0.05 && d < STOP && (dx * fx + dz * fz) > d * 0.64; };
     if (player && ahead(player[0], player[1])) return true;
-    if (folkToo) for (const o of T.folk) if (o !== f && ahead(o.x, o.z)) return true;
+    if (folkToo) for (const o of T.folk) if (o !== f && !o.away && !(o.y > 1) && ahead(o.x, o.z)) return true;
     return false;
   }
   // moves f toward (x, z) at its pace; true once there
@@ -189,10 +188,11 @@ window.Town = (() => {
       if (f.talk) {
         pace(f, 0, dt);
         const want = yawOf(f.talk[0] - f.x, f.talk[1] - f.z);
-        if (f.kind === "keeper") { face(f, f.base, dt * 0.5); f.look = heed(f, f.talk, dt); }
+        if (f.kind === "keeper" || (f.kind === "inn" && !f.way)) { face(f, f.base, dt * 0.5); f.look = f.pose === "lie" ? 0 : heed(f, f.talk, dt); }
         else { face(f, want, dt); f.look *= Math.max(0, 1 - dt * 3); }
         continue;
       }
+      if (f.kind === "inn") { window.Inn.step(f, dt, T.hour, blocked(T, f, player, false)); continue; }
       f.wait -= dt;
       if (f.kind === "keeper") {
         if (f.wait <= 0) { f.turn = f.turn ? 0 : (R() - 0.5) * 1.6; f.wait = f.turn ? 2 + R() * 3 : 6 + R() * 10; }
@@ -240,10 +240,12 @@ window.Town = (() => {
   // (talk) the one of the folk nearest `player` ([x, z]) within `reach` m
   // and inside ±`cone` rad of `yaw` (the way the player faces), or null:
   // { i, f, d }
-  function nearest(T, player, yaw, reach, cone) {
+  // (`y`, when given: the player's height, so nobody is heard through a floor)
+  function nearest(T, player, yaw, reach, cone, y = null) {
     if (!T || !player) return null;
     let best = null;
     T.folk.forEach((f, i) => {
+      if (f.away || f.pose === "lie" || (y !== null && f.y !== undefined && Math.abs(f.y - y) > 1.2)) return;
       const dx = f.x - player[0], dz = f.z - player[1], d = Math.hypot(dx, dz);
       if (d > reach || (best && d >= best.d)) return;
       if (d > 0.4 && Math.abs(wrap(yawOf(dx, dz) - yaw)) > cone) return;

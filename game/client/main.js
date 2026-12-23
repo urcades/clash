@@ -476,7 +476,8 @@ const duelMain = (DM) => {
   // walk the player has (Motion), drawn only within TOWN_DRAW m.
   // (2026-12-18, headless swiftshader: about 180 ms to make one, 0.6 ms a
   // frame to pose all 21; about 185k voxels drawn)
-  const TOWN_ID = 4000000, TOWN_HAIR = 4100000, TOWN_DRESS = 4200000, TOWN_DRAW = 60, TOWN_EVERY = 250;
+  const TOWN_ID = 4000000, TOWN_HAIR = 4100000, TOWN_DRESS = 4200000, TOWN_DRAW = 60, TOWN_EVERY = 250, INN_DRAW = 32;
+  const innDoors = new Map(); // (inn.js) how far each of the inn's doors is drawn open for its people, by the mechanism's name
   let town = null;
   function dropTown() {
     if (!town) return;
@@ -511,22 +512,29 @@ const duelMain = (DM) => {
     if (!town || !rig || !origins) return;
     const dt = town.at === null ? 0 : Math.min(0.1, (now - town.at) / 1000);
     town.at = now;
+    town.T.hour = lightState.hour;
     Town.step(town.T, dt, player && player.p ? [player.p[0], player.p[2]] : null);
+    Inn.ajar(town.T.folk, innDoors, dt);
     if (town.made.length < town.T.folk.length) {
       try { const m0 = performance.now(); if (now < (town.tryAt || 0)) { /* (one made every TOWN_EVERY ms: each takes a frame's worth) */ } else if (!makeTownFolk(town.made.length)) town.tryAt = now + 500; else { town.makeMs.push(Math.round(performance.now() - m0)); town.tryAt = now + TOWN_EVERY; } } catch (e) { logOnce("townsfolk", e); town.T.folk.length = town.made.length; }
     }
     const b = Place.current(), t = now / 1000, t0 = performance.now(); // (the posing's time: duelTownStats)
     for (const m of town.made) {
       const f = town.T.folk[m.i];
-      if (Math.hypot(f.x - eye[0], f.z - eye[2]) > TOWN_DRAW) { m.y = null; continue; }
+      // (the inn's people: behind its walls, so only from near by, and not
+      // between the top floor and those below it; gone home, not at all)
+      const inside = f.kind === "inn", far = inside && f.x < -16.5 ? INN_DRAW : TOWN_DRAW;
+      if (f.away || Math.hypot(f.x - eye[0], f.z - eye[2]) > far || (inside && ((f.y > 7.4 && eye[1] < 6.5) || (f.y < 5 && eye[1] > 8.5)))) { m.y = null; continue; }
+      if (f.moved) { f.moved = false; m.y = null; }
       // (on the ground under it, up a step of at most 0.6 m)
-      const g = b ? Place.groundAt(b, f.x, f.z, (m.y === null ? 0.5 : m.y) + 0.6) : null;
+      const g = b ? Place.groundAt(b, f.x, f.z, (m.y === null ? (inside ? f.y : 0.5) : m.y) + 0.6) : null;
       m.y = g === null ? (m.y === null ? 0 : m.y) : g;
       const s = m.pose;
       s.pos[0] = f.x; s.pos[1] = m.y; s.pos[2] = f.z;
       s.yaw = f.yaw; s.speed = f.speed; s.stride = f.stride; s.t = t + m.i * 7.3; s.look.yaw = f.look;
       Motion.step(rig, s, dt);
       Motion.angles(rig, s, m.angles);
+      if (inside) { m.angles.pitch = 0; if (f.settled > 0) { s.pos[1] = m.y = f.y; Inn.sit(m.angles, f.pose, f.settled, t, m.i); } }
       m.root = Motion.root(s, m.angles, m.root || undefined);
       m.bones = Rig.matrices(rig, m.root, Rig.clamp(rig, m.angles), m.bones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
       for (const id of m.ids) bodies.push({ id, bones: m.bones, rest, hide: NO_HIDE });
@@ -658,7 +666,7 @@ const duelMain = (DM) => {
       return true;
     }
     if (!town || fp.locked || !Down.allows(downOf(PLAYER).state, "stand")) return false;
-    const near = Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE);
+    const near = Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE, player.p[1]);
     if (!near || (rackTarget && rackTarget.d <= near.d)) return false;
     const key = Talk.scriptFor(near.f), talk = key && Talk.start(key, nerveBearing()); // (nerve: the folk read your face)
     if (!talk) return false;
@@ -878,9 +886,9 @@ const duelMain = (DM) => {
   window.duelTalk = () => (talking ? { ...Talk.view(talking.talk, talkFlags), flags: { ...talkFlags } } : { flags: { ...talkFlags } }); // (browser checks)
   // (?folk=N: at most N of them, 0 none; for the checks)
   const FOLK_MAX = (() => { const v = typeof location !== "undefined" && new URLSearchParams(location.search).get("folk"); return v === null || v === false || v === "" ? Infinity : Number(v) || 0; })();
-  if (TOWER && !HEADLESS) Place.listen((b) => { talkEnd(); dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
+  if (TOWER && !HEADLESS) Place.listen((b) => { talkEnd(); dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871, lightState.hour); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
   window.duelTownStats = () => (town ? { ms: +town.ms.toFixed(2), made: town.made.length, makeMs: town.makeMs.slice(0, 30), voxels: town.made.reduce((n, m) => n + m.ids.reduce((k, id) => k + (drawn.get(id) ? drawn.get(id).exposed.count : 0), 0), 0) } : null);
-  window.duelTown = () => (town ? town.T.folk.map((f, i) => ({ kind: f.kind, route: f.route, x: +f.x.toFixed(2), z: +f.z.toFixed(2), speed: +f.speed.toFixed(2), made: i < town.made.length })) : null);
+  window.duelTown = () => (town ? town.T.folk.map((f, i) => ({ kind: f.kind, route: f.route, x: +f.x.toFixed(2), z: +f.z.toFixed(2), speed: +f.speed.toFixed(2), made: i < town.made.length, ...(f.kind === "inn" ? { name: f.name, y: +f.y.toFixed(2), spot: f.spot, to: f.way ? f.to : null, away: f.away } : {}) })) : null);
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step. Both
   // bodies carry what their damage does to the pose (as the clone's below):
@@ -1563,7 +1571,7 @@ const duelMain = (DM) => {
     const list = [];
     b.plan.mechs.forEach((d, i) => {
       if (b.mechLoose[i]) return;
-      mechModels[i] = Mech.model(mech, i, now, mechModels[i]);
+      mechModels[i] = Mech.model(mech, i, now, mechModels[i], innDoors.get(d.name) || 0);
       list.push({ key: `mech${i}`, model: mechModels[i] });
     });
     Render.setMoving(renderer, list);
