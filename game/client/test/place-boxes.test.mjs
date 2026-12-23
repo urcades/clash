@@ -44,7 +44,7 @@ test("all eight places build identically with and without the generated box scan
   // changing the meaning of a row. Compare the whole build, including the
   // plan and query indices that the block digest doesn't cover.
   for (const files of [
-    ["place"], ["ring"], ["hall", "hall-floor"], ["range"], ["yard-wheel", "yard-floor"],
+    ["place"], ["ring"], ["hall", "hall-floor"], ["range"], ["yard-wheel", "yard-floor", "yard-statues"],
     ["crypt"], ["meadow"], ["tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery"],
   ]) {
     const text = files.map(file => readFileSync(new URL(`../../models/${file}.txt`, import.meta.url), "utf8")).join("");
