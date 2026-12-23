@@ -142921,6 +142921,8 @@ anchor keeper-buyer -22757 150 212200 -1571
 anchor keeper-outfitter 22388 150 199700 1571
 anchor keeper-hall 0 150 242800 0
 anchor keeper-healer 9026 150 156543 -3142
+anchor keeper-usher -24550 150 200000 -1571
+anchor usher-back -23050 150 200000 1571
 anchor browse-0 35150 150 201765 3142
 anchor browse-1 -18665 150 202000 1571
 anchor browse-2 -18665 150 212200 1571

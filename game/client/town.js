@@ -104,7 +104,7 @@ window.Town = (() => {
       dye: DYES[Math.floor(R() * DYES.length)], trim: DYES[Math.floor(R() * DYES.length)],
       pace: PACE[0] + R() * (PACE[1] - PACE[0]), ...f,
     });
-    for (const k of P.keepers) add({ kind: "keeper", name: k.name, x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(k.name === "keeper-smith" ? { outfit: "peasant", dye: "russet" } : {}) });
+    for (const k of P.keepers) add({ kind: "keeper", name: k.name, x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(k.name === "keeper-smith" ? { outfit: "peasant", dye: "russet" } : k.name === "keeper-usher" ? { outfit: "druid", kit: "none", dye: "black", trim: "madder" } : {}) });
     // a browser per shop, two in the biggest (the Hall)
     const shops = P.shops.slice().sort((a, b) => b.length - a.length);
     shops.forEach((shop, n) => {

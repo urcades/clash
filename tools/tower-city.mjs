@@ -326,6 +326,18 @@ for (const [kind, name, x, z] of B.spots || []) {
   const r = (B.interiors || []).find((q) => q.name === name);
   out.push(`anchor ${kind}-${slug(name)} ${mm(x)} 150 ${mm(z - TZ)} ${r ? yawOf(r.out[0], r.out[1]) : 0}`);
 }
+// (the way into the deathmatches, 2026-12-23) by the inn's hearth, on its
+// side away from the counter: the Usher, facing out into the room
+// (`keeper-usher`), and where a trip to a match comes back to, facing them
+// (`usher-back`). The page knows both only by these names.
+{
+  const r = (B.interiors || []).find((q) => q.name === "The inn");
+  if (r) {
+    const [ux, uz, bx] = [r.x0 + 2.1, (r.z0 + r.z1) / 2 - 2.0, r.x0 + 3.6];
+    out.push(`anchor keeper-usher ${mm(ux)} 150 ${mm(uz - TZ)} ${yawOf(1, 0)}`);
+    out.push(`anchor usher-back ${mm(bx)} 150 ${mm(uz - TZ)} ${yawOf(-1, 0)}`);
+  }
+}
 let browse = 0;
 for (const r of B.interiors || []) {
   const alongX = r.out[1] !== 0, len = alongX ? r.x1 - r.x0 : r.z1 - r.z0;
