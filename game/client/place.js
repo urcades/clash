@@ -533,12 +533,16 @@ window.Place = (() => {
       b.raised[id] = mm;
       b.blocks[7 * id + 1] = b.orig[7 * id + 1] - b.drop[id] + mm;
       b.blocks[7 * id + 4] = b.orig[7 * id + 4] - b.drop[id] + mm;
+      if (b.stirred) b.stirred.add(id);
     }
     if (b.core) window.Core.sync(b, ids); // (Rust core: its mirror kept in step)
   }
   // Blocks `ids` out of the way (an open door) or back in it.
   function setOff(b, ids, on) {
-    for (const id of ids) b.off[id] = on ? 1 : 0;
+    for (const id of ids) {
+      b.off[id] = on ? 1 : 0;
+      if (b.stirred) b.stirred.add(id);
+    }
     if (b.core) window.Core.sync(b, ids);
   }
 
@@ -882,6 +886,7 @@ window.Place = (() => {
       b.drop[id] = drop;
       b.blocks[7 * id + 1] = b.orig[7 * id + 1] - drop + b.raised[id];
       b.blocks[7 * id + 4] = b.orig[7 * id + 4] - drop + b.raised[id];
+      if (b.stirred) b.stirred.add(id);
     }
     if (!partial) b.changedIds = new Set();
     else if (!b.changedIds) b.changedIds = new Set();
@@ -891,6 +896,31 @@ window.Place = (() => {
     }
     if (b.core && out.length) window.Core.sync(b, out.map((c) => c.id));
     return out;
+  }
+  // The place's worker keeps the same place, to draw its chunks again off
+  // the page's thread. `stirrings`: the blocks changed here since it was
+  // last asked (`b.stirred`, a Set the page makes when a worker is to
+  // follow), each [id, level, drop, raised, off], and none kept. `follow`:
+  // the worker's place made so.
+  function stirrings(b) {
+    const rows = [];
+    for (const id of b.stirred || []) rows.push([id, b.level[id], b.drop[id], b.raised[id], b.off[id]]);
+    if (b.stirred) b.stirred.clear();
+    return rows;
+  }
+  function follow(b, rows) {
+    if (!b.orig) b.orig = b.blocks.slice();
+    if (!b.changedIds) b.changedIds = new Set();
+    for (const [id, level, drop, raised, off] of rows) {
+      b.level[id] = level;
+      b.drop[id] = drop;
+      b.raised[id] = raised;
+      b.off[id] = off;
+      b.blocks[7 * id + 1] = b.orig[7 * id + 1] - drop + raised;
+      b.blocks[7 * id + 4] = b.orig[7 * id + 4] - drop + raised;
+      if (level > 0 || drop !== 0) b.changedIds.add(id);
+      else b.changedIds.delete(id);
+    }
   }
   // The chunk a block is drawn in (by its low corner: a fall keeps it).
   const chunkKey = (b, id) => `${Math.floor(b.blocks[7 * id] / chunkMm(b))},${Math.floor(b.blocks[7 * id + 2] / chunkMm(b))}`;
@@ -1229,6 +1259,8 @@ window.Place = (() => {
     if (keys && !only) {
       const by = chunkBlocks(b);
       for (const key of keys) for (const id of by.get(key) || []) partBlock(id);
+    } else if (only) {
+      for (const id of [...only].sort((x, y) => x - y)) if (id >= b.groundCount) partBlock(id);
     } else {
       for (let id = b.groundCount; id < b.count; id++) partBlock(id);
     }
@@ -1403,6 +1435,6 @@ window.Place = (() => {
     Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, later, flat, current, use, listen, mesh, CHUNK,
     near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, climbAt, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
-    apply, chunkKey, chunkMm, touching, redraw, pack, takeChunks, quadIndices,
+    apply, stirrings, follow, chunkKey, chunkMm, touching, redraw, pack, takeChunks, quadIndices,
   };
 })();

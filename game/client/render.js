@@ -2853,6 +2853,21 @@ void main() {
     }
     a.version++; // (L1: the shadows drawn again)
   }
+  // The chunks `keys` replaced by what the place's worker drew of them
+  // (packed, cut into cubes already; a key with none is empty now).
+  function replaceChunks(r, keys, meshes) {
+    if (r.failed) return;
+    const gl = r.gl, a = r.arena, gone = new Set(keys);
+    if (a.lod) a.lod.cellGroups.clear();
+    a.chunks = a.chunks.filter((c) => {
+      if (!gone.has(c.key)) return true;
+      dropChunk(gl, c);
+      if (a.lod) a.lod.queue.delete(c);
+      return false;
+    });
+    for (const m of meshes) a.chunks.push(uploadPiece(gl, a, m));
+    a.version++;
+  }
   // (load in the background) chunks of a new place added as they come
   // (setPlace first, with the ones already here); a key drawn already is
   // replaced
@@ -4780,5 +4795,5 @@ void main() {
   // the shader sources (the tests read them)
   const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
-  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, fit, lodChunks, shadowPass, flameShadowPass, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
+  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, fit, lodChunks, shadowPass, flameShadowPass, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, replaceChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
 })();

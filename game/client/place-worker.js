@@ -9,15 +9,26 @@
 //
 // Messages in: `build` { id, text, lod, sharedQuads, focus ([x, z] m, or null: the plan's
 // `player` anchor) }, `focus` { id, at, y } (the chunks still to draw sorted
-// again from there: the page's player once it is placed), `stop` { id }.
+// again from there: the page's player once it is placed), `stop` { id },
+// `redraw` { id, seq, keys, rows, skip, loose }.
 // Out: `chunks` { id, chunks }, `done` { id, count, digest, ms },
-// `error` { id, message }.
+// `error` { id, message }, `redrawn` { id, seq, keys, chunks },
+// `redrawFailed` { id, message }.
+//
+// The place is kept once drawn. A fight's changes come as `redraw`: the
+// blocks changed since the last (Place.stirrings), the chunks to draw again,
+// the blocks a piece still falling has (`skip`: drawn by itself) and the
+// mechanisms come loose. Asks that wait are drawn as one, as the newest
+// has it; `redrawn` answers them all up to `seq`, naming the chunks drawn
+// (one with nothing left in it has no mesh).
 //
 // In the page's own script (game.js) this file does nothing.
 if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope) {
   (() => {
     const FIRST = 4; // chunks in the first batch; each batch after twice the last (up to MOST)
     const MOST = 48;
+    let kept = null; // the last place built, { id, b, … } (the job's), its changes made as the page tells
+    let ask = null; // the redraw waiting: { seq, keys, skip }
     let job = null; // { id, b, left (keys still to draw), focus, batch, t0 }
     const P = window.Place;
     // every chunk key the place can have: each block's, and each over the
@@ -34,8 +45,8 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       const ds = new Map(j.left.map((k) => [k, d(k)]));
       j.left.sort((a, c) => ds.get(a) - ds.get(c));
     }
-    function pack(j, keys) {
-      const meshes = P.mesh(j.b, { keys, sharedQuads: j.sharedQuads }).filter((m) => m.faces > 0);
+    function pack(j, keys, skip = null) {
+      const meshes = P.mesh(j.b, { keys, skip, sharedQuads: j.sharedQuads }).filter((m) => m.faces > 0);
       if (!j.size) return meshes.map(P.pack);
       // Split before packing. The page can upload each cube as-is and only
       // keeps the ground subset for coarse LOD. Keep the original key so an
@@ -59,6 +70,27 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       };
       return chunks.sort((a, b) => distance(a) - distance(b));
     }
+    function buffersOf(chunks) {
+      const moved = [];
+      for (const c of chunks) {
+        moved.push(c.data);
+        if (c.index) moved.push(c.index.buffer);
+        const g = c.ground;
+        if (g) moved.push(g.pos.buffer, g.uv.buffer, g.info.buffer, g.block.buffer);
+      }
+      return moved;
+    }
+    function redraw() {
+      const a = ask;
+      ask = null;
+      if (!a) return;
+      try {
+        const chunks = pack(kept, a.keys, a.skip);
+        self.postMessage({ t: "redrawn", id: kept.id, seq: a.seq, keys: [...a.keys], chunks }, buffersOf(chunks));
+      } catch (e) {
+        self.postMessage({ t: "redrawFailed", id: kept.id, message: String((e && e.message) || e) });
+      }
+    }
     function next() {
       const j = job;
       if (!j) return;
@@ -71,14 +103,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       j.batch = Math.min(MOST, j.batch * 2);
       try {
         const chunks = pack(j, keys);
-        const moved = [];
-        for (const c of chunks) {
-          moved.push(c.data);
-          if (c.index) moved.push(c.index.buffer);
-          const g = c.ground;
-          if (g) moved.push(g.pos.buffer, g.uv.buffer, g.info.buffer, g.block.buffer);
-        }
-        self.postMessage({ t: "chunks", id: j.id, chunks }, moved);
+        self.postMessage({ t: "chunks", id: j.id, chunks }, buffersOf(chunks));
       } catch (e) {
         self.postMessage({ t: "error", id: j.id, message: String((e && e.message) || e) });
         job = null;
@@ -93,12 +118,25 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
         if (job && job.id === m.id && Array.isArray(m.at)) { job.focus = m.at; job.y = m.y ?? job.y; sortFrom(job); }
         return;
       }
+      if (m.t === "redraw") {
+        if (!kept || kept.id !== m.id) return;
+        P.follow(kept.b, m.rows);
+        for (const i of m.loose) kept.b.mechLoose[i] = 1;
+        if (!ask) { ask = { seq: 0, keys: new Set(), skip: null }; setTimeout(redraw, 0); }
+        ask.seq = m.seq;
+        for (const k of m.keys) ask.keys.add(k);
+        ask.skip = new Set(m.skip);
+        return;
+      }
       if (m.t !== "build") return;
+      redraw(); // (what the old place still owes)
+      kept = null;
       const t0 = performance.now();
       try {
         const b = P.build(P.parse(m.text));
         const a = P.anchor(b, "player");
         job = { id: m.id, b, sharedQuads: !!m.sharedQuads, size: m.lod ? window.Lod.cubeSize(b) : 0, y: a ? a.pos[1] : 0, left: keysOf(b), focus: Array.isArray(m.focus) ? m.focus : a ? [a.pos[0], a.pos[2]] : [0, 0], batch: FIRST, t0 };
+        kept = job;
         sortFrom(job);
       } catch (e) {
         self.postMessage({ t: "error", id: m.id, message: String((e && e.message) || e) });
