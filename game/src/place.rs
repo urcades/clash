@@ -1656,7 +1656,8 @@ mod tests {
         for name in ["player", "clone", "rack", "stand", "great-rack", "tower-floor"] {
             assert!(b.anchor(name).is_some(), "the crypt has no `{name}` anchor");
         }
-        assert_eq!(b.ground_at(0, 0, 0).map(|y| y < -11_000), Some(true), "the shaft's floor of bones, 12 m down");
+        assert_eq!(b.ground_at(-4800, 0, -9000).map(|y| y < -11_000), Some(true), "the shaft's floor of bones, 12 m down");
+        assert_eq!(b.ground_at(0, 0, 0).map(|y| (-11_500..-9_500).contains(&y)), Some(true), "the face looking up out of its water");
         assert_eq!(b.ground_at(0, -9000, 0), Some(-1200), "the bowl's lowest step");
         assert_eq!(b.ground_at(-45000, -18000, 14000), Some(14000), "a burial pillar's capital");
         assert_eq!(b.ground_at(49000, 0, 20000).map(|y| y > 2400), Some(true), "the saint on its plinth");

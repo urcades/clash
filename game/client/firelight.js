@@ -41,6 +41,8 @@ window.FireLight = (() => {
   // (yard light) a bank of votive candles: one light for the bank, deeper
   // and redder than a torch, short-reaching (a pool of light on the stone
   // round it, the dark kept beyond); lit by day at `day` of its strength
+  // (its anchor's fourth number, if any, in thousandths, instead: a vault
+  // where it is always dusk)
   const CANDLE_RGB = [1.0, 0.54, 0.24];
   const CANDLE = { power: 1.3, reach: 7, day: 0.35 };
   // (the Tower's precinct, Ed 2026-12-18: "a lot more brilliantly lit at
@@ -79,7 +81,7 @@ window.FireLight = (() => {
       const kind = name.startsWith("lamp-") ? "lamp" : name.startsWith("candle-") ? "candle" : name.startsWith("brazier-") ? "brazier" : name.startsWith("hearth-") ? "hearth" : null;
       if (!kind) continue;
       const yaw = a[3] / 1000;
-      out.push({ name, p: [a[0] / 1000, a[1] / 1000, a[2] / 1000], out: kind === "lamp" ? [Math.sin(yaw), Math.cos(yaw)] : [0, 0], kind });
+      out.push({ name, p: [a[0] / 1000, a[1] / 1000, a[2] / 1000], out: kind === "lamp" ? [Math.sin(yaw), Math.cos(yaw)] : [0, 0], kind, day: kind === "candle" && a[3] ? a[3] / 1000 : undefined });
     }
     lampCache.set(b, out);
     return out;
@@ -156,7 +158,7 @@ window.FireLight = (() => {
     for (const l of lampList || []) {
       if (l.kind === "brazier") out.push(light(l.p, FLAME, BRAZIER.power * Math.max(BRAZIER.day, share), BRAZIER.reach, t, l.name, null, "brazier"));
       else if (l.kind === "hearth") out.push(light(l.p, FLAME, HEARTH.power, HEARTH.reach, t, l.name, null, "hearth"));
-      else if (l.kind === "candle") out.push(light(l.p, CANDLE_RGB, CANDLE.power * Math.max(CANDLE.day, share), CANDLE.reach, t, l.name, null, "candle"));
+      else if (l.kind === "candle") out.push(light(l.p, CANDLE_RGB, CANDLE.power * Math.max(l.day || CANDLE.day, share), CANDLE.reach, t, l.name, null, "candle"));
       else if (share > 0) out.push(light([l.p[0] + l.out[0] * LAMP.off, l.p[1], l.p[2] + l.out[1] * LAMP.off], FLAME, LAMP.power * share * (l.n || 1), l.reach || LAMP.reach, t, l.name, null, "lamp"));
       else continue;
       out[out.length - 1].key = l.name; // (a lamp never moves: its shadows kept whatever its flicker)

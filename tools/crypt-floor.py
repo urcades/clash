@@ -350,6 +350,9 @@ def skull(O, x, y, z, f, s=1.0):
 n_wick = 0
 
 
+BY_DAY = 0.9  # how much of a bank of candles' light is left at noon: the vault is dark enough to need it
+
+
 def candles(O, x, z, y, n, wide, seed, light=True):
     """a bank of candles burnt to all heights, their wax run together"""
     global n_wick
@@ -363,7 +366,7 @@ def candles(O, x, z, y, n, wide, seed, light=True):
         if h(seed, k, 3) < 0.7:
             anchor(f"wick-{n_wick}-{k}", px, top + 0.03, pz)
     if light:
-        anchor(f"candle-{n_wick}", x, y + 0.5, z)
+        anchor(f"candle-{n_wick}", x, y + 0.5, z, BY_DAY)
 
 
 def grave_pillar(O, x, z, i, j):
@@ -814,6 +817,7 @@ for (i, j) in [(-1, 2), (2, -1), (3, 3), (-3, -3), (-4, 1), (1, -4), (4, -2), (-
     O.box(x - 0.08, 6.6, z - 0.08, x + 0.08, 7.25, z + 0.08, "iron")
     n_lamp += 1
     anchor(f"lamp-crown-{n_lamp}", x, 6.8, z)
+    anchor(f"candle-crown-{n_lamp}", x, 6.8, z, BY_DAY)
 
 def near_grave_goods(x, z):
     """in the way of a rail's weapons, or on the walk round the well"""
