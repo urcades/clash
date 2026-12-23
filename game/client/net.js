@@ -586,10 +586,11 @@ window.Net = (() => {
     // (late deaths) a fighter laid down as a corpse at its death: `<body>`
     if (kind === "dm-laid") { const n = ints(rest); return n && n.length === 1 ? { type: "dmLaid", body: n[0] } : null; }
     // (slice 4: to the bots' host, the bot made anew and where it stands,
-    // `<body> <x y z mm> <yaw mrad>`; and the bots it plays)
+    // `<body> <x y z mm> <yaw mrad>`; and the bots it plays. To a page, its
+    // own body, with its life's start after; bare, the arena made fresh)
     if (kind === "dm-respawn") {
       const n = ints(rest);
-      return n && n.length === 5 ? { type: "dmRespawn", body: n[0], pos: n.slice(1, 4).map((v) => v / 1000), yaw: n[4] / 1000 } : { type: "dmRespawn" };
+      return n && (n.length === 5 || n.length === 6) ? { type: "dmRespawn", body: n[0], pos: n.slice(1, 4).map((v) => v / 1000), yaw: n[4] / 1000, ...(n.length === 6 ? { life: n[5] } : {}) } : { type: "dmRespawn" };
     }
     if (kind === "dm-bots") return { type: "dmBots", ids: rest.trim().split(/\s+/).filter((w) => /^\d+$/.test(w)).map(Number) };
     // stats and builds, slice 2: whether a life is in progress (`life 1`;

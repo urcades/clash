@@ -6985,7 +6985,10 @@ const duelMain = (DM) => {
     dmRespawn(msg) {
       // (slice 4: the host's bot made anew: put where it stands, a fresh mind)
       if (HOST) { if (msg.body !== undefined) botAnew(msg.body, msg.pos, msg.yaw); return; }
-      if (DM) location.reload();
+      if (!DM) return;
+      // (the arena made fresh, or a body not this page's: loaded again)
+      if (msg.life === undefined || msg.body !== PLAYER) { location.reload(); return; }
+      anewDue = { pos: msg.pos, yaw: msg.yaw, life: msg.life, at: performance.now() };
     },
     // (blades turned by armour, shown) where worn armour turned a blow
     glanced(msg) {
@@ -13757,6 +13760,107 @@ const duelMain = (DM) => {
     swept.delete(id);
   }
 
+  // (deathmatch) The player's own body made anew (its `dm-respawn`), on the
+  // same page: once the new body's frames are here (they follow it: its
+  // caps alive, its death row gone; ANEW_WAIT_MS at most), the page goes on
+  // in it (playerReborn) and says so (`dm-anew`: until then the server
+  // hears nothing from it, so the dead one's last place is never taken for
+  // the new one's).
+  const ANEW_WAIT_MS = 2000;
+  let anewDue = null;
+  function anewFrame(now) {
+    const d = anewDue;
+    if (!d || !net || !net.connected()) return;
+    const here = !deaths.has(PLAYER) && playerCaps !== null && !Mortal.locks(Mortal.state(playerCaps));
+    // (they never came: loaded again, as it was)
+    if (!here) { if (now - d.at > ANEW_WAIT_MS) { anewDue = null; location.reload(); } return; }
+    anewDue = null;
+    playerReborn(d, now);
+    net.send(`dm-anew ${d.life}`);
+    // (what a connect says for its body: the look chosen for it)
+    if (storedLook() !== null) net.send(`look ${PLAYER} ${storedLook()}`);
+  }
+  // The player's half of resetHere for a body made anew at `at`: all this
+  // page kept of the dead one goes. What the server says of the new one
+  // (its voxels, caps, holds, armour) is here already and is not touched.
+  function playerReborn(at, now) {
+    // what a cut held of the body is shown now; its own cuts and blows end,
+    // and nothing it sent will be answered
+    if (fp.cut) finishCut(fp);
+    const remade = Bout.remade(running(), PLAYER);
+    applyHeld(remade.changes);
+    for (const id of remade.freed) Pieces.release(pieces, id);
+    fp.swing = fp.early = fp.order = fp.give = fp.lastSwing = null;
+    Bout.closed(replies, fighters());
+    swaps.length = liveSent.length = flailSent.length = 0;
+    clearHeld(PLAYER);
+    Hits.forgetBody(predictBook, PLAYER);
+    for (const m of [stuckBy, liveStates, liveTrackers, travels, limps, readSnaps, downFell, downHit, downThrow, downLay, throwWinds, bowPosed, bowWorld, flailStates, walkerWas, lastPlace, deathsHeard, deathVoiced]) m.delete(PLAYER);
+    trackers.set(PLAYER, Bout.tracker());
+    // its wounds, breaks and shut eyes
+    Blood.dropBody(blood, PLAYER);
+    Respawn.forgetHeld(waiting, PLAYER);
+    breaks = breaks.filter((b) => b.body !== PLAYER);
+    ribsShown();
+    Rig.clearBreaks(playerRec.brk);
+    sightState.shut.delete(PLAYER);
+    layersForget(PLAYER);
+    Object.assign(layers, { strain: 0, heart: SoundEvents.heart() });
+    Sound.setMuffle(0);
+    // it stands at its place, whole, with no fall, crouch or push
+    DM.pos = at.pos.slice();
+    DM.yaw = at.yaw;
+    Object.assign(player, Move.make(at.pos), { shove: null });
+    input.yaw = at.yaw;
+    input.pitch = 0;
+    input.boost = null;
+    playerRec.limpAt.fill(0);
+    playerRec.downAt = 0;
+    playerRec.legs = null;
+    playerFlinch = testTravel = null;
+    const caps = playerRec.caps;
+    clearCaps(playerRec);
+    downs.set(PLAYER, Down.create());
+    playerPose.yaw = at.yaw;
+    Motion.settle(playerPose, 0);
+    playerFallState = Fall.create();
+    playerAirFrom = null;
+    playerStanceSent = { posture: -1, at: -Infinity };
+    playerCrouch = Crouch.create();
+    playerPose.crouch = playerDashDrop = playerLow = 0;
+    Guard.reset(playerGuard);
+    playerPose.guard = null;
+    stride = 0; lastPos = null;
+    // its wind and lungs, then the new one's caps as the server has them
+    Wind.reset(playerWind);
+    playerPaid = { dashes: player.dashes, hops: player.hops };
+    playerSwingPaid = playerMoved = null;
+    if (caps) applyCaps(PLAYER, caps);
+    efforts.set(PLAYER, Growth.create());
+    // what its hands were doing
+    bowShows.set(PLAYER, Bow.showNew());
+    gunShows.set(PLAYER, { w: 0, t: 0 });
+    lastHeld.set(PLAYER, { left: null, right: null });
+    bowDraw = playerMove = gripNote = gripPending = swapTarget = swapError = strapAsk = null;
+    bowReadyAt = gunReadyAt = 0;
+    gunAuto = fragReady = false;
+    gunReload.since = null;
+    heldSound(`loading:${PLAYER}`, "loading", null, null);
+    Object.assign(frag, { asked: false, since: null, item: null, dropped: false, sent: false, thrown: false });
+    Object.assign(giveIn, { since: null, sent: false });
+    Object.assign(holdE, Rack.holdState());
+    Object.assign(slots, Slots.create());
+    Sheathe.forget(playerQ);
+    wrapState.since = strapState.since = pullState.since = null;
+    dollQueue = [];
+    // the dead one's log and report go; the match's log stays
+    Readout.clear(feltLog);
+    reportShown = null;
+    readFrom = now + READ_SETTLE_MS;
+    const set = sets.get(PLAYER);
+    if (set) set.dirty = true;
+  }
+
   // Stage 3E: the server stood a new clone up at `at` ({ pos, yaw }:
   // Respawn.place's) in place of the dead one (now a corpse among the
   // pieces): the clone's half of resetHere. The player is not touched.
@@ -14217,6 +14321,7 @@ const duelMain = (DM) => {
     placeLoadFrame(); // (load in the background: the new place built and drawn, a slice a frame)
     if (nav && !nav.done) Nav.grow(nav, NAV_MS); // (the arena, slice 3: its map, a few ms a frame)
     fallingFrame(now); // (the arena, slice 5: pieces falling)
+    anewFrame(now); // (deathmatch: the player's body made anew)
     mechFrame(now); // (hazards, slice 4: the mechanisms)
     const frameMs = Math.max(0, now - last), prev = last;
     last = now;
