@@ -62,8 +62,8 @@ const handAt = (swing, t) => {
 };
 
 test("the_sword_is_unchanged", () => {
-  // Recorded from the commit before this one (21f89f8) with the same
-  // setup: each kind × variant × pitch, the blade at 8 points of the
+  // Recorded with the same setup (again when the swings were reworked, PR
+  // 262): each kind × variant × pitch, the blade at 8 points of the
   // active stage (Attack.path) and at 12 instants over the whole swing
   // (windup, active, recovery: the follow-through too).
   const recorded = JSON.parse(fs.readFileSync(new URL("./fixtures/sword-paths.json", import.meta.url), "utf8"));
