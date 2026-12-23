@@ -8,7 +8,9 @@
 // `unless` (a flag that hides it) and `set` (flags set when it is chosen), so later talks can change
 // with what was said or done (the quests). The flags are the caller's. A
 // choice's `send` is a line for the server (a sale, a handing over): it
-// collects in the talk's `sends` for the page to send.
+// collects in the talk's `sends` for the page to send. A choice's `go`
+// names something the page then does (main.js talkGo): it is left in the
+// talk's `go` and the talk ends.
 //
 //   Talk.scriptFor(folk) → the script's key for one of the town's folk
 //     (Town: a keeper by its anchor's name, the rest by kind and seed)
@@ -120,6 +122,34 @@ window.Talk = (() => {
           { say: "That's grim.", to: "grim" },
           BYE ] },
         grim: { say: "That's the town. It was grand once. It's still grand, if you squint and don't count the empty windows.", choices: [ BYE ] },
+      },
+    },
+    // (the way into the deathmatches, 2026-12-23: a teleporter in
+    // the town, by the inn's hearth for now, who sends you into a match)
+    "keeper-usher": {
+      name: "The Usher",
+      start: "hi",
+      nodes: {
+        hi: { say: "Ah. Standing about, with both hands free. I could have you somewhere far worse before that log burns through.", choices: [
+          { say: "Send me to the wheel.", to: "wheel" },
+          { say: "Send me to the old halls.", to: "halls" },
+          { say: "Who are you?", to: "who" },
+          BYE ] },
+        wheel: { say: "Twenty floors up, open to the sky on every side. They fight with guns there, and they never seem to finish. Leave your things. You'll be lent what you need.", choices: [
+          { say: "I'm ready.", go: "match guns" },
+          { say: "Somewhere else.", to: "hi" },
+          BYE ] },
+        halls: { say: "Where the guard used to drill, and where it was buried. One or the other, I don't choose. Blades only. Leave your things, you'll be lent what you need.", choices: [
+          { say: "I'm ready.", go: "match melee" },
+          { say: "Somewhere else.", to: "hi" },
+          BYE ] },
+        who: { say: "An usher. When the Court wanted someone upstairs, I saw them to the door. There's no Court now. There are still doors.", choices: [
+          { say: "And how do I come back?", to: "back" },
+          { say: "Where do they lead?", to: "hi" },
+          BYE ] },
+        back: { say: "Ask to. You'll be standing where you are now, with the fire on your face. Most people find they don't ask as soon as they meant to.", choices: [
+          { say: "Go on, then.", to: "hi" },
+          BYE ] },
       },
     },
     // (the inn, 2026-12-23: "I'd like for there to be a barkeep")
@@ -447,6 +477,15 @@ window.Talk = (() => {
       ruthless: "Climbers who fight like you don't run tabs. You pay up front.",
       kind: "You've a kind look. The first cup's on the house.",
     },
+    // (the Usher turns nobody away)
+    "keeper-usher": {
+      shaken: "Your hands are shaking. They'll stop once you're there. They always do.",
+      hollow: "I know that look. I used to see it on the way down.",
+      cruel: "Oh, they'll like you.",
+      hungry: "So eager. I needn't have got up.",
+      ruthless: "Back again, by the look of you. Or as good as.",
+      kind: "You've a gentle face. I'd leave it here, if I could.",
+      },
     "keeper-inn-barkeep": {
       shaken: "Here, hold on to the bar. It's bolted down.",
       hollow: "You're looking at the bottles like there's someone behind them.",
@@ -549,6 +588,7 @@ window.Talk = (() => {
     // (nerve) a kind word that steadies: the page eases the player's nerve by it
     if (c.calm) talk.calm = Math.max(talk.calm || 0, c.calm);
     if (talk.remark && talk.remark.shun) return false;
+    if (c.go) { talk.go = c.go; return false; }
     if (c.end || !c.to || !S[talk.key].nodes[c.to]) return false;
     talk.node = c.to;
     const said = S[talk.key].nodes[c.to].set; // (a line heard sets its flags too)

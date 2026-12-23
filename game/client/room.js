@@ -11,6 +11,10 @@
 //   Room.wsUrl(location, id, range) → the WebSocket URL for that arena (the
 //     gun range's own arenas when `range`; the meadow's when "meadow";
 //     the tower greybox's when "tower").
+//   Room.keep(storage) → what this tab's town remembers between pages (a
+//     trip to a deathmatch and back): { get(key), set(key, value), clear() },
+//     JSON values in one sessionStorage entry beside the arena's id; a
+//     storage that can't be read or written remembers nothing.
 //   Room.FULL: how the server's refusal starts when every arena is taken.
 window.Room = (() => {
   const KEY = "arena";
@@ -38,5 +42,17 @@ window.Room = (() => {
     return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?arena=${arena}${mode}`;
   }
 
-  return { id, wsUrl, VALID, FULL };
+  const TOWN = "clash.town";
+  function keep(storage) {
+    let all = {};
+    try { const v = JSON.parse(storage.getItem(TOWN) || "{}"); if (v && typeof v === "object") all = v; } catch { /* (nothing kept) */ }
+    const save = () => { try { storage.setItem(TOWN, JSON.stringify(all)); } catch { /* (this page only) */ } };
+    return {
+      get: (key) => all[key],
+      set: (key, value) => { all[key] = value; save(); },
+      clear: () => { all = {}; save(); },
+    };
+  }
+
+  return { id, wsUrl, keep, VALID, FULL };
 })();

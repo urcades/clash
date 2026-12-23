@@ -628,6 +628,11 @@ const duelMain = (DM) => {
   window.duelNerveSee = (kind = "death", base = 0.4, m = 2) => Nerve.witness(nerve, kind, base, m, Date.now()); // (browser checks) a sight
   window.duelNerveLedger = (patch) => { Object.assign(nerve.ledger, patch || {}); nerveSave(0, true); return { ...nerve.ledger }; }; // (browser checks) the ledger set
   window.duelNerveReset = () => { Object.assign(nerve, Nerve.create(null)); nerveSave(0, true); }; // a fresh mind
+  // a choice's `go`: "match guns" | "match melee", the Usher's two doors
+  function talkGo(what) {
+    const [kind, which] = what.split(" ");
+    if (kind === "match") openMatchKits(which === "guns");
+  }
   function talkEnd() {
     if (!talking) return;
     Town.hold(talking.f, null);
@@ -649,6 +654,7 @@ const duelMain = (DM) => {
     const go = Talk.choose(talking.talk, k, talkFlags);
     if (talking.talk.calm) { Nerve.calm(nerve, talking.talk.calm, Date.now()); talking.talk.calm = 0; nerveBearing(); nerveSave(0, true); } // (nerve: a kind word steadies)
     if (talking.talk.give) { board.dish = { kind: talking.talk.give, left: Board.DISHES[talking.talk.give].bites }; board.bitAt = -Infinity; talking.talk.give = null; } // (the inn: served)
+    if (talking.talk.go) { const what = talking.talk.go; talkEnd(); talkGo(what); return; }
     // (the carried slots: a choice's server line, a sale or a handing over)
     for (const line of talking.talk.sends.splice(0)) dollQueue.push({ line, at: now });
     if (!go) talkEnd();
@@ -862,7 +868,34 @@ const duelMain = (DM) => {
   // to the meadow on its down; walk off the meadow's field down its road and
   // you come back in at the gate (`&at=north-gate`)
   const GATE_START = TOWER && Q.get("at") === "north-gate";
-  const NEW_GAME = TOWER && typeof location !== "undefined" && (new URLSearchParams(location.search).has("new") || PIT_START || GALLERY_START || GATE_START);
+  // (the way into the deathmatches, 2026-12-23) The Usher, by the inn's
+  // hearth (`keeper-usher`), sends you to either match: a talk's choice
+  // opens the match's kits (openMatchKits), and the match's Esc menu brings
+  // you back beside them (`&at=inn`, the plan's `usher-back`). Your body in
+  // the town stays in its own arena meanwhile, its gear and hurts with it.
+  const INN_START = TOWER && Q.get("at") === "inn";
+  const INN_URL = "/?tower=1&at=inn";
+  const NEW_GAME = TOWER && typeof location !== "undefined" && (new URLSearchParams(location.search).has("new") || PIT_START || GALLERY_START || GATE_START || INN_START);
+  // (a life in progress come back from elsewhere opens no new-game screens:
+  // put where it came in, once, by the first `life` frame)
+  let arrived = false;
+  function arrive() {
+    if (arrived) return;
+    arrived = true;
+    if (GATE_START || INN_START) pit.startDue = performance.now();
+  }
+  // What the town remembers while you are away: the hour, and what was said
+  // (talkFlags, but the mind's, read off the nerve each talk). Other town
+  // things may keep their own keys in `townKeep`.
+  const townKeep = Room.keep({ getItem: (k) => window.sessionStorage.getItem(k), setItem: (k, v) => window.sessionStorage.setItem(k, v) });
+  if (TOWER) Object.assign(talkFlags, townKeep.get("flags") || {});
+  let townKeptAt = 0;
+  function townKeepFrame(now) {
+    if (!TOWER || !towerFog.started || now - townKeptAt < 1000) return;
+    townKeptAt = now;
+    townKeep.set("hour", lightState.hour);
+    townKeep.set("flags", Object.fromEntries(Object.entries(talkFlags).filter(([k]) => !k.startsWith("mind"))));
+  }
   const roadOut = { noteAt: -Infinity, going: false };
   const travel = (url) => { if (roadOut.going) return; roadOut.going = true; try { document.body.style.transition = "opacity 1.2s"; document.body.style.opacity = "0"; } catch { /* */ } setTimeout(() => { location.href = url; }, 1300); };
   function roadFrame(now) {
@@ -960,8 +993,9 @@ const duelMain = (DM) => {
       pit.startDue = null;
       // (`&at=gallery`: on the street before the Shooting Gallery's gatehouse, facing it)
       const g = GALLERY_START && a && a.get && a.get("gallery-gate");
-      const ng = GATE_START && a && a.get && a.get("gate-north-out"); // (back from the meadow: on the road outside the North Gate, facing in)
-      const st = g ? [g[0] + 4000, g[1], g[2], 1571] : ng ? [ng[0], ng[1], ng[2] - 10000, ng[3]] : a && a.get && a.get("pit-start");
+      const ng = GATE_START && a && a.get && a.get("gate-north"); // (back from the meadow: just inside the North Gate, facing in; the ground outside it lies 2 to 4 m down)
+      const inn = INN_START && a && a.get && a.get("usher-back");
+      const st = inn ? inn : g ? [g[0] + 4000, g[1], g[2], 1571] : ng ? ng : a && a.get && a.get("pit-start");
       if (st) { player.p = [st[0] / 1000, st[1] / 1000, st[2] / 1000]; player.v = [0, 0, 0]; input.yaw = st[3] / 1000; }
     }
     if (!mid || chooser.open) return;
@@ -1913,6 +1947,16 @@ const duelMain = (DM) => {
     cb.sensesPrime = true;
   }
   window.duelChooserClose = () => closeChooser(performance.now()); // (modern guns, browser checks: a kit sent by hand, back to the fight)
+  // (the Usher) the kits of a match, over the town: your own body in each
+  function openMatchKits(guns) {
+    if (chooser.open || !net) return;
+    let kept = null;
+    try { kept = Dm.load(window.localStorage); } catch { /* (no storage) */ }
+    openChooser();
+    Chooser.toMatch(chooser, guns, formOf(PLAYER), kept ? (guns ? kept.gunsKit : kept.kit) : undefined);
+    Chooser.draw(chooser);
+    if (guns) { try { Promise.resolve(Net.prefetchPlan?.(window.CLASH_PLANS?.guns)).catch(() => {}); } catch { /* (a hint) */ } }
+  }
   // (the new-game screens) Start: the body chosen (`choose <name>
   // [female]`), then its kit; nothing was sent before
   function startChosen() {
@@ -1929,7 +1973,8 @@ const duelMain = (DM) => {
       // (shellshock's modern armour: and its armour, kept with its kit)
       const kits = chooser.guns ? { kit: (kept && kept.kit) ?? 4, gunsKit: chooser.kit, armour: Chooser.armourName(chooser) } : { kit: chooser.kit, gunsKit: kept && kept.gunsKit, armour: kept && kept.armour };
       try { Dm.save(window.localStorage, { body: b.name, form: b.form === 1 ? 1 : 0, ...kits, name }); } catch { /* (no storage: the defaults) */ }
-      location.href = chooser.guns ? "/?dm=1&guns=1" : "/?dm=1";
+      const url = chooser.guns ? "/?dm=1&guns=1" : "/?dm=1";
+      if (chooser.trip) travel(url); else location.href = url;
       return;
     }
     const lines = Chooser.startLines(chooser);
@@ -1938,13 +1983,14 @@ const duelMain = (DM) => {
     for (const line of lines) net.send(line);
     net.send(`look ${PLAYER} ${Chooser.lookCode(chooser)}`);
     closeChooser(performance.now());
-    if (TOWER && (PIT_START || GALLERY_START || GATE_START)) pit.startDue = performance.now() + 1500; // (the Tower's world: then on to the Pit's rim)
+    arrived = true;
+    if (TOWER && (PIT_START || GALLERY_START || GATE_START || INN_START)) pit.startDue = performance.now() + 1500; // (the Tower's world: then on to the Pit's rim)
     // (the weapon lab, slice 2: a page opened by the lab's "try it",
     // /?lab=<design>, puts the design in the player's right hand once)
     if (labAsked) { net.send(`lab ${labAsked} 1 1`); labAsked = null; }
   }
   let labAsked = (() => { const n = new URLSearchParams(location.search).get("lab"); return n && /^[A-Za-z0-9-]+$/.test(n) ? n : null; })();
-  Chooser.mount(chooser, { onStart: startChosen });
+  Chooser.mount(chooser, { onStart: startChosen, onCancel: () => closeChooser(performance.now()) });
   if (storedLook() !== null) chooser.groom = Groom.decode(storedLook()); // (body cosmetics: the look kept)
   try { const kept = Dm.load(window.localStorage); if (kept && kept.armour) Chooser.armourOf(chooser, kept.armour); } catch { /* (no storage) */ } // (shellshock's modern armour: the one kept)
   // (the ladder, slice 3) the terminal's panel: E at the terminal opens it
@@ -1970,6 +2016,8 @@ const duelMain = (DM) => {
   function menuItems(down) {
     const out = [];
     if (!DM) out.push({ id: "again", label: down ? "Start again" : "Start again (reset)", first: down });
+    // (the way back from a match: the town, by the inn's fire)
+    if (DM) out.push({ id: "inn", label: "Back to the inn" });
     out.push({ id: "resume", label: "Resume", first: !down });
     return out;
   }
@@ -2000,6 +2048,7 @@ const duelMain = (DM) => {
     onPick: (id) => {
       closeMenu(id === "resume");
       if (id === "again") startAgainAsked = true;
+      if (id === "inn") travel(INN_URL);
     },
   });
   window.duelMenu = () => ({ open: menu.open, items: menu.items.map((it) => it.id), sel: menu.sel, held: input.menuOpen, asked: input.menu });
@@ -6208,7 +6257,8 @@ const duelMain = (DM) => {
       towerFog.started = true;
       net.send(`weather set 3 ${towerFog.base} ${F.wind}`);
       net.send(`gale ${F.wind} ${F.toward} ${F.gust}`);
-      lightState.hour = lightState.target = F.opens; net.send(hourLine(F.opens));
+      const hour = Number.isFinite(townKeep.get("hour")) ? townKeep.get("hour") : F.opens; // (back from elsewhere: the hour you left at)
+      lightState.hour = lightState.target = hour; net.send(hourLine(hour));
       lightState.rate = 24 / (F.dayMin * 60); lightState.run = true;
       towerFog.sent = towerFog.base; towerFog.at = performance.now();
       Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
@@ -6746,6 +6796,8 @@ const duelMain = (DM) => {
       sweepSets(now);
     },
     life(msg) {
+      if (msg.on) arrive();
+      else if (!DM && !chooser.open) { townKeep.clear(); for (const k of Object.keys(talkFlags)) delete talkFlags[k]; } // (the town begun anew remembers nothing)
       if (!msg.on && !DM) openChooser(); // (deathmatch, slice 3: the match's body was chosen before it joined)
     },
     // (the ladder, slice 3) your banked points
@@ -16157,6 +16209,7 @@ const duelMain = (DM) => {
     errandFrame();
     pitFrame(now); // (the Tower's world: a bout in the Pit)
     galleryFrame(now); // (and a duel in the Shooting Gallery)
+    townKeepFrame(now);
     roadFrame(now); // (the road out of the North Gate to the meadow, and back)
     Render.draw(renderer, {
       budget: frameBudget.level,

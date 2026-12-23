@@ -47,6 +47,7 @@ window.Town = (() => {
   // (the rest are drawn) form 1: a woman
   const KEEPER_LOOKS = {
     "keeper-smith": { outfit: "peasant", dye: "russet" },
+    "keeper-usher": { outfit: "druid", kit: "none", dye: "black", trim: "madder" },
   };
 
   function rng(seed) {
