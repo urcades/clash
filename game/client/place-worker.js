@@ -11,7 +11,7 @@
 // [block, level, drop]), focus ([x, z] m, or null: the plan's `player` anchor) }, `focus` { id, at, y } (the chunks still to draw sorted
 // again from there: the page's player once it is placed), `stop` { id },
 // `redraw` { id, seq, keys, rows, skip, loose }.
-// Out: `chunks` { id, chunks }, `done` { id, count, digest, ms },
+// Out: `text` { id, text } (one fetched by `path`, for the page), `chunks` { id, chunks }, `done` { id, count, digest, ms },
 // `error` { id, message }, `redrawn` { id, seq, keys, chunks },
 // `redrawFailed` { id, message }.
 //
@@ -135,7 +135,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       if (m.text === undefined && m.path) {
         coming = m;
         fetch(m.path).then((r) => { if (!r.ok) throw new Error(`${m.path}: ${r.status}`); return r.text(); }).then(
-          (text) => { if (coming === m) { m.text = text; build(m); } },
+          (text) => { if (coming === m) { m.text = text; self.postMessage({ t: "text", id: m.id, text }); build(m); } },
           (err) => { if (coming === m) { coming = null; self.postMessage({ t: "error", id: m.id, message: String((err && err.message) || err) }); } },
         );
         return;
