@@ -255,7 +255,7 @@ const WIND_CHARGE: f64 = 100.0;
 /// Crouch's: the drop a finishing blow is thrown from, the stomp's, the blows that sink.
 const BLOW_DROP: f64 = 0.45;
 const STOMP_DROP: f64 = 0.1;
-const SINK: [&str; 2] = ["crouch-plunge", "rim-down"];
+const SINK: [&str; 5] = ["crouch-plunge", "rim-down", "slam", "low-sweep", "low-backhand"];
 /// Mortal.HEAD_MARGIN, Mind.HEAD_SLACK.
 const HEAD_MARGIN: f64 = 0.15;
 const HEAD_SLACK: f64 = 0.1;
@@ -745,7 +745,7 @@ fn blows(w: &Wielded, kinds: &[bool], crouch: bool) -> Vec<Blow> {
     }
     out
 }
-fn sinks(v: &str) -> bool {
+pub fn sinks(v: &str) -> bool {
     SINK.contains(&v)
 }
 fn drop_for(v: &str, drop: f64) -> f64 {

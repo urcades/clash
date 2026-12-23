@@ -121,6 +121,7 @@ test("a_left_swing_leaves_the_right_arm_alone", () => {
       for (const key in rig.joints) {
         if (LEFT_JOINTS.includes(key)) { leftMoved ||= Array.from(a[key]).some((v, i) => v !== from[key][i]); continue; }
         if (LEGS.includes(key)) continue;
+        if (key === "torso" && variant === "crouch-plunge") continue; // (it bends to its side)
         if (key === "torso") { assert.equal(a.torso[2], from.torso[2], "the waist does not bend sideways"); continue; }
         assert.deepEqual(Array.from(a[key]), Array.from(from[key]), `${id} ${kind} ${variant} ${pitch} ${key} at ${dt}`);
       }

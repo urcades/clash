@@ -246,11 +246,13 @@ test("two_handed_swings_cross_the_aimed_height", () => {
 test("a_grounded_heavy_is_a_cleave", () => {
   const moves = [
     { fwd: 0, side: 0, ground: true, boost: null }, { fwd: 1, side: 0, ground: true, boost: null },
+    { fwd: -1, side: 0, ground: true, boost: null },
+    // (strafing, a level cut from that side, as a light one)
     { fwd: 0, side: 1, ground: true, boost: null }, { fwd: 0, side: -1, ground: true, boost: null },
-    { fwd: -1, side: 0, ground: true, boost: null }, { fwd: 1, side: 1, ground: true, boost: 400 },
+    { fwd: 1, side: 1, ground: true, boost: 400 },
   ];
   for (const m of moves) {
-    assert.equal(Attack.variant(m, "blade2", "heavy"), "cleave", JSON.stringify(m));
+    assert.equal(Attack.variant(m, "blade2", "heavy"), m.side > 0 ? "sweep" : m.side < 0 ? "backhand" : "cleave", JSON.stringify(m));
     assert.equal(Attack.variant(m, "blade2", "light"), Attack.variant(m, "blade"), `light ${JSON.stringify(m)}`);
     assert.equal(Attack.variant(m, "blade2"), Attack.variant(m, "blade"), `no kind ${JSON.stringify(m)}`);
     assert.equal(Attack.variant(m, "blade", "heavy"), Attack.variant(m, "blade"), `one hand ${JSON.stringify(m)}`);

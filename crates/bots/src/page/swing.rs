@@ -6,6 +6,7 @@
 use super::npc::{Order, StepBack, Swung};
 use super::world::World;
 use clash_core::attack::{self, Def, Move, Opts, Stage, Style};
+use clash_core::blade;
 use clash_core::js;
 use clash_core::val::Val;
 use std::collections::HashMap;
@@ -83,7 +84,7 @@ fn can_swing(row: &attack::Row, grasp: (bool, bool), left: bool, grip: u8, varia
 fn drop_for(variant: &str, drop: f64) -> f64 {
     const BLOW_DROP: f64 = 0.45;
     const STOMP_DROP: f64 = 0.1;
-    if variant == "crouch-plunge" || variant == "rim-down" {
+    if blade::sinks(variant) {
         js::max(BLOW_DROP, drop)
     } else if variant == "stomp" {
         STOMP_DROP
@@ -566,7 +567,7 @@ impl World {
 
 /// Crouch.blowWeight(swing, t): how far into a finishing blow it is.
 fn blow_weight(s: &attack::Swing, t: f64) -> f64 {
-    if !matches!(s.variant.as_str(), "crouch-plunge" | "rim-down" | "stomp") {
+    if !blade::sinks(&s.variant) && s.variant != "stomp" {
         return 0.0;
     }
     let smooth = |u: f64| u * u * (3.0 - 2.0 * u);
@@ -595,8 +596,22 @@ pub fn crouch_posed(drop: f64, s: Option<&attack::Swing>, t: f64) -> f64 {
     if s.variant == "stomp" {
         return drop + (STOMP_DROP - drop) * blow_weight(s, t);
     }
-    let sink = if s.variant == "crouch-plunge" || s.variant == "rim-down" { BLOW_DROP * blow_weight(s, t) } else { 0.0 };
-    js::max(drop, sink)
+    let sink = if blade::sinks(&s.variant) { BLOW_DROP * blow_weight(s, t) } else { 0.0 };
+    js::max(drop + heft(s, t), sink)
+}
+/// Crouch's heft(swing, t): the knees giving under a heavy blow.
+fn heft(s: &attack::Swing, t: f64) -> f64 {
+    const HEFT: f64 = 0.09;
+    if !s.heavy || s.held || matches!(s.style, Some(Style::Shield | Style::Fists)) || s.variant == "ground" || !(s.active > 0.0) {
+        return 0.0;
+    }
+    let smooth = |u: f64| u * u * (3.0 - 2.0 * u);
+    let e = t - s.t0 - s.windup - s.hold_ms;
+    if !(e > 0.0) {
+        return 0.0;
+    }
+    let (u, r) = (e / s.active, (e - s.active) / js::max(1.0, s.recover));
+    HEFT * if u < 1.0 { smooth(js::max(0.0, (u - 0.4) / 0.6)) } else if r < 1.0 { 1.0 - smooth(r) } else { 0.0 }
 }
 
 /// `Ward.seen(f.swing, now)`: what can be seen of a running swing (the

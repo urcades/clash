@@ -74,7 +74,7 @@ for (const k of Object.keys(D.CARRIES)) { const c = D.CARRIES[k]; put(`    (${st
 put("];");
 put("");
 
-const path = (p) => `StrokePath { from: ${v(p.from)}, via: ${opt(p.via, v)}, to: ${v(p.to)}, pitch0: ${num(p.pitch0 ?? 0)}, yaw0: ${num(p.yaw0 ?? 0)}, pitch: ${num(p.pitch)}, yaw: ${num(p.yaw)}, turn: ${num(p.turn ?? 0)}, waist: [${p.waist.map(v).join(", ")}] }`;
+const path = (p) => `StrokePath { from: ${v(p.from)}, via: ${opt(p.via, v)}, to: ${v(p.to)}, pitch0: ${num(p.pitch0 ?? 0)}, yaw0: ${num(p.yaw0 ?? 0)}, pitch: ${num(p.pitch)}, yaw: ${num(p.yaw)}, turn: ${num(p.turn ?? 0)}, waist: [${p.waist.map(v).join(", ")}], side: ${opt(p.side, v)} }`;
 const paths = (name, obj) => {
   put(`pub const ${name}: &[(&str, StrokePath, Keys)] = &[`);
   for (const k of Object.keys(obj.p)) put(`    (${str(k)}, ${path(obj.p[k])}, ${rows(obj.r[k])}),`);
@@ -98,7 +98,7 @@ const variants = (name, obj) => {
   put(`pub const ${name}: &[(&str, StrokeVariant)] = &[`);
   for (const k of Object.keys(obj)) {
     const s = obj[k];
-    put(`    (${str(k)}, StrokeVariant { family: ${opt(s.family, str)}, start: [${num(s.start.light)}, ${num(s.start.heavy)}], full: ${num(s.full)}, drop: ${num(s.drop)}, aim: ${opt(s.aim)} }),`);
+    put(`    (${str(k)}, StrokeVariant { family: ${opt(s.family, str)}, start: [${num(s.start.light)}, ${num(s.start.heavy)}], full: ${num(s.full)}, drop: ${num(s.drop)}, aim: ${opt(s.aim)}, yaw: ${num(s.yaw ?? 0)} }),`);
   }
   put("];");
 };

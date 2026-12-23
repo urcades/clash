@@ -642,19 +642,18 @@ impl World {
                                 u = u1;
                             }
                         }
-                        let mut gw = -1.0;
-                        if live::meets_walls(&row) {
-                            if let Some(place) = self.place.as_ref() {
-                                gw = live::crossing(&prev.l(), &end.l(), place);
-                                if gw >= 0.0 && live::meeting(&prev.l(), &end.l(), gw, place, self.glance_pm()).glance {
-                                    gw = -1.0;
-                                }
-                            }
-                        }
+                        // (a wall or the floor met in it stops the swing, as in the frames before)
+                        let gw = self.swing_wall(i, &mut c, &end, 1.0, now);
                         if u >= 0.0 && (gw < 0.0 || u < c.prev_u + (1.0 - c.prev_u) * gw) {
                             self.npcs[i].f.cut = Some(c.clone());
                             self.send_strike(i, now, u, false);
                             c = self.npcs[i].f.cut.clone().unwrap_or(c);
+                        }
+                    } else if ph.stage == Stage::Recover && c.prev_blade.is_some() && !stopped && posed && weapon_ok {
+                        // (a body struck on the way: the floor behind it still stops the blow)
+                        let end = self.path_of(i, &row, &s.s, 1.0, 1).first().copied();
+                        if let Some(end) = end {
+                            self.swing_wall(i, &mut c, &end, 1.0, now);
                         }
                     }
                 }
@@ -706,6 +705,21 @@ impl World {
         }
         let glance_pm = self.glance_pm();
         let Some(place) = self.place.as_ref() else { return -1.0 };
+        // (floorBlade: a short weapon's crouched plunge a little past its point)
+        let give = self.npcs[i].f.swing.as_ref().map_or(0.0, |s| attack::floor_give(&s.s));
+        let past = |b: &SBlade| -> SBlade {
+            let mut b = *b;
+            if give > 0.0 {
+                let d = [0, 1, 2].map(|k| b.tip[k] - b.base[k]);
+                let l = hyp(d);
+                if l > 0.0 {
+                    b.tip = [0, 1, 2].map(|k| b.tip[k] + (d[k] / l) * give);
+                }
+            }
+            b
+        };
+        let (prev, blade) = (past(&prev), past(blade));
+        let blade = &blade;
         let g = live::crossing(&prev.l(), &blade.l(), place);
         if g < 0.0 {
             return -1.0;

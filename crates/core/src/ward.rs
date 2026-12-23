@@ -20,7 +20,7 @@ const AIM_LOW: f64 = 0.25;
 const AIM_HIGH: f64 = 2.0;
 pub const HIGH_M: f64 = 1.4;
 pub const LOW_M: f64 = 0.95;
-const HIGH_KINDS: [&str; 2] = ["chop", "cleave"];
+const HIGH_KINDS: [&str; 3] = ["chop", "cleave", "slam"];
 pub const SIDE: f64 = 0.5;
 const ONE_EYE_READ: f64 = 0.8;
 const BLIND_SIDE_READ: f64 = 0.6;
@@ -139,7 +139,7 @@ pub fn seen(swing: &Val, now: f64) -> Val {
 pub fn level(height: f64, variant: &Val) -> f64 {
     if variant.str().is_some_and(|v| HIGH_KINDS.contains(&v)) || height >= HIGH_M {
         1.0
-    } else if height < LOW_M {
+    } else if height < LOW_M || variant.str().is_some_and(|v| v.starts_with("low-")) {
         -1.0
     } else {
         0.0
@@ -148,10 +148,10 @@ pub fn level(height: f64, variant: &Val) -> f64 {
 pub fn side(s: &Val) -> f64 {
     let m = if s.get("hand").is("left") { -1.0 } else { 1.0 };
     let v = s.get("variant");
-    if v.is("slash") || v.is("sweep") {
+    if v.is("slash") || v.is("sweep") || v.is("low-sweep") {
         return SIDE * m;
     }
-    if v.is("backhand") {
+    if v.is("backhand") || v.is("low-backhand") {
         return -SIDE * m;
     }
     0.0
