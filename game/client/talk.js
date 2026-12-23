@@ -89,10 +89,24 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Sit, if you like. The stew's yesterday's and the ale's last month's, but the fire's tonight's.", choices: [
+          { say: "I'm hungry.", to: "order" },
+          { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "I need to sit a while.", to: "sit", if: "mindShaken", calm: 0.5 },
           { say: "Any news?", to: "news" },
           { say: "Who drinks here?", to: "who" },
           BYE ] },
+        order: { say: "Then you're in luck, and so's the stew. What'll you have?", choices: [
+          { say: "A bowl of the stew.", to: "served", give: "stew" },
+          { say: "A mug of ale.", to: "served", give: "ale" },
+          { say: "Bread.", to: "served", give: "bread" },
+          { say: "Nothing, thanks.", to: "hi" } ] },
+        served: { say: "Take it to the fire, love, and eat it while it argues with you.", choices: [ BYE ] },
+        stay: { say: "Room or bunk? A room's quiet. A bunk's company.", choices: [
+          { say: "A room.", to: "room", set: ["innBed", "innRoom"] },
+          { say: "A bunk will do.", to: "bunk", set: ["innBunk", "innRoom"] },
+          { say: "Not tonight.", to: "hi" } ] },
+        room: { say: "The third, then. First floor, end of the passage. Lie down when you like, I'll not let anyone up after you.", choices: [ BYE ] },
+        bunk: { say: "Off the stairs, first floor. Take a low one. Somebody'll snore. It might be you.", choices: [ BYE ] },
         news: { say: "The bell in the gate rang twice last week. Nobody pulled it. Wardens say the wind. Wardens say a lot of things.", choices: [
           { say: "What does the bell mean?", to: "bell" },
           { say: "Something else.", to: "hi" },
@@ -114,10 +128,24 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "What'll it be? No, don't tell me. You've the look of someone who asks questions first.", choices: [
+          { say: "What have you got?", to: "order" },
+          { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "Whose tab is the longest?", to: "tab" },
           { say: "What's upstairs?", to: "up" },
           { say: "This place is bigger than it looks.", to: "big" },
           BYE ] },
+        order: { say: "Stew, ale, bread. It's a short song but we know all the words.", choices: [
+          { say: "A bowl of the stew.", to: "served", give: "stew" },
+          { say: "A mug of ale.", to: "served", give: "ale" },
+          { say: "Bread.", to: "served", give: "bread" },
+          { say: "Nothing, thanks.", to: "hi" } ] },
+        served: { say: "There. Mind, it's hot, or it's heavy, or it's yesterday's. Sit anywhere that's empty.", choices: [ BYE ] },
+        stay: { say: "Wenna's the one for beds, but I know where the hooks are. Room or bunk?", choices: [
+          { say: "A room.", to: "room", set: ["innBed", "innRoom"] },
+          { say: "A bunk will do.", to: "bunk", set: ["innBunk", "innRoom"] },
+          { say: "Not tonight.", to: "hi" } ] },
+        room: { say: "Three. First floor, far end of the passage. There's a warming pan if you ask the bed nicely.", choices: [ BYE ] },
+        bunk: { say: "First floor, straight off the stairs. The upper ones creak, the lower ones get creaked at.", choices: [ BYE ] },
         tab: { say: "Fellow named Orrin. Went up in the spring, owes for eleven suppers. I've not rubbed it out. You rub it out, that's you saying it.", choices: [
           { say: "Saying what?", to: "saying" },
           BYE ] },
@@ -153,9 +181,23 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Mind the third stair. It isn't loose. It just doesn't like being surprised.", choices: [
+          { say: "Anything left to eat?", to: "order" },
+          { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "Quiet night?", to: "quiet" },
           { say: "You keep the keys?", to: "keys" },
           BYE ] },
+        order: { say: "There's the pot, there's the barrel, there's the heel of the loaf.", choices: [
+          { say: "A bowl of the stew.", to: "served", give: "stew" },
+          { say: "A mug of ale.", to: "served", give: "ale" },
+          { say: "Bread.", to: "served", give: "bread" },
+          { say: "Nothing, thanks.", to: "hi" } ] },
+        served: { say: "I'll have the bowl back. I count those, too.", choices: [ BYE ] },
+        stay: { say: "At this hour? Room or bunk.", choices: [
+          { say: "A room.", to: "room", set: ["innBed", "innRoom"] },
+          { say: "A bunk will do.", to: "bunk", set: ["innBunk", "innRoom"] },
+          { say: "Not tonight.", to: "hi" } ] },
+        room: { say: "The third. First floor, the end. If you hear walking above you, you didn't.", choices: [ BYE ] },
+        bunk: { say: "Off the stairs. Go in soft, they've only just stopped talking.", choices: [ BYE ] },
         quiet: { say: "Four hundred and twelve. Sorry. I count. You get in the way of it, in my old work, and then the work stops and the counting doesn't.", choices: [
           { say: "What was your old work?", to: "work" },
           BYE ] },
@@ -503,6 +545,7 @@ window.Talk = (() => {
     // (the carried slots: a line for the server, a sale or a handing over;
     // the page sends what collects here)
     if (c.send) (talk.sends || (talk.sends = [])).push(c.send);
+    if (c.give) talk.give = c.give; // (the inn: a dish put in your hand, board.js)
     // (nerve) a kind word that steadies: the page eases the player's nerve by it
     if (c.calm) talk.calm = Math.max(talk.calm || 0, c.calm);
     if (talk.remark && talk.remark.shun) return false;

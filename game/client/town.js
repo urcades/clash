@@ -192,7 +192,7 @@ window.Town = (() => {
         else { face(f, want, dt); f.look *= Math.max(0, 1 - dt * 3); }
         continue;
       }
-      if (f.kind === "inn") { window.Inn.step(f, dt, T.hour, blocked(T, f, player, false)); continue; }
+      if (f.kind === "inn") { window.Inn.step(f, dt, T.hour, blocked(T, f, player, false), T.taken); continue; }
       f.wait -= dt;
       if (f.kind === "keeper") {
         if (f.wait <= 0) { f.turn = f.turn ? 0 : (R() - 0.5) * 1.6; f.wait = f.turn ? 2 + R() * 3 : 6 + R() * 10; }
@@ -240,6 +240,7 @@ window.Town = (() => {
   // (talk) the one of the folk nearest `player` ([x, z]) within `reach` m
   // and inside ±`cone` rad of `yaw` (the way the player faces), or null:
   // { i, f, d }
+  const OVER_BAR = new Set(["keep", "tap"]); // (inn.js) who serves over the bar is heard across it
   // (`y`, when given: the player's height, so nobody is heard through a floor)
   function nearest(T, player, yaw, reach, cone, y = null) {
     if (!T || !player) return null;
@@ -247,9 +248,10 @@ window.Town = (() => {
     T.folk.forEach((f, i) => {
       if (f.away || f.pose === "lie" || (y !== null && f.y !== undefined && Math.abs(f.y - y) > 1.2)) return;
       const dx = f.x - player[0], dz = f.z - player[1], d = Math.hypot(dx, dz);
-      if (d > reach || (best && d >= best.d)) return;
-      if (d > 0.4 && Math.abs(wrap(yawOf(dx, dz) - yaw)) > cone) return;
-      best = { i, f, d };
+      if (d > (OVER_BAR.has(f.spot) ? reach + 0.8 : reach)) return;
+      const off = d > 0.4 ? Math.abs(wrap(yawOf(dx, dz) - yaw)) : 0, score = d * (1 + 2 * off); // (at a full bar: the one faced, not the one beside)
+      if (off > cone || (best && score >= best.score)) return;
+      best = { i, f, d, score };
     });
     return best;
   }

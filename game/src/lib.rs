@@ -11,6 +11,7 @@ pub mod grenade;
 pub mod benchstat;
 pub mod blood;
 pub mod blowlog;
+pub mod board;
 pub mod bodies;
 pub mod broken;
 pub mod breaks;

@@ -10,7 +10,7 @@
 //
 //   Inn.create(anchors, hour) → folk [{ kind: "inn", name, x, y, z, yaw,
 //     speed, stride, pose, away, ... }] or [] in a place without the inn
-//   Inn.step(f, dt, hour, blocked) moves one on
+//   Inn.step(f, dt, hour, blocked, taken) moves one on (`taken`: the spot the player has)
 //   Inn.spotAt(name, hour) → the spot a person's day puts them in
 //   Inn.route(a, b) → the nodes from a to b
 //   Inn.ajar(folk, open) → Map of door name → how far (0..1) a door is
@@ -98,10 +98,10 @@ window.Inn = (() => {
     { day: [[11.7, "long4"], [13.2, "goneE"], [17.6, "long4"], [22, "goneE"]] },
     { day: [[9, "fireC"], [11, "goneS"], [16, "bar3"], [18, "goneS"]], outfit: "chiton" },
     { day: [[8.5, "goneS"], [15.5, "settle"], [18.5, "long6"], [20.5, "bed1"]], outfit: "nomad" },
-    { day: [[6.5, "goneS"], [18.8, "long2"], [21.5, "bunkA"]] },
+    { day: [[6.5, "goneS"], [18.8, "long2"], [21.5, "bunkB"]] },
     { day: [[3.5, "goneE"], [13.8, "dice1"], [17, "goneE"], [20.2, "dice1"]], dye: "black" },
     { day: [[3.6, "gone"], [14, "dice2"], [16.9, "gone"], [20.4, "dice2"]], outfit: "nomad" },
-    { day: [[5.5, "bunkB"], [13, "gone"], [22.5, "booth0"], [2, "warm"]] },
+    { day: [[5.5, "bunkA"], [13, "gone"], [22.5, "booth0"], [2, "warm"]] },
     { day: [[5, "bar2"], [6.3, "goneS"], [19.8, "bar2"], [20.6, "goneS"], [23, "bar2"], [0.2, "goneS"]], outfit: "druid" },
   ];
 
@@ -157,9 +157,11 @@ window.Inn = (() => {
   // `hour` the place's; `held` whether someone stands in the way ahead.
   // More than an hour's jump (a night slept, a check's clock) sets everyone
   // where the hour has them.
-  function step(f, dt, hour, held) {
+  function step(f, dt, hour, held, taken = null) {
     if (!(dt > 0)) return;
-    const h = hour - f.late, want = spotOf(f.day, h); // (nobody keeps time to the minute)
+    const h = hour - f.late; // (nobody keeps time to the minute)
+    let want = spotOf(f.day, h);
+    if (want === taken && want !== f.spot) want = f.way ? f.to : f.spot; // (the player has the seat: they wait where they are)
     const jump = f.hour === undefined ? 0 : Math.abs(((hour - f.hour + 36) % 24) - 12);
     f.hour = hour;
     if (jump > 1) { if (want !== f.spot || f.way) place(f, want); return; }
