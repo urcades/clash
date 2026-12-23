@@ -56,6 +56,7 @@ window.Mech = (() => {
       raised: new Float64Array(n), // mm each slide's blocks are raised in the place now
       meshed: new Float64Array(n), // mm each slide was raised when its mesh was built
       off: Uint8Array.from(mechs, (d, i) => (b.mechBlocks[i].length && b.off[b.mechBlocks[i][0]] ? 1 : 0)), // a hinge's blocks out of the way now (Place.build's: one started open)
+      doors: new Set(b.plan.uses.filter((u) => u.action === "door").map((u) => u.target)), // the hinges E opens and shuts
       wasMoving: new Uint8Array(n), caughtAt: new Map(), onPlate: new Map(), knobs: { ...DEFAULTS },
     };
   }
@@ -244,7 +245,9 @@ window.Mech = (() => {
           }
         }
       } else if (d.kind === "hinge") {
-        const open = Place.hingeOpen(d, p);
+        // (a door swinging open lets by from the start of its swing; one swinging shut, till it is half shut)
+        const row = m.doors.has(i) ? rowOf(m, i) : null, opening = !!row && mov && row.rate * (d.hi - d.lo) > 0;
+        const open = opening || Place.hingeOpen(d, p);
         let inWay = false;
         if (!open || m.off[i]) {
           // (a body where it would shut keeps it out of the way: shut on it, it is caught)
@@ -254,13 +257,16 @@ window.Mech = (() => {
               if (b.level[id] >= Place.GONE) continue;
               const o = 7 * id;
               const shut = { mid: [(B[o] + B[o + 3]) / 2, (B[o + 1] + B[o + 4]) / 2, (B[o + 2] + B[o + 5]) / 2], half: [(B[o + 3] - B[o]) / 2, (B[o + 4] - B[o + 1]) / 2, (B[o + 5] - B[o + 2]) / 2] };
-              if (meets(body, shut)) { inWay = true; break; }
+              if (meets(body, shut)) { inWay = true; if (mov && !opening && m.doors.has(i)) catches(body, id, 0); break; }
             }
           }
         }
         const off = open || inWay || (ajar && ajar.get(d.name) > 0.5) ? 1 : 0; // (`ajar`: drawn open for one of the inn's people, it lets the player by too)
         if (off !== m.off[i]) { m.off[i] = off; Place.setOff(b, ids, !!off); out.touched.push(area); out.changed.push(i); }
-        if (mov && d.lo !== d.hi && Math.abs(d.hi - d.lo) > 1000) {
+        // (a door is held only by a body standing in the doorway it shuts: it
+        // brushes past any other. Its boards' reach is taken as a ball 1 m
+        // round, and anybody near it used to stall it half way. 2026-12-23)
+        if (mov && !m.doors.has(i) && Math.abs(d.hi - d.lo) > 1000) {
           for (const body of bodies) {
             if (!body.p || !near(m, i, body, p)) continue;
             for (const id of ids) {
