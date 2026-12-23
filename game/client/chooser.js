@@ -45,7 +45,9 @@
 //     { cells: [{ x, y, z, rgb }] (body-space cells, nearest last), lo, hi };
 //     `over` (optional): a kit's cells [{ part, x, y, z, rgb }], drawn in
 //     place of the body's where they meet, lit by their open sides
-//   Chooser.mount(s, { onStart }) / Chooser.draw(s) / Chooser.setOpen(s,
+//   Chooser.toMatch(s, guns, form, kit): an open screen put at a match's
+//     kits (the town's Usher); back from there, key gives { cancel: true }
+//   Chooser.mount(s, { onStart, onCancel }) / Chooser.draw(s) / Chooser.setOpen(s,
 //     open): the DOM screens (browser only)
 window.Chooser = (() => {
   // (slice 2) the starting kits' names, until the server's `kits` frame
@@ -101,10 +103,23 @@ window.Chooser = (() => {
   const armourOf = (s, name) => { const i = ARMOURS.indexOf(name); s.armour = i < 0 ? 0 : i; };
   // How many choices the step has (the title and Start: one).
   const count = (s) => (s.step === "body" ? Math.max(1, offered(s).length) : s.step === "kit" ? kitsOffered(s).length : 1);
+  // (the Usher's trip: opened at the kit, so back from there is out)
   function back(s) {
+    if (s.trip && s.step === "kit") return { cancel: true };
     const i = STEPS.indexOf(s.step);
     if (i > 0) s.step = STEPS[i - 1];
     s.drawn = false;
+    return null;
+  }
+  // (the way into the deathmatches, 2026-12-23) From the Tower's town, open
+  // (setOpen) at the kits of a match (`guns`: Shellshock's), the body being
+  // the one you have (`form`), `kit` the one kept for that match, if any.
+  function toMatch(s, guns, form, kit) {
+    s.trip = true; s.dm = true; s.guns = !!guns;
+    s.sel = Math.max(0, offered(s).findIndex((b) => formOf(b) === form));
+    if (Number.isInteger(kit)) s.kit = kit;
+    fitKit(s);
+    s.step = "kit"; s.drawn = false;
   }
   function next(s) {
     const i = STEPS.indexOf(s.step);
@@ -133,7 +148,7 @@ window.Chooser = (() => {
   // The look's code (Groom.encode), what main.js sends as `look <body> <code>`.
   const lookCode = (s) => window.Groom.encode(groomOf(s));
   function key(s, code) {
-    if (code === "Escape" || code === "Backspace") { back(s); return null; }
+    if (code === "Escape" || code === "Backspace") return back(s);
     const enter = code === "Enter" || code === "Space" || code === "NumpadEnter";
     if (s.step === "look") {
       const n = LOOK_ROWS.length;
@@ -315,7 +330,7 @@ window.Chooser = (() => {
     return out;
   }
 
-  const api = { create, lineup, body, kits, kitsOffered, look, offered, ready, chosen, key, back, chooseLine, startLines, kitName, project, groomed, lookCode, stepLook, rollLook, armourName, armourOutfit, armourOf, stepArmour, KITS, STEPS, LOOK_ROWS, ARMOURS };
+  const api = { create, lineup, body, kits, kitsOffered, look, offered, ready, chosen, key, back, toMatch, chooseLine, startLines, kitName, project, groomed, lookCode, stepLook, rollLook, armourName, armourOutfit, armourOf, stepArmour, KITS, STEPS, LOOK_ROWS, ARMOURS };
   if (typeof document === "undefined") return api;
 
   // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
@@ -325,7 +340,7 @@ window.Chooser = (() => {
   const SERIF = "Georgia,'Times New Roman',Times,serif";
   const BUTTON = `background:#fff;color:${BLUE};border:none;border-radius:3px;padding:7px 22px;font:600 15px ${SERIF};cursor:pointer;letter-spacing:0.02em;`;
 
-  function mount(s, { onStart }) {
+  function mount(s, { onStart, onCancel }) {
     const root = document.createElement("div");
     root.style.cssText = `position:fixed;inset:0;z-index:25;display:none;background:${BLUE};color:#fff;` +
       `font:14px/1.4 ${SERIF};flex-direction:column;align-items:center;justify-content:center;user-select:none;`;
@@ -415,15 +430,17 @@ window.Chooser = (() => {
     document.body.appendChild(root);
     s.dom = { root, backButton, titleLink, heading, row, label, armourBox, armourVal, action, dmButton, gunsButton, rangeButton, meadowButton, towerButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
     s.onStart = onStart;
+    s.onCancel = onCancel;
     const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
     const state = () => `${s.step}:${s.sel}:${s.kit}`;
     const go = (r, was) => {
       draw(s);
+      if (r && r.cancel) { if (s.onCancel) s.onCancel(); return; }
       if (r && r.start) { uiSound("confirm"); if (s.onStart) s.onStart(); return; }
       if (STEPS.indexOf(s.step) > STEPS.indexOf(was.split(":")[0])) uiSound("confirm");
       else moved(was);
     };
-    backButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); back(s); go(null, was); });
+    backButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(back(s), was); });
     titleLink.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); const was = state(); s.step = "title"; s.drawn = false; go(null, was); });
     action.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "Enter"), was); });
     dmButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyD"), was); });
@@ -541,7 +558,7 @@ window.Chooser = (() => {
       ? "font-size:min(22vw,150px);font-weight:700;letter-spacing:0.06em;line-height:1;margin-bottom:28px;"
       : "font-size:34px;font-weight:600;margin-bottom:26px;";
     d.backButton.style.display = title ? "none" : "";
-    d.titleLink.style.display = title ? "none" : "";
+    d.titleLink.style.display = title || s.trip ? "none" : "";
     d.row.style.display = figs.length ? "flex" : "none";
     const has = figs.length > 0 && figs.every((f) => f.body.voxels);
     if (!s.drawn && has && s.origins) { paint(s, figs); s.drawn = true; }
@@ -593,6 +610,7 @@ window.Chooser = (() => {
 
   function setOpen(s, open, origins) {
     s.open = !!open;
+    if (s.trip) { s.trip = false; s.dm = false; s.guns = false; fitKit(s); } // (over: the town's own screens are not a match's)
     if (s.open) { s.step = "title"; s.drawn = false; }
     if (origins) s.origins = origins;
     if (!s.dom) return;
