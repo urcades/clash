@@ -289,6 +289,9 @@ impl World {
         }
         let (x, z) = (p.at(0).num(), p.at(2).num());
         let anchors = self.place.as_ref().map(|b| b.anchors.as_slice());
+        if crate::page::rack::shop_mode(anchors) {
+            return false; // (its weapons hang about the place, on no rack's wall)
+        }
         let xs: Vec<f64> = crate::page::rack::places(anchors).iter().filter(|q| !crate::page::rack::is_fire(q.place)).map(|q| q.pos[0]).collect();
         let lo = xs.iter().fold(f64::INFINITY, |m, &x| js::min(m, x));
         let hi = xs.iter().fold(f64::NEG_INFINITY, |m, &x| js::max(m, x));
@@ -310,7 +313,9 @@ impl World {
         let b = self.place.as_ref();
         let limit = b.map_or(12.0, |b| b.half) - 0.6;
         let wall = b.and_then(|b| b.anchor("rack")).map_or(-3.4, |a| a.0[2]);
-        num_list(&[limit - 0.5, -3.0, 3.0, wall, b.map_or(0.0, |b| b.z_more)])
+        // (rackSpan: no rack to keep off where the weapons hang about the place)
+        let (x0, x1) = if crate::page::rack::shop_mode(b.map(|b| b.anchors.as_slice())) { (1e9, -1e9) } else { (-3.0, 3.0) };
+        num_list(&[limit - 0.5, x0, x1, wall, b.map_or(0.0, |b| b.z_more)])
     }
 
     /// The front of npcThink for the bot at `i` (its view, what it
