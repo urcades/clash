@@ -312,6 +312,11 @@ const NEAR_MM: i64 = 20_000;
 /// half the yard away in sight is safer than one 23 m off behind a wall.
 const GUN_NEAR_MM: i64 = 50_000;
 const GUN_NEAR_PER: i64 = 50;
+/// (Shellshock) A spawn this high (feet, mm) is up the keep. The wheel's
+/// middle is near everyone, so by the scores alone hardly anyone is put
+/// there: one spawn in `KEEP_ONE_IN` is drawn among the keep's own instead.
+const KEEP_UP_MM: i32 = 8_000;
+const KEEP_ONE_IN: u64 = 3;
 const DEATH_NEAR_MM: i64 = 12_000;
 const SEEN: i64 = 400;
 const SLACK: i64 = 60;
@@ -378,7 +383,8 @@ fn sees(a: [i32; 3], b: [i32; 3]) -> bool {
 
 /// (Rules as data, slice 6) The place's spawn points: each one's number
 /// (`spawn-<n>`) and feet. (Shellshock) In the guns-only match, its own
-/// (`gun-spawn-<n>`: the gallery round the wheel and the cloister's deck).
+/// (`gun-spawn-<n>`: the gallery round the wheel, the cloister's deck and
+/// three storeys of the keep).
 fn spawn_points(guns: bool) -> Vec<(u16, [i32; 3])> {
     spawn_anchors(guns).into_iter().zip(1..).map(|(a, n)| (n, [a[0], a[1], a[2]])).collect()
 }
@@ -1332,7 +1338,14 @@ impl Match {
         let rows = motion.heat();
         let heat: Vec<i64> = (1..=spawns.len()).map(|n| u16::try_from(n).ok().and_then(|n| rows.get(&n)).map_or(0, crate::heat::Heat::points)).collect();
         let near = if self.guns { (GUN_NEAR_MM, GUN_NEAR_PER) } else { (NEAR_MM, 100) };
-        let scored = spawn_scores(&spawns, &living, &heat, near, sees);
+        let mut scored = spawn_scores(&spawns, &living, &heat, near, sees);
+        if self.guns {
+            let keep = splitmix(&mut inner.roll) % KEEP_ONE_IN == 0;
+            let kept = |i: usize| (spawns[i][1] >= KEEP_UP_MM) == keep;
+            if (0..scored.len()).any(|i| kept(i) && scored[i].1) {
+                (0..scored.len()).filter(|&i| !kept(i)).for_each(|i| scored[i].1 = false);
+            }
+        }
         let roll = splitmix(&mut inner.roll);
         pick_spawn(&scored, roll).map(|i| spawns[i])
     }
@@ -2831,25 +2844,27 @@ mod tests {
     }
 
     /// (Shellshock) The guns-only match plays in the yard and spawns its
-    /// bodies on its walkway round the edge or its towers' roofs, never in
-    /// the court, and the next one away from those already standing.
+    /// bodies on its gallery, its cloister's deck or up its keep, and the
+    /// next one away from those already standing.
     #[test]
     fn shellshock_spawns_on_the_gallery_far_apart() {
         let dir = std::env::temp_dir().join(format!("dm-gunspawn-{}-{}", std::process::id(), now_ms()));
         let m = Match::open_mode(&dir.join("shellshock"), true).unwrap();
         let _here = m.here();
-        assert_eq!(spawn_anchors(true).len(), 20, "the yard's gun spawns");
+        assert_eq!(spawn_anchors(true).len(), 26, "the yard's gun spawns");
         let mut at = Vec::new();
+        let up = |p: [i32; 3]| p[1] >= KEEP_UP_MM;
         for (who, kit) in [("aaa", 0), ("bbb", 1), ("ccc", 2)] {
             let (_, s) = m.join(who, who, "slight", 0, kit).unwrap();
             assert!(s.pos_mm[1] >= 3_000, "{who} on the gallery or the cloister's deck: {:?}", s.pos_mm);
-            assert!(s.pos_mm[0].abs().max(s.pos_mm[2].abs()) >= 24_000, "{who} out from the keep: {:?}", s.pos_mm);
+            assert!(up(s.pos_mm) || s.pos_mm[0].abs().max(s.pos_mm[2].abs()) >= 24_000, "{who} up the keep or out from it: {:?}", s.pos_mm);
             at.push(s.pos_mm);
         }
-        // (each far from the others: the reach is most of the yard)
+        // (each far from the others: the reach is most of the yard; the
+        // keep's storeys lie nearer everything)
         for (i, a) in at.iter().enumerate() {
             for b in &at[..i] {
-                assert!(dist(*a, *b) >= 30_000, "{a:?} near {b:?}");
+                assert!(dist(*a, *b) >= if up(*a) || up(*b) { 5_000 } else { 30_000 }, "{a:?} near {b:?}");
             }
         }
         let _ = std::fs::remove_dir_all(&dir);

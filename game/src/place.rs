@@ -1739,6 +1739,11 @@ mod tests {
             let a = b.anchor(&format!("gun-spawn-{i}")).unwrap();
             near(b.standing_top(a[0], a[2], a[1] + 1000), 3000, &format!("gun-spawn-{i} stands on a deck"));
         }
+        // (in the keep: two on each of three storeys)
+        for (i, level) in (21..=26).zip([9000, 9000, 15000, 15000, 21000, 21000]) {
+            let a = b.anchor(&format!("gun-spawn-{i}")).unwrap();
+            near(b.ground_at(a[0], a[2], a[1] + 200).unwrap(), level, &format!("gun-spawn-{i} in the keep"));
+        }
         for i in 1..=4 {
             let a = b.anchor(&format!("prize-{i}")).unwrap();
             near(b.standing_top(a[0], a[2], a[1] + 1000), 3000, &format!("prize-{i} on its perch's tip"));
