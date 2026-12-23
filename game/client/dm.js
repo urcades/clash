@@ -42,17 +42,24 @@ window.Dm = (() => {
   const EXTRA_MS = 80; // the longest a late pose is carried on past the newest
 
   // Scale GPU work only after sustained missed frames. Recover slowly
-  // to avoid repeatedly resizing render targets near a threshold.
+  // to avoid repeatedly resizing render targets near a threshold: each
+  // resize costs a frame of 0.1-0.2 s, so a recovery that did not last
+  // RELAPSE frames makes the next one wait four times as long (2026-12-23:
+  // on a Mac at full size it went up and down again every 3 s).
+  const RECOVER = 180, RELAPSE = 900, RECOVER_MOST = 180 * 64;
   function frameBudget(state, ms) {
     if (ms <= 0 || !Number.isFinite(ms)) return state.level;
     state.slow = ms > 24 ? state.slow + (ms > 100 ? 4 : 1) : Math.max(0, state.slow - 1);
     state.fast = ms < 19 ? state.fast + 1 : 0;
+    state.since = (state.since ?? Infinity) + 1; // (frames since the last recovery)
     if (state.slow >= 8 && state.level < 2) {
+      if (state.since < RELAPSE) state.wait = Math.min(RECOVER_MOST, (state.wait || RECOVER) * 4);
       state.level++;
       state.slow = 0;
-    } else if (state.fast >= 180 && state.level > 0) {
+    } else if (state.fast >= (state.wait || RECOVER) && state.level > 0) {
       state.level--;
       state.fast = 0;
+      state.since = 0;
     }
     return state.level;
   }
