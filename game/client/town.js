@@ -99,8 +99,8 @@ window.Town = (() => {
     return [offset(pts, off), offset(pts.slice().reverse(), off)];
   }
 
-  function create(anchors, seed, hour = 12) {
-    const P = plan(anchors), inn = window.Inn ? window.Inn.create(anchors, hour) : [];
+  function create(anchors, seed, hour = 12, flags = null) {
+    const P = plan(anchors), inn = window.Inn ? window.Inn.create(anchors, hour, flags) : [];
     if (!P) return null;
     const R = rng(seed || 1), folk = [];
     const add = (f) => folk.push({
@@ -131,7 +131,7 @@ window.Town = (() => {
       }
     }
     for (const f of inn) add(f);
-    return { folk, rand: R, plan: P, hour };
+    return { folk, rand: R, plan: P, hour, flags };
   }
   function length(pts) { let l = 0; for (let i = 1; i < pts.length; i++) l += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return l; }
   // the point `at` m along a line: { x, z, yaw, next (index of the point ahead) }
@@ -193,7 +193,7 @@ window.Town = (() => {
         else { face(f, want, dt); f.look *= Math.max(0, 1 - dt * 3); }
         continue;
       }
-      if (f.kind === "inn") { window.Inn.step(f, dt, T.hour, blocked(T, f, player, false), T.taken); continue; }
+      if (f.kind === "inn") { window.Inn.step(f, dt, T.hour, blocked(T, f, player, false), T.taken, T.flags); continue; }
       f.wait -= dt;
       if (f.kind === "keeper") {
         if (f.wait <= 0) { f.turn = f.turn ? 0 : (R() - 0.5) * 1.6; f.wait = f.turn ? 2 + R() * 3 : 6 + R() * 10; }

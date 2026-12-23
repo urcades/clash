@@ -11,7 +11,7 @@
 //   Inn.create(anchors, hour) → folk [{ kind: "inn", name, x, y, z, yaw,
 //     speed, stride, pose, away, ... }] or [] in a place without the inn
 //   Inn.step(f, dt, hour, blocked, taken) moves one on (`taken`: the spot the player has)
-//   Inn.spotAt(name, hour) → the spot a person's day puts them in
+//   Inn.spotAt(name, hour, flags) → the spot a person's day puts them in
 //   Inn.route(a, b) → the nodes from a to b
 //   Inn.ajar(folk, open) → Map of door name → how far (0..1) a door is
 //     drawn open for whoever is passing it
@@ -39,8 +39,8 @@ window.Inn = (() => {
     // the second
     foot2: [-30.38, F1, 208.75], half2: [-30.38, 6.1, 212.7], half2b: [-31.72, 6.1, 212.7], flight2: [-31.72, F2, 209.3], top2: [-31.72, F2, 208.7], hall2: [-29.05, F2, 208.45],
     in2: [-29.05, F2, 206.7], corr2: [-29.05, F2, 202.05], corr2w: [-30.85, F2, 202.05], corr2s: [-33.05, F2, 202.05], corr2a: [-29.45, F2, 202.05],
-    corr2b: [-24.85, F2, 202.05], corr2c: [-26.45, F2, 202.05], corr2d: [-20.35, F2, 202.05],
-    in_wenna: [-31.0, F2, 203.8], in_study: [-33.1, F2, 200.4], in_4: [-29.5, F2, 200.4], in_5: [-24.95, F2, 200.4], in_6: [-26.4, F2, 203.8], in_parlour: [-20.45, F2, 203.9],
+    corr2b: [-24.85, F2, 202.05], corr2c: [-26.45, F2, 202.05], corr2d: [-20.35, F2, 202.05], corr2e: [-22.05, F2, 202.05],
+    in_wenna: [-31.0, F2, 203.8], in_study: [-33.1, F2, 200.4], in_4: [-29.5, F2, 200.4], in_5: [-24.95, F2, 200.4], in_6: [-26.4, F2, 203.8], in_parlour: [-20.45, F2, 203.9], in_7: [-22.05, F2, 200.4], in_7b: [-20.3, F2, 200.15],
     in_loft: [-33.6, F2, 208.5],
   };
   // [from, to, door passed]
@@ -53,8 +53,8 @@ window.Inn = (() => {
     ["top1", "hall1"], ["hall1", "in1"], ["in1", "rail"], ["rail", "gallery"], ["gallery", "corr1"], ["corr1", "corr1a"], ["corr1a", "corr1b"], ["corr1b", "corr1c"],
     ["corr1a", "in_1", "room-1"], ["corr1b", "in_2", "room-2"], ["corr1c", "in_3", "room-3"], ["top1", "in_bunks", "bunks"], ["in_bunks", "bunksM"],
     ["hall1", "foot2"], ["top1", "foot2"], ["foot2", "half2"], ["half2", "half2b"], ["half2b", "flight2"], ["flight2", "top2"], ["top2", "hall2"], ["hall2", "in2"], ["in2", "corr2"],
-    ["corr2", "corr2w"], ["corr2w", "corr2s"], ["corr2", "corr2a"], ["corr2", "corr2c"], ["corr2c", "corr2b"], ["corr2b", "corr2d"],
-    ["corr2w", "in_wenna", "wenna"], ["corr2s", "in_study", "study"], ["corr2a", "in_4", "room-4"], ["corr2b", "in_5", "room-5"], ["corr2c", "in_6", "room-6"], ["corr2d", "in_parlour", "parlour"], ["top2", "in_loft", "loft"],
+    ["corr2", "corr2w"], ["corr2w", "corr2s"], ["corr2", "corr2a"], ["corr2", "corr2c"], ["corr2c", "corr2b"], ["corr2b", "corr2e"], ["corr2e", "corr2d"],
+    ["corr2w", "in_wenna", "wenna"], ["corr2s", "in_study", "study"], ["corr2a", "in_4", "room-4"], ["corr2b", "in_5", "room-5"], ["corr2c", "in_6", "room-6"], ["corr2e", "in_7", "room-7"], ["in_7", "in_7b"], ["corr2d", "in_parlour", "parlour"], ["top2", "in_loft", "loft"],
   ];
   const N_ = -Math.PI, S_ = 0, E_ = -Math.PI / 2, W_ = Math.PI / 2; // facing +z, -z, +x, -x
   // Where someone can be: the node it is reached from, x, floor, z, yaw,
@@ -76,20 +76,29 @@ window.Inn = (() => {
     bunkA: ["bunksM", -37.05, F1, 212.75, S_, "lie", 0.0], bunkB: ["bunksM", -33.5, F1, 212.75, S_, "lie", 0.0],
     bedW: ["in_wenna", -32.7, F2, 206.2, S_, "lie"], bed4: ["in_4", -31.1, F2, 197.8, N_, "lie"], bed5: ["in_5", -27.0, F2, 197.8, N_, "lie"], bed6: ["in_6", -27.4, F2, 206.2, S_, "lie"],
     desk: ["in_study", -35.6, F2, 198.25, S_, "sit"], pace: ["in_study", -33.0, F2, 199.4, E_, "stand"], armchair: ["in_study", -34.3, F2, 199.9, W_, "sit"],
+    bed7: ["in_7b", -19.0, F2, 197.8, N_, "lie"], laid1: ["in_7", -21.25, F2, 199.3, W_, "sit"], laid2: ["in_7", -22.7, F2, 198.8, E_, "sit"],
     books: ["in_parlour", -21.9, F2, 205.0, W_, "stand"], wing1: ["in_parlour", -18.7, F2, 206.5, E_, "sit"], wing2: ["in_parlour", -18.8, F2, 203.9, E_, "sit"],
     loft1: ["in_loft", -37.1, F2, 212.75, S_, "lie"], loft2: ["in_loft", -35.45, F2, 212.75, S_, "lie"],
   };
-  // The people. `name` finds their talk (talk.js); `day` in hours.
+  // The people. `name` finds their talk (talk.js); `day` in hours. `turns`:
+  // [flag, day], the day kept instead once that flag of the inn's stories
+  // is set (tale.js), the first that holds.
+  const AWAY = [[0, "goneN"]];
   const CAST = [
-    { name: "keeper-inn", form: 1, outfit: "peasant", dye: "murrey", trim: "linen", day: [[0.5, "bedW"], [6.3, "keep"], [14, "fireN"], [15, "keep"], [20.5, "bills"], [20.8, "keep"]] },
+    { name: "keeper-inn", form: 1, outfit: "peasant", dye: "murrey", trim: "linen", day: [[0.5, "bedW"], [6.3, "keep"], [14, "fireN"], [15.7, "keep"], [20.5, "bills"], [20.8, "keep"]] },
     { name: "keeper-inn-barkeep", form: 0, outfit: "peasant", dye: "green", trim: "linen", day: [[3, "loft1"], [10.5, "tap"]] },
     { name: "keeper-inn-cook", form: 1, outfit: "peasant", dye: "linen", trim: "madder", day: [[4.8, "cook"], [9, "chop"], [10.5, "cook"], [15, "fireC"], [16, "cook"], [21.5, "loft2"]] },
     { name: "keeper-inn-porter", form: 0, outfit: "nomad", dye: "black", trim: "russet", day: [[0.6, "keep"], [3, "fireC"], [4, "keep"], [6.1, "goneN"], [22, "bar4"]] },
-    { name: "keeper-inn-scholar", form: 0, outfit: "druid", dye: "woad", trim: "linen", day: [[1.5, "bed5"], [9, "long5"], [10, "desk"], [13, "books"], [14.5, "pace"], [16, "desk"], [19, "gal0"], [20.5, "desk"]] },
+    { name: "keeper-inn-scholar", form: 0, outfit: "druid", dye: "woad", trim: "linen", day: [[1.5, "bed5"], [9, "long5"], [10, "desk"], [13, "books"], [14.5, "pace"], [16, "desk"], [19, "gal0"], [20.5, "desk"]],
+      turns: [["pageWennaDay", [[0, "goneS"]]], ["pageCorvinDay", [[2, "bed5"], [10, "long5"], [14, "desk"], [18.6, "bar3"], [23.4, "desk"]]]] },
     { name: "keeper-inn-widow", form: 1, outfit: "chiton", dye: "black", trim: "linen", day: [[4, "bed4"], [8, "window"], [11, "wing1"], [16, "look"], [17.5, "window"], [21, "settle"], [23, "wing2"]] },
     { name: "keeper-inn-sergeant", form: 0, outfit: "peasant", dye: "madder", trim: "black", kit: "light", day: [[0, "goneE"], [12, "bar1"], [13, "goneE"], [18.2, "long3"], [21, "bar1"], [23.5, "goneE"]] },
     { name: "keeper-inn-singer", form: 1, outfit: "chiton", dye: "weld", trim: "madder", day: [[1.5, "bed6"], [12, "gal2"], [14, "goneS"], [18, "bar0"], [19.5, "stage"], [21, "round"], [21.7, "stage"], [23.5, "bar0"]] },
-    { name: "keeper-inn-booth", form: 0, outfit: "nomad", dye: "black", trim: "black", day: [[0, "booth2"], [4.5, "goneN"], [21.5, "booth2"]] },
+    { name: "keeper-inn-booth", form: 0, outfit: "nomad", dye: "black", trim: "black", day: [[0, "booth2"], [4.5, "goneN"], [21.5, "booth2"]],
+      turns: [["sevenSoldDay", AWAY], ["sevenNamedDay", [[0, "goneN"], [19.8, "bar3"], [23.6, "goneN"]]], ["pageCorvinDay", AWAY], ["sevenKeptDay", AWAY]] },
+    // (the seventh room's: in by the yard once the house is abed, out before the bread)
+    { name: "keeper-inn-seventh", form: 1, outfit: "chiton", dye: "woad", trim: "black", day: [[0.2, "laid1"], [2.4, "bed7"], [4.5, "goneN"]],
+      turns: [["sevenSoldDay", AWAY], ["sevenNamedDay", [[0, "bed7"], [7.2, "round"], [10, "goneE"], [15, "armchair"], [18, "round"], [20.7, "booth1"], [23.5, "bed7"]]], ["pageCorvinDay", AWAY], ["sevenKeptDay", [[2.4, "bed7"], [4.5, "goneN"], [22, "booth2"]]]] },
     { name: "keeper-inn-potboy", form: 0, outfit: "peasant", dye: "russet", trim: "linen", day: [[6.4, "warm"], [7.4, "long6"], [8.2, "chop"], [8.9, "settle"], [10.6, "bills"], [11.5, "chop"], [13.5, "long3"], [14.5, "look"], [15.9, "chop"], [17.8, "goneN"]] },
     // the day's: carters and quay hands, a clerk, a traveller; the night's:
     // dicers, a climber who cannot sleep, a lamplighter off the rounds
@@ -133,7 +142,8 @@ window.Inn = (() => {
     for (const [from, spot] of list) if (h >= from) at = spot;
     return at;
   }
-  const spotAt = (name, hour) => { const c = CAST.find((p) => p.name === name); return c ? spotOf(c.day, hour) : null; };
+  const dayOf = (c, flags) => { const t = flags && c.turns && c.turns.find(([k]) => flags[k]); return t ? t[1] : c.day; };
+  const spotAt = (name, hour, flags = null) => { const c = CAST.find((p) => p.name === name); return c ? spotOf(dayOf(c, flags), hour) : null; };
 
   const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
   const yawOf = (dx, dz) => Math.atan2(-dx, -dz);
@@ -145,22 +155,22 @@ window.Inn = (() => {
     f.x = s[1]; f.y = s[2]; f.z = s[3]; f.yaw = s[4]; f.base = s[4];
     f.pose = s[5]; f.settled = 1; f.away = s[5] === "away"; f.speed = 0; f.moved = true;
   }
-  function create(anchors, hour) {
+  function create(anchors, hour, flags = null) {
     if (!anchors || !anchors.has("inn-hearth-warm")) return [];
     return CAST.map((c, i) => {
-      const f = { kind: "inn", name: c.name || null, day: c.day, form: c.form, outfit: c.outfit, dye: c.dye, trim: c.trim, kit: c.kit, look: 0, stride: 0, speed: 0, wait: 1 + i * 0.7, late: (i * 0.37) % 0.25 };
+      const f = { kind: "inn", name: c.name || null, day: c.day, turns: c.turns, form: c.form, outfit: c.outfit, dye: c.dye, trim: c.trim, kit: c.kit, look: 0, stride: 0, speed: 0, wait: 1 + i * 0.7, late: (i * 0.37) % 0.25 };
       for (const k of Object.keys(f)) if (f[k] === undefined) delete f[k]; // (the rest drawn by Town)
-      place(f, spotOf(c.day, hour));
+      place(f, spotOf(dayOf(c, flags), hour));
       return f;
     });
   }
   // `hour` the place's; `held` whether someone stands in the way ahead.
   // More than an hour's jump (a night slept, a check's clock) sets everyone
   // where the hour has them.
-  function step(f, dt, hour, held, taken = null) {
+  function step(f, dt, hour, held, taken = null, flags = null) {
     if (!(dt > 0)) return;
     const h = hour - f.late; // (nobody keeps time to the minute)
-    let want = spotOf(f.day, h);
+    let want = spotOf(dayOf(f, flags), h);
     if (want === taken && want !== f.spot) want = f.way ? f.to : f.spot; // (the player has the seat: they wait where they are)
     const jump = f.hour === undefined ? 0 : Math.abs(((hour - f.hour + 36) % 24) - 12);
     f.hour = hour;
