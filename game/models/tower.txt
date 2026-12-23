@@ -55,7 +55,7 @@ material spire   stone  megalith 48 46 54     6  2500
 
 # (the yard, worn, writ large: Ed 2026-12-18, the city thousands of years
 # old) the paint of age over the stone: streaks, pits, worn edges, moss
-wear 60 100 90 60
+wear 80 60 85 34 2
 soft water
 
 matter setts 3000 300 3000 1000 3 0

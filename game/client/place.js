@@ -113,7 +113,7 @@ window.Place = (() => {
   const parse = (text) => done(parseSteps(text));
   const build = (plan) => done(buildSteps(plan));
   function* parseSteps(text) {
-    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], climbs: [], catches: [], burn: [], rooms: [], lit: [], soft: [], mechs: [], uses: [], holds: [], plates: [] };
+    const plan = { version: null, field: null, materials: [], ground: null, flats: [], dips: [], parts: [], anchors: new Map(), matter: [], basins: [], flows: [], grates: [], climbs: [], catches: [], burn: [], rooms: [], lit: [], soft: [], dry: [], mechs: [], uses: [], holds: [], plates: [] };
     const byName = new Map();
     const fail = (n, why) => { throw new Error(`place line ${n + 1}: ${why}`); };
     const material = (name, n) => byName.get(name) ?? fail(n, `no material ${name}`);
@@ -336,6 +336,16 @@ window.Place = (() => {
           // place's, run on across its stones (render.js's wornWorld)
           plan.wear = { streak, pit, edge, moss };
           if (w[5] === "1") plan.wear.world = true;
+          // (the town, worn, 2026-12-23) or 2: the same weather, over each
+          // stone's own pattern (a city's brick, bands, megaliths)
+          if (w[5] === "2") { plan.wear.world = true; plan.wear.town = true; }
+          break;
+        }
+        case "dry": {
+          // (the town, worn) indoors: no rain, no moss there (drawn only)
+          if (w.length !== 7) bad("dry <x0> <y0> <z0> <x1> <y1> <z1>");
+          const v = ints(1, 6);
+          plan.dry.push([v.slice(0, 3), v.slice(3, 6)]);
           break;
         }
         default: bad(`unknown line ${w[0]}`);
