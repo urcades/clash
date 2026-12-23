@@ -6049,6 +6049,7 @@ const duelMain = (DM) => {
         return;
       }
       w.postMessage({ t: "stop", id: a.id });
+      if (a.heard) a.heard({ t: "error", message: "not this place" }); // (its text, if still wanted, fetched by the page)
     }
     if (!w) {
       // (no worker: built and drawn here at once, as before)

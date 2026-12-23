@@ -1052,19 +1052,23 @@ window.Net = (() => {
   // for a reconnect), then handed on with `plan` filled in, in order. A
   // fetch that fails closes the socket: the reconnect asks again.
   const plans = new Map(); // path → its text, or the fetch of it
-  const planText = (path) => {
+  // (`from`: the text's promise, where the place's worker is fetching it
+  // already: asked for once, as Chrome holds a second fetch of a file being
+  // cached for up to 20 s; if that fails it is fetched here)
+  const planText = (path, from = null) => {
     if (!plans.has(path)) {
-      const got = fetch(path).then((r) => { if (!r.ok) throw new Error(`${path}: ${r.status}`); return r.text(); });
+      const here = () => fetch(path).then((r) => { if (!r.ok) throw new Error(`${path}: ${r.status}`); return r.text(); });
+      const got = from ? from.catch(here) : here();
       plans.set(path, got);
       got.then((text) => plans.set(path, text), () => plans.delete(path));
     }
     return plans.get(path);
   };
-  function prefetchPlan(path) {
+  function prefetchPlan(path, from = null) {
     // Only a successful authoritative place frame can use this text. A
     // failed hint is evicted by planText so a later frame can retry.
     if (typeof path === "string" && /^\/place\/[a-z]+\.txt\?h=[0-9a-f]{16}$/.test(path) && typeof fetch === "function") {
-      return planText(path); // (its text, or the promise of it)
+      return planText(path, from); // (its text, or the promise of it)
     }
     return null;
   }

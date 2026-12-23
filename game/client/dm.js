@@ -253,23 +253,26 @@ window.Dm = (() => {
   const GHOST_AT = [30.5, 0, 30.5];
 
   // (Shellshock's arena loads sooner, 2026-12-23) The guns-only match's
-  // place asked for before the join is answered (`path`, CLASH_PLANS): its
-  // text (Net keeps it for the `place` frame) and the place's worker, which
-  // fetches it for itself and draws the chunks meanwhile. What the worker
+  // place asked for before the join is answered (`path`, CLASH_PLANS): the
+  // place's worker fetches its text, hands it here (Net keeps it for the
+  // `place` frame) and draws the chunks meanwhile. What the worker
   // says is kept (`said`) until the page takes it over (loadPlace in
   // main.js), if the server's place is this one. null where it can't be.
   const AHEAD_ID = 0; // (the worker's job; the page's own count from 1)
   let ahead = null;
   function lookAhead(path) {
     if (!path || typeof Worker !== "function" || !window.CLASH_WORKERS) return;
-    const text = window.Net?.prefetchPlan?.(path);
-    if (!text) return;
-    Promise.resolve(text).catch(() => {}); // (the `place` frame asks again)
     try {
-      const a = { id: AHEAD_ID, path, text, said: [], worker: new Worker(window.CLASH_WORKERS.place) };
-      a.worker.onmessage = (e) => { a.said.push(e.data); };
-      a.worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); a.dead = true; a.said.push({ t: "error", id: AHEAD_ID, message: "the worker failed" }); };
+      let got, lost;
+      const text = new Promise((ok, no) => { got = ok; lost = no; });
+      const a = { id: AHEAD_ID, path, text: null, said: [], worker: new Worker(window.CLASH_WORKERS.place) };
+      a.heard = (m) => { if (m.t === "text") got(m.text); else if (m.t === "error") lost(new Error(m.message)); }; // (still told once the page has taken the worker over)
+      a.worker.onmessage = (e) => { a.heard(e.data); if (e.data.t !== "text") a.said.push(e.data); };
+      a.worker.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); a.dead = true; a.heard({ t: "error", message: "the worker failed" }); a.said.push({ t: "error", id: AHEAD_ID, message: "the worker failed" }); };
       a.worker.postMessage({ t: "build", id: AHEAD_ID, path, lod: new URLSearchParams(window.location?.search || "").get("lod") !== "0", sharedQuads: true, focus: null });
+      a.text = window.Net?.prefetchPlan?.(path, text);
+      if (!a.text) { a.worker.terminate(); return; }
+      Promise.resolve(a.text).catch(() => {}); // (the `place` frame asks again)
       ahead = a;
     } catch { ahead = null; }
   }

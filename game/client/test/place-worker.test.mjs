@@ -191,6 +191,7 @@ test("a build asked by path fetches the plan itself, from where the page has sin
   w.post({ t: "focus", id: 0, at: [-150, -150], y: 0 });
   await new Promise((r) => setImmediate(r));
   w.drain();
+  assert.deepEqual({ ...w.messages[0] }, { t: "text", id: 0, text: plan });
   assert.equal(w.messages.at(-1).digest, b.digest);
   const by = (list) => new Map(list.map((c) => [c.key, c])), came = w.messages.flatMap((m) => m.chunks || []);
   assert.deepEqual(by(came), by(loadAll(false, true)));
