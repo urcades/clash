@@ -30565,12 +30565,13 @@ mod apply_tests {
     /// a run at the seeded knobs (rolls 850, 1000, 1150: the sword light's,
     /// then the sword heavy's, in ms). (Written as example F, "an edge
     /// sticks in wood" for at least 100 ms; on the round shield it is held
-    /// 10 to 70 ms, so F is shown on the buckler since stage 3D-3b, and
+    /// 14 to 95 ms (recorded again with the reworked swings, 2026-12-23;
+    /// 10 to 70 before), so F is shown on the buckler since stage 3D-3b, and
     /// this pins what the round shield does. Restated in the marked
     /// commit, pending the owner's table.)
     #[test]
     fn shield_example_the_round_shield_holds_an_edge_for_a_moment() {
-        const BITES: [(i32, i32, i32); 3] = [(850, 10, 52), (1000, 12, 61), (1150, 14, 70)];
+        const BITES: [(i32, i32, i32); 3] = [(850, 14, 70), (1000, 16, 83), (1150, 19, 95)];
         for (roll, light, heavy) in BITES {
             for (blow, bite) in [("sword-light", light), ("sword-heavy", heavy)] {
                 let c = shield_reply(&format!("{blow}-on-round"), roll)
@@ -30693,13 +30694,14 @@ mod apply_tests {
     /// one guard row: more than the kite's blow alone loads it, by what is
     /// left of the round's. The loads are literals recorded from a run at
     /// the seeded knobs (rolls 850, 1000, 1150: the round's blow alone, the
-    /// kite's alone, both), so a change to the drain or the load fails here.
+    /// kite's alone, both; recorded again with the reworked swings,
+    /// 2026-12-23), so a change to the drain or the load fails here.
     #[test]
     fn shield_example_two_shields_share_one_load() {
         const LOADS: [(i32, i64, i64, i64); 3] = [
-            (850, 228_840, 250_835, 279_675),
-            (1000, 269_224, 295_100, 364_324),
-            (1150, 309_607, 339_365, 448_972),
+            (850, 306_303, 346_942, 453_245),
+            (1000, 360_357, 408_168, 568_525),
+            (1150, 414_410, 469_393, 683_803),
         ];
         let (round, kite) = (
             "sword-heavy-on-the-pair-round",
@@ -30795,11 +30797,12 @@ mod apply_tests {
     /// the two at least; on the kite's iron the bite is 0; and no recorded
     /// shield line bites half a second at any roll. The sword light's bites
     /// are literals recorded from a run at the seeded knobs and the 5 mm
-    /// board (rolls 850, 1000, 1150), so a bite falling toward the 100 ms
-    /// floor fails here.
+    /// board (rolls 850, 1000, 1150; recorded again with the reworked
+    /// swings, 2026-12-23: the slash comes in faster and sticks longer), so
+    /// a bite falling toward the 100 ms floor fails here.
     #[test]
     fn buckler_example_an_edge_sticks_in_the_bucklers_wood() {
-        const LIGHT_BITES: [(i32, i32); 3] = [(850, 118), (1000, 139), (1150, 160)];
+        const LIGHT_BITES: [(i32, i32); 3] = [(850, 154), (1000, 181), (1150, 208)];
         for roll in ROLLS {
             let mut stopped = 0;
             for blow in ["sword-light", "sword-heavy"] {
@@ -32330,43 +32333,45 @@ mod apply_tests {
         // (each organ its own material, Ed's "Re-record them" 2026-12-17:
         // re-recorded by the printer; with the old organ rows back every
         // one is as before)
+        // (the melee swings reworked, owner's word 2026-12-23: the player's
+        // lines recorded again, so what they reply: by the printer)
         let want: &[(&str, u64)] = &[
-            ("sword-light|0 850", 0x6abf367422b40406),
-            ("sword-light|0 1000", 0x9823bc814c4da862),
-            ("sword-light|0 1150", 0x31eb12116b7cfb0b),
-            ("sword-light|0.5 850", 0xe3e23721f8d16e40),
-            ("sword-light|0.5 1000", 0x00a9aba6501b43f3),
-            ("sword-light|0.5 1150", 0x9347dacdf1a27b53),
-            ("sword-heavy|0 850", 0x98d3282e00e910be),
-            ("sword-heavy|0 1000", 0x4d56fe5a14762774),
-            ("sword-heavy|0 1150", 0xf690d14e89dbdb4b),
-            ("sword-heavy|0.5 850", 0x2ac21de3da4c4704),
-            ("sword-heavy|0.5 1000", 0x70b634c850f885a9),
-            ("sword-heavy|0.5 1150", 0x7542bc804fb0b0b5),
+            ("sword-light|0 850", 0xb15f6c25517f3c7d),
+            ("sword-light|0 1000", 0x3a39259b85be51d5),
+            ("sword-light|0 1150", 0xe0ca7585d91743f2),
+            ("sword-light|0.5 850", 0xd2119d84cc954327),
+            ("sword-light|0.5 1000", 0xdc09956a783f2b4c),
+            ("sword-light|0.5 1150", 0xb4920c538984df73),
+            ("sword-heavy|0 850", 0xbd5ffd608bb81e16),
+            ("sword-heavy|0 1000", 0xb93939db650a2929),
+            ("sword-heavy|0 1150", 0x05f3d88404140641),
+            ("sword-heavy|0.5 850", 0x9ef1fcd9f8bbf60a),
+            ("sword-heavy|0.5 1000", 0xbf0c84b969c1faa9),
+            ("sword-heavy|0.5 1150", 0x3388b3b152712b28),
             ("spear-light|0 850", 0xb2c8623f6899e9a9),
             ("spear-light|0 1000", 0x72b9e4c7380dcdf0),
             ("spear-light|0 1150", 0xe656895a6914a640),
-            ("spear-light|0.5 850", 0x12e83920c05b626f),
-            ("spear-light|0.5 1000", 0x730a7baa4de714b6),
-            ("spear-light|0.5 1150", 0xfba64fb4a415ac36),
-            ("dagger-light|0 850", 0x9528c32fe51b6ae5),
-            ("dagger-light|0 1000", 0x20992ac58417b24f),
-            ("dagger-light|0 1150", 0x5f6081cededecd0d),
-            ("dagger-light|0.5 850", 0x7bd8be2b198af9ec),
-            ("dagger-light|0.5 1000", 0x31c0ee307e733c26),
-            ("dagger-light|0.5 1150", 0xdc59628c67a8a454),
-            ("mace-light-2h|0 850", 0x45a823ba269747ec),
-            ("mace-light-2h|0 1000", 0x4a1b21373ce18b5c),
-            ("mace-light-2h|0 1150", 0xca9a4e19c2588c34),
-            ("mace-light-2h|0.5 850", 0x6db06d6d4b5029a2),
-            ("mace-light-2h|0.5 1000", 0xda600cc6853201e6),
-            ("mace-light-2h|0.5 1150", 0x024baaea3d90cb0d),
-            ("sword-light-left|0 850", 0x6abf367422b40406),
-            ("sword-light-left|0 1000", 0x9823bc814c4da862),
-            ("sword-light-left|0 1150", 0x31eb12116b7cfb0b),
-            ("sword-light-left|0.5 850", 0xe3e23721f8d16e40),
-            ("sword-light-left|0.5 1000", 0x00a9aba6501b43f3),
-            ("sword-light-left|0.5 1150", 0x9347dacdf1a27b53),
+            ("spear-light|0.5 850", 0xfc909edb2e0af073),
+            ("spear-light|0.5 1000", 0x7552d427199d64a8),
+            ("spear-light|0.5 1150", 0x107b303a02b20a96),
+            ("dagger-light|0 850", 0x771e519957aba6d1),
+            ("dagger-light|0 1000", 0x6f9bbc0b47832893),
+            ("dagger-light|0 1150", 0x2d7a3fc0b378f591),
+            ("dagger-light|0.5 850", 0xd05231222dea1c8e),
+            ("dagger-light|0.5 1000", 0x897fb66362e09498),
+            ("dagger-light|0.5 1150", 0x8725bc4af4df8722),
+            ("mace-light-2h|0 850", 0x69f53b3ac4f98907),
+            ("mace-light-2h|0 1000", 0x392ab1445b755a69),
+            ("mace-light-2h|0 1150", 0x5de2b68a0f229261),
+            ("mace-light-2h|0.5 850", 0x12b35bd88c04ca68),
+            ("mace-light-2h|0.5 1000", 0x4a1b21373ce18b5c),
+            ("mace-light-2h|0.5 1150", 0x0241331e5f6dcc6f),
+            ("sword-light-left|0 850", 0xb15f6c25517f3c7d),
+            ("sword-light-left|0 1000", 0x3a39259b85be51d5),
+            ("sword-light-left|0 1150", 0xe0ca7585d91743f2),
+            ("sword-light-left|0.5 850", 0xd2119d84cc954327),
+            ("sword-light-left|0.5 1000", 0xdc09956a783f2b4c),
+            ("sword-light-left|0.5 1150", 0xb4920c538984df73),
             ("fist-light|0 850", 0x0219c426a3614975),
             ("fist-light|0 1000", 0xfad657759768ba88),
             ("fist-light|0 1150", 0x272b6dc4694e0391),
@@ -33920,7 +33925,8 @@ mod apply_tests {
     /// were recorded from that code by [`print_no_weapon_digests`]; 64
     /// re-recorded by it for the cords on the owner's word, 2026-12-17:
     /// tendons in the forearm and leg are tougher than the muscle they
-    /// were); and
+    /// were; then the player's own lines, recorded again with the reworked
+    /// melee swings, 2026-12-23); and
     /// per fixture exactly as many cases meet a weapon as did then, so no
     /// line moves between the two sets unseen.
     #[test]
@@ -34049,7 +34055,9 @@ mod apply_tests {
     /// leaving it whole rather than crushing it (the owner's "the bone
     /// should hold"; with the old crush back, all are as recorded). Then
     /// 2127 entries re-recorded for `strike.bind` 200 → 45 (the owner's "Full drop",
-    /// 2026-12-15; nothing else changed).
+    /// 2026-12-15; nothing else changed). Then the player's own lines'
+    /// entries (the melee swings reworked and those lines recorded again,
+    /// owner's word, 2026-12-23).
     #[test]
     fn every_recorded_case_replies_as_before_shields() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -34395,42 +34403,42 @@ mod apply_tests {
     /// fingerprints re-recorded by the printer; with the old organ rows back
     /// every case replies as recorded.
     const NO_WEAPON_DIGESTS: &str = "
-6abf367422b40406 player-strike-lines|sword-light|0|850
-9823bc814c4da862 player-strike-lines|sword-light|0|1000
-31eb12116b7cfb0b player-strike-lines|sword-light|0|1150
-e3e23721f8d16e40 player-strike-lines|sword-light|0.5|850
-00a9aba6501b43f3 player-strike-lines|sword-light|0.5|1000
-9347dacdf1a27b53 player-strike-lines|sword-light|0.5|1150
-98d3282e00e910be player-strike-lines|sword-heavy|0|850
-4d56fe5a14762774 player-strike-lines|sword-heavy|0|1000
-f690d14e89dbdb4b player-strike-lines|sword-heavy|0|1150
-2ac21de3da4c4704 player-strike-lines|sword-heavy|0.5|850
-70b634c850f885a9 player-strike-lines|sword-heavy|0.5|1000
-7542bc804fb0b0b5 player-strike-lines|sword-heavy|0.5|1150
+b15f6c25517f3c7d player-strike-lines|sword-light|0|850
+3a39259b85be51d5 player-strike-lines|sword-light|0|1000
+e0ca7585d91743f2 player-strike-lines|sword-light|0|1150
+d2119d84cc954327 player-strike-lines|sword-light|0.5|850
+dc09956a783f2b4c player-strike-lines|sword-light|0.5|1000
+b4920c538984df73 player-strike-lines|sword-light|0.5|1150
+bd5ffd608bb81e16 player-strike-lines|sword-heavy|0|850
+b93939db650a2929 player-strike-lines|sword-heavy|0|1000
+05f3d88404140641 player-strike-lines|sword-heavy|0|1150
+9ef1fcd9f8bbf60a player-strike-lines|sword-heavy|0.5|850
+bf0c84b969c1faa9 player-strike-lines|sword-heavy|0.5|1000
+3388b3b152712b28 player-strike-lines|sword-heavy|0.5|1150
 b2c8623f6899e9a9 player-strike-lines|spear-light|0|850
 72b9e4c7380dcdf0 player-strike-lines|spear-light|0|1000
 e656895a6914a640 player-strike-lines|spear-light|0|1150
-12e83920c05b626f player-strike-lines|spear-light|0.5|850
-730a7baa4de714b6 player-strike-lines|spear-light|0.5|1000
-fba64fb4a415ac36 player-strike-lines|spear-light|0.5|1150
-9528c32fe51b6ae5 player-strike-lines|dagger-light|0|850
-20992ac58417b24f player-strike-lines|dagger-light|0|1000
-5f6081cededecd0d player-strike-lines|dagger-light|0|1150
-7bd8be2b198af9ec player-strike-lines|dagger-light|0.5|850
-31c0ee307e733c26 player-strike-lines|dagger-light|0.5|1000
-dc59628c67a8a454 player-strike-lines|dagger-light|0.5|1150
-45a823ba269747ec player-strike-lines|mace-light-2h|0|850
-4a1b21373ce18b5c player-strike-lines|mace-light-2h|0|1000
-ca9a4e19c2588c34 player-strike-lines|mace-light-2h|0|1150
-6db06d6d4b5029a2 player-strike-lines|mace-light-2h|0.5|850
-da600cc6853201e6 player-strike-lines|mace-light-2h|0.5|1000
-024baaea3d90cb0d player-strike-lines|mace-light-2h|0.5|1150
-6abf367422b40406 player-strike-lines|sword-light-left|0|850
-9823bc814c4da862 player-strike-lines|sword-light-left|0|1000
-31eb12116b7cfb0b player-strike-lines|sword-light-left|0|1150
-e3e23721f8d16e40 player-strike-lines|sword-light-left|0.5|850
-00a9aba6501b43f3 player-strike-lines|sword-light-left|0.5|1000
-9347dacdf1a27b53 player-strike-lines|sword-light-left|0.5|1150
+fc909edb2e0af073 player-strike-lines|spear-light|0.5|850
+7552d427199d64a8 player-strike-lines|spear-light|0.5|1000
+107b303a02b20a96 player-strike-lines|spear-light|0.5|1150
+771e519957aba6d1 player-strike-lines|dagger-light|0|850
+6f9bbc0b47832893 player-strike-lines|dagger-light|0|1000
+2d7a3fc0b378f591 player-strike-lines|dagger-light|0|1150
+d05231222dea1c8e player-strike-lines|dagger-light|0.5|850
+897fb66362e09498 player-strike-lines|dagger-light|0.5|1000
+8725bc4af4df8722 player-strike-lines|dagger-light|0.5|1150
+69f53b3ac4f98907 player-strike-lines|mace-light-2h|0|850
+392ab1445b755a69 player-strike-lines|mace-light-2h|0|1000
+5de2b68a0f229261 player-strike-lines|mace-light-2h|0|1150
+12b35bd88c04ca68 player-strike-lines|mace-light-2h|0.5|850
+4a1b21373ce18b5c player-strike-lines|mace-light-2h|0.5|1000
+0241331e5f6dcc6f player-strike-lines|mace-light-2h|0.5|1150
+b15f6c25517f3c7d player-strike-lines|sword-light-left|0|850
+3a39259b85be51d5 player-strike-lines|sword-light-left|0|1000
+e0ca7585d91743f2 player-strike-lines|sword-light-left|0|1150
+d2119d84cc954327 player-strike-lines|sword-light-left|0.5|850
+dc09956a783f2b4c player-strike-lines|sword-light-left|0.5|1000
+b4920c538984df73 player-strike-lines|sword-light-left|0.5|1150
 0219c426a3614975 player-strike-lines|fist-light|0|850
 fad657759768ba88 player-strike-lines|fist-light|0|1000
 272b6dc4694e0391 player-strike-lines|fist-light|0|1150
