@@ -1295,6 +1295,9 @@ for y0, n, rise, zs in ((G, 12, 0.175, 209.1), (F1, 10, 0.175, 209.66)):
     if y0 == G:                                                     # posts under the landing
         for x in (SX0 + 0.08, SXM, SX1 - 0.08):
             box("timber", x - 0.07, G, e + 0.02, x + 0.07, yl - 0.2, e + 0.16)
+    q = yl + 1.7                                                    # a sconce by the landing's window
+    box("iron", SX1 - 0.32, q - 0.04, KZ - 0.16, SX1 - 0.2, q, KZ)
+    candle(SX1 - 0.26, q, KZ - 0.11, True)
 # the wells' rails on the two upper floors
 rail(SX1 + 0.02, 209.7, SX1 + 0.02, KZ, F1, (True, False))
 rail(SX1 + 0.02, 209.66, SX1 + 0.02, KZ, F2, (True, False))
