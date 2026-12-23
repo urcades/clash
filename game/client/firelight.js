@@ -5,7 +5,7 @@
 // shadows.
 //
 //   FireLight.lamps(b) → the place's lamps: [{ name, p (m), out ([x, z],
-//     the way the wall faces), kind ("lamp" | "candle") }], from its
+//     the way the wall faces), kind ("lamp" | "candle" | "brazier" | "hearth") }], from its
 //     `lamp-*` anchors (the anchor's height is the flame's, not the
 //     ground's). The ring's torches in sconces (game/models/ring.txt); the
 //     browser lights them at dusk and puts them out by day (the server
@@ -48,6 +48,10 @@ window.FireLight = (() => {
   // brazier or a beacon: a fire bowl's wide pool, burning day and night
   // (at `day` of its strength by day, all of it once the lamps are lit)
   const BRAZIER = { power: 5.5, reach: 24, day: 0.4 };
+  // (the inn, 2026-12-23: "the fireplace ... to meaningfully counteract
+  // cold") a hearth indoors: nearly a brazier's fire, day and night alike,
+  // its reach a room's (`hearth-*`; Cold.heat warms a body by its power)
+  const HEARTH = { power: 5, reach: 14 };
   // (Shellshock) a gun's muzzle flash: a white-yellow burst, no flicker,
   // its strength × the shot's own (0..1: Main's muzzleFlash, by the round's
   // energy and the flash's fade)
@@ -64,7 +68,7 @@ window.FireLight = (() => {
   const GROUP = 0.01; // m: a light's key is its place to this
   // (fix 2, 2026-12-09) each kind's flame as a ball (radius, m): its
   // shadows' penumbra (the renderer's soft flame shadows)
-  const SIZE = { muzzle: 0.05, torch: 0.08, lamp: 0.08, candle: 0.05, brazier: 0.3, hot: 0.03, body: 0.25, block: 0.15, blockMost: 0.4 };
+  const SIZE = { muzzle: 0.05, torch: 0.08, lamp: 0.08, candle: 0.05, brazier: 0.3, hearth: 0.3, hot: 0.03, body: 0.25, block: 0.15, blockMost: 0.4 };
 
   const lampCache = new WeakMap();
   function lamps(b) {
@@ -72,7 +76,7 @@ window.FireLight = (() => {
     if (lampCache.has(b)) return lampCache.get(b);
     const out = [];
     for (const [name, a] of b.anchors) {
-      const kind = name.startsWith("lamp-") ? "lamp" : name.startsWith("candle-") ? "candle" : name.startsWith("brazier-") ? "brazier" : null;
+      const kind = name.startsWith("lamp-") ? "lamp" : name.startsWith("candle-") ? "candle" : name.startsWith("brazier-") ? "brazier" : name.startsWith("hearth-") ? "hearth" : null;
       if (!kind) continue;
       const yaw = a[3] / 1000;
       out.push({ name, p: [a[0] / 1000, a[1] / 1000, a[2] / 1000], out: kind === "lamp" ? [Math.sin(yaw), Math.cos(yaw)] : [0, 0], kind });
@@ -151,6 +155,7 @@ window.FireLight = (() => {
     // the place's lamps, by the hour (the candles day and night)
     for (const l of lampList || []) {
       if (l.kind === "brazier") out.push(light(l.p, FLAME, BRAZIER.power * Math.max(BRAZIER.day, share), BRAZIER.reach, t, l.name, null, "brazier"));
+      else if (l.kind === "hearth") out.push(light(l.p, FLAME, HEARTH.power, HEARTH.reach, t, l.name, null, "hearth"));
       else if (l.kind === "candle") out.push(light(l.p, CANDLE_RGB, CANDLE.power * Math.max(CANDLE.day, share), CANDLE.reach, t, l.name, null, "candle"));
       else if (share > 0) out.push(light([l.p[0] + l.out[0] * LAMP.off, l.p[1], l.p[2] + l.out[1] * LAMP.off], FLAME, LAMP.power * share * (l.n || 1), l.reach || LAMP.reach, t, l.name, null, "lamp"));
       else continue;
@@ -160,5 +165,5 @@ window.FireLight = (() => {
     return out.length > MOST ? out.slice(0, MOST) : out;
   }
 
-  return { lamps, wicks, lampShare, gather, flicker, SIZE, FLAME, HOT, TORCH, LAMP, HOT_METAL, MUZZLE, MUZZLE_RGB, BODY, BLOCK, LAMP_LIT, CANDLE, CANDLE_RGB, BRAZIER };
+  return { lamps, wicks, lampShare, gather, flicker, SIZE, FLAME, HOT, TORCH, LAMP, HOT_METAL, MUZZLE, MUZZLE_RGB, BODY, BLOCK, LAMP_LIT, CANDLE, CANDLE_RGB, BRAZIER, HEARTH };
 })();
