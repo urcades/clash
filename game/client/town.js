@@ -44,6 +44,14 @@ window.Town = (() => {
   const SHOP_OUTFITS = ["peasant", "chiton", "nomad", "druid"];
   const DYES = ["madder", "woad", "weld", "green", "linen", "black", "murrey", "russet"];
 
+  // (the rest are drawn) form 1: a woman
+  const KEEPER_LOOKS = {
+    "keeper-smith": { outfit: "peasant", dye: "russet" },
+    "keeper-inn": { form: 1, outfit: "peasant", dye: "murrey", trim: "linen" },
+    "keeper-inn-barkeep": { outfit: "peasant", dye: "green", trim: "linen" },
+    "keeper-inn-cook": { form: 1, outfit: "peasant", dye: "linen", trim: "madder" },
+  };
+
   function rng(seed) {
     let s = (Number(seed) >>> 0) || 1;
     return () => { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; };
@@ -104,7 +112,7 @@ window.Town = (() => {
       dye: DYES[Math.floor(R() * DYES.length)], trim: DYES[Math.floor(R() * DYES.length)],
       pace: PACE[0] + R() * (PACE[1] - PACE[0]), ...f,
     });
-    for (const k of P.keepers) add({ kind: "keeper", name: k.name, x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(k.name === "keeper-smith" ? { outfit: "peasant", dye: "russet" } : {}) });
+    for (const k of P.keepers) add({ kind: "keeper", name: k.name, x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(KEEPER_LOOKS[k.name] || {}) });
     // a browser per shop, two in the biggest (the Hall)
     const shops = P.shops.slice().sort((a, b) => b.length - a.length);
     shops.forEach((shop, n) => {

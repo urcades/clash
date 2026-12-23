@@ -78,9 +78,12 @@ const MEADOW: &str = include_str!("../models/meadow.txt");
 /// tools/tower-pit.py; tools/tower-city.mjs carves its basin). (2026-12-20)
 /// The Shooting Gallery, the crews' night gun yard in the Rag Warren
 /// (`tower-gallery.txt`, written by tools/tower-gallery.py;
-/// tools/tower-city.mjs carves its block).
+/// tools/tower-city.mjs carves its block). (2026-12-23) The inn on Hall
+/// Square (`tower-inn.txt`, written by tools/tower-inn.py;
+/// tools/tower-city.mjs clears its ground); last, so its mechanisms come
+/// after the ones already kept.
 pub const TOWER_FILE: &str = "game/models/tower.txt";
-const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-gallery.txt"));
+const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-gallery.txt"), include_str!("../models/tower-inn.txt"));
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range, (Shellshock) the yard, (beasts) the

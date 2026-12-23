@@ -175,6 +175,21 @@ carve(PIT);
 const GALLERY = { x0: -250, x1: -114, y0: 0, y1: 400, z0: -306 + TZ, z1: -194 + TZ };
 const inGallery = (x, z) => x > GALLERY.x0 && x < GALLERY.x1 && z > GALLERY.z0 && z < GALLERY.z1;
 carve(GALLERY);
+// (2026-12-23: the inn "expanded in size by 2 or 3 times", "2 or 3
+// distinct floors") the inn on Hall Square is its own model now
+// (tools/tower-inn.py): the old one and what stood under the aqueduct
+// behind it carved out, the street's ground and the aqueduct kept but for
+// the hearth cut in its pier. Its eaves' and front's reach beyond the walls
+// is cleared above the paving.
+const INN = [
+  { x0: -38.35, x1: -16.5, y0: 0, y1: 60, z0: 196.2, z1: 207.8 }, // the range along the quay
+  { x0: -38.35, x1: -27.5, y0: 0, y1: 60, z0: 207.8, z1: 214.35 }, // the range behind the buyer
+  { x0: -38.8, x1: -14.6, y0: 0.17, y1: 60, z0: 195.3, z1: 207.8 },
+  { x0: -38.8, x1: -27.5, y0: 0.17, y1: 60, z0: 207.8, z1: 214.8 },
+].map((v) => ({ ...v, z0: v.z0 + TZ, z1: v.z1 + TZ }));
+const inInn = (x, z) => INN.some((v) => x > v.x0 && x < v.x1 && z > v.z0 && z < v.z1);
+for (const v of INN) carve(v, (b) => b.src === "aqstone");
+carve({ x0: -35.6, x1: -33.7, y0: 0, y1: 1.9, z0: 204.55 + TZ, z1: 206.45 + TZ }, (b) => b.src !== "aqstone");
 // the wicket door in the portal's bronze doors (zf = TZ + PORTAL)
 { const zf = TZ + PORTAL, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
 
@@ -309,7 +324,7 @@ for (const l of lines) out.push(l);
 // the Tower precinct's fire bowls and beacons (brazier-*: wide, day and night)
 let lamps = 0;
 for (const [x, y, z, kind] of B.lights) {
-  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z) || inPit(x, z) || inGallery(x, z)) continue;
+  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z) || inPit(x, z) || inGallery(x, z) || inInn(x, z)) continue;
   // (Ed 2026-12-18: "a gradient of grandiosity to decrepit presentation as
   // the tower is scaled") past floor 1 (y > 150 m) a lamp is a guttering
   // candle's light: dim, short, the murk kept
@@ -323,11 +338,13 @@ for (const [x, y, z, kind] of B.lights) {
 const slug = (name) => name.replace(/^The /, "").replace(/[^A-Za-z]+/g, "-").toLowerCase();
 const yawOf = (dx, dz) => Math.round(Math.atan2(-dx, -dz) * 1000); // facing [dx, dz] (yaw 0 faces -z)
 for (const [kind, name, x, z] of B.spots || []) {
+  if (name === "The inn") continue; // (tower-inn.txt's)
   const r = (B.interiors || []).find((q) => q.name === name);
   out.push(`anchor ${kind}-${slug(name)} ${mm(x)} 150 ${mm(z - TZ)} ${r ? yawOf(r.out[0], r.out[1]) : 0}`);
 }
 let browse = 0;
 for (const r of B.interiors || []) {
+  if (r.name === "The inn") continue;
   const alongX = r.out[1] !== 0, len = alongX ? r.x1 - r.x0 : r.z1 - r.z0;
   for (const f of r.name === "The Hall" ? [0.35, 0.5, 0.65] : [0.5]) {
     // inside, a step in from the door side, at the counter's front
