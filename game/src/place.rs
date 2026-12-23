@@ -80,10 +80,12 @@ const MEADOW: &str = include_str!("../models/meadow.txt");
 /// (`tower-gallery.txt`, written by tools/tower-gallery.py;
 /// tools/tower-city.mjs carves its block). (2026-12-23) The inn on Hall
 /// Square (`tower-inn.txt`, written by tools/tower-inn.py;
-/// tools/tower-city.mjs clears its ground); last, so its mechanisms come
-/// after the ones already kept.
+/// tools/tower-city.mjs clears its ground); after the others, so its
+/// mechanisms come after the ones already kept. (2026-12-23) The town's wear
+/// and ornament (`tower-worn.txt`, written by tools/tower-worn.py from the
+/// other files' walls); last, so no block already kept changes its number.
 pub const TOWER_FILE: &str = "game/models/tower.txt";
-const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-gallery.txt"), include_str!("../models/tower-inn.txt"));
+const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-gallery.txt"), include_str!("../models/tower-inn.txt"), include_str!("../models/tower-worn.txt"));
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range, (Shellshock) the yard, (beasts) the
@@ -673,6 +675,10 @@ pub fn parse(text: &str) -> Result<Plan, String> {
             // (the yard, worn) paint only: the client draws it, the server has no use for it
             "wear" => {
                 ints(1, 4)?;
+            }
+            // (the town, worn) indoors, where the page draws no weather
+            "dry" => {
+                ints(1, 6)?;
             }
             "flat" => plan.flats.push(ints(1, 6)?.try_into().unwrap()),
             "dip" => plan.dips.push(ints(1, 6)?.try_into().unwrap()),
@@ -1701,7 +1707,7 @@ mod tests {
         let mid = b.anchor("pit-middle").unwrap();
         assert_eq!(b.ground_at(mid[0], mid[2], 0), Some(-8600), "the ring's floor in the Pit");
         assert_eq!(b.ground_at(mid[0], mid[2] - 30_000, 0).map(|y| (-8600..0).contains(&y)), Some(true), "a terrace down into it");
-        assert_eq!(b.ground_at(mid[0] - 30_000, mid[2] + 70_000, 500), Some(0), "the street north of it");
+        assert_eq!(b.ground_at(mid[0] - 27_000, mid[2] + 70_000, 500), Some(0), "the street north of it");
         let start = b.anchor("pit-start").unwrap();
         assert_eq!(b.standing_top(start[0], start[2], 2000), 50, "New Game's start on the Pit's north rim");
         let clone = b.anchor("clone").unwrap();

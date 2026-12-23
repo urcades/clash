@@ -6075,7 +6075,7 @@ const duelMain = (DM) => {
   // come from the place's worker, placeLoadFrame)
   function usePlace(b, meshes = Place.mesh(b)) {
     Place.use(b);
-    Render.setPlace(renderer, meshes, b.plan.materials, b.field, b.plan.wear && { ...b.plan.wear, groundCount: b.groundCount }, lodOf(b));
+    Render.setPlace(renderer, meshes, b.plan.materials, b.field, b.plan.wear && { ...b.plan.wear, dry: b.plan.dry, groundCount: b.groundCount }, lodOf(b));
     skyMap = Sky.map(b);
     Render.setSkyMap(renderer, skyMap);
     placeBuilt = b;
@@ -6319,7 +6319,7 @@ const duelMain = (DM) => {
       // (drawn here instead: at once once built)
       console.warn("place worker:", m.message);
       L.failed = true; L.came.length = 0;
-      if (L.b) { L.done = true; Render.setPlace(renderer, Place.mesh(L.b), L.b.plan.materials, L.b.field, L.b.plan.wear && { ...L.b.plan.wear, groundCount: L.b.groundCount }, lodOf(L.b)); }
+      if (L.b) { L.done = true; Render.setPlace(renderer, Place.mesh(L.b), L.b.plan.materials, L.b.field, L.b.plan.wear && { ...L.b.plan.wear, dry: L.b.plan.dry, groundCount: L.b.groundCount }, lodOf(L.b)); }
     }
   }
   // a frame of the load: the place built on a slice, then the chunks
