@@ -158,7 +158,7 @@ pub const KNOBS: &[Knob] = &[
     // drops per second
     knob("blood.min_rate", 10000, 0, 100000),
     // the most painted cells the place's faces and the field's walls keep
-    knob("blood.max_cells", 60000000, 0, 120000000),
+    knob("blood.max_cells", 120000000, 0, 120000000),
     // (bodies, slice 3: blood in the world) read by the browser only: how
     // often a full wet cell on a side face runs a cell down (ms), how long
     // blood hangs under an underside before it drips (ms), how old blood
@@ -1948,7 +1948,7 @@ mod tests {
         assert_eq!(get("blood.drip"), 5000);
         assert_eq!(get("blood.max_drops"), 3000000);
         assert_eq!(get("blood.min_rate"), 10000);
-        assert_eq!(get("blood.max_cells"), 60000000);
+        assert_eq!(get("blood.max_cells"), 120000000);
         assert_eq!(get("clone.evade"), 1000);
         assert_eq!(get("clone.evade_range_mm"), 1800000);
     }
