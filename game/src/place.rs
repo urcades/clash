@@ -50,9 +50,10 @@ const RANGE: &str = include_str!("../models/range.txt");
 /// (`game/models/yard-wheel.txt`, written by tools/yard-wheel.py), a round
 /// keep amid rings out to the Tower's arched wall, then the wall and the
 /// torn ceiling round it and the `tower-floor` anchor the page draws the
-/// land and the drum by (`yard-floor.txt`, written by tools/yard-floor.py).
+/// land and the drum by (`yard-floor.txt`, written by tools/yard-floor.py),
+/// then its statues (`yard-statues.txt`, written by tools/wheel-statues.py).
 pub const YARD_FILE: &str = "game/models/yard-wheel.txt";
-const YARD: &str = concat!(include_str!("../models/yard-wheel.txt"), include_str!("../models/yard-floor.txt"));
+const YARD: &str = concat!(include_str!("../models/yard-wheel.txt"), include_str!("../models/yard-floor.txt"), include_str!("../models/yard-statues.txt"));
 
 /// (The Tower's world, 2026-12-19) the Mausoleum (`game/models/crypt.txt`,
 /// written by tools/crypt-floor.py): the second melee deathmatch floor,
@@ -1722,20 +1723,24 @@ mod tests {
     fn the_yard_builds_with_its_levels_and_spawns() {
         let b = parse(YARD).and_then(build).unwrap();
         println!("the yard: {} blocks", b.blocks.len());
+        // (2026-12-23) its paving is worn: a slab lies up to 100 mm off its level
+        let near = |y: i32, level: i32, what: &str| assert!((y - level).abs() <= 100, "{what}: {y}, not about {level}");
         for i in 1..=20 {
             let a = b.anchor(&format!("gun-spawn-{i}")).unwrap();
-            assert_eq!(b.standing_top(a[0], a[2], a[1] + 1000), 3000, "gun-spawn-{i} stands on a deck");
+            near(b.standing_top(a[0], a[2], a[1] + 1000), 3000, &format!("gun-spawn-{i} stands on a deck"));
         }
         for i in 1..=4 {
             let a = b.anchor(&format!("prize-{i}")).unwrap();
-            assert_eq!(b.standing_top(a[0], a[2], a[1] + 1000), 3000, "prize-{i} on its perch's tip");
+            near(b.standing_top(a[0], a[2], a[1] + 1000), 3000, &format!("prize-{i} on its perch's tip"));
         }
-        assert_eq!(b.standing_top(50_000, 0, 1000), 0, "the field");
-        assert_eq!(b.standing_top(-25_000, 8_000, 1000), -3500, "the sunk garden");
-        assert_eq!(b.standing_top(0, 25_000, 4000), 3000, "a bridge over it");
-        assert_eq!(b.standing_top(0, -35_000, 4000), 3000, "the cloister's deck");
-        assert_eq!(b.ground_at(-35_000, 0, 2000), Some(0), "the covered walk under it");
-        assert_eq!(b.standing_top(64_500, 0, 5000), 1500, "the third of the steps up to the gallery");
+        near(b.standing_top(50_000, 0, 1000), 0, "the field");
+        // (its soil lies in low mounds, up to 200 mm over its level)
+        let soil = b.standing_top(-27_000, 5_000, 1000);
+        assert!((-3500..=-3300).contains(&soil), "the sunk garden: {soil}");
+        near(b.standing_top(0, 25_000, 4000), 3000, "a bridge over it");
+        near(b.standing_top(0, -35_000, 4000), 3000, "the cloister's deck");
+        near(b.ground_at(-35_000, 0, 2000).unwrap(), 0, "the covered walk under it");
+        near(b.standing_top(64_500, 1_500, 5000), 1500, "halfway up the great steps to the gallery");
         assert_eq!(b.standing_top(-72_000, 0, 5000), b.plan.field[1] + 1000, "a gap in the gallery: the spikes far below");
         // (2026-12-21) by the gap's edge too: its 4 m ground cell was cut
         // there, and a body fallen to the field's bottom was held up onto
@@ -1743,8 +1748,8 @@ mod tests {
         assert_eq!(b.standing_top(-74_500, 2_500, 5000), b.plan.field[1] + 1000, "by a gap's edge: the spikes far below");
         let fallen = hold(&b, [-74_500, b.plan.field[1], 2_500], None, 0);
         assert!(fallen[1] <= b.plan.field[1] + 1000, "a fall through a gap stays at the bottom: {fallen:?}");
-        assert_eq!(b.ground_at(8_000, -6_000, 8000), Some(3000), "inside the keep, on the plinth");
-        assert_eq!(b.ground_at(8_000, 6_000, 14_000), Some(9000), "the keep's second storey");
+        near(b.ground_at(8_000, -6_000, 8000).unwrap(), 3000, "inside the keep, on the plinth");
+        near(b.ground_at(8_000, 6_000, 14_000).unwrap(), 9000, "the keep's second storey");
         assert_eq!(b.ground_at(12_000, 2_000, 40_000), Some(33_000), "the keep's first roof");
     }
 
