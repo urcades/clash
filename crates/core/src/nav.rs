@@ -563,7 +563,20 @@ impl Nav {
         s.stamp = s.stamp.wrapping_add(1);
         let stamp = s.stamp;
         let g_at = if goal >= 0 { Some(self.node_xyz(goal as usize)) } else { None };
+        // The least way there on a grid of eight directions: as far along its
+        // axes and diagonals as open ground would take. Nearer the truth than
+        // the straight line, so fewer places are looked at. Taken a hair short,
+        // so that costs rounded to f32 never fall under it.
         let h = |v: usize| match g_at {
+            None => 0.0,
+            Some(gp) => {
+                let p = self.node_xyz(v);
+                let (dx, dz) = ((p[0] - gp[0]).abs(), (p[2] - gp[2]).abs());
+                0.99999 * (dx.max(dz) + (std::f64::consts::SQRT_2 - 1.0) * dx.min(dz))
+            }
+        };
+        // How near a place is to the goal, for a search that never gets there.
+        let off = |v: usize| match g_at {
             None => 0.0,
             Some(gp) => {
                 let p = self.node_xyz(v);
@@ -579,7 +592,7 @@ impl Nav {
         s.push(h(st), st as i32);
         let mut looked = 0.0;
         let mut best = st;
-        let mut bh = h(st);
+        let mut bh = off(st);
         while !s.heap.is_empty() && looked < budget {
             let v = s.pop() as usize;
             if s.nodes[v].shut == stamp {
@@ -591,7 +604,7 @@ impl Nav {
             if let Some(f) = visit.as_mut() {
                 f(v, at);
             }
-            let hv = h(v);
+            let hv = off(v);
             if hv < bh {
                 bh = hv;
                 best = v;
@@ -806,11 +819,11 @@ mod search_tests {
                 if cost { Some(&mut danger) } else { None }, &mut route));
             route.iter().map(|w| (w.node, w.kind)).collect::<Vec<_>>()
         };
-        // Keep the exact tie break and callback order of the original search.
-        assert_eq!(find(west, east, true), [(west, WALK), (7 * LEVELS, WALK), (east, WALK)]);
+        // Which of two ways alike in length is taken, and the callback order.
+        assert_eq!(find(west, east, true), [(west, WALK), (LEVELS, WALK), (east, WALK)]);
         assert_eq!(find(west, upper, false), [(west, WALK), (centre, WALK), (upper, 1)]);
         assert_eq!(find(upper, west, false), [(upper, WALK), (centre, 2), (west, WALK)]);
-        assert_eq!(danger_at, [24, 36, 0, 42, 6, 48, 30, 12]);
+        assert_eq!(danger_at, [24, 36, 0, 42, 6, 12, 30, 48]);
 
         let mut near = Vec::new();
         assert!(nav.reachable(&mut scratch, nav.node_xyz(upper), 100., 0.5, 100., None, &mut near));

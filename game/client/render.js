@@ -2203,11 +2203,39 @@ void main() {
   // strokes, edges kept. Every weight depends on the tap's place alone, so
   // each radius gets its own shader with them worked out here, and a tap
   // adds only to the two or three sectors it lies in.
+  // The widest brush (5: every Retina screen) reads 41 of its 81 places,
+  // their weights fitted to give the picture all 81 gave: [x, y, weight] of
+  // the sector up the y axis (its left half mirrors the right) and of the
+  // one between the axes (mirrored across x = y). The other six are these
+  // two turned by quarters. Fewer places show the dots of a dithered gun.
+  const BRUSH_5 = [
+    [[0, -1, 0.0118], [1, -1, 0.0002], [0, 0, 0.0434], [1, 0, 0.0162], [0, 1, 0.1036], [1, 1, 0.0572], [0, 2, 0.1440], [1, 2, 0.0899], [0, 3, 0.1643], [2, 3, 0.0260], [1, 4, 0.0768]],
+    [[-1, -1, 0.0032], [-1, 0, 0.0088], [0, 0, 0.0398], [-1, 1, 0.0006], [0, 1, 0.0568], [1, 1, 0.1295], [0, 2, 0.0318], [1, 2, 0.1379], [0, 3, 0.0059], [2, 3, 0.1397], [1, 4, 0.0322]],
+  ];
+  const fittedTaps = () => {
+    const taps = new Map();
+    BRUSH_5.forEach((half, odd) => {
+      for (const [x, y, w] of half) {
+        const twin = odd ? [y, x] : [-x, y];
+        for (const at of twin[0] === x && twin[1] === y ? [[x, y]] : [[x, y], twin]) {
+          let [u, v] = at;
+          for (let k = odd; k < 8; k += 2) {
+            const key = `${u},${v}`;
+            if (!taps.has(key)) taps.set(key, { x: u, y: v, w: Array(8).fill(0) });
+            taps.get(key).w[k] += w;
+            [u, v] = [0 - v, u]; // a quarter turn on
+          }
+        }
+      }
+    });
+    return [...taps.values()].sort((a, b) => a.y - b.y || a.x - b.x);
+  };
   const paintFs = (r) => {
     const zeta = 2 / r, sz = Math.sin(0.58), eta = (zeta + Math.cos(0.58)) / (sz * sz);
     const sq = (z) => Math.max(0, z) ** 2;
-    const taps = [], sums = Array(8).fill(0);
-    for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
+    const taps = r === 5 ? fittedTaps() : [], sums = Array(8).fill(0);
+    taps.forEach(({ w }) => w.forEach((z, k) => { sums[k] += z; }));
+    if (!taps.length) for (let y = -r; y <= r; y++) for (let x = -r; x <= r; x++) {
       const v = [x / r, y / r], far = v[0] * v[0] + v[1] * v[1];
       if (far > 1) continue;
       const w = Array(8);
