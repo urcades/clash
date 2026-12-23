@@ -20,7 +20,7 @@ const plan = [
 const b = Place.build(Place.parse(plan));
 const size = Lod.cubeSize(b);
 
-function worker() {
+function worker(fetch = undefined) {
   const queue = [], messages = [];
   class WorkerGlobalScope {}
   const self = new WorkerGlobalScope();
@@ -29,7 +29,7 @@ function worker() {
     if (msg.t === "error") throw Error(msg.message);
     messages.push(copy);
   };
-  vm.runInNewContext(source, { WorkerGlobalScope, self, window: { Place, Lod }, performance, setTimeout: (f) => queue.push(f) });
+  vm.runInNewContext(source, { WorkerGlobalScope, self, window: { Place, Lod }, fetch, performance, setTimeout: (f) => queue.push(f) });
   return {
     messages,
     post: (data) => self.onmessage({ data }),
@@ -183,4 +183,17 @@ test("a place with damage already comes from the worker with it", () => {
   const by = (list) => new Map(list.map((c) => [c.key, c]));
   const came = w.messages.filter((m) => m.t === "chunks").flatMap((m) => m.chunks);
   assert.deepEqual(by(came), by(Place.mesh(mine, { sharedQuads: true }).filter((c) => c.faces).map(Place.pack)));
+});
+
+test("a build asked by path fetches the plan itself, from where the page has since been put", async () => {
+  const w = worker(async () => ({ ok: true, text: async () => plan }));
+  w.post({ t: "build", id: 0, path: "/place/yard.txt?h=0", lod: false, sharedQuads: true, focus: null });
+  w.post({ t: "focus", id: 0, at: [-150, -150], y: 0 });
+  await new Promise((r) => setImmediate(r));
+  w.drain();
+  assert.equal(w.messages.at(-1).digest, b.digest);
+  const by = (list) => new Map(list.map((c) => [c.key, c])), came = w.messages.flatMap((m) => m.chunks || []);
+  assert.deepEqual(by(came), by(loadAll(false, true)));
+  const mid = (c) => Math.hypot((c.lo[0] + c.hi[0]) / 2 + 150, (c.lo[2] + c.hi[2]) / 2 + 150);
+  assert.ok(mid(came[0]) < 60);
 });

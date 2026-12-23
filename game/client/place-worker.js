@@ -7,7 +7,7 @@
 // (Place.pack), its buffers handed over, not copied. The page puts them
 // on the GPU as they come.
 //
-// Messages in: `build` { id, text, lod, sharedQuads, changes (the damage it has:
+// Messages in: `build` { id, text (or `path`: fetched here, a match's page asking before it has joined), lod, sharedQuads, changes (the damage it has:
 // [block, level, drop]), focus ([x, z] m, or null: the plan's `player` anchor) }, `focus` { id, at, y } (the chunks still to draw sorted
 // again from there: the page's player once it is placed), `stop` { id },
 // `redraw` { id, seq, keys, rows, skip, loose }.
@@ -29,6 +29,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
     const MOST = 48;
     let kept = null; // the last place built, { id, b, … } (the job's), its changes made as the page tells
     let ask = null; // the redraw waiting: { seq, keys, skip }
+    let coming = null; // a build whose text is being fetched: its message
     let job = null; // { id, b, left (keys still to draw), focus, batch, t0 }
     const P = window.Place;
     // every chunk key the place can have: each block's, and each over the
@@ -113,8 +114,9 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
     }
     self.onmessage = (e) => {
       const m = e.data;
-      if (m.t === "stop") { if (job && job.id === m.id) job = null; return; }
+      if (m.t === "stop") { if (coming && coming.id === m.id) coming = null; if (job && job.id === m.id) job = null; return; }
       if (m.t === "focus") {
+        if (coming && coming.id === m.id && Array.isArray(m.at)) { coming.focus = m.at; coming.y = m.y; return; }
         if (job && job.id === m.id && Array.isArray(m.at)) { job.focus = m.at; job.y = m.y ?? job.y; sortFrom(job); }
         return;
       }
@@ -129,6 +131,19 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
         return;
       }
       if (m.t !== "build") return;
+      coming = null;
+      if (m.text === undefined && m.path) {
+        coming = m;
+        fetch(m.path).then((r) => { if (!r.ok) throw new Error(`${m.path}: ${r.status}`); return r.text(); }).then(
+          (text) => { if (coming === m) { m.text = text; build(m); } },
+          (err) => { if (coming === m) { coming = null; self.postMessage({ t: "error", id: m.id, message: String((err && err.message) || err) }); } },
+        );
+        return;
+      }
+      build(m);
+    };
+    function build(m) {
+      coming = null;
       redraw(); // (what the old place still owes)
       kept = null;
       const t0 = performance.now();
@@ -136,7 +151,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
         const b = P.build(P.parse(m.text));
         if (m.changes && m.changes.length) P.apply(b, m.changes); // (the damage it has already)
         const a = P.anchor(b, "player");
-        job = { id: m.id, b, sharedQuads: !!m.sharedQuads, size: m.lod ? window.Lod.cubeSize(b) : 0, y: a ? a.pos[1] : 0, left: keysOf(b), focus: Array.isArray(m.focus) ? m.focus : a ? [a.pos[0], a.pos[2]] : [0, 0], batch: FIRST, t0 };
+        job = { id: m.id, b, sharedQuads: !!m.sharedQuads, size: m.lod ? window.Lod.cubeSize(b) : 0, y: m.y ?? (a ? a.pos[1] : 0), left: keysOf(b), focus: Array.isArray(m.focus) ? m.focus : a ? [a.pos[0], a.pos[2]] : [0, 0], batch: FIRST, t0 };
         kept = job;
         sortFrom(job);
       } catch (e) {
@@ -145,6 +160,6 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
         return;
       }
       next();
-    };
+    }
   })();
 }

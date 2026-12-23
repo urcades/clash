@@ -137,5 +137,6 @@ fn main() {
     }
     let floors = duel::dm::Floors::new(dm.into_iter().chain(crypt).collect());
     let (route, sockets) = duel::arenas_app_floors(arenas, range, walks, Some(floors), guns);
+    std::thread::spawn(duel::page::warm); // (what a joining page downloads, compressed before it asks)
     kit::serve(listener, route, Some(sockets)).expect("serve");
 }

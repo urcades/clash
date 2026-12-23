@@ -1025,27 +1025,35 @@ window.Place = (() => {
   function hideIndex(b) {
     if (b.hide) return b.hide;
     const B = b.orig || b.blocks, soft = new Set(b.plan.soft);
-    // (by normal 0..5, then by the plane's mm)
-    const planes = [0, 1, 2, 3, 4, 5].map(() => new Map());
+    // (by normal 0..5, then by the plane's mm: its blocks are ids[from..to),
+    // all the planes' in one array)
+    const planes = [0, 1, 2, 3, 4, 5].map(() => new Map()), first = [], next = new Int32Array(6 * b.count), last = [];
     for (let id = 0; id < b.count; id++) {
       const o = 7 * id;
       if (soft.has(B[o + 6]) || (b.mechOf && b.mechOf[id] >= 0)) continue;
       for (let n = 0; n < 6; n++) {
         // (normal n = 2k + s: s 0 the high face, 1 the low one)
         const k = n >> 1, at = planes[n], plane = B[o + ((n & 1) === 0 ? 3 : 0) + k], p = at.get(plane);
-        if (p === undefined) at.set(plane, { ids: [id], cells: null, big: null });
-        else p.ids.push(id);
+        if (p === undefined) { at.set(plane, { from: 0, to: 0, n: first.length, cells: null, big: null }); first.push(6 * id + n); last.push(6 * id + n); } // (chained: each entry names the next of its plane, 0 none)
+        else { next[last[p.n]] = 6 * id + n + 1; last[p.n] = 6 * id + n; }
       }
     }
-    b.hide = { planes, seen: new Int32Array(b.count), stamp: 0 };
+    const ids = new Int32Array(6 * b.count);
+    let end = 0;
+    for (const at of planes) for (const p of at.values()) {
+      p.from = end;
+      for (let e = first[p.n] + 1; e; e = next[e - 1]) ids[end++] = Math.floor((e - 1) / 6);
+      p.to = end;
+    }
+    b.hide = { planes, ids, seen: new Int32Array(b.count), stamp: 0 };
     return b.hide;
   }
-  function hideCells(B, p, k) {
+  function hideCells(B, ids, p, k) {
     const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
     p.cells = HIDE_CELLS.map(() => null);
     p.big = [];
-    for (const id of p.ids) {
-      const o = 7 * id;
+    for (let i = p.from; i < p.to; i++) {
+      const id = ids[i], o = 7 * id;
       let l = 0, u0, u1, v0, v1;
       for (; l < HIDE_CELLS.length; l++) {
         const C = HIDE_CELLS[l];
@@ -1064,10 +1072,10 @@ window.Place = (() => {
   // (hidden's) each block of `list` there once: true when one covers the
   // face whole, else those that cover some of it kept as pieces
   const hideAt = { id: 0, s: 0, np: 0, area: 0, u0: 0, u1: 0, v0: 0, v1: 0, ua: 0, va: 0 };
-  function hideTake(b, list) {
+  function hideTake(b, list, from = 0, to = list.length) {
     const H = b.hide, B = b.orig || b.blocks, seen = H.seen, level = b.level, drop = b.drop, off = b.off, A = hideAt;
     const { id, s, u0, u1, v0, v1, ua, va } = A;
-    for (let i = 0; i < list.length; i++) {
+    for (let i = from; i < to; i++) {
       const n = list[i];
       if (n === id || seen[n] === s) continue;
       seen[n] = s;
@@ -1096,8 +1104,8 @@ window.Place = (() => {
     const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1, s = ++H.stamp;
     hideAt.id = id; hideAt.s = s; hideAt.np = 0; hideAt.area = 0;
     hideAt.u0 = u0; hideAt.u1 = u1; hideAt.v0 = v0; hideAt.v1 = v1; hideAt.ua = ua; hideAt.va = va;
-    if (p.ids.length <= HIDE_FEW) return hideTake(b, p.ids) || hideSome();
-    if (!p.cells) hideCells(B, p, k);
+    if (p.to - p.from <= HIDE_FEW) return hideTake(b, H.ids, p.from, p.to) || hideSome();
+    if (!p.cells) hideCells(B, H.ids, p, k);
     if (p.big.length && hideTake(b, p.big)) return true;
     for (let l = 0; l < HIDE_CELLS.length; l++) {
       const cells = p.cells[l];
@@ -1142,6 +1150,14 @@ window.Place = (() => {
     return index;
   }
 
+  // A chunk's faces as they are found (mesh), in arrays that grow: the
+  // last number of each kept in place, no lists of numbers to throw away.
+  const newChunk = (key) => ({ key, faces: 0, room: 0, big: 0, pos: new Float32Array(0), uv: new Uint16Array(0), info: new Uint8Array(0), block: new Uint32Array(0) });
+  function growChunk(c) {
+    c.room = Math.max(64, 2 * c.room);
+    for (const [k, n] of CORNERS) { const a = new c[k].constructor(n * c.room); a.set(c[k]); c[k] = a; }
+  }
+  const CORNERS = [["pos", 12], ["uv", 16], ["info", 16], ["block", 4]]; // (numbers a face)
   const SLIVER = 130, SLIVER_LONG = 1300; // mm: a sliver's middle side and its longest, at most
   function mesh(b, opts = {}) {
     const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
@@ -1157,7 +1173,7 @@ window.Place = (() => {
     const chunkOf = (id) => {
       const key = only ? "only" : chunkKey(b, id);
       let c = chunks.get(key);
-      if (!c) chunks.set(key, (c = { key, pos: [], uv: [], info: [], block: [], faces: 0 }));
+      if (!c) chunks.set(key, (c = newChunk(key)));
       return c;
     };
     // a face of block id: axis k, side ±1, its extent on the other axes
@@ -1172,15 +1188,17 @@ window.Place = (() => {
       // ((u × v)·n: −x on an x face, −y on a y face, +z on a z face)
       const flip = k === 2 ? side < 0 : side > 0;
       const base = 4 * c.faces, normal = k * 2 + (side > 0 ? 0 : 1), level = Math.min(3, b.level[id]);
+      if (c.faces === c.room) growChunk(c);
       const pos = c.pos, uv = c.uv, info = c.info, block = c.block;
       for (let q = 0; q < 4; q++) {
         const r = flip ? 3 - q : q, cu = r === 1 || r === 2 ? hu : lu, cv = r >= 2 ? v1 : v0;
-        if (k === 0) pos.push(plane / 1000, cv / 1000, cu / 1000);
-        else if (k === 1) pos.push(cu / 1000, plane / 1000, cv / 1000);
-        else pos.push(cu / 1000, cv / 1000, plane / 1000);
-        uv.push(cu - lu, cv - lv, w, h);
-        info.push(normal, m, shade, level);
-        block.push(id);
+        const p = 3 * (base + q), t = 4 * (base + q);
+        if (k === 0) { pos[p] = plane / 1000; pos[p + 1] = cv / 1000; pos[p + 2] = cu / 1000; }
+        else if (k === 1) { pos[p] = cu / 1000; pos[p + 1] = plane / 1000; pos[p + 2] = cv / 1000; }
+        else { pos[p] = cu / 1000; pos[p + 1] = cv / 1000; pos[p + 2] = plane / 1000; }
+        uv[t] = cu - lu; uv[t + 1] = cv - lv; uv[t + 2] = w; uv[t + 3] = h;
+        info[t] = normal; info[t + 1] = m; info[t + 2] = shade; info[t + 3] = level;
+        block[base + q] = id;
       }
       c.faces++;
       return base;
@@ -1284,7 +1302,7 @@ window.Place = (() => {
           const key = `${Math.floor(box[0] / CH)},${Math.floor(box[2] / CH)}`;
           if (keys && !keys.has(key)) continue;
           let c = chunks.get(key);
-          if (!c) chunks.set(key, (c = { key, pos: [], uv: [], info: [], block: [], faces: 0 }));
+          if (!c) chunks.set(key, (c = newChunk(key)));
           const shade = hash(Math.round(box[0]), Math.round(box[2]), 98) & 255;
           for (const [k, side] of [[1, 1], [alongX ? 0 : 2, 1], [alongX ? 0 : 2, -1]]) {
             const ua = k === 0 ? 2 : 0, va = k === 1 ? 2 : 1;
@@ -1292,14 +1310,15 @@ window.Place = (() => {
             const plane = side > 0 ? hi[k] : lo[k], w = hi[ua] - lo[ua], h = hi[va] - lo[va];
             let corners = [[lo[ua], lo[va]], [hi[ua], lo[va]], [hi[ua], hi[va]], [lo[ua], hi[va]]];
             if (k === 2 ? side < 0 : side > 0) corners = corners.reverse();
-            for (const [cu, cv] of corners) {
-              const p = [0, 0, 0];
+            if (c.faces === c.room) growChunk(c);
+            corners.forEach(([cu, cv], q) => {
+              const p = [0, 0, 0], n = 4 * c.faces + q;
               p[k] = plane; p[ua] = cu; p[va] = cv;
-              c.pos.push(p[0] / 1000, p[1] / 1000, p[2] / 1000);
-              c.uv.push(cu - lo[ua], cv - lo[va], w, h);
-              c.info.push(k * 2 + (side > 0 ? 0 : 1), iron, shade, 0);
-              c.block.push(b.count);
-            }
+              c.pos.set([p[0] / 1000, p[1] / 1000, p[2] / 1000], 3 * n);
+              c.uv.set([cu - lo[ua], cv - lo[va], w, h], 4 * n);
+              c.info.set([k * 2 + (side > 0 ? 0 : 1), iron, shade, 0], 4 * n);
+              c.block[n] = b.count;
+            });
             c.faces++;
           }
         }
@@ -1309,30 +1328,31 @@ window.Place = (() => {
     // (the worn wheel, 2026-12-23) the slivers' faces last (weeds, railings'
     // bars, a statue's finest boxes): the renderer leaves them out of a
     // chunk far off, where they are a pixel or two (`big`: the faces before)
-    const sliver = new Map();
     const small = (id) => {
       if (id >= b.count) return false; // (a grate's bar)
-      let v = sliver.get(id);
-      if (v === undefined) {
-        const o = 7 * id, x = B[o + 3] - B[o], y = B[o + 4] - B[o + 1], z = B[o + 5] - B[o + 2], most = Math.max(x, y, z);
-        sliver.set(id, (v = most <= SLIVER_LONG && x + y + z - most - Math.min(x, y, z) <= SLIVER));
-      }
-      return v;
+      const o = 7 * id, x = B[o + 3] - B[o], y = B[o + 4] - B[o + 1], z = B[o + 5] - B[o + 2], most = Math.max(x, y, z);
+      return most <= SLIVER_LONG && x + y + z - most - Math.min(x, y, z) <= SLIVER;
     };
-    for (const c of only ? [] : chunks.values()) {
-      const order = [], last = [];
-      for (let q = 0; q < c.faces; q++) (small(c.block[4 * q]) ? last : order).push(q);
-      c.big = order.length;
-      if (!last.length || (order.length && last[0] === order.length)) continue; // (as they lie)
-      const from = order.concat(last), take = (a, n) => { const out = new Array(a.length); for (let q = 0; q < from.length; q++) for (let i = 0; i < n; i++) out[n * q + i] = a[n * from[q] + i]; return out; };
-      c.pos = take(c.pos, 12);
-      c.uv = take(c.uv, 16);
-      c.info = take(c.info, 16);
-      c.block = take(c.block, 4);
-    }
     for (const c of chunks.values()) {
-      const index = opts.sharedQuads ? null : quadIndices(c.faces);
-      out.push({ key: c.key, pos: Float32Array.from(c.pos), uv: Uint16Array.from(c.uv), info: Uint8Array.from(c.info), block: Uint32Array.from(c.block), index, faces: c.faces, big: c.big });
+      const n = c.faces, m = { key: c.key, pos: null, uv: null, info: null, block: null, index: opts.sharedQuads ? null : quadIndices(n), faces: n, big: undefined };
+      let from = null; // the faces in the order they are sent, where that is not as they lie
+      if (!only) {
+        const last = new Uint8Array(n);
+        let big = 0, mixed = false;
+        for (let q = 0; q < n; q++) { if (small(c.block[4 * q])) last[q] = 1; else { if (big < q) mixed = true; big++; } }
+        m.big = big;
+        if (mixed) {
+          from = new Uint32Array(n);
+          for (let q = 0, i = 0, j = big; q < n; q++) from[last[q] ? j++ : i++] = q;
+        }
+      }
+      for (const [k, w] of CORNERS) {
+        const a = c[k];
+        if (!from) { m[k] = a.slice(0, w * n); continue; }
+        const out = (m[k] = new a.constructor(w * n));
+        for (let q = 0, i = 0; q < n; q++) for (let j = w * from[q], e = j + w; j < e; j++) out[i++] = a[j];
+      }
+      out.push(m);
     }
     // (a chunk asked for with nothing left in it: empty, so its old faces go)
     if (keys && !only) for (const key of keys) if (!chunks.has(key)) out.push({ key, pos: new Float32Array(0), uv: new Uint16Array(0), info: new Uint8Array(0), block: new Uint32Array(0), index: new Uint32Array(0), faces: 0 });

@@ -121,9 +121,29 @@ fn script() -> String {
     // Both worker URLs depend on their own bundle, including code which
     // isn't on the page. A worker-only change must invalidate the page too.
     format!(
-        "window.CORE_WASM = \"{}\";\nwindow.CLASH_WORKERS = {{grid:\"/grid-worker.js?h={:016x}\",place:\"/place-worker.js?h={:016x}\"}};\n{}",
-        base64(CORE_WASM), GRID_WORKER.version, PLACE_WORKER.version, FILES.join("\n")
+        "window.CORE_WASM = \"{}\";\nwindow.CLASH_WORKERS = {{grid:\"/grid-worker.js?h={:016x}\",place:\"/place-worker.js?h={:016x}\"}};\nwindow.CLASH_PLANS = {{guns:\"{}\"}};\n{}",
+        base64(CORE_WASM), GRID_WORKER.version, PLACE_WORKER.version, guns_plan(), FILES.join("\n")
     )
+}
+
+/// (Shellshock's arena loads sooner, 2026-12-23) Where the guns-only
+/// match's plan is served, told to every page so it can be fetched while a
+/// body and a kit are chosen, and before the match is joined.
+fn guns_plan() -> String {
+    crate::place::index_of(crate::dm::GUNS_PLACE).map_or(String::new(), crate::place::plan_path)
+}
+
+/// Compresses what a joining page downloads (the script and the guns-only
+/// match's plan) before anyone asks: the first to join after a start
+/// waited a second for it.
+pub fn warm() {
+    let gz = [("accept-encoding".to_string(), "gzip".to_string())];
+    let _ = kit::http::finish(game_js(), &gz);
+    if let Some((path, h)) = guns_plan().split_once("?h=")
+        && let Some(r) = crate::place::plan_file(path, Some(h))
+    {
+        let _ = kit::http::finish(r, &gz);
+    }
 }
 
 /// (Rust core, slice 1) The shared core, built for the page
