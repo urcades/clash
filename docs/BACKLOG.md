@@ -213,6 +213,7 @@ whole yet.
 | #238 | A grenade's fragments settle once per fighter instead of once per fragment, so a chain takes about half the server time (about 390 commits down to 25). Kills and breakup match the old rules within a few percent. More worn grenades go off: a caught bystander is left with one unexploded far less often (14 of 600 trials, was 137). A second shot during a chain still waited, about 110 ms at the median; #243 lets shots land between two explosions | live, gen 126 |
 | #241 | The page and its worker read the Tower's generated boxes without splitting each line; all eight places build the same blocks. Reading the Tower's plan takes about half the time | live, gen 126 |
 | #243 | In Shellshock, one shot already waiting on a player's connection can land between two explosions of a grenade chain, so a player can fire and then die to the next grenade. A second shot into a chain registers in about 51 ms at the median, was 77 (24 paired local matches). No delay is added between explosions. The worst case is still open: one large burst can hold a shot longer | live, gen 127 |
+| (this PR) | The wheel, worn: Shellshock's floor given one pervasive treatment instead of single set pieces. Moss over every floor, rain stains down every wall, rust, iron railings along the edges, worn stairs (12-tread great steps for the 0.5 m ones, round garden stairs, horseshoe stairs at the cloister), chipped and heaved slabs, round tree crowns, lamps that light the bridges, ivy and roots hanging from the ceiling's hole, and 147 carved figures (`tools/wheel-statues.py`: angels on the turrets, bridges and arcades, 13 wall shrines, garden and cloister figures, 4 fountains). The plan's `wear` line takes a fifth number for whole-place weather. 257k blocks, 919k faces (was 89k blocks); chunks past 45 m skip their sliver faces. Bots now climb from the field to the gallery and the cloister. NOT measured: frame rate on a real GPU. | PR open |
 
 Also finished, with no code change: a survey of the codebase; a check of
 the client test failures on main, which found them cloud-only and not bugs
@@ -1578,6 +1579,8 @@ Add to it as work goes; nothing here is scheduled.
 
 ### Shellshock leftovers (2026-12-15)
 
+- Bots cannot climb the stairs inside the wheel's keep (treads 333 mm; their map wants about 500 mm), so they never fight on its upper floors. Older than the worn wheel.
+- The worn wheel is well over the arena's ~550k face budget (919k). If it runs slow, thin the statues' grain, the weeds and the railings first.
 - The shotgun's pellets (about 780 momentum each) never get through power
   armour: each breaks ceramic away for another gun to finish. Heavier shot or
   a slug if it should kill on its own.
