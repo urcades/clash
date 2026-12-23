@@ -9286,10 +9286,13 @@ const duelMain = (DM) => {
   // A body's drawn instances, uploaded, with its paint put back on them.
   function showBody(id, set, exposed) {
     if (HEADLESS) return; // (perf 1: nothing drawn)
-    const index = new Map();
-    const p = exposed.positions;
-    for (let i = 0; i < exposed.count - exposed.caps; i++) index.set(Paint.key(exposed.parts[i], p[3 * i], p[3 * i + 1], p[3 * i + 2]), i);
-    drawn.set(id, { exposed, index });
+    let at = exposed.at; // (cheap wounds: a body built from its memo knows where each voxel is drawn)
+    if (!at) {
+      const index = new Map(), p = exposed.positions;
+      for (let i = 0; i < exposed.count - exposed.caps; i++) index.set(Paint.key(exposed.parts[i], p[3 * i], p[3 * i + 1], p[3 * i + 2]), i);
+      at = (k) => index.get(k);
+    }
+    drawn.set(id, { exposed, at });
     Render.setBody(renderer, id, exposed);
     tintBody(id, Paint.bodyPaint(paint, id).keys());
   }
@@ -9301,7 +9304,7 @@ const duelMain = (DM) => {
     if (!d) return;
     const changes = [], c = d.exposed.colors;
     for (const k of keys) {
-      const i = d.index.get(k);
+      const i = d.at(k);
       if (i === undefined) continue; // hidden: kept in the paint, shown if a cut opens it
       const level = Paint.bodyLevel(paint, id, k), look = Paint.bodyLook(paint, id, k);
       // (performance pass, slice 2: and the level and look, for a skin the renderer shades: Render.setLook)
@@ -15274,7 +15277,10 @@ const duelMain = (DM) => {
       // worked out whole, as it would be anyway; the same arrays.
       if (now - memoSweptAt >= 1000) {
         memoSweptAt = now;
-        for (const set of sets.values()) {
+        for (const [id, set] of sets) {
+          // (cheap wounds: a living fighter keeps its own, or the first blow
+          // after a lull would work out its whole body)
+          if ((id === PLAYER || npcs.has(id)) && !deaths.has(id)) continue;
           if (set.memoIdle || !(now - (set.builtAt || 0) >= MEMO_IDLE_MS)) continue;
           Voxels.forget(set.memo);
           Voxels.forget(set.shellMemo);
