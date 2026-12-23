@@ -993,7 +993,7 @@ const duelMain = (DM) => {
       pit.startDue = null;
       // (`&at=gallery`: on the street before the Shooting Gallery's gatehouse, facing it)
       const g = GALLERY_START && a && a.get && a.get("gallery-gate");
-      const ng = GATE_START && a && a.get && a.get("gate-north"); // (back from the meadow: just inside the North Gate, facing in; the ground outside it lies 2 to 4 m down)
+      const ng = GATE_START && a && a.get && a.get("gate-north"); // (back from the meadow: just inside the North Gate, facing in)
       const inn = INN_START && a && a.get && a.get("usher-back");
       const st = inn ? inn : g ? [g[0] + 4000, g[1], g[2], 1571] : ng ? ng : a && a.get && a.get("pit-start");
       if (st) { player.p = [st[0] / 1000, st[1] / 1000, st[2] / 1000]; player.v = [0, 0, 0]; input.yaw = st[3] / 1000; }
