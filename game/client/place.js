@@ -332,7 +332,10 @@ window.Place = (() => {
           // (the yard, worn) the paint of age over its stone: streaks, pits,
           // worn edges, moss, each 0..100 (drawn only: render.js's PLACE_FS)
           const [streak, pit, edge, moss] = ints(1, 4);
+          // (the worn wheel, 2026-12-23) a fifth, 1: the weather is the whole
+          // place's, run on across its stones (render.js's wornWorld)
           plan.wear = { streak, pit, edge, moss };
+          if (w[5] === "1") plan.wear.world = true;
           break;
         }
         default: bad(`unknown line ${w[0]}`);
@@ -1096,6 +1099,7 @@ window.Place = (() => {
     return index;
   }
 
+  const SLIVER = 130, SLIVER_LONG = 1300; // mm: a sliver's middle side and its longest, at most
   function mesh(b, opts = {}) {
     const chunks = new Map(), B = b.blocks, g = b.ground, f = b.plan.field;
     const { keys = null, skip = null, only = null, whole = false } = opts;
@@ -1252,9 +1256,33 @@ window.Place = (() => {
       }
     }
     const out = [];
+    // (the worn wheel, 2026-12-23) the slivers' faces last (weeds, railings'
+    // bars, a statue's finest boxes): the renderer leaves them out of a
+    // chunk far off, where they are a pixel or two (`big`: the faces before)
+    const sliver = new Map();
+    const small = (id) => {
+      if (id >= b.count) return false; // (a grate's bar)
+      let v = sliver.get(id);
+      if (v === undefined) {
+        const o = 7 * id, x = B[o + 3] - B[o], y = B[o + 4] - B[o + 1], z = B[o + 5] - B[o + 2], most = Math.max(x, y, z);
+        sliver.set(id, (v = most <= SLIVER_LONG && x + y + z - most - Math.min(x, y, z) <= SLIVER));
+      }
+      return v;
+    };
+    for (const c of only ? [] : chunks.values()) {
+      const order = [], last = [];
+      for (let q = 0; q < c.faces; q++) (small(c.block[4 * q]) ? last : order).push(q);
+      c.big = order.length;
+      if (!last.length || (order.length && last[0] === order.length)) continue; // (as they lie)
+      const from = order.concat(last), take = (a, n) => { const out = new Array(a.length); for (let q = 0; q < from.length; q++) for (let i = 0; i < n; i++) out[n * q + i] = a[n * from[q] + i]; return out; };
+      c.pos = take(c.pos, 12);
+      c.uv = take(c.uv, 16);
+      c.info = take(c.info, 16);
+      c.block = take(c.block, 4);
+    }
     for (const c of chunks.values()) {
       const index = opts.sharedQuads ? null : quadIndices(c.faces);
-      out.push({ key: c.key, pos: Float32Array.from(c.pos), uv: Uint16Array.from(c.uv), info: Uint8Array.from(c.info), block: Uint32Array.from(c.block), index, faces: c.faces });
+      out.push({ key: c.key, pos: Float32Array.from(c.pos), uv: Uint16Array.from(c.uv), info: Uint8Array.from(c.info), block: Uint32Array.from(c.block), index, faces: c.faces, big: c.big });
     }
     // (a chunk asked for with nothing left in it: empty, so its old faces go)
     if (keys && !only) for (const key of keys) if (!chunks.has(key)) out.push({ key, pos: new Float32Array(0), uv: new Uint16Array(0), info: new Uint8Array(0), block: new Uint32Array(0), index: new Uint32Array(0), faces: 0 });
@@ -1304,7 +1332,7 @@ window.Place = (() => {
       for (let k = 0; k < 4; k++) b[28 * i + 20 + k] = m.info[4 * i + k];
       w[7 * i + 6] = m.block ? m.block[i] : 0;
     }
-    return { key: m.key, data, index: m.index, faces: m.faces, lo, hi };
+    return { key: m.key, data, index: m.index, faces: m.faces, big: m.big, lo, hi };
   }
 
   // One frame of worker results, including the first. Keep both upload

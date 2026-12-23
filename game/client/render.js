@@ -143,6 +143,7 @@ window.Render = (() => {
   const SHADOW_TURN = 0.002; // radians the light turns before its shadows are drawn again
   const SKY_STEP = 0.2; // m: off a surface, where the sky map is read
   const ROOFED = 0.8; // the share of the ambient a roof takes
+  const OPEN_HALL = 0.75; // (the worn wheel, 2026-12-23) the same in a hall open all round by its arches (Shellshock's floor of the Tower)
   const AMBIENT_FLOOR = 0.3; // the ambient's share left where no sky is seen (light come in from round about)
   // (weather, slice 2) the falling rain: the most drops drawn (at full
   // strength), the box round the eye they are drawn in (half its width and
@@ -302,6 +303,7 @@ vec3 paintLight(vec3 c, vec3 light) {
   const LIT = `uniform highp vec3 uKey;
 uniform vec3 uKeyColor;
 uniform vec3 uSkyAmb;
+uniform float uOpenHall; // (the worn wheel) the ambient's least share in a roofed place open all round by great arches (0: AMBIENT_FLOOR)
 ${PAINT_GLSL}uniform vec3 uGroundAmb;
 uniform highp sampler2DShadow uShadow;
 uniform highp mat4 uShadowVP[2];
@@ -474,7 +476,7 @@ vec3 flamesAt(vec3 n, vec3 f, highp vec3 p, float wrap, inout vec3 seen) {
 float litSeen = 1.0;
 vec3 lightAt(vec3 n, vec3 f, highp vec3 p, float wrap) {
   float sees = skySeen(p, f);
-  vec3 amb = mix(uGroundAmb, uSkyAmb, n.y * 0.5 + 0.5) * mix(${AMBIENT_FLOOR.toFixed(2)}, 1.0, sees);
+  vec3 amb = mix(uGroundAmb, uSkyAmb, n.y * 0.5 + 0.5) * mix(max(uOpenHall, ${AMBIENT_FLOOR.toFixed(2)}), 1.0, sees);
   float d = max((dot(n, uKey) + wrap) / (1.0 + wrap), 0.0);
   float sh = d > 0.0 && dot(uKeyColor, vec3(1.0)) > 0.0 ? shadowAt(p, f) : 1.0;
   vec3 light = amb + uKeyColor * d * sh;
@@ -903,6 +905,7 @@ uniform float uGlow; // (the hub at night) how lit the glow pattern is (0..1: th
 uniform float uSnowCap; // (fix-ups: snow on things) a mechanism's part kept still in the snowfall: 0 none .. 1 its open tops white
 uniform vec4 uWear; // (the yard, worn) streaks, pits, worn edges, moss, 0..1 each (the plan's \`wear\` line)
 uniform int uMatWear[${MATERIALS}];
+uniform float uWorld; // (the worn wheel) 1: the wear is the whole place's weather (wornWorld)
 uniform uint uGroundCount; // the place's ground cells come first: their wear runs on across them // 0 takes no wear, 1 worn, 2 carved (statues: no edges or streaks, moss faint)
 out vec4 outColor;
 // (the yard, worn) an integer hash per 20 mm cell, and blocky value noise
@@ -979,6 +982,108 @@ vec3 worn(vec3 col, int kind, int pattern, vec2 uv, vec2 wh) {
     col = mix(col, mc, mo * min(1.0, moss * 1.4) * (carved ? 0.55 : 0.9));
   }
   return col;
+}
+// (the worn wheel, 2026-12-23) The weather of a whole place, laid across it
+// and not stone by stone (a plan's wear line with a fifth number, 1): rain
+// stains that start under every 3 m storey's ledge and cross the joints,
+// great dark curtains, old puddles' rings, and moss over all that lies flat,
+// over the lips and up the walls' feet. Voxel by voxel as worn() is, in the
+// diorama's own light (powers of 1.6) so it reads as it did there. kind: 1
+// stone, 2 carved, 3 iron (its own pattern kept: moss only).
+vec3 wornWorld(vec3 base, vec3 c, int kind, int m, int pattern, vec2 uv, vec2 wh) {
+  bool carved = kind == 2, iron = kind == 3, side = abs(vNormalL.y) < 0.5, up = vNormalL.y > 0.5;
+  uint block = vFace / 6u;
+  float bid = carved || block < uGroundCount ? 0.0 : float(block);
+  float edge = uWear.z, streak = iron ? 0.0 : uWear.x, pit = iron ? 0.0 : uWear.y, moss = uWear.w;
+  vec2 wp = abs(vNormalL.x) > 0.5 ? vLocal.zy : abs(vNormalL.y) > 0.5 ? vLocal.xz : vLocal.xy;
+  vec2 vc = floor(wp * 50.0 + 1e-3), wq = (vc + 0.5) / 50.0;
+  vec2 uc = floor(uv * 50.0 + 1e-3), whc = floor(wh * 50.0 + 1e-3);
+  float vpx = 1.0 / max(length(fwidth(wp * 50.0)), 1e-4), fine = smoothstep(1.2, 3.5, vpx);
+  float edgeC = min(min(uc.x, whc.x - 1.0 - uc.x), min(uc.y, whc.y - 1.0 - uc.y));
+  float joint = 0.0, face = vNormalL.x * 7.0 + vNormalL.z * 13.0;
+  vec3 col = pow(max(iron ? c : base, 0.0), vec3(1.6));
+  if (!iron) {
+    col *= 1.0 + (carved ? 0.0 : vShade - 0.5) * uMatVary[m] * 2.0;
+    if (pattern == 2) { // flags: joints a voxel wide on 1.5 x 1 m
+      vec2 q = mod(uc, vec2(75.0, 50.0));
+      joint = q.x < 1.0 || q.y < 1.0 ? 1.0 : 0.0;
+      col *= 1.0 - 0.05 * floor(wFbm(wq * 3.0) * 3.0);
+    } else if (pattern == 4) { // ashlar: 400 mm courses of 900 mm stones
+      float row = floor(uc.y / 20.0), u = uc.x + mod(row, 2.0) * 22.0;
+      joint = mod(uc.y, 20.0) < 1.0 || mod(u, 45.0) < 1.0 ? 1.0 : 0.0;
+      col *= 0.94 + 0.12 * wH(vec2(floor(u / 45.0), row) + bid * 0.01);
+    } else if (pattern == 5) col *= 0.82 + 0.3 * floor(wFbm(wq * 2.2 + (carved ? 0.0 : bid * 0.37)) * 4.0) / 4.0;
+    else col *= 0.93 + 0.12 * floor(wFbm(wq * 4.0) * 3.0) / 3.0;
+    col *= 1.0 + 0.04 * fine * (wHash(vc, bid) - 0.5);
+    if (carved) joint = 0.0;
+    col *= 1.0 - 0.35 * joint;
+    if (!carved) {
+      vec2 g2 = floor(vc / 2.0);
+      float reach = floor(edge * 3.5 * wHash(g2, bid + 11.0) + 0.4 * edge), w = edgeC < reach ? 1.0 : 0.0;
+      float chip = edgeC < reach + 1.0 && wHash(g2, bid + 1.0) > 1.0 - 0.3 * edge ? 1.0 : 0.0;
+      col = mix(col, col * 1.1 + 0.02, w * 0.5 * edge);
+      col *= 1.0 - 0.4 * edge * chip * (1.0 - w) * fine - 0.06 * edge * (1.0 - fine);
+    }
+    col *= up ? vec3(0.8, 0.76, 0.66) : vec3(0.96, 0.93, 0.84); // rain-darkened, a little warm
+  }
+  if (streak > 0.0 && side) {
+    float cid = vc.x, heavy = wNoise(vec2(cid * 0.021, 3.7 + vNormalL.x * 2.0 + vNormalL.z * 5.0));
+    for (int k = 0; k < 2; k++) {
+      float P = k == 0 ? 3.0 : 6.0, fk = float(k), top = (floor(wq.y / P) + 1.0) * P, down = top - wq.y;
+      float seed = floor(top) + face + fk * 31.0, lane = floor(cid / (1.0 + fk));
+      float on = step(1.0 - (0.2 + 0.5 * heavy) * streak, wHash(vec2(lane, seed), 3.0));
+      float len = P * (0.12 + 0.95 * pow(wHash(vec2(lane, seed), 4.0), 1.6)) * (0.35 + 0.8 * heavy);
+      float run = on * step(down, len), dry = smoothstep(0.0, len, down);
+      float broken = step(0.12 + 0.5 * dry, wHash(vec2(cid, floor(vc.y / 3.0)), seed + 105.0)); // it thins out to drips
+      col *= 1.0 - streak * (0.52 - 0.24 * fk) * run * broken * (1.0 - 0.45 * dry) * mix(0.45, 1.0, fine);
+      col = mix(col, col * vec3(0.82, 1.02, 0.8), streak * run * 0.5);
+      float tide = step(0.42, wNoise(vec2(cid * 0.017, seed * 1.7))) * step(down, (0.1 + 1.1 * heavy * wNoise(vec2(cid * 0.09, seed))) * (1.0 + fk));
+      col *= 1.0 - 0.2 * streak * tide;
+      float lime = step(0.86, wHash(vec2(floor(cid / 9.0), seed), 6.0)) * step(down, len * 1.6) * step(0.35, wHash(vec2(cid, floor(vc.y / 5.0)), 8.0));
+      col = mix(col, vec3(0.62, 0.62, 0.52), 0.3 * streak * lime * (1.0 - dry * 0.6));
+    }
+    for (int k = 0; k < 2; k++) { // the great stains: curtains a stride wide, metres long
+      float P = 12.0, fk = float(k), wide = 14.0 + 22.0 * fk, g = floor(cid / wide), top = (floor(wq.y / P + 0.37 * fk) + 1.0 - 0.37 * fk) * P, down = top - wq.y;
+      float seed = floor(top) + face + 60.0 + fk * 9.0, on = step(0.66, wHash(vec2(g, seed), 3.0)), len = P * (0.25 + 0.75 * wHash(vec2(g, seed), 4.0));
+      float x = abs(fract(cid / wide) - 0.5) * 2.0, taper = 1.0 - smoothstep(len * 0.2, len, down);
+      float inside = step(x + 0.55 * wHash(vec2(cid, floor(vc.y / 9.0)), seed + 100.0), 0.35 + 0.75 * taper) * step(down, len) * on;
+      col = mix(col, col * (k == 0 ? vec3(0.6, 0.6, 0.54) : vec3(0.7, 0.8, 0.6)), 0.75 * streak * inside);
+    }
+    float damp = step(mod(wq.y + 0.001, 3.0), 0.12 + 0.7 * wNoise(vec2(cid * 0.05, floor(wq.y / 3.0) * 7.0 + 2.0)) * heavy * 1.6);
+    col *= 1.0 - 0.2 * streak * damp;
+  } else if (streak > 0.0 && up) {
+    float w1 = wFbm(wq * 0.16 + 3.0), w2 = wFbm(wq * 0.55 + 11.0), j = 0.05 * (wHash(vc, 21.0) - 0.5);
+    float pool = step(0.53, w1 + j), rim = step(0.515, w1 + j) - pool, bleach = step(0.6, w2 + j);
+    col *= 1.0 - streak * (0.2 * pool + 0.3 * rim);
+    col = mix(col, col * 1.12 + 0.02, 0.6 * streak * bleach);
+    col *= 1.0 - 0.3 * streak * step(0.97 - 0.1 * bleach, wHash(vc, 22.0)) * fine;
+  }
+  if (pit > 0.0) {
+    float cl = step(0.62 - 0.2 * pit, wFbm(floor(wq * 3.0) / 3.0));
+    float p = cl * max(step(1.0 - 0.05 * pit, wHash(floor(vc / 2.0), 12.0)), step(1.0 - 0.07 * pit, wHash(vc, 7.0)));
+    float lip = cl * step(1.0 - 0.05 * pit, wHash(floor((vc + vec2(0, 2)) / 2.0), 12.0)) * (1.0 - p) * step(1.0, mod(vc.y, 2.0));
+    col *= 1.0 - (0.5 * p - 0.1 * lip) * fine - 0.04 * pit * cl * (1.0 - fine);
+  }
+  float mo = 0.0;
+  if (moss > 0.0) {
+    float wide = wFbm(wq * 0.11 + 7.0), mid = wFbm(floor(wq * 4.0) / 4.0 * 0.8), cover;
+    if (carved) { float pt = wFbm(wq * 1.1 + vLocal.y * 0.3 + 5.0); cover = up ? (pt - 0.42) * 2.2 : (pt - 0.56) * 1.6; } // in patches, not on every fold
+    else if (up) cover = (wide - 0.27) * 1.9 + (mid - 0.5) * 1.1 + 0.3 * (1.0 - smoothstep(0.0, 7.0, edgeC));
+    else if (side) {
+      float climb = 1.0 - smoothstep(0.0, 0.35 + 1.1 * wide, mod(wq.y + 0.001, 3.0)), over = 1.0 - smoothstep(0.0, 2.0 + 14.0 * mid * wide, whc.y - 1.0 - uc.y);
+      cover = max(climb * (wide + 0.12), over * (wide + 0.25) * 0.95) - 0.3 + (mid - 0.5) * 0.5 + 0.12 * joint;
+    } else cover = -0.4 + (mid - 0.5) * 0.4;
+    mo = step(wHash(vc, 8.0) * 0.62 + 0.02, cover * moss * (iron ? 0.55 : 1.0));
+    float t = wHash(vc, 9.0);
+    vec3 mc = mix(vec3(0.31, 0.33, 0.13), vec3(0.13, 0.19, 0.06), clamp(cover * 1.3, 0.0, 1.0));
+    mc *= t < 0.33 ? 0.78 : t < 0.72 ? 1.0 : 1.32; // three greens, voxel by voxel
+    mc = mix(mc, vec3(0.44, 0.4, 0.2), step(0.93, wHash(floor(vc / 2.0), 10.0)) * 0.6); // dead tufts
+    col = mix(col, mc, mo * 0.94);
+  }
+  float grade = 0.7 * (1.0 - 0.6 * mo), l = dot(col, vec3(0.3, 0.55, 0.15)); // the diorama's bleached grade
+  col = mix(col, vec3(l) * vec3(1.02, 1.0, 0.9) + 0.03, 0.6 * grade);
+  col = mix(col, col * vec3(0.94, 1.02, 0.96), grade);
+  return pow(max(col, 0.0), vec3(0.625));
 }
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 uint dirAt(uint i) { return texelFetch(uDir, ivec2(int(i % ${DIR_W}u), int(i / ${DIR_W}u)), 0).r; }
@@ -1076,7 +1181,7 @@ void main() {
     // grass: speckled green on top; its sides earth, a band of green at the lip
     float lip = wh.y - uv.y;
     vec3 earth = vec3(0.44, 0.34, 0.23);
-    c = vNormal.y > 0.5 || lip < 0.04 ? c * (0.78 + 0.44 * speck) : earth * tone * (0.85 + 0.3 * speck);
+    c = vNormal.y > 0.5 || lip < 0.04 || uWorld > 0.5 ? c * (0.78 + 0.44 * speck) : earth * tone * (0.85 + 0.3 * speck);
   } else if (pattern == 1) {
     c *= 0.82 + 0.36 * speck;
   } else if (pattern == 2 || pattern == 4) {
@@ -1163,7 +1268,7 @@ void main() {
     c = paintColour(c, vLocal, ivec3(floor(vLocal * 50.0 + vNormalL * 0.5)), grain);
   }
   int wearKind = uMatWear[m];
-  if (wearKind > 0) c = worn(c, wearKind, pattern, uv, wh);
+  if (wearKind > 0) c = uWorld > 0.5 ? wornWorld(base, c, wearKind, m, pattern, uv, wh) : worn(c, wearKind, pattern, uv, wh);
   if (vHurt > 0.5) {
     // (slices 4-5) a hurt block: darker, and cracks across its face, more
     // with each level (chipped, cracked, cut into)
@@ -2474,7 +2579,7 @@ void main() {
     // (L1) the uniforms of a program lit by the sun, the sky and the shadows (LIT)
     const lit = (prog) => ({
       key: gl.getUniformLocation(prog, "uKey"), keyColor: gl.getUniformLocation(prog, "uKeyColor"),
-      skyAmb: gl.getUniformLocation(prog, "uSkyAmb"), groundAmb: gl.getUniformLocation(prog, "uGroundAmb"),
+      skyAmb: gl.getUniformLocation(prog, "uSkyAmb"), openHall: gl.getUniformLocation(prog, "uOpenHall"), groundAmb: gl.getUniformLocation(prog, "uGroundAmb"),
       shadowUnit: gl.getUniformLocation(prog, "uShadow"), shadowVP: gl.getUniformLocation(prog, "uShadowVP"), shadowInfo: gl.getUniformLocation(prog, "uShadowInfo"),
       skyUnit: gl.getUniformLocation(prog, "uSkyMap"), skyBox: gl.getUniformLocation(prog, "uSkyBox"),
       flame: gl.getUniformLocation(prog, "uFlame"), flameColor: gl.getUniformLocation(prog, "uFlameColor"), flames: gl.getUniformLocation(prog, "uFlames"), flameKnee: gl.getUniformLocation(prog, "uFlameKnee"), shadowLeast: gl.getUniformLocation(prog, "uShadowLeast"), cubeUnit: gl.getUniformLocation(prog, "uCube"), cubeRawUnit: gl.getUniformLocation(prog, "uCubeDepth"),
@@ -2530,7 +2635,7 @@ void main() {
         ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], visible: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, biteAtlas, biteUnit: gl.getUniformLocation(walls, "uBite"), dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
-        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), wear: gl.getUniformLocation(walls, "uWear"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
+        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), wear: gl.getUniformLocation(walls, "uWear"), world: gl.getUniformLocation(walls, "uWorld"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
         materials: null, fieldBox: [-12, -12, 12, 12],
       },
       cubeBuf, cubeIdx, cubeCount: cubeData.length / 6,
@@ -2965,7 +3070,7 @@ void main() {
     }
     gl.bindVertexArray(null);
     // (L2: its bounds, m, for the flames' shadows)
-    return { key: m.key, vao, buf, ibuf, count: shared ? 6 * m.faces : m.index.length, lo, hi };
+    return { key: m.key, vao, buf, ibuf, count: shared ? 6 * m.faces : m.index.length, big: m.big >= 0 ? 6 * m.big : undefined, lo, hi };
   }
   // (the yard, worn) which patterns take the wear: stone's (flags, cobbles,
   // ashlar, rock); statues and their hollows are carved (no worn edges or
@@ -2978,9 +3083,10 @@ void main() {
       vary[i] = mat.vary / 100;
       pattern[i] = Math.max(0, window.Place.PATTERNS.indexOf(mat.pattern));
       if (wear && WEARS.includes(mat.pattern)) wears[i] = /-worn$|^statue$|^hollow$/.test(mat.name) ? 2 : 1;
+      else if (wear && wear.world) wears[i] = mat.pattern === "ice" ? 2 : mat.pattern === "iron" ? 3 : 0; // (statues, bronze; iron)
     });
     const w = wear ? [wear.streak, wear.pit, wear.edge, wear.moss].map((v) => Math.max(0, Math.min(100, v)) / 100) : [0, 0, 0, 0];
-    a.materials = { colors, vary, pattern, wears, wear: w, groundCount: (wear && wear.groundCount) || 0 };
+    a.materials = { colors, vary, pattern, wears, wear: w, world: !!(wear && wear.world), groundCount: (wear && wear.groundCount) || 0 };
     a.fieldBox = [field[0], field[2], field[3], field[5]];
   }
 
@@ -3944,6 +4050,12 @@ void main() {
   // Only static chunks use the identity model matrix. Reject a box only
   // when its most inward corner lies outside a plane. Keep a small margin
   // for float32 rounding on the GPU, including at the far plane.
+  const SLIVER_FAR = 45; // m: past this a chunk's slivers are not drawn
+  const farOff = (c, p, reach) => {
+    let d2 = 0;
+    for (let k = 0; k < 3; k++) { const e = Math.max(c.lo[k] - p[k], 0, p[k] - c.hi[k]); d2 += e * e; }
+    return d2 > reach * reach;
+  };
   function visibleChunks(chunks, planes, out = []) {
     out.length = 0;
     next: for (const c of chunks) {
@@ -4048,6 +4160,7 @@ void main() {
       gl.uniform3fv(p.key, light.key);
       gl.uniform3fv(p.keyColor, light.color);
       gl.uniform3fv(p.skyAmb, light.sky);
+      gl.uniform1f(p.openHall, r.arena.materials && r.arena.materials.world ? OPEN_HALL : 0);
       gl.uniform3fv(p.groundAmb, light.ground);
       gl.uniform1i(p.shadowUnit, 3);
       gl.uniform1i(p.skyUnit, 4);
@@ -4109,6 +4222,8 @@ void main() {
     // Share the camera list between depth and colour. Off-camera chunks
     // can cast shadows, so light passes build their own lists.
     const visible = lodChunks(r, visibleChunks(r.arena.chunks, planes, r.arena.visible), [eye[12], eye[13], eye[14]], (frame.proj[5] * gl.drawingBufferHeight) / 2);
+    // (the worn wheel, 2026-12-23) a chunk far off is drawn without its slivers (Place.mesh's `big`)
+    for (const c of visible) c.draws = c.big !== undefined && farOff(c, [eye[12], eye[13], eye[14]], SLIVER_FAR) ? c.big : c.count;
     const S = r.shadow, depthFirst = !!(S && S.place.prog && S.voxel.prog) && !r.depthOff;
     if (depthFirst) {
       gl.colorMask(false, false, false, false);
@@ -4119,7 +4234,7 @@ void main() {
         gl.uniformMatrix4fv(pl.model, false, IDENTITY);
         for (const c of visible) {
           gl.bindVertexArray(c.vao);
-          gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+          gl.drawElements(gl.TRIANGLES, c.draws, gl.UNSIGNED_INT, 0);
         }
         for (const c of r.arena.falling) {
           if (!c.count) continue;
@@ -4185,6 +4300,7 @@ void main() {
       gl.uniform1iv(r.arena.matPattern, mats.pattern);
       gl.uniform1iv(r.arena.matWear, mats.wears);
       gl.uniform4fv(r.arena.wear, mats.wear);
+      gl.uniform1f(r.arena.world, mats.world ? 1 : 0);
       gl.uniform1ui(r.arena.groundCount, mats.groundCount);
       const fb = r.arena.fieldBox;
       gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);
@@ -4193,7 +4309,7 @@ void main() {
       if (depthFirst) gl.depthFunc(gl.LEQUAL);
       for (const c of visible) {
         gl.bindVertexArray(c.vao);
-        gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
+        gl.drawElements(gl.TRIANGLES, c.draws, gl.UNSIGNED_INT, 0);
       }
       // (slice 5) the pieces falling, each lifted above where it will lie
       for (const c of r.arena.falling) {
