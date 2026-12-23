@@ -476,7 +476,8 @@ const duelMain = (DM) => {
   // walk the player has (Motion), drawn only within TOWN_DRAW m.
   // (2026-12-18, headless swiftshader: about 180 ms to make one, 0.6 ms a
   // frame to pose all 21; about 185k voxels drawn)
-  const TOWN_ID = 4000000, TOWN_HAIR = 4100000, TOWN_DRESS = 4200000, TOWN_DRAW = 60, TOWN_EVERY = 250;
+  const TOWN_ID = 4000000, TOWN_HAIR = 4100000, TOWN_DRESS = 4200000, TOWN_DRAW = 60, TOWN_EVERY = 250, INN_DRAW = 32;
+  const innDoors = new Map(); // (inn.js) how far each of the inn's doors is drawn open for its people, by the mechanism's name
   let town = null;
   function dropTown() {
     if (!town) return;
@@ -511,22 +512,29 @@ const duelMain = (DM) => {
     if (!town || !rig || !origins) return;
     const dt = town.at === null ? 0 : Math.min(0.1, (now - town.at) / 1000);
     town.at = now;
+    town.T.hour = lightState.hour;
     Town.step(town.T, dt, player && player.p ? [player.p[0], player.p[2]] : null);
+    Inn.ajar(town.T.folk, innDoors, dt);
     if (town.made.length < town.T.folk.length) {
       try { const m0 = performance.now(); if (now < (town.tryAt || 0)) { /* (one made every TOWN_EVERY ms: each takes a frame's worth) */ } else if (!makeTownFolk(town.made.length)) town.tryAt = now + 500; else { town.makeMs.push(Math.round(performance.now() - m0)); town.tryAt = now + TOWN_EVERY; } } catch (e) { logOnce("townsfolk", e); town.T.folk.length = town.made.length; }
     }
     const b = Place.current(), t = now / 1000, t0 = performance.now(); // (the posing's time: duelTownStats)
     for (const m of town.made) {
       const f = town.T.folk[m.i];
-      if (Math.hypot(f.x - eye[0], f.z - eye[2]) > TOWN_DRAW) { m.y = null; continue; }
+      // (the inn's people: behind its walls, so only from near by, and not
+      // between the top floor and those below it; gone home, not at all)
+      const inside = f.kind === "inn", far = inside && f.x < -16.5 ? INN_DRAW : TOWN_DRAW;
+      if (f.away || Math.hypot(f.x - eye[0], f.z - eye[2]) > far || (inside && ((f.y > 7.4 && eye[1] < 6.5) || (f.y < 5 && eye[1] > 8.5)))) { m.y = null; continue; }
+      if (f.moved) { f.moved = false; m.y = null; }
       // (on the ground under it, up a step of at most 0.6 m)
-      const g = b ? Place.groundAt(b, f.x, f.z, (m.y === null ? 0.5 : m.y) + 0.6) : null;
+      const g = b ? Place.groundAt(b, f.x, f.z, (m.y === null ? (inside ? f.y : 0.5) : m.y) + 0.6) : null;
       m.y = g === null ? (m.y === null ? 0 : m.y) : g;
       const s = m.pose;
       s.pos[0] = f.x; s.pos[1] = m.y; s.pos[2] = f.z;
       s.yaw = f.yaw; s.speed = f.speed; s.stride = f.stride; s.t = t + m.i * 7.3; s.look.yaw = f.look;
       Motion.step(rig, s, dt);
       Motion.angles(rig, s, m.angles);
+      if (inside) { m.angles.pitch = 0; if (f.settled > 0) { s.pos[1] = m.y = f.y; Inn.sit(m.angles, f.pose, f.settled, t, m.i); } }
       m.root = Motion.root(s, m.angles, m.root || undefined);
       m.bones = Rig.matrices(rig, m.root, Rig.clamp(rig, m.angles), m.bones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
       for (const id of m.ids) bodies.push({ id, bones: m.bones, rest, hide: NO_HIDE });
@@ -640,6 +648,7 @@ const duelMain = (DM) => {
     if (k >= v.choices.length) return;
     const go = Talk.choose(talking.talk, k, talkFlags);
     if (talking.talk.calm) { Nerve.calm(nerve, talking.talk.calm, Date.now()); talking.talk.calm = 0; nerveBearing(); nerveSave(0, true); } // (nerve: a kind word steadies)
+    if (talking.talk.give) { board.dish = { kind: talking.talk.give, left: Board.DISHES[talking.talk.give].bites }; board.bitAt = -Infinity; talking.talk.give = null; } // (the inn: served)
     // (the carried slots: a choice's server line, a sale or a handing over)
     for (const line of talking.talk.sends.splice(0)) dollQueue.push({ line, at: now });
     if (!go) talkEnd();
@@ -658,7 +667,7 @@ const duelMain = (DM) => {
       return true;
     }
     if (!town || fp.locked || !Down.allows(downOf(PLAYER).state, "stand")) return false;
-    const near = Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE);
+    const near = Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE, player.p[1]);
     if (!near || (rackTarget && rackTarget.d <= near.d)) return false;
     const key = Talk.scriptFor(near.f), talk = key && Talk.start(key, nerveBearing()); // (nerve: the folk read your face)
     if (!talk) return false;
@@ -672,6 +681,125 @@ const duelMain = (DM) => {
     TalkBox.show(Talk.view(talk, talkFlags), performance.now());
     return true;
   }
+  // (the inn, 2026-12-23: "to eat or to consume or to order food" ... "a way
+  // to stay a night") Bed and board (Board): a dish ordered in a talk is
+  // carried in the left hand and eaten a bite at a time with E, better
+  // sitting; E takes a free seat (Inn.SPOTS, the townsfolk's own), moving
+  // gets up; with a bed taken for the night (talkFlags.innBed, innBunk) E
+  // lies down in it and the night goes by. The server is told of a
+  // finished dish and a night slept (`board`).
+  const board = Board.create(), BOARD_REACH = 1.15, BED_KEYS = { innBed: "bed3", innBunk: "bunkB" }, MORNING = 6.6;
+  const BOARD_DRAW = 4300000;
+  let nightShade = null;
+  const boardSay = (key, one) => Readout.push(seenLog, { key, one }, performance.now(), readoutKnobs);
+  const bedTaken = () => Object.keys(BED_KEYS).find((k) => talkFlags[k]) || null;
+  // the seats somebody has, or is walking to
+  const seatsTaken = () => { const out = new Set(); if (town) for (const f of town.T.folk) if (f.kind === "inn") { out.add(f.spot); if (f.way) out.add(f.to); } return out; };
+  function getUp() {
+    if (!board.seat) return;
+    player.p = board.from.slice(); player.prev = board.from.slice(); player.v = [0, 0, 0];
+    board.seat = null; board.nightAt = null; board.woken = false;
+    if (nightShade) nightShade.style.opacity = "0";
+    if (town) town.T.taken = null;
+  }
+  // the seat's hold on the player, each frame after its move: kept there, until it moves off
+  function seatFrame(now, frameMs) {
+    const s = board.seat;
+    if (!s) return;
+    board.u = Math.min(1, board.u + frameMs / 600);
+    const asleep = board.nightAt !== null;
+    if (deaths.has(PLAYER) || fp.locked || !town || (!asleep && !talking && board.u >= 1 && (["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyC"].some((k) => input.held.has(k)) || fp.swing))) { getUp(); return; }
+    const u = board.u;
+    player.p = [board.from[0] + (s.x - board.from[0]) * u, board.from[1] + (s.y - board.from[1]) * u, board.from[2] + (s.z - board.from[2]) * u];
+    player.prev = player.p.slice(); player.v = [0, 0, 0];
+    if (!asleep) return;
+    const n = Board.night((now - board.nightAt) / 1000);
+    if (!nightShade) { nightShade = document.createElement("div"); nightShade.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:14;background:#000;opacity:0"; document.body.appendChild(nightShade); }
+    nightShade.style.opacity = n.black.toFixed(3);
+    if (n.woken && !board.woken) {
+      board.woken = true;
+      const what = talkFlags.innBed ? "bed" : "bunk";
+      lightState.hour = lightState.target = MORNING;
+      Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
+      if (net) net.send(hourLine(MORNING));
+      dollQueue.push({ line: `board ${PLAYER} ${what}`, at: now });
+      Nerve.calm(nerve, what === "bed" ? 0.9 : 0.6, Date.now()); nerveBearing(); nerveSave(0, true);
+      board.merry = 0;
+      talkFlags.innBed = talkFlags.innBunk = talkFlags.innRoom = false;
+      boardSay("board", what === "bed" ? "Morning. Someone has been in and lit the candle. You feel mended." : "Morning. Somebody did snore. You feel better for it anyway.");
+    }
+    if (n.over) getUp();
+  }
+  // the seated or lying pose, and the arm that carries a dish, over the player's own
+  function boardPose(angles, now) {
+    if (board.dish && !(holds && holds.get(`${PLAYER}:0`))) Board.arm(angles, board, now);
+    if (!board.seat) return;
+    const lift = [angles["upper-left-arm"], angles["lower-left-arm"]].map((a) => a && Array.from(a));
+    Inn.sit(angles, board.seat.pose, board.u, 0, 0);
+    if (board.dish && board.seat.pose !== "lie") ["upper-left-arm", "lower-left-arm"].forEach((k, i) => { if (lift[i]) for (let j = 0; j < lift[i].length; j++) angles[k][j] = lift[i][j]; });
+    playerPose.yaw = board.seat.yaw;
+    if (!input.third) playerPose.look.yaw = Math.max(-1.2, Math.min(1.2, wrap(input.yaw - board.seat.yaw)));
+  }
+  const dishBones = new Float32Array(16);
+  function drawDish(bodies, bones) {
+    const d = board.dish, metres = (voxelMm || 25) / 1000, hand = rig ? rig.parts.findIndex((p) => p.id === "left-hand") : -1;
+    if (!d || hand < 0 || deaths.has(PLAYER)) { if (itemShown.has(BOARD_DRAW)) dropSet(BOARD_DRAW); return; }
+    const name = `inn-${d.kind}-${d.left}`;
+    if (!models.has(name)) {
+      const cells = Board.cells(d.kind, d.left, metres * 1000), set = Voxels.create(), pts = [];
+      for (const v of cells) { Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb); pts.push(v.x * metres, v.y * metres, v.z * metres); }
+      models.set(name, { cells, set, points: Float32Array.from(pts) });
+    }
+    // (kept level, whichever way the hand is: over it, turned with the body)
+    const o = 16 * hand, y = playerPose.yaw, c = Math.cos(y), s = Math.sin(y);
+    dishBones.set([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, bones[o + 12] - s * 0.08, bones[o + 13] + 0.02, bones[o + 14] - c * 0.08, 1]);
+    if (showWeapon(BOARD_DRAW, name, false)) bodies.push({ id: BOARD_DRAW, bones: dishBones, rest: swordRest, hide: NO_HIDE });
+  }
+  function eatFrame(dt) {
+    if (!board.dish) return false;
+    const now = performance.now(), d = Board.DISHES[board.dish.kind];
+    swapTarget = null; putOffer = null;
+    swapOffer = { text: `hold E: ${d.verb} the ${d.name}`, take: true };
+    if (!Rack.hold(holdE, input.held.has("KeyE") && now - board.bitAt > Board.BITE_MS, dt, true, `board:${board.dish.left}`, null)) return true;
+    const kind = board.dish.kind, got = Board.bite(board, now);
+    if (got !== "last") return true;
+    board.dish = null;
+    dollQueue.push({ line: `board ${PLAYER} ${kind}`, at: now });
+    if (kind === "ale") { Board.drank(board, now); Nerve.calm(nerve, 0.35, Date.now()); } else Nerve.calm(nerve, board.seat ? 0.25 : 0.1, Date.now());
+    nerveSave(0, true);
+    boardSay("board", d.says);
+    return true;
+  }
+  // a seat or your bed in reach (before the talk); then, with nothing nearer, the dish in hand
+  function boardFrame(dt, rackTarget) {
+    if (!town || talking || fp.locked || !Down.allows(downOf(PLAYER).state, "stand")) return false;
+    if (board.seat) {
+      if (board.nightAt !== null) { swapTarget = null; putOffer = null; swapOffer = null; return true; }
+      if (eatFrame(dt)) return true;
+      if (talkFrame(dt, rackTarget)) return true;
+      swapTarget = null; putOffer = null;
+      swapOffer = { text: "move to get up", take: false };
+      return true;
+    }
+    if (player.p[0] > -16.5 || player.p[0] < -39 || player.p[2] < 195 || player.p[2] > 215) return false;
+    const mine = bedTaken(), spots = {};
+    for (const k of Object.keys(Inn.SPOTS)) if (Inn.SPOTS[k][5] !== "lie" || k === BED_KEYS[mine]) spots[k] = Inn.SPOTS[k];
+    const s = Board.seatNear(spots, seatsTaken(), player.p, BOARD_REACH);
+    if (!s || (rackTarget && rackTarget.d <= s.d)) return false;
+    const door = mechOffer();
+    if (door && door.d < s.d && Math.abs(wrap(Math.atan2(player.p[0] - s.x, player.p[2] - s.z) - bodyYaw())) > 0.6) return false; // (a door nearer, and the seat not faced)
+    const near = board.dish ? null : Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE, player.p[1]);
+    if (near && s.pose !== "lie") return false; // (someone faced: a word with them first)
+    swapTarget = null; putOffer = null;
+    swapOffer = { text: s.pose === "lie" ? "hold E: sleep till morning" : "hold E: sit down", take: true };
+    if (!Rack.hold(holdE, input.held.has("KeyE"), dt, true, `seat:${s.key}`, null)) return true;
+    board.seat = s; board.from = player.p.slice(); board.u = 0;
+    town.T.taken = s.key;
+    input.yaw = s.yaw;
+    if (s.pose === "lie") { board.dish = null; board.nightAt = performance.now(); board.woken = false; input.pitch = 0.9; }
+    return true;
+  }
+  window.duelBoard = (patch) => { if (patch) Object.assign(board, patch); return { dish: board.dish, seat: board.seat && board.seat.key, night: board.nightAt !== null, merry: Board.merry(board, performance.now()), flags: { ...talkFlags } }; }; // (browser checks)
   // (the errand: Ed 2026-12-18, "a simple fetch quest... grab a misplaced
   // delivery from another shop across the canal") The outfitter asks for
   // her parcel (talkFlags.parcelAsked); it lies by the healer's door, a
@@ -878,9 +1006,9 @@ const duelMain = (DM) => {
   window.duelTalk = () => (talking ? { ...Talk.view(talking.talk, talkFlags), flags: { ...talkFlags } } : { flags: { ...talkFlags } }); // (browser checks)
   // (?folk=N: at most N of them, 0 none; for the checks)
   const FOLK_MAX = (() => { const v = typeof location !== "undefined" && new URLSearchParams(location.search).get("folk"); return v === null || v === false || v === "" ? Infinity : Number(v) || 0; })();
-  if (TOWER && !HEADLESS) Place.listen((b) => { talkEnd(); dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
+  if (TOWER && !HEADLESS) Place.listen((b) => { talkEnd(); dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871, lightState.hour); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
   window.duelTownStats = () => (town ? { ms: +town.ms.toFixed(2), made: town.made.length, makeMs: town.makeMs.slice(0, 30), voxels: town.made.reduce((n, m) => n + m.ids.reduce((k, id) => k + (drawn.get(id) ? drawn.get(id).exposed.count : 0), 0), 0) } : null);
-  window.duelTown = () => (town ? town.T.folk.map((f, i) => ({ kind: f.kind, route: f.route, x: +f.x.toFixed(2), z: +f.z.toFixed(2), speed: +f.speed.toFixed(2), made: i < town.made.length })) : null);
+  window.duelTown = () => (town ? town.T.folk.map((f, i) => ({ kind: f.kind, route: f.route, x: +f.x.toFixed(2), z: +f.z.toFixed(2), speed: +f.speed.toFixed(2), made: i < town.made.length, ...(f.kind === "inn" ? { name: f.name, y: +f.y.toFixed(2), spot: f.spot, to: f.way ? f.to : null, away: f.away } : {}) })) : null);
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step. Both
   // bodies carry what their damage does to the pose (as the clone's below):
@@ -1563,7 +1691,7 @@ const duelMain = (DM) => {
     const list = [];
     b.plan.mechs.forEach((d, i) => {
       if (b.mechLoose[i]) return;
-      mechModels[i] = Mech.model(mech, i, now, mechModels[i]);
+      mechModels[i] = Mech.model(mech, i, now, mechModels[i], innDoors.get(d.name) || 0);
       list.push({ key: `mech${i}`, model: mechModels[i] });
     });
     Render.setMoving(renderer, list);
@@ -11689,11 +11817,13 @@ const duelMain = (DM) => {
     if (bowFetch(dt, swapTarget)) return;
     // (hazards, slice 4) by a lever, a door, the windlass or a hung thing,
     // nothing nearer to take: holding E works it
+    if (boardFrame(dt, swapTarget)) return; // (the inn: a seat or a bed nearer than any door; seated, or abed)
     if (mechUseFrame(dt, swapTarget)) return;
     // (the hub, talk) by one of the townsfolk, nothing nearer: holding E talks
     if (parcelFrame(dt, swapTarget)) return;
     if (galleryTableFrame(dt, swapTarget)) return;
     if (talkFrame(dt, swapTarget)) return;
+    if (!talking && eatFrame(dt)) return; // (the inn: a dish in hand)
     // (beasts, slice 2) by the dog's head, nothing nearer: holding E pets it
     if (petFrame(dt, swapTarget)) return;
     // (weapon damage, slice 7) by the anvil, nothing nearer to take:
@@ -14416,6 +14546,7 @@ const duelMain = (DM) => {
     if (tower && Tower.jumps(tower, player, startOf())) liveTrackers.delete(PLAYER); // (the tower greybox: a floor's jump, or Home)
     if (tower && tower.look) { input.yaw = tower.look.yaw; input.pitch = tower.look.pitch; tower.look = null; } // (and the checks' turn: duelTower.look)
     const { alpha } = tower && Tower.flying(tower) ? Tower.fly(tower, player, input, frameMs) : Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(planting(moveSample()), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
+    seatFrame(now, frameMs); // (the inn: kept on its seat)
     // (2026-12-18, Ed: Shellshock spawns still dropped him) until the place is
     // built the page stands in the bare room: held at its start there, so it
     // never falls and lands under the loading cover (a landing felt on spawn)
@@ -15411,6 +15542,7 @@ const duelMain = (DM) => {
       bowPose(PLAYER, angles, bowAim(standEye || player.p), playerPose.yaw, !crumpled() && playerUpright && !Attack.stowRunning(playerMove, now), now);
       gunPose(PLAYER, angles, bowAim(standEye || player.p), playerPose.yaw, !crumpled() && playerUpright && !Attack.stowRunning(playerMove, now) && !fp.swing, now); // (firearms, slice 1)
       Motion.floor(rig, playerPose, angles);
+      if (board.seat || board.dish) boardPose(angles, now); // (the inn: seated, a dish in hand)
       // drawn (and struck, cut and bled from) where its posture puts it; a
       // fully broken limb hangs from its break
       Motion.root(playerPose, angles, playerRoot);
@@ -15523,6 +15655,7 @@ const duelMain = (DM) => {
         drawStowed(bodies, PLAYER, PLAYER_STOWED, bones, playerStowedBones); // (3D-4: at the hip or on the back)
         drawBelt(bodies, PLAYER, bones); // (blood, slice 2)
         drawRig(bodies, PLAYER, bones); // (the gun range, slice 2)
+        drawDish(bodies, bones); // (the inn)
         drawFrags(bodies, PLAYER, bones); // (crippling, round 2)
         drawHung(bodies, PLAYER, bones); // (inventory, slice 1)
       }
@@ -15924,7 +16057,8 @@ const duelMain = (DM) => {
     nerveLook(now);
     const playerShake = Pain.shake(now / 1000, Pain.wear(painState, PLAYER, now, painKnobs()), painKnobs()) + Cold.shake(now / 1000, coldOf(PLAYER, now), coldKnobs) // (weather, slice 6: and shivers)
       + (deaths.has(PLAYER) ? 0 : Nerve.shake(now / 1000, nerve, Date.now())); // (nerve: shaking hands)
-    if ((playerWoozy > 0 || playerShake !== 0) && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll + playerShake);
+    const merrySway = Math.sin(now / 1400) * 0.035 * Board.merry(board, now); // (the inn: ale)
+    if ((playerWoozy > 0 || playerShake !== 0 || merrySway !== 0) && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll + playerShake + merrySway);
     const viewM = view(eye, viewUp);
     listenerView = viewM;
     rangedAim = rangedUp() ? centreAim() : null; // (ranged aiming: what the crosshair is on)

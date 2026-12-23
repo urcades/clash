@@ -1228,7 +1228,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "give-in" | "prime" | "lob" | "cook-off" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
-                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "pocket" | "unpocket" | "stash" | "buy" | "deliver" | "open" | "shut" | "spend" | "yield" | "spared" | "grab" | "letgo" | "struggle" | "wrestle" | "latch" | "unlatch"),
+                | "strip-stop" | "wear" | "wear-done" | "wear-stop" | "belt" | "unbelt" | "hang" | "unhang" | "hone" | "mend" | "gear" | "pack" | "unpack" | "pocket" | "unpocket" | "stash" | "buy" | "board" | "deliver" | "open" | "shut" | "spend" | "yield" | "spared" | "grab" | "letgo" | "struggle" | "wrestle" | "latch" | "unlatch"),
             ) => Some(word),
             _ => None,
         };
@@ -2292,6 +2292,14 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
                     let feet = held.seen(body).map_or([0, 0, 0], |(p, _)| p);
                     crate::gear::buy(&db, body, &what, feet)
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            Ok(ClientMsg::Board(body, what)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    let feet = held.seen(body).map_or([0, 0, 0], |(p, _)| p);
+                    crate::board::board(&db, body, &what, feet, now_ms())
                 } else {
                     Err("slow down".into())
                 }
