@@ -80,6 +80,14 @@ const HOT_SUM: f64 = 1.4;
 const TORCH_POWER: f64 = 2.6;
 const LAMP_POWER: f64 = 3.0;
 const LAMP_OFF: f64 = 0.2;
+/// (the inn, 2026-12-23) the fires that burn day and night: a fire bowl
+/// and a bank of candles (`day` of their strength at noon), a hearth.
+const BRAZIER_POWER: f64 = 5.5;
+const BRAZIER_DAY: f64 = 0.4;
+const CANDLE_POWER: f64 = 1.3;
+const CANDLE_DAY: f64 = 0.35;
+const CANDLE_SUM: f64 = 1.78; // its colour's: rgb 1, 0.54, 0.24
+const HEARTH_POWER: f64 = 5.0;
 const HOT_POWER: f64 = 0.35;
 const BODY_POWER: f64 = 2.4;
 const BODY_PER: f64 = 0.4;
@@ -291,6 +299,20 @@ pub fn lamp_share(hour: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// A fire of the place's that burns day and night, by its anchor's name:
+/// its light's power, the lamps `share` lit; None for the rest.
+fn place_fire(name: &str, share: f64) -> Option<f64> {
+    if name.starts_with("hearth-") {
+        Some(HEARTH_POWER * FLAME_SUM)
+    } else if name.starts_with("brazier-") {
+        Some(BRAZIER_POWER * share.max(BRAZIER_DAY) * FLAME_SUM)
+    } else if name.starts_with("candle-") {
+        Some(CANDLE_POWER * share.max(CANDLE_DAY) * CANDLE_SUM)
+    } else {
+        None
+    }
+}
+
 /// The facts' integers as the page's `Cold.line` rounded and held them.
 pub fn facts_of(wet: f64, wind: f64, fire: f64, effort: f64, roof: bool) -> Facts {
     let n = |x: f64, most: u16| (x * 1000.0).round().clamp(0.0, f64::from(most)) as u16;
@@ -495,16 +517,16 @@ fn lights(r: &ArenaRead<'_>, b: &Built, ch: &Changes, fire: &FireNow, seen: &[Se
         }
         out.push(Light { p: p.map(|v| v / n as f64), power: (BODY_POWER + BODY_PER * n as f64) * FLAME_SUM });
     }
-    // the place's lamps, by the hour
+    // the place's lamps, by the hour; its fire bowls, candles and hearths
+    // day and night
     let share = lamp_share(hour);
-    if share > 0.0 {
-        for (name, a) in &b.plan.anchors {
-            if !name.starts_with("lamp-") {
-                continue;
-            }
+    for (name, a) in &b.plan.anchors {
+        let p = [f64::from(a[0]) / 1000.0, f64::from(a[1]) / 1000.0, f64::from(a[2]) / 1000.0];
+        if let Some(power) = place_fire(name, share) {
+            out.push(Light { p, power });
+        } else if share > 0.0 && name.starts_with("lamp-") {
             let yaw = f64::from(a[3]) / 1000.0;
-            let p = [f64::from(a[0]) / 1000.0 + yaw.sin() * LAMP_OFF, f64::from(a[1]) / 1000.0, f64::from(a[2]) / 1000.0 + yaw.cos() * LAMP_OFF];
-            out.push(Light { p, power: LAMP_POWER * share * FLAME_SUM });
+            out.push(Light { p: [p[0] + yaw.sin() * LAMP_OFF, p[1], p[2] + yaw.cos() * LAMP_OFF], power: LAMP_POWER * share * FLAME_SUM });
         }
     }
     Ok(out)
@@ -742,6 +764,11 @@ mod tests {
         assert_eq!(lamp_share(0.0), 1.0);
         assert!((lamp_share(17.5) - 0.161371037440546).abs() < 1e-12, "{}", lamp_share(17.5));
         assert_eq!(lamp_share(17.2), 0.0);
+        // the inn's hearth warms at noon as at midnight, across its rug
+        assert_eq!(place_fire("hearth-inn", 0.0), place_fire("hearth-inn", 1.0));
+        let hearth = Light { p: [-34.2, 0.85, 205.5], power: place_fire("hearth-inn", 0.0).unwrap() };
+        assert!(heat(&[hearth], [-32.2, 1.3, 205.5], false) > 2.0);
+        assert_eq!(place_fire("wick-inn-0", 1.0), None);
     }
 
     #[test]

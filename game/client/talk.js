@@ -138,6 +138,45 @@ window.Talk = (() => {
           BYE ] },
       },
     },
+    // (the inn, 2026-12-23: "I'd like for there to be a barkeep")
+    "keeper-inn-barkeep": {
+      name: "Joss, behind the bar",
+      start: "hi",
+      nodes: {
+        hi: { say: "What'll it be? No, don't tell me. You've the look of someone who asks questions first.", choices: [
+          { say: "Whose tab is the longest?", to: "tab" },
+          { say: "What's upstairs?", to: "up" },
+          { say: "This place is bigger than it looks.", to: "big" },
+          BYE ] },
+        tab: { say: "Fellow named Orrin. Went up in the spring, owes for eleven suppers. I've not rubbed it out. You rub it out, that's you saying it.", choices: [
+          { say: "Saying what?", to: "saying" },
+          BYE ] },
+        saying: { say: "You know what. Drink up.", choices: [ BYE ] },
+        up: { say: "Beds. Three on the first floor, a bath, the bunks. More over that. Books, if you're the sort.", choices: [
+          { say: "How many rooms in all?", to: "rooms" },
+          { say: "Something else.", to: "hi" },
+          BYE ] },
+        rooms: { say: "Six.", choices: [
+          { say: "I counted seven doors.", to: "seven" },
+          BYE ] },
+        seven: { say: "Then you miscounted. Ask Wenna, if you want your supper cold.", set: ["innSeventh"], choices: [ BYE ] },
+        big: { say: "It grew. The old host knocked through to the aqueduct and put a fire in its leg. The Wardens came to complain and stayed for the warm.", choices: [
+          { say: "Something else.", to: "hi" },
+          BYE ] },
+      },
+    },
+    "keeper-inn-cook": {
+      name: "Marta, in the kitchen",
+      start: "hi",
+      nodes: {
+        hi: { say: "Out. Unless you're carrying onions.", choices: [
+          { say: "It smells good.", to: "good" },
+          { say: "Who eats all this?", to: "eats" },
+          BYE ] },
+        good: { say: "It smells of bones and patience. Stand by the range a minute if you're cold. A minute.", choices: [ BYE ] },
+        eats: { say: "Quay men at noon, Wardens at dusk. And one plate goes up the back stair at night and comes down clean. I don't cook for talkers, so don't ask me who.", choices: [ BYE ] },
+      },
+    },
     // (the Shooting Gallery, Ed 2026-12-20: the crews' night gun yard in
     // the Rag Warren, duels to the death)
     "keeper-gallery": {
@@ -291,6 +330,20 @@ window.Talk = (() => {
       hungry: "So eager. I needn't have got up.",
       ruthless: "Back again, by the look of you. Or as good as.",
       kind: "You've a gentle face. I'd leave it here, if I could.",
+      },
+    "keeper-inn-barkeep": {
+      shaken: "Here, hold on to the bar. It's bolted down.",
+      hollow: "You're looking at the bottles like there's someone behind them.",
+      cruel: "I keep a cudgel under here. Just so we both know.",
+      hungry: { say: "Bar's closed. To you it's closed.", shun: true },
+      ruthless: "Wipe your hands before you touch my counter.",
+      kind: "You can sit at my end any night.",
+    },
+    "keeper-inn-cook": {
+      shaken: "Sit on that sack before you go down.",
+      cruel: "The knives are counted.",
+      hungry: { say: "Out of my kitchen. Now.", shun: true },
+      kind: "Go on, take a heel of that loaf. You didn't get it from me.",
     },
     "keeper-gallery": {
       shaken: "Shaking? Good. The steady ones scare me.",
