@@ -993,7 +993,7 @@ const duelMain = (DM) => {
       pit.startDue = null;
       // (`&at=gallery`: on the street before the Shooting Gallery's gatehouse, facing it)
       const g = GALLERY_START && a && a.get && a.get("gallery-gate");
-      const ng = GATE_START && a && a.get && a.get("gate-north"); // (back from the meadow: just inside the North Gate, facing in; the ground outside it lies 2 to 4 m down)
+      const ng = GATE_START && a && a.get && a.get("gate-north"); // (back from the meadow: just inside the North Gate, facing in)
       const inn = INN_START && a && a.get && a.get("usher-back");
       const st = inn ? inn : g ? [g[0] + 4000, g[1], g[2], 1571] : ng ? ng : a && a.get && a.get("pit-start");
       if (st) { player.p = [st[0] / 1000, st[1] / 1000, st[2] / 1000]; player.v = [0, 0, 0]; input.yaw = st[3] / 1000; }
@@ -1489,7 +1489,7 @@ const duelMain = (DM) => {
       const reach = l.kind === "brazier" ? FireLight.BRAZIER.reach : l.kind === "hearth" ? FireLight.HEARTH.reach : 12;
       if (dx * fx + dz * fz < -reach && d2 > reach * reach) continue; // (behind, its pool too)
       const d = Math.sqrt(d2);
-      if (l.kind === "candle" && d > CANDLES_FAR) continue; // (an indoor lamp or a hearth: a small pool, behind walls from out here)
+      if (l.kind === "candle" && d > (l.day ? 2 : 1) * CANDLES_FAR) continue; // (an indoor lamp or a hearth: a small pool, behind walls from out here)
       if (l.kind === "hearth" && d > 2 * CANDLES_FAR) continue; // (seen across the square through a window or an open door)
       if (d <= LAMPS_WHOLE || l.kind !== "lamp") { scored.push({ l, s: l.kind === "brazier" || l.kind === "hearth" ? d2 / 4 : d2 }); continue; }
       const size = d > LAMPS_FAR ? 2 * LAMPS_CELL : LAMPS_CELL;
@@ -11650,6 +11650,8 @@ const duelMain = (DM) => {
   // along its wall, 1 m out), drawn as a dark iron anvil on a stump.
   const ANVIL_DRAW = 870, ANVIL_RGB = [52, 54, 60], ANVIL_FACE_RGB = [92, 96, 104], STUMP_RGB = [104, 74, 46];
   function anvilAt() {
+    const own = Place.anchor(Place.current(), "anvil"); // (the Mausoleum's, by its rails)
+    if (own) return own.pos;
     const a = Place.anchor(Place.current(), "rack"), z = a ? a.pos[2] : -12;
     return [7.5, a ? a.pos[1] : 0, z + (z < 0 ? 1 : -1)];
   }

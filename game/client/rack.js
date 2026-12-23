@@ -165,12 +165,19 @@ window.Rack = (() => {
   // takes from them; what a hand gives up goes home to its own shop peg.
   const SHOP_FLOOR = 0.15; // (m) the shops' floor, under a hung place: a spear stands on it
   let shopMode = false;
+  // (the Mausoleum, 2026-12-23: its weapons hang on the pillars round the
+  // well the same way, taken, not bought: a fighting floor of the Tower
+  // says so by its `tower-floor` anchor; torches and pots keep their own
+  // anchors where a place has them)
+  let buying = false;
   const shopped = (list) => {
     const shop = (place) => anchors && anchors.get(`shop-${place}`);
     shopMode = list.some((p) => shop(p.place));
+    buying = shopMode && !anchors.get("tower-floor");
     if (!shopMode) return list;
     return list.map((p) => {
       const a = shop(p.place);
+      if (!a && isFire(p.place) && anchors.get(FIRE_ANCHORS[p.place - FIRE_FIRST])) return p;
       return a ? { place: p.place, pos: [a[0] / 1000, a[1] / 1000, a[2] / 1000], yaw: a[3] / 1000, shop: true } : { place: p.place, pos: [1000, -1000, 1000], yaw: p.yaw, off: true };
     });
   };
@@ -271,7 +278,7 @@ window.Rack = (() => {
       if (!r || !r.weapon || p.off) continue;
       const dx = p.pos[0] - pos[0], dz = p.pos[2] - pos[2], d = Math.hypot(dx, dz);
       if (!(d <= REACH)) continue;
-      if (isFire(p.place) && !(Math.abs(p.pos[1] - (pos[1] || 0) - HEIGHT) <= FIRE_RISE)) continue; // (a sconce or a shelf on another floor)
+      if ((isFire(p.place) || p.shop) && !(Math.abs(p.pos[1] - (pos[1] || 0) - HEIGHT) <= FIRE_RISE)) continue; // (a sconce, a shelf or a peg on another floor)
       if (d > 1e-6 && (dx * fx + dz * fz) / d < cosMax) continue;
       if (!best || d < best.d) best = { kind: "rack", place: p.place, item: r.item, weapon: r.weapon, d };
     }
@@ -495,7 +502,7 @@ window.Rack = (() => {
   // pair)"; without a weight (no `arms`, no parts or no materials) as before.
   function hint(target, arms) {
     if (!target) return null;
-    const text = `hold E, or E + click for a hand: ${shopMode && target.kind === "rack" ? "buy" : "take"} the ${name(target.weapon)}`; // (the shop: bought, for nothing yet)
+    const text = `hold E, or E + click for a hand: ${buying && target.kind === "rack" ? "buy" : "take"} the ${name(target.weapon)}`; // (the shop: bought, for nothing yet)
     const W = window.Weapons, g = W && arms ? W.itemWeight(arms, target.weapon) : null;
     if (g === null || g === undefined) return text;
     return `${text} (${W.kg(g)}${W.wornPair(arms, target.weapon) ? " the pair" : ""})`;
