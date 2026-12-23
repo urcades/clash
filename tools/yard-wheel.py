@@ -583,7 +583,7 @@ line(f"ground 4000 {ABYSS} 4000 0 1 spikes spikes 4000 0")
 line(f"flat {-HALF} {-HALF} {HALF} {HALF} {ABYSS + 1000} 1")
 
 # ---------------------------------------------------------------- the floor
-# 2026-12-23, Ed: the worn, mossy look over everything, not a wonder here
+# 2026-12-23: the worn, mossy look over everything, not a wonder here
 # and there in a bland place: paving sunk and heaved slab by slab, every
 # edge on a finer grid, worn stairs all the way round, iron railings on
 # every drop, arches under every deck, ivy and weeds at every seam.
@@ -1200,7 +1200,7 @@ def lantern(x, y, z, drop):
 
 def post_lantern(x, y, z, ox, oz, tall=3300):
     """an iron post on y with an arm out toward (ox, oz), in over the way it
-    lights (Ed, 2026-12-23: they faced out into the void), and a lantern hung
+    lights (2026-12-23: they faced out into the void), and a lantern hung
     from it clear of a head"""
     box("lamp-post", "iron", x - 70, y, z - 70, x + 70, y + tall, z + 70, 140, 1000, 140, 0)
     ax0, az0, ax1, az1 = x, z, x + ox * 700, z + oz * 700

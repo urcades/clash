@@ -1734,7 +1734,9 @@ mod tests {
             near(b.standing_top(a[0], a[2], a[1] + 1000), 3000, &format!("prize-{i} on its perch's tip"));
         }
         near(b.standing_top(50_000, 0, 1000), 0, "the field");
-        near(b.standing_top(-27_000, 5_000, 1000), -3500, "the sunk garden");
+        // (its soil lies in low mounds, up to 200 mm over its level)
+        let soil = b.standing_top(-27_000, 5_000, 1000);
+        assert!((-3500..=-3300).contains(&soil), "the sunk garden: {soil}");
         near(b.standing_top(0, 25_000, 4000), 3000, "a bridge over it");
         near(b.standing_top(0, -35_000, 4000), 3000, "the cloister's deck");
         near(b.ground_at(-35_000, 0, 2000).unwrap(), 0, "the covered walk under it");

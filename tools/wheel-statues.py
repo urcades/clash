@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The statues of Shellshock's floor of the Tower (game/models/yard-statues.txt).
 
-Ed, 2026-12-23: humanoid and angelic figures all round the floor, as the old
+2026-12-23: humanoid and angelic figures all round the floor, as the old
 yard had them, with the motifs of the town at the Tower's foot: angels on the
 tops of things, saints in niches to pray at, figures in the garden, nymphs
 over small fountains. The figures and their carving are tools/tower-statues.py's
@@ -302,7 +302,7 @@ for k in range(8):
         pedestal(x, z, DECK, 1200, 520)
         figure("spoke-guard", an_angel(k + 1, mat="statue", spread=0.35, quiet=True) if k % 2 else (lambda g, sd=sd: royal(g, sd > 0)), x, DECK + 1200, z, a + math.pi, 1.35)
 
-print("""# The statues of Shellshock's floor (Ed, 2026-12-23): angels on the tops,
+print("""# The statues of Shellshock's floor (2026-12-23): angels on the tops,
 # saints in niches, nymphs over the garden's fountains, kings and queens at the
 # doors. Written by tools/wheel-statues.py: rerun it, don't edit by hand.
 material statue stone ice 206 200 184 3 2700

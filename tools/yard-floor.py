@@ -191,7 +191,7 @@ def ceiling(x, z):
 
 rows(ceiling, CEIL, CEIL + CEIL_T, "floor-ceiling", "towerstone", by=CEIL_T)
 
-# 2026-12-23, Ed: the hole overgrown, greenery hanging from it all round.
+# 2026-12-23: the hole overgrown, greenery hanging from it all round.
 # Seen from 90 m under, so it is drawn big: mats of moss over the broken
 # lip and back along the ceiling, bushes on it, curtains of ivy in clumps
 # down from it, and the bare roots of what grows on the floor above. The

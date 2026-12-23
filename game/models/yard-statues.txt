@@ -1,4 +1,4 @@
-# The statues of Shellshock's floor (Ed, 2026-12-23): angels on the tops,
+# The statues of Shellshock's floor (2026-12-23): angels on the tops,
 # saints in niches, nymphs over the garden's fountains, kings and queens at the
 # doors. Written by tools/wheel-statues.py: rerun it, don't edit by hand.
 material statue stone ice 206 200 184 3 2700
