@@ -5906,7 +5906,9 @@ const duelMain = (DM) => {
   // block now gone let go, and what fell (a drop grown: one piece for each
   // drop, as the server lets a piece fall whole) drawn falling when
   // `animate` (fallingFrame), else lying at once.
-  function placeChanged(list, now, animate, partial = false) {
+  // `drawn`: the place's worker built the place with them, so its chunks
+  // come so already.
+  function placeChanged(list, now, animate, partial = false, drawn = false) {
     const b = serverPlace;
     if (!b || Place.current() !== b) return;
     const changes = Place.apply(b, list || [], partial);
@@ -5928,6 +5930,7 @@ const duelMain = (DM) => {
       }
     }
     const { keys, box, boxes } = Place.redraw(b, changes);
+    if (drawn) { keys.clear(); Place.stirrings(b); }
     if (grid) Grid.placeChanged(grid, changes); // (weather, slice 1: the grid's floors again)
     const loosed = mechChanged(changes) || []; // (hazards, slice 4)
     for (const k of loosed) keys.add(k);
@@ -5951,21 +5954,23 @@ const duelMain = (DM) => {
   // frame (PLACE_UPLOAD_FACES) as they come. Until it is built the page
   // stays in the place it had (the `blocks` frames kept for it); then it
   // is used with the chunks come so far, the rest following. A chunk drawn
-  // here meanwhile (a change: drawPlaceChunks) is not replaced by the
-  // worker's. Where no worker can be made, or it fails, or headless, the
+  // again meanwhile (a change: drawPlaceChunks) is not replaced by the
+  // load's. Where no worker can be made, or it fails, or headless, the
   // place is drawn here at once, as before.
-  // (`placeLoad`: { id, msg, task, b (once built), changes (the `blocks`
-  // frames come while building), came (the worker's chunks not yet uploaded),
-  // local (keys drawn here), done (the worker has sent all), t0 })
+  // (`placeLoad`: { id, msg, task, b (once built), told (the changes the
+  // worker built it with), changes (the `blocks` frames come while building), came (the worker's chunks not yet uploaded),
+  // local (keys drawn again since), done (the worker has sent all), t0 })
   const PLACE_SLICE_MS = 8, PLACE_COVERED_MS = 60, PLACE_UPLOAD_FACES = 60000, PLACE_UPLOAD_CHUNKS = 96;
   let placeLoad = null, placeWorker = null, placeJobs = 0;
-  // Damage drawn by the worker too: once the place is all drawn, the chunks
-  // a change touches are asked of the worker (drawPlaceChunks), which keeps
-  // the same place, and replaced when they come (placeRedrawn); a few
-  // frames later at most, the page never waiting. A piece that falls is
-  // shown by itself only from when its chunks come without it (`wait`), and
-  // one landed until they come with it (`until`), so it is never missing.
-  // Without the worker the page draws them itself, at once.
+  // Damage drawn by the worker too. What the place had when it came goes
+  // with the plan (`placeLoad.told`), so its chunks come with it; once the
+  // place is used, the chunks a change touches are asked of the worker
+  // (drawPlaceChunks), which keeps the same place, and replaced when they
+  // come (placeRedrawn); a few frames later at most, the page never waiting.
+  // A piece that falls is shown by itself only from when its chunks come
+  // without it (`wait`), and one landed until they come with it (`until`),
+  // so it is never missing. Without the worker the page draws them itself,
+  // at once.
   // (`placeDraw`: { id (its job's), seq (asks sent), done (the last
   // answered), asked (chunk → its last ask unanswered), over (chunk → the
   // asks a drawing here has made old), landed (pieces shown until) })
@@ -6004,7 +6009,7 @@ const duelMain = (DM) => {
     placeAhead = null;
     if (w && a) {
       if (a.path === msg.from && !a.said.some((m) => m.t === "error")) {
-        placeLoad = { id: a.id, msg, task: a.plan === msg.plan && a.task ? a.task : Place.later(msg.plan), b: null, changes: [], came: [], local: new Set(), done: false, t0: performance.now() };
+        placeLoad = { id: a.id, msg, task: a.plan === msg.plan && a.task ? a.task : Place.later(msg.plan), b: null, told: [], changes: [], came: [], local: new Set(), done: false, t0: performance.now() };
         for (const m of a.said) placeWorkerSaid(m);
         return;
       }
@@ -6018,8 +6023,8 @@ const duelMain = (DM) => {
       takePlace(msg, b, Place.mesh(b), []);
       return;
     }
-    placeLoad = { id: ++placeJobs, msg, task: Place.later(msg.plan), b: null, changes: [], came: [], local: new Set(), done: false, t0: performance.now() };
-    w.postMessage({ t: "build", id: placeLoad.id, text: msg.plan, lod: lodEnabled, sharedQuads: true, focus: DM && DM.pos ? [DM.pos[0], DM.pos[2]] : null });
+    placeLoad = { id: ++placeJobs, msg, task: Place.later(msg.plan), b: null, told: msg.changes || [], changes: [], came: [], local: new Set(), done: false, t0: performance.now() };
+    w.postMessage({ t: "build", id: placeLoad.id, text: msg.plan, lod: lodEnabled, sharedQuads: true, changes: placeLoad.told, focus: DM && DM.pos ? [DM.pos[0], DM.pos[2]] : null });
   }
   // the built place `b` used: the server's, drawn with `meshes` (the rest
   // to come), the fight's changes made so (`msg`'s, then `later`'s)
@@ -6042,6 +6047,7 @@ const duelMain = (DM) => {
       towerFog.sent = towerFog.base; towerFog.at = performance.now();
       Panel.setLight(panel, lightState.hour, true, Sky.phase(lightState.hour));
     }
+    if (placeDraw) placeChanged(placeLoad.told, performance.now(), false, false, true);
     placeChanged(msg.changes, performance.now(), false);
     for (const m of later) blocksFrame(m, false);
     toStart();
@@ -6098,13 +6104,12 @@ const duelMain = (DM) => {
   // by itself), and the falling pieces handed to the renderer. By the
   // place's worker where it can (placeDraw), or `here` at once.
   function drawPlaceChunks(keys, here = false) {
-    if (placeLoad && placeLoad.b && keys) for (const k of keys) placeLoad.local.add(k); // (load in the background: the worker's not put over it)
     const skip = new Set();
     for (const f of fallingPieces) for (const id of f.ids) skip.add(id);
     const D = placeDraw;
     if (keys && keys.size) {
       lodIndex = null;
-      if (D && placeWorker && !placeLoad && !here) {
+      if (D && placeWorker && !here) {
         D.seq++;
         for (const k of keys) D.asked.set(k, D.seq);
         for (const f of fallingPieces) if (f.mesh && !f.wait) f.wait = D.seq;
@@ -6112,6 +6117,7 @@ const duelMain = (DM) => {
         serverPlace.mechLoose.forEach((on, i) => { if (on) loose.push(i); });
         placeWorker.postMessage({ t: "redraw", id: D.id, seq: D.seq, keys: [...keys], rows: Place.stirrings(serverPlace), skip: [...skip], loose });
       } else {
+        if (placeLoad && placeLoad.b) for (const k of keys) placeLoad.local.add(k); // (load in the background: the worker's not put over it)
         Render.updateChunks(renderer, Place.mesh(serverPlace, { keys, skip }));
         if (D) {
           for (const k of keys) { D.over.set(k, D.seq); D.asked.delete(k); }
@@ -6135,6 +6141,7 @@ const duelMain = (DM) => {
     }
     for (const [k, seq] of D.asked) if (seq <= m.seq) D.asked.delete(k);
     D.landed = D.landed.filter((f) => f.until > m.seq);
+    if (placeLoad && placeLoad.id === D.id) for (const k of keys) placeLoad.local.add(k); // (the load's own of them are older)
     Render.replaceChunks(renderer, keys, m.chunks.filter((c) => keys.has(c.key)));
     drawFalling();
   }
