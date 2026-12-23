@@ -2761,7 +2761,7 @@ void main() {
     const gl = r.gl, n = exposed.count;
     const bytes = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
     const data = new Uint8Array(32 * n);
-    if (!plain) faceMasks(exposed, data.subarray(17 * n));
+    if (!plain) { if (exposed.masks) data.set(exposed.masks, 17 * n); else faceMasks(exposed, data.subarray(17 * n)); } // (cheap wounds: a body's memo has them)
     if (exposed.codes) for (let i = 0; i < n; i++) data[18 * n + 2 * i] = exposed.codes[i];
     if (exposed.pre) data.set(bytes(exposed.pre), 20 * n);
     data.set(exposed.parts, 0);
