@@ -62,7 +62,7 @@ window.Inn = (() => {
   // the yaw the way the feet point from the pillow). `lift` raises a lying body's bed.
   const SPOTS = {
     gone: ["quayW", -44, 0, 191.5, 0, "away"], goneE: ["quayE", 44, 0, 191.5, 0, "away"], goneS: ["road", 1, 0, 149, 0, "away"], goneN: ["yardOut", -28.45, 0, 215.8, 0, "away"],
-    bar0: ["barE", -19.93, G, 204.33, N_, "stool"], bar1: ["barE", -20.7, G, 204.33, N_, "stool"], bar2: ["barE", -22.36, G, 204.33, N_, "stool"], bar3: ["barW", -24.02, G, 204.33, N_, "stool"], bar4: ["barW", -25.67, G, 204.33, N_, "stool"],
+    bar0: ["barE", -19.93, G, 204.39, N_, "stool"], bar1: ["barE", -20.7, G, 204.39, N_, "stool"], bar2: ["barE", -22.36, G, 204.39, N_, "stool"], bar3: ["barW", -24.02, G, 204.39, N_, "stool"], bar4: ["barW", -25.67, G, 204.39, N_, "stool"],
     keep: ["behindE", -25.0, G, 206.0, S_, "stand"], tap: ["behindE", -21.6, G, 206.0, S_, "stand"],
     long1: ["aisleE", -22.8, G, 199.07, S_, "sit"], long2: ["aisleW", -24.4, G, 199.07, S_, "sit"], long3: ["aisleE", -23.2, G, 201.03, N_, "sit"], long4: ["aisleW", -24.7, G, 201.03, N_, "sit"],
     long5: ["barW", -24.4, G, 202.47, S_, "sit"], long6: ["barE", -22.9, G, 202.47, S_, "sit"],
@@ -259,5 +259,8 @@ window.Inn = (() => {
     a.lift = (a.lift || 0) * (1 - u) + (high ? -0.12 : -0.4) * u;
     return a;
   }
-  return { create, step, spotAt, route, ajar, sit, NODES: N, WAYS, SPOTS, CAST };
+  // Whether feet `p` (m) are in the house, its doorsteps with it
+  const inside = (p) => p[1] > -1 && p[1] < 13 && p[0] > -39.2 && p[2] > 195.3 && ((p[0] < -15.6 && p[2] < 208.7) || (p[0] < -26.6 && p[2] < 215.2));
+
+  return { inside, create, step, spotAt, route, ajar, sit, NODES: N, WAYS, SPOTS, CAST };
 })();

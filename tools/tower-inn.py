@@ -1512,7 +1512,7 @@ box("timber", BX0, G, BZ + 0.22, BX0 + 0.2, G + 1.0, 206.2)     # its return, a 
 box("oak", BX0 - 0.08, G + 1.0, BZ + 0.2, BX0 + 0.28, G + 1.07, 206.25)
 for i in range(9):
     if i not in (4,):
-        stool(BX0 + 0.55 + i * 0.83, G, BZ - 0.72, 0.72, 0.17)
+        stool(BX0 + 0.55 + i * 0.83, G, BZ - 0.66, 0.72, 0.17)
 q = G + 1.07
 for i in range(13):
     x = BX0 + 0.4 + i * 0.56
@@ -1612,7 +1612,7 @@ for x, z in ((-20.35, 202.6),):                                 # a round table 
     plate(x + 0.05, G + 0.77, z + 0.28)
 stool(-21.0, G, 202.7)
 stool(-20.3, G, 201.95)
-stool(-20.35, G, 203.3)
+stool(-20.35, G, 203.1)          # (tucked in: the way along the bar)
 anchor("inn-seat-6", -21.0, G, 202.7, YAW["e"])
 wheel(-23.8, F2 - 0.3, 200.05, 3.45, 0.95, 10)
 wheel(-19.4, F2 - 0.3, 201.2, 3.6, 0.8, 8)

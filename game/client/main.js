@@ -440,7 +440,15 @@ const duelMain = (DM) => {
   const fogState = Fog.make();
   const fogKnobs = { ...Fog.DEFAULTS };
   try { if (localStorage.getItem("duel.fogDrift") === "0") Fog.setDrift(fogState, false); } catch { /* (no storage: drifting) */ }
-  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, HULL), free: (p, h) => Place.free(Place.current(), p, h, HULL), footing: (p) => Place.footing(Place.current(), p, HULL), climb: (p) => Place.climbAt(Place.current(), p, HULL), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
+  // (2026-12-23) Inside the inn, full of stools and doorways, the player's hull
+  // is as wide as the body drawn; come out, it is the full one again once that fits.
+  let playerHull = HULL;
+  const hullOf = (id) => (id === PLAYER ? playerHull : HULL);
+  function hullFrame() {
+    if (town && Inn.inside(player.p)) playerHull = Move.BODY_RADIUS;
+    else if (playerHull !== HULL && !Place.hits(Place.current(), player.p, Move.C.HEIGHT, HULL)) playerHull = HULL;
+  }
+  const env = { hits: (p, h) => Place.hits(Place.current(), p, h, playerHull), free: (p, h) => Place.free(Place.current(), p, h, playerHull), footing: (p) => Place.footing(Place.current(), p, playerHull), climb: (p) => Place.climbAt(Place.current(), p, playerHull), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
   // the player's start: the place's `player` anchor (the old room's [0, 0,
   // −4] facing +z; the arena's −z edge of the field)
   const startOf = () => (DM ? { pos: DM.pos.slice(), yaw: DM.yaw } : Place.anchor(Place.current(), "player") || { pos: [0, 0, -4], yaw: Math.PI }); // (deathmatch, slice 3: where the server put its body)
@@ -1745,7 +1753,7 @@ const duelMain = (DM) => {
     if (!mech || !b || mech.b !== b || !b.plan.mechs.length) return;
     if (mechDirty) { mechDirty = false; mechMeshes(null); }
     const stuck = (id) => { const s = stuckBy.get(id); return s ? { block: s.block, hand: s.hand } : null; };
-    const bodies = [{ id: PLAYER, p: player.p, hull: HULL, height: Move.C.HEIGHT, stuck: stuck(PLAYER) }];
+    const bodies = [{ id: PLAYER, p: player.p, hull: playerHull, height: Move.C.HEIGHT, stuck: stuck(PLAYER) }];
     for (const n of npcs.values()) if (sets.has(n.id) && n.state.pos) bodies.push({ id: n.id, p: n.state.pos, hull: HULL, height: Move.C.HEIGHT, stuck: stuck(n.id) });
     const r = Mech.step(mech, now, bodies, innDoors);
     if (nav) for (const a of r.touched) Nav.touch(nav, a[0], a[1], a[2], a[3]);
@@ -6451,7 +6459,7 @@ const duelMain = (DM) => {
         try { net.send(["crush", id, hit, ...Cut.poseWords({ ...pose, pos: p.slice() })].join(" ")); } catch (e) { console.warn("crush:", e.message); }
       }
       // (it lies where the body stood: the body on it)
-      if (top > p[1] && Place.hits(b, p, Move.C.HEIGHT, HULL)) p[1] = top;
+      if (top > p[1] && Place.hits(b, p, Move.C.HEIGHT, hullOf(id))) p[1] = top;
     }
   }
   // (a testing aid, read only: where the two bodies are, for a browser
@@ -11282,7 +11290,7 @@ const duelMain = (DM) => {
       id, p, h, moves, was: partWas.get(id) || null,
       r: Move.bodyRadius((bodyFigures.get(id) || {}).weight, radius),
       heft: () => Move.heft({ kg: massKg(id), legs: legsOf(rec), muscle: muscleOf(id), footing: footingAt(p).grip }),
-      fits: (q) => !place || !Place.hits(place, [q[0], q[1] + lift, q[2]], h - lift, HULL),
+      fits: (q) => !place || !Place.hits(place, [q[0], q[1] + lift, q[2]], h - lift, hullOf(id)),
     });
     const list = [];
     if (!HOST && !Mortal.locks(Mortal.state(playerCaps)) && !lying(PLAYER)) list.push(solid(PLAYER, player.p, Move.C.HEIGHT - playerLow, playerRec, true)); // (deathmatch, slice 4: the host's ghost is nowhere)
@@ -11391,7 +11399,7 @@ const duelMain = (DM) => {
   function placeShove(p, prevP, step, limit) {
     const was = p.slice(), wasPrev = prevP ? prevP.slice() : null;
     Guard.shove(p, prevP, step, limit);
-    const inside = (q) => Place.hits(Place.current(), [q[0], q[1] + Move.C.STEP, q[2]], Move.C.HEIGHT - Move.C.STEP, HULL);
+    const inside = (q) => Place.hits(Place.current(), [q[0], q[1] + Move.C.STEP, q[2]], Move.C.HEIGHT - Move.C.STEP, p === player.p ? playerHull : HULL);
     if (inside(p) && !inside(was)) {
       p[0] = was[0];
       p[2] = was[2];
@@ -14675,6 +14683,7 @@ const duelMain = (DM) => {
     setWaterHow(PLAYER, playerWind, fp.locked, playerPose.down, now); // (hazards, slice 2: how its feet go in water)
     if (tower && Tower.jumps(tower, player, startOf())) liveTrackers.delete(PLAYER); // (the tower greybox: a floor's jump, or Home)
     if (tower && tower.look) { input.yaw = tower.look.yaw; input.pitch = tower.look.pitch; tower.look = null; } // (and the checks' turn: duelTower.look)
+    hullFrame();
     const { alpha } = tower && Tower.flying(tower) ? Tower.fly(tower, player, input, frameMs) : Move.advance(player, frameMs, () => (playerMoved = Move.burdened(Wind.moveInput(aimWalk(gunWalk(bowWalk(pulling(wrapping(limping(Cold.moveInput(Stage.moveInput(Mortal.moveInput(planting(moveSample()), moveAs(), Down.speeds(downKnobs)), paceOf(PLAYER), Move.C.sv_maxspeed * Move.C.WALK), coldPace(PLAYER, now), Move.C.sv_maxspeed))))))), playerWind, now, windKnobs, playerWindSpeeds), playerBurden)), env);
     seatFrame(now, frameMs); // (the inn: kept on its seat)
     // (2026-12-18, Ed: Shellshock spawns still dropped him) until the place is
