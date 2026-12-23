@@ -315,12 +315,45 @@ for i in range(int(-(EDGE + 8 * M) // GR), int((EDGE + 8 * M) // GR)):
     for j in range(int(-(EDGE + 8 * M) // GR), int((EDGE + 8 * M) // GR) + 1):
         cx, cz = x0 + GR / 2, j * GR + GR / 2
         road = any(angle_in(math.atan2(cz, cx), g[1], math.asin(min(1, (6 * M) / max(1, math.hypot(cx, cz))))) for g in GATES if g[4])
-        on = j < int((EDGE + 8 * M) // GR) and math.hypot(cx, cz) - GR * 0.71 > WR1 + 1 * M and not road
+        on = j < int((EDGE + 8 * M) // GR) and math.hypot(cx, cz) + GR * 0.71 > WR1 and not road  # (from under the wall out: no gap at its foot)
         if on and z is None:
             z = j * GR
         if not on and z is not None:
             box("edge-grass", "grass", x0, 0, z, x0 + GR, 150, j * GR)
             z = None
+
+
+# (2026-12-23: the street ended at the city's square of paving, 460 m out
+# east and west, 470 m south and 480 m north, and past it the ground lay at the
+# canal's bed, 4.2 m down, under the gates and beyond) the paving carried on
+# to the wall there, and a road out of each great gate at the
+# street's height, 12 m wide, past its `-out` anchor, then ramped down till
+# the land outside meets it
+ROAD, RAMP = 6 * M, WR1 + 28 * M
+for k in range(-150, 150, 30):
+    for x0, x1 in ((-WR1, -460 * M), (460 * M, WR1)):
+        box("edge-paving", "setts", x0, BED, k * M, x1, 0, (k + 30) * M)
+    if -120 <= k < 120:
+        box("edge-paving", "setts", k * M, BED, -WR1, (k + 30) * M, 0, -470 * M)
+for (name, a, w, ah, great) in GATES:
+    if not great:
+        continue
+    rx, rz = math.cos(a), math.sin(a)
+    along_x = abs(rx) > abs(rz)
+    r, y = (480 * M if name == "north" else WR1), 0
+    while y > BED:
+        step = 1 * M if r >= RAMP else 4 * M
+        if r >= RAMP:
+            y -= 200
+        t, sg = r + step / 2, 1 if (rx if along_x else rz) > 0 else -1
+        lo, hi = sorted((sg * r, sg * (r + step)))
+        if along_x:
+            c = rz * t
+            box("gate-road", "setts", lo, BED - 300, c - ROAD, hi, y, c + ROAD)
+        else:
+            c = rx * t
+            box("gate-road", "setts", c - ROAD, BED - 300, lo, c + ROAD, y, hi)
+        r += step
 
 
 # ------------------------------------------------------------------ the tower
