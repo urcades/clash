@@ -1,5 +1,7 @@
 //! One browser's WebSocket: the full state on connect, then every change.
 
+mod rounds;
+
 use std::collections::BTreeMap;
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -681,44 +683,6 @@ fn read_apart(mut sock: Socket) -> std::sync::mpsc::Receiver<(Instant, Message)>
     rx
 }
 
-/// (Faster networking) The lines waiting on `lines`, the first one waited
-/// for, with every `dm-at` but each body's newest left out: a connection
-/// that fell behind (the bots' helper's, five bodies' poses and their
-/// strikes and shots on one socket, on a busy box) catches up at once
-/// rather than handing the match each body's poses seconds late, and a
-/// blow checked meanwhile against them refused ("was not there"). Each
-/// pose kept still carries when it came. `host`: the lines name their
-/// body first (the bots' helper's); a page's poses are all its own body's.
-fn newest_poses(lines: &std::sync::mpsc::Receiver<(Instant, Message)>, host: bool) -> Option<Vec<(Instant, Message)>> {
-    let mut batch = vec![lines.recv().ok()?];
-    while batch.len() < LINES_WAITING
-        && let Ok(m) = lines.try_recv()
-    {
-        batch.push(m);
-    }
-    Some(keep_newest_poses(batch, host))
-}
-
-fn keep_newest_poses(batch: Vec<(Instant, Message)>, host: bool) -> Vec<(Instant, Message)> {
-    let whose = |m: &Message| -> Option<String> {
-        let Message::Text(line) = m else { return None };
-        let rest = line.strip_prefix("dm-at ")?;
-        Some(if host { rest.split_whitespace().next().unwrap_or("").to_string() } else { String::new() })
-    };
-    let mut last: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (i, (_, m)) in batch.iter().enumerate() {
-        if let Some(k) = whose(m) {
-            last.insert(k, i);
-        }
-    }
-    batch
-        .into_iter()
-        .enumerate()
-        .filter(|(i, (_, m))| whose(m).is_none_or(|k| last.get(&k) == Some(i)))
-        .map(|(_, l)| l)
-        .collect()
-}
-
 fn send_ladder(db: &Db<Arena>, out: &Outbox, note: &str) {
     if let Ok((bank, state, rung, (kills, spares))) = db.read(|r| -> fold3::Result<_> {
         Ok((crate::ladder::bank(r)?, crate::ladder::state(r)?, crate::ladder::rung(r)?, crate::ladder::tally(r)?))
@@ -1097,33 +1061,57 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
         .then(Instant::now);
     let lines = read_apart(sock);
     // (faster networking: in the match, a backlog's stale poses dropped)
-    let host = seat.as_ref().is_some_and(|s| s.host);
-    let mut waiting = std::collections::VecDeque::new();
-    loop {
-        if waiting.is_empty() {
-            match &seat {
-                Some(_) => match newest_poses(&lines, host) {
-                    Some(b) => waiting.extend(b),
-                    None => break,
-                },
-                None => match lines.recv() {
-                    Ok(l) => waiting.push_back(l),
-                    Err(_) => break,
-                },
+    let host = seat.as_ref().map(|s| s.host);
+    let turns = seat.as_ref().is_some_and(|s| s.m.guns());
+    type DuelBalance<'a> = (&'a std::collections::HashMap<BodyId, crate::push::Poise>, &'a crate::down::Postures);
+    let send_shove = |s: &strike::Struck, duel: Option<DuelBalance<'_>>| {
+        if s.shoves.is_empty() {
+            return;
+        }
+        // (rules as data, slice 2: a shove sends a body off its feet)
+        for (b, _) in &s.shoves {
+            falls.shoved(*b, now_ms());
+        }
+        let poise_of = |b: BodyId| match &seat {
+            Some(seat) => seat.m.poise(b),
+            None => duel.and_then(|(poises, _)| poises.get(&b)).copied().unwrap_or_default(),
+        };
+        let rows: Vec<(BodyId, [i32; 2], bool)> = db
+            .read(|r| {
+                let k = crate::push::Balance::read(r)?;
+                s.shoves
+                    .iter()
+                    .map(|(b, v)| {
+                        let up = seat.is_some() || duel.is_some_and(|(_, postures)| postures.get(*b) < crate::down::LIMP);
+                        let bal = crate::push::balance_of(r, *b, poise_of(*b), &k)?;
+                        Ok((*b, *v, up && crate::push::knocks(*v, bal)))
+                    })
+                    .collect::<fold3::Result<Vec<_>>>()
+            })
+            .unwrap_or_else(|_| s.shoves.iter().map(|(b, v)| (*b, *v, false)).collect());
+        match &seat {
+            Some(seat) => {
+                for (body, v, down) in &rows {
+                    seat.m.shove(*body, *v, *down, now_ms());
+                }
+            }
+            None => {
+                out.text(&wire::shoves(&rows));
             }
         }
-        let Some((came, msg)) = waiting.pop_front() else { break };
-        let Message::Text(line) = msg else { continue };
+    };
+    let mut dispatch = |(came, msg): rounds::Line| -> Option<rounds::Chain> {
+        let Message::Text(line) = msg else { return None };
         let at_ms = now_ms().saturating_sub(u64::try_from(came.elapsed().as_millis()).unwrap_or(0));
         // (deathmatch, slice 3) its body's pose, and its round trip
         if let Some(seat) = &seat {
             // (slice 5: a page whose body was made anew is loading again)
             if seat.m.stale(seat.body, seat.conn) {
-                continue;
+                return None;
             }
             if line == "arrows~" {
                 feeds.enable_ammo_deltas();
-                continue;
+                return None;
             }
             if let Some(rest) = line.strip_prefix("dm-at ") {
                 let ints: Result<Vec<i64>, _> = rest.split_whitespace().map(str::parse::<i64>).collect();
@@ -1133,7 +1121,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                     other => (seat.body, other),
                 };
                 if !seat.plays(body) {
-                    continue;
+                    return None;
                 }
                 match ints.map_err(|_| "a dm-at line is a pose's integers".to_string()).and_then(|v| crate::pose::parse_pose(&v)) {
                     Ok(pose) => {
@@ -1159,13 +1147,13 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                     Err(e) => error(&out, &format!("dm-at: {e}")),
                 }
                 crate::benchstat::handled(came.elapsed());
-                continue;
+                return None;
             }
             if let Some(rest) = line.strip_prefix("dm-pong ") {
                 if let Ok(t) = rest.trim().parse::<u64>() {
                     seat.m.pong(seat.body, t, at_ms);
                 }
-                continue;
+                return None;
             }
         }
         // (rules as data, slice 2) the duel page's bodies' poses, `at <body>
@@ -1200,7 +1188,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
             if let Err(e) = r {
                 error(&out, &format!("at: {e}"));
             }
-            continue;
+            return None;
         }
         // (slice 2, `fall.check`) the page's own judgment of a fall, the old
         // `fall` line's words: judged without a write, beside the server's
@@ -1220,7 +1208,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 l.pose.pos_mm = h.body(l.body, l.pose.pos_mm, at_ms, rise, per_s);
                 crate::falls::page_check(&db, &falls, *l, at_ms);
             }
-            continue;
+            return None;
         }
         // a strike's, a rest's, a paint's, a stance's, a swap's, a put's, a
         // grip's, an eye's or a guard's refusal is labelled, so the client
@@ -1287,42 +1275,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 }
             }
         };
-        let shove = |s: &strike::Struck| {
-            if s.shoves.is_empty() {
-                return;
-            }
-            // (rules as data, slice 2: a shove sends a body off its feet)
-            for (b, _) in &s.shoves {
-                falls.shoved(*b, now_ms());
-            }
-            let poise_of = |b: BodyId| match &seat {
-                Some(seat) => seat.m.poise(b),
-                None => poises.get(&b).copied().unwrap_or_default(),
-            };
-            let rows: Vec<(BodyId, [i32; 2], bool)> = db
-                .read(|r| {
-                    let k = crate::push::Balance::read(r)?;
-                    s.shoves
-                        .iter()
-                        .map(|(b, v)| {
-                            let up = seat.is_some() || postures.get(*b) < crate::down::LIMP;
-                            let bal = crate::push::balance_of(r, *b, poise_of(*b), &k)?;
-                            Ok((*b, *v, up && crate::push::knocks(*v, bal)))
-                        })
-                        .collect::<fold3::Result<Vec<_>>>()
-                })
-                .unwrap_or_else(|_| s.shoves.iter().map(|(b, v)| (*b, *v, false)).collect());
-            match &seat {
-                Some(seat) => {
-                    for (body, v, down) in &rows {
-                        seat.m.shove(*body, *v, *down, now_ms());
-                    }
-                }
-                None => {
-                    out.text(&wire::shoves(&rows));
-                }
-            }
-        };
+        let shove = |s: &strike::Struck| send_shove(s, Some((&poises, &postures)));
         // (rules as data, slice 2) the bodies this line lays down or makes
         // anew: their poses and feet forgotten, and where the server put
         // them written to the motion store
@@ -2010,6 +1963,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                     seat.m.lobbed(seat.conn, body, item, l.from, l.vel, crate::grenade::fuse_left(item, at_ms).unwrap_or(crate::grenade::COOK_MS));
                 }
             }),
+            Ok(ClientMsg::CookOff(body)) if turns => return Some(rounds::Chain::Cook(body, now_ms())),
             Ok(ClientMsg::CookOff(body)) => crate::grenade::cook_off(&db, body, now_ms()).map(|_| ()),
             Ok(ClientMsg::CloneBloodTo(pm)) => crate::blood::set_left(&db, bodies::CLONE, pm, now_ms()),
             Ok(ClientMsg::BloodTo(pm)) => crate::blood::set_left(&db, bodies::PLAYER, pm, now_ms()),
@@ -2157,21 +2111,16 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                         crate::benchstat::shot_replied(elapsed);
                     }
                 };
-                let judged = strike::apply_shot_with_reply(&db, arrow, &req, &winds, now_ms(), Some(&reply));
-                let elapsed = start.elapsed();
-                let schedule_end = Schedule::sample();
-                crate::benchstat::shot_judged(elapsed);
-                // The primary result is already enqueued. Secondary strikes
-                // still occupy this session before it can dispatch new input.
-                if crate::benchstat::on() && let Some((reply, scheduled)) = replied.get() {
-                    let primary = schedule_start.zip(scheduled)
-                        .map(|(begin, end)| end.since(begin, "primary")).unwrap_or_default();
-                    let cost = scheduled.zip(schedule_end)
-                        .map(|(begin, end)| end.since(begin, "followup")).unwrap_or_default();
-                    println!("stats: shot body={} round={arrow} dispatch_us={} reply_us={} followup_us={}{}{primary}",
-                        req.attacker, start.saturating_duration_since(came).as_micros(), reply.as_micros(),
-                        elapsed.saturating_sub(reply).as_micros(), cost);
+                let time = now_ms();
+                let mut triggers = Vec::new();
+                let judged = strike::shot_in(&db, arrow, &req, &winds, time, Some(&reply), turns.then_some(&mut triggers));
+                let timing = rounds::Timing {
+                    came, start, schedule: schedule_start, replied: replied.get(), body: req.attacker, round: arrow,
+                };
+                if !triggers.is_empty() && let Ok(struck) = judged {
+                    return Some(rounds::Chain::Shot { triggers, at_ms: time, struck: Box::new(struck), timing });
                 }
+                timing.finish();
                 judged.map(|s| shove(&s))
             }
             Ok(ClientMsg::Land(arrow, at)) => crate::throw::land(&db, arrow, at, false, now_ms()),
@@ -2180,6 +2129,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 if crate::grenade::too_early(item, now_ms()) {
                     Err(format!("grenade {item}'s fuse is not out yet"))
                 } else if meets_rate.allow(came) {
+                    if turns { return Some(rounds::Chain::Burst(item, at, now_ms())); }
                     crate::grenade::burst(&db, item, at, now_ms()).map(|_| ())
                 } else {
                     Err("slow down".into())
@@ -2400,6 +2350,13 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
             println!("stats: trigger body={body} round={round} received_us={} at_ms={at_ms} due_ms={due} dispatch_us={} handler_us={handler_us} accepted={}",
                 arrival.as_micros(), start.saturating_duration_since(came).as_micros(), u8::from(accepted));
         }
+        None
+    };
+    let mut inbox = rounds::Inbox::new(lines);
+    while let Some(input) = inbox.next(host) {
+        if let Some(chain) = dispatch(input) {
+            rounds::drain(chain, &db, &out, &mut inbox, &mut dispatch, |s| send_shove(s, None));
+        }
     }
     // (performance pass, slice 3) out of the store's feeds
     drop(feeds);
@@ -2415,17 +2372,19 @@ mod tests {
         use kit::ws::Message;
         let t = Instant::now();
         let l = |s: &str| (t, Message::Text(s.to_string()));
-        let text = |v: Vec<(Instant, Message)>| -> Vec<String> {
-            v.into_iter()
-                .map(|(_, m)| match m {
-                    Message::Text(s) => s,
-                    _ => String::new(),
-                })
-                .collect()
+        let replay = |batch: Vec<_>, host| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            for line in batch { tx.send(line).unwrap(); }
+            drop(tx);
+            let mut inbox = rounds::Inbox::new(rx);
+            std::iter::from_fn(|| inbox.next(Some(host))).map(|(_, msg)| match msg {
+                Message::Text(s) => s,
+                _ => String::new(),
+            }).collect::<Vec<_>>()
         };
         let batch = || vec![l("dm-at 7 1"), l("dm-at 8 1"), l("strike x"), l("dm-at 7 2"), l("dm-at 7 3"), l("dm-pong 5")];
-        assert_eq!(text(keep_newest_poses(batch(), true)), ["dm-at 8 1", "strike x", "dm-at 7 3", "dm-pong 5"]);
-        assert_eq!(text(keep_newest_poses(batch(), false)), ["strike x", "dm-at 7 3", "dm-pong 5"]);
+        assert_eq!(replay(batch(), true), ["dm-at 8 1", "strike x", "dm-at 7 3", "dm-pong 5"]);
+        assert_eq!(replay(batch(), false), ["strike x", "dm-at 7 3", "dm-pong 5"]);
     }
 
     /// Persistence: only lines new or changed go, then the ids gone.

@@ -283,7 +283,11 @@ fn where_primed(r: &ArenaRead<'_>, body: BodyId, item: ItemId) -> fold3::Result<
 /// Body `body`'s primed grenade (in the hand or dropped) has cooked: it
 /// bursts where it is. Refused before its time.
 pub fn cook_off(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(usize, usize), String> {
-    let found = db
+    cook_off_in(&mut crate::strike::FragmentBatch::new(db), body, now_ms)
+}
+
+pub(crate) fn cook_off_in(batch: &mut crate::strike::FragmentBatch<'_>, body: BodyId, now_ms: u64) -> Result<(usize, usize), String> {
+    let found = batch.db()
         .read(|r| -> fold3::Result<_> {
             let Some((item, fuse)) = primed(r, body)? else { return Ok(None) };
             let Some(at) = where_primed(r, body, item)? else { return Ok(None) };
@@ -295,7 +299,7 @@ pub fn cook_off(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(usize, usi
     if now_ms + EARLY_MS < pinned + COOK_MS {
         return Err(format!("grenade {} has not cooked yet", hit.item));
     }
-    set_off_in(&mut crate::strike::FragmentBatch::new(db), hit.item, hit.at, now_ms, Some(&hit))
+    set_off_in(batch, hit.item, hit.at, now_ms, Some(&hit))
 }
 
 /// A hand grenade breaks the level, then sends fragments followed by pressure.
@@ -342,11 +346,45 @@ impl Trigger {
     }
 }
 
+// Only a committed detonation earns a turn. Stale contacts for a grenade
+// that has already gone off must not grant extra rounds. The hook borrows
+// this session for the duration of one synchronous depth-first traversal.
+#[derive(Default)]
+pub(crate) struct Turns<'a> {
+    before: Option<&'a mut dyn FnMut(ItemId)>,
+    ready: bool,
+}
+
+impl<'a> Turns<'a> {
+    pub(crate) fn new(before: &'a mut dyn FnMut(ItemId)) -> Self {
+        Self { before: Some(before), ready: false }
+    }
+
+    fn offer(&mut self, db: &Db<Arena>, hit: &Trigger) {
+        if self.ready && let Some(before) = &mut self.before {
+            // An admission can change the item itself. This read merely
+            // skips stale turns. break_place always checks under the writer.
+            let valid = db.read(|r| {
+                let Some(row) = r.items.get(&hit.item)?.filter(|r| r.weapon == FRAG) else { return Ok(false) };
+                hit.matches(r, &row.at)
+            });
+            if matches!(valid, Ok(true)) {
+                self.ready = false;
+                before(hit.item);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod turn_tests;
+
 // Nested calls drain their own triggers (including pressure) before
 // returning to this list. No lock or transaction spans two detonations.
 pub(crate) fn chain(db: &Db<Arena>, batch: Option<&mut crate::strike::FragmentBatch<'_>>, grenades: Vec<Trigger>, now_ms: u64) {
     let run = |batch: &mut crate::strike::FragmentBatch<'_>| {
         for hit in grenades {
+            batch.turns.offer(db, &hit);
             let _ = set_off_in(batch, hit.item, hit.at, now_ms, Some(&hit));
         }
     };
@@ -394,6 +432,7 @@ fn set_off_in(
 /// long delay between them exploding near an enemy and the enemy
 /// reflecting the damage". The bodies the blast struck.
 fn strike_round(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, item: ItemId, at: [i32; 3], near: &crate::blast::Near, now_ms: u64) -> usize {
+    batch.turns.ready = true;
     let t = std::time::Instant::now();
     let hits = fragments_in(batch, by, at, u64::from(item) ^ now_ms, now_ms);
     let frags_ms = t.elapsed().as_millis();
@@ -407,6 +446,11 @@ fn strike_round(batch: &mut crate::strike::FragmentBatch<'_>, by: BodyId, item: 
 /// place, its fragments strike, then its blast ([`strike_round`]); the
 /// launcher's, as `blast::burst`.
 pub fn burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+    burst_in(&mut crate::strike::FragmentBatch::new(db), item, at, now_ms)
+}
+
+pub(crate) fn burst_in(batch: &mut crate::strike::FragmentBatch<'_>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<(usize, usize), String> {
+    let db = batch.db();
     let Some((by, _)) = THROWN.lock().ok().and_then(|t| t.get(&item).copied()) else {
         return crate::blast::burst(db, item, at, now_ms);
     };
@@ -414,7 +458,7 @@ pub fn burst(db: &Db<Arena>, item: ItemId, at: [i32; 3], now_ms: u64) -> Result<
     if let Ok(mut t) = THROWN.lock() {
         t.remove(&item);
     }
-    Ok((blocks, strike_round(&mut crate::strike::FragmentBatch::new(db), by, item, at, &near, now_ms)))
+    Ok((blocks, strike_round(batch, by, item, at, &near, now_ms)))
 }
 
 /// (Ed, 2026-12-18: a thrown hand grenade bounces and rolls, and bursts

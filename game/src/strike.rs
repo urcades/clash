@@ -3097,6 +3097,21 @@ pub(crate) fn apply_shot_with_reply(
     now_ms: u64,
     reply: Option<&dyn Fn(&Struck)>,
 ) -> Result<Struck, String> {
+    shot_in(db, arrow, req, winds, now_ms, reply, None)
+}
+
+/// Shellshock's socket drains the captured triggers after dispatch returns.
+/// A second shot can therefore use exactly this writer without recursively
+/// starting another chain on top of the pending one.
+pub(crate) fn shot_in(
+    db: &Db<Arena>,
+    arrow: ItemId,
+    req: &Request,
+    winds: &Winds,
+    now_ms: u64,
+    reply: Option<&dyn Fn(&Struck)>,
+    pending: Option<&mut Vec<crate::grenade::Trigger>>,
+) -> Result<Struck, String> {
     if req.weapon != crate::shot::ARROW && !crate::gun::is_round(&req.weapon) {
         if req.attack != crate::throw::ATTACK || !crate::throw::VARIANTS.contains(&req.variant.as_str()) {
             return Err(format!(
@@ -3116,7 +3131,7 @@ pub(crate) fn apply_shot_with_reply(
             return Err("a shot has no charge".into());
         }
     }
-    apply_as(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false, reply, None)
+    apply_inner(db, req, winds, now_ms, 1000, false, Some(arrow), None, None, false, reply, None, None, pending)
 }
 
 /// (Crippling) A body gives in (`crate::givein`): its own round (`shot`)
@@ -3137,6 +3152,7 @@ pub(crate) struct FragmentBatch<'db> {
     debris: Option<fragment_debris::Count>,
     rules: Option<fragment_rules::Rules>,
     cost: crate::benchstat::StrikeCost,
+    pub(crate) turns: crate::grenade::Turns<'db>,
 }
 
 struct FragmentGeometry<'db> {
@@ -3147,7 +3163,11 @@ struct FragmentGeometry<'db> {
 
 impl<'db> FragmentBatch<'db> {
     pub(crate) fn new(db: &'db Db<Arena>) -> Self {
-        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default() }
+        Self { db, targets: Vec::new(), debris: None, rules: None, cost: Default::default(), turns: Default::default() }
+    }
+
+    pub(crate) fn scheduled(db: &'db Db<Arena>, before: &'db mut dyn FnMut(ItemId)) -> Self {
+        Self { turns: crate::grenade::Turns::new(before), ..Self::new(db) }
     }
 
     pub(crate) fn db(&self) -> &'db Db<Arena> {
@@ -3265,7 +3285,7 @@ pub(crate) fn landing_in(
         hand: None,
     };
     let (batch, field) = batch.map(|(b, at)| (b, field::Burst { at, hits: None })).unzip();
-    apply_inner(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, batch, field)
+    apply_inner(db, &req, &Winds::full(), now_ms, 1000, false, None, Some(ground), None, false, None, batch, field, None)
 }
 
 /// [`apply_winded`], or with `live` [`apply_live`], or with `shot`
@@ -3285,7 +3305,7 @@ fn apply_as(
     reply: Option<&dyn Fn(&Struck)>,
     batch: Option<&mut FragmentBatch<'_>>,
 ) -> Result<Struck, String> {
-    apply_inner(db, req, winds, now_ms, roll_pm, live, shot, fall, flail, give_in, reply, batch, None)
+    apply_inner(db, req, winds, now_ms, roll_pm, live, shot, fall, flail, give_in, reply, batch, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3303,6 +3323,7 @@ fn apply_inner(
     reply: Option<&dyn Fn(&Struck)>,
     mut batch: Option<&mut FragmentBatch<'_>>,
     field: Option<field::Burst<'_>>,
+    pending: Option<&mut Vec<crate::grenade::Trigger>>,
 ) -> Result<Struck, String> {
     // (the flail, slice 3: a head may come back at its own wielder)
     // (crippling: and a body giving in strikes itself)
@@ -5454,7 +5475,11 @@ fn apply_inner(
     // A dead carrier still owns its live gear. Only drain the queue once
     // the writer is released.
     if done.is_ok() && !set_off.borrow().is_empty() {
-        crate::grenade::chain(db, batch, set_off.into_inner(), now_ms);
+        if let Some(pending) = pending {
+            *pending = set_off.into_inner();
+        } else {
+            crate::grenade::chain(db, batch, set_off.into_inner(), now_ms);
+        }
     }
     done
 }
