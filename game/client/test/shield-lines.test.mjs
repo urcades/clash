@@ -44,20 +44,20 @@ const MEETS = {
 // blow on the forearm, the blow under the high shield on the thigh); for a
 // plate's, the part beside or behind the plate.
 const NEAREST = {
-  "sword-light-on-round": "left-hand", "sword-heavy-on-round": "left-fingers",
-  "sword-light-on-kite": "left-hand", "sword-heavy-on-kite": "left-fingers",
+  "sword-light-on-round": "left-fingers", "sword-heavy-on-round": "left-hand",
+  "sword-light-on-kite": "left-fingers", "sword-heavy-on-kite": "left-hand",
   "mace-heavy-on-round": "upper-left-arm", "mace-heavy-on-kite": "upper-left-arm",
   "spear-charged-on-round": "lower-left-arm", "spear-charged-on-kite": "lower-left-arm",
-  "sword-light-under-high-round": "left-leg", "sword-light-on-high-round": "left-hand", "spear-past-the-kite": "upper-right-arm",
+  "sword-light-under-high-round": "left-leg", "sword-light-on-high-round": "head", "spear-past-the-kite": "upper-right-arm",
   "sword-light-at-the-shield-flank": "torso", "sword-light-at-the-sword-flank": "torso",
   "sword-light-from-behind-the-kite": "torso",
-  "clone|sword-light-on-raised-round": "upper-left-arm", "clone|sword-light-on-raised-sword": "torso",
+  "clone|sword-light-on-raised-round": "torso", "clone|sword-light-on-raised-sword": "torso",
   "shove-round-at-the-chest": "torso", "rim-round-at-the-forearm": "lower-right-arm", "shove-kite-at-the-chest": "torso", "rim-kite-at-the-forearm": "lower-right-arm",
   "shove-round-on-a-sword-guard": "right-fingers", "sword-light-on-a-sword-guard": "torso",
-  "sword-heavy-on-the-pair-round": "torso", "sword-heavy-on-the-pair-kite": "torso",
-  "sword-light-on-buckler": "left-hand", "sword-heavy-on-buckler": "left-fingers",
+  "sword-heavy-on-the-pair-round": "upper-left-arm", "sword-heavy-on-the-pair-kite": "torso",
+  "sword-light-on-buckler": "left-fingers", "sword-heavy-on-buckler": "left-fingers",
   "mace-heavy-on-buckler": "left-hand", "spear-charged-on-buckler": "lower-left-arm",
-  "sword-light-under-the-buckler": "left-leg", "clone|sword-light-on-raised-buckler": "left-hand",
+  "sword-light-under-the-buckler": "left-leg", "clone|sword-light-on-raised-buckler": "left-fingers",
 };
 
 test("every_scene_meets_what_it_names", () => {

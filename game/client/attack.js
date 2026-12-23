@@ -89,6 +89,9 @@ window.Attack = (() => {
   const STAB_AIM = 35, CHOP_AIM = 20; // degrees
   // a slash's path turns down and up this far at most for the aim (degrees)
   const SLASH_TILT = [25, 40];
+  // a low cut's path is turned (degrees) from the first looking right down
+  // to the second looking ahead: in one hand, in two
+  const LOW_TILT = [[-14, -4], [-14, -3]];
   // the elbow's pole, body frame: down, out (the body's right) and back
   const ELBOW_POLE = (() => { const v = [-0.55, -0.8, -0.25], l = Math.hypot(...v); return v.map((x) => x / l); })();
 
@@ -185,6 +188,18 @@ window.Attack = (() => {
     o.y = [0, S(blade), C(blade)];
     o.z = [0, -C(blade), S(blade)];
   }
+  // A slam: the crouched overhead blow, thrown down at the floor whatever
+  // the aim. The arm comes over from above the head to below the shoulder,
+  // the blade 55-60° ahead of it, so that it ends well below level: a short
+  // weapon's tip gets to the floor, and a longer one meets it sooner on the
+  // way (and stops there: the swing is stopped where it meets the floor).
+  function slamAt(sig, o) {
+    const f = (sig + 1) / 2, arm = 62 - 156 * f, blade = arm + 60 - 5 * clamp(f, 0, 1);
+    const r = 0.42 + 0.02 * clamp(f, 0, 1);
+    o.p = [-0.1, r * S(arm), r * C(arm)];
+    o.y = [0, S(blade), C(blade)];
+    o.z = [0, -C(blade), S(blade)];
+  }
   const STABS = new Set(["stab", "lunge"]);
   // When no swing runs, by the weapon's carried pose (`carryOf`): "blade",
   // the grip in front of the right hip, the elbow bent, the blade forward
@@ -237,6 +252,7 @@ window.Attack = (() => {
   // `follow` further along its path before the recovery eases back. Light
   // and heavy keep one shape: a heavy active stage is a little longer at
   // both ends.
+  const LOW_LEAN = 26; // degrees: how far in a one-handed low cut's waist is bent
   const KEYED = (waist) => ({ light: { a: [-1, 1], w: [-1, 1], waist }, heavy: { a: [-1.1, 1.1], w: [-1, 1], waist } });
   const WAIST_KEYS = {
     slash: [[-14.4, 0], [15.7, 0], [32, 0]],
@@ -262,6 +278,19 @@ window.Attack = (() => {
   // the windup leans back with the blade drawn back past the head, then
   // from over the head through to low in front, leaning in
   SPANS.heavy.chop = { a: [-1.0, 1.2], via: -1.5, viaWaist: [-35, -12], follow: 0.3, waist: [[-25, -8], [-5, 0], [12, 6], [30, 14]] };
+  // The slam (`slamAt`): drawn up and back, then down with the whole body
+  // leaning in after it. The low cuts, crouched: the sweep's and the
+  // backhand's arms from a waist bent further in (LOW_TILT turns them down).
+  SPANS.light.slam = { a: [-0.9, 1.12], waist: [[-14, -8], [2, 14], [18, 28]] };
+  SPANS.heavy.slam = { a: [-1, 1.12], via: -1.35, viaWaist: [-30, -12], waist: [[-20, -10], [2, 14], [22, 28]] };
+  for (const [low, high] of [["low-sweep", "sweep"], ["low-backhand", "backhand"]]) {
+    ARM_KEYS[low] = ARM_KEYS[high];
+    for (const kind of ["light", "heavy"]) {
+      const span = SPANS[kind][high];
+      SPANS[kind][low] = { ...span, waist: span.waist.map(([t]) => [t, LOW_LEAN]) };
+      if (span.viaWaist) SPANS[kind][low].viaWaist = [span.viaWaist[0], LOW_LEAN];
+    }
+  }
   // The blade held in two hands (style "blade2": the sword, the mace and
   // the morning star with grip 2): keyed as the one-handed swings are (the
   // right arm's joints, six rows at σ -ARM_SPAN..ARM_SPAN, the waist's
@@ -359,6 +388,16 @@ window.Attack = (() => {
   }
   SPANS_2H.heavy.cleave = { ...SPANS_2H.heavy.cleave, via: -1.4, viaWaist: [-35, -12], follow: 0.3 };
   SPANS_2H.heavy.chop = { ...SPANS_2H.heavy.chop, via: -1.4, viaWaist: [-35, -12], follow: 0.3 };
+  // the slam is the cleave driven on to the floor, and the low cuts the
+  // sweep and the backhand, as they are in one hand
+  ARM_KEYS_2H.slam = ARM_KEYS_2H.cleave;
+  const SLAM_WAIST_2H = [[-12.7, -4], [-5.4, 10], [4.6, 26]];
+  SPANS_2H.light.slam = { a: [-1, 1.1], w: [-1, 1], waist: SLAM_WAIST_2H };
+  SPANS_2H.heavy.slam = { a: [-1.1, 1.2], w: [-1, 1], waist: SLAM_WAIST_2H, via: -1.4, viaWaist: [-30, -12] };
+  for (const [low, high] of [["low-sweep", "sweep"], ["low-backhand", "backhand"]]) {
+    ARM_KEYS_2H[low] = ARM_KEYS_2H[high];
+    for (const kind of ["light", "heavy"]) SPANS_2H[kind][low] = SPANS_2H[kind][high];
+  }
   // The spear (style "spear": two hands, a pointed head; see `style`):
   // thrusts only. The right hand is the rear hand, a third of the way up
   // the shaft: the weapon's base (`blade`) is its palm, `length_mm` of
@@ -451,8 +490,8 @@ window.Attack = (() => {
   const SPEAR_VARIANTS = {
     "thrust": { start: { light: 0.49, heavy: 0.4 }, full: 0, drop: 0 },
     "lunge": { start: { light: 0.45, heavy: 0.38 }, full: 0, drop: 0 },
-    "jab-left": { start: { light: 0.52, heavy: 0.45 }, full: 0.2, drop: 0 },
-    "jab-right": { start: { light: 0.52, heavy: 0.45 }, full: 0.2, drop: 0 },
+    "jab-left": { yaw: 8, start: { light: 0.52, heavy: 0.45 }, full: 0.2, drop: 0 },
+    "jab-right": { yaw: -8, start: { light: 0.52, heavy: 0.45 }, full: 0.2, drop: 0 },
     "draw-thrust": { start: { light: 0.3, heavy: 0.22 }, full: 0, drop: 0 },
     "plunge": { start: { light: 0.49, heavy: 0.4 }, full: 0.3, drop: 0.45 },
     "crouch-plunge": { family: "drive", start: { light: 0.45, heavy: 0.4 }, full: 0.3, drop: 0, aim: 0 },
@@ -513,8 +552,8 @@ window.Attack = (() => {
   // its line (a 30° drive needs the rear palm by the head, and misses it by
   // 0.15 m). Posed with the down blow's drop (Crouch.BLOW_DROP) the point
   // goes 0.17 m under the floor 1.8 m ahead: through what lies there. In one
-  // hand (below) it is steep, 41°, the point ending 0.14 m above the
-  // floor. The variant is not turned by the aim (`aim: 0`): it goes for
+  // hand (below) it is steep, from 41° to 52° as it drives, the point
+  // ending 0.09 m under the floor 0.8 m ahead. The variant is not turned by the aim (`aim: 0`): it goes for
   // the floor ahead, and aimed down the one-handed arm runs out of reach at
   // its end. Found by tools/swing-keys.mjs `spear-drive` (the arm's miss
   // along it, the lead hand's hold, the point's end); its reference arm by
@@ -535,22 +574,22 @@ window.Attack = (() => {
       [47.3, -12.1, 27.6, 1.2, -50, -20],
     ],
   };
-  // In one hand: held as the dagger's plunge holds the dagger, steeper (the
-  // palm's travel SPEAR1_REACH of the two-handed drive's).
-  const SPEAR1_DRIVE_PATHS = { drive: { from: [-0.155, 1.789, -0.424], to: [-0.073, 1.369, 0.059], pitch: -40.642, yaw: 9.605, waist: [[-25.7, -5.4], [31.4, 26.2]] } };
+  // In one hand: held as the dagger's plunge holds the dagger, steeper, the
+  // waist bent to that side as it goes down (`side`, degrees at each end).
+  const SPEAR1_DRIVE_PATHS = { drive: { from: [-0.155, 1.789, -0.424], to: [-0.2, 1.3, 0.06], pitch0: -40.6, yaw0: 9.6, pitch: -52, yaw: 9.6, turn: 1, waist: [[-25.7, -5.4], [33, 28.9]], side: [0, 14] } };
   const SPEAR1_DRIVE_REF = {
-    drive: [ // the palm and point miss at most 10 mm
-      [43.4, 146.8, 18.5, 32.2, 50, 20],
-      [61.1, 148.1, 14.8, 54.2, 39.7, 15.5],
-      [71, 147.5, 20.1, 69.7, 31, 15.6],
-      [78.3, 147, 25.4, 82.2, 23.8, 14.3],
-      [84.4, 146.8, 30.4, 92.9, 17.6, 11.8],
-      [89.8, 146.8, 34.9, 102.5, 12.3, 8.5],
-      [94.8, 146.7, 39.2, 111.5, 7.7, 4.3],
-      [99.6, 146.1, 43.3, 120, 4.1, -0.8],
-      [104, 144.5, 47.9, 128.2, 1.5, -7.7],
-      [106.8, 141.2, 53.5, 136.3, -0.2, -14.6],
-      [107.4, 136, 58.5, 145, -1.9, -14.9],
+    drive: [ // the palm misses at most 57 mm, the point 13
+      [51.6, 146.8, 8.9, 40.8, 47.2, 16.5],
+      [62.3, 149.2, 13.2, 55.1, 40.2, 16],
+      [73.1, 150, 17.7, 69.3, 34.2, 14.1],
+      [83.7, 150, 21.2, 82.4, 30, 9.4],
+      [93.6, 150, 23.8, 92.5, 28.4, 2.3],
+      [104, 149.7, 24.4, 101.3, 29, -3.7],
+      [114.3, 147.9, 24.4, 109.4, 30.8, -7.1],
+      [122.8, 142.9, 24.7, 117.4, 32.3, -6.5],
+      [126.2, 133.4, 27.2, 126.5, 30.9, -3.2],
+      [120.5, 120.8, 35, 136.2, 26.9, 3.1],
+      [113.8, 109.6, 42.5, 145, 26, 10],
     ],
   };
 
@@ -669,9 +708,10 @@ window.Attack = (() => {
     // (the finishing blow, crouched: from beside the right shoulder down and
     // in across the body to a point some 0.4 m ahead of the feet, the waist
     // turning and leaning into it; posed with the down blow's drop,
-    // Crouch.BLOW_DROP, the point reaches 0.15 m above the floor: found by
-    // a local search of the arm's miss along it)
-    "crouch-plunge": { level: { from: [-0.677, 1.279, 0.12], to: [-0.4, 0.878, 0.28], pitch: -51.4, yaw: 60, waist: [[-10.1, 13], [24.2, 30]] } },
+    // Crouch.BLOW_DROP, and the waist bent to that side (`side`, degrees at
+    // each end), the point comes to 0.08 m above the floor, all the rig's
+    // limits allow: SHORT_GIVE is the rest)
+    "crouch-plunge": { level: { from: [-0.669, 1.077, 0.086], to: [-0.45, 0.78, 0.24], pitch: -48, yaw: 55, waist: [[-10, 13], [25, 30]], side: [0, 14] } },
   };
   // The reference arms along each path (as SPEAR_REF; tools/swing-keys.mjs
   // `dagger-refs`).
@@ -776,18 +816,18 @@ window.Attack = (() => {
       ],
     },
     "crouch-plunge": {
-      "level": [ // the palm and point miss at most 33 mm
-        [-56.7, 90.3, 1.5, 43.6, -21, 20],
-        [-54.3, 84.8, -0.8, 51.3, -30.2, 20],
-        [-47.3, 79, -7.6, 57.1, -38.8, 20],
-        [-38.4, 72.8, -15.7, 59.7, -45.7, 20],
-        [-28.5, 66, -23.7, 57.9, -50, 20],
-        [-18.3, 57.7, -30.6, 50.3, -50, 20],
-        [-10.9, 49.6, -34, 42.3, -50, 20],
-        [-4.4, 41.6, -35.4, 34, -50, 20],
-        [1.8, 33.8, -35.5, 25.2, -50, 20],
-        [8.4, 26.5, -35.5, 15.8, -49.9, 16.9],
-        [15.8, 21.5, -42.4, 6.1, -49, -8.9],
+      "level": [ // the palm misses at most 47 mm, the point 17
+        [7.2, 56.9, -60, 22.5, -33.2, 18.9],
+        [6.9, 55, -60, 21.1, -34.1, 15.3],
+        [5.7, 52.6, -57.7, 20.6, -36, 11.2],
+        [4.5, 49.8, -54.5, 20.3, -38.7, 7.5],
+        [4.2, 46.4, -51.4, 18.8, -40.7, 4.5],
+        [5.4, 42.8, -49.4, 16.1, -42.3, 1],
+        [7.4, 38.8, -47.5, 12.5, -43.5, -2.6],
+        [10.5, 34.8, -46.3, 7.8, -44.4, -6.5],
+        [13.9, 31.1, -45, 3.4, -45.8, -10.6],
+        [17.3, 28.1, -43.9, 0, -47.9, -15],
+        [19.1, 26.9, -42.3, 0, -50, -19.1],
       ],
     },
   };
@@ -802,6 +842,11 @@ window.Attack = (() => {
     "crouch-plunge": { family: "crouch-plunge", start: { light: 0.15, heavy: 0.05 }, full: 0.05, drop: 0, aim: 4 },
   };
 
+  // How far beyond a dagger's or an ice pick's point (m) its crouched plunge
+  // is taken to meet the floor (`floorGive`): what the crouched body's
+  // joints leave it short of the ground.
+  const SHORT_GIVE = 0.15;
+  const floorGive = (swing) => (swing && swing.style === "dagger" && swing.variant === "crouch-plunge" ? SHORT_GIVE : 0);
   const DAGGER_AHEAD = 0.65; // metres: where the dagger's aim line is judged
   // The fists (style "fists": the gloves, both hands, no weapon held): a
   // light attack is the LEFT fist's, a heavy one the RIGHT's. `jab` (light)
@@ -877,7 +922,7 @@ window.Attack = (() => {
   // its right-handed twin (the same kind, this variant) mirrored about the
   // body's centre plane, so a sweep (right to left) is the twin backhand's
   // mirror. Only names with a side in them change.
-  const MIRRORED = { sweep: "backhand", backhand: "sweep", "hook-stab-right": "hook-stab-left", "hook-stab-left": "hook-stab-right", "jab-right": "jab-left", "jab-left": "jab-right" };
+  const MIRRORED = { sweep: "backhand", backhand: "sweep", "low-sweep": "low-backhand", "low-backhand": "low-sweep", "hook-stab-right": "hook-stab-left", "hook-stab-left": "hook-stab-right", "jab-right": "jab-left", "jab-left": "jab-right" };
   const mirrorVariant = (variant) => (Object.prototype.hasOwnProperty.call(MIRRORED, variant) ? MIRRORED[variant] : variant);
   function fistPath(kind, variant) {
     if (variant === "hammer") return "hammer";
@@ -1021,7 +1066,7 @@ window.Attack = (() => {
   const isStab = (swing) => styleOf(swing).stabs.has(swing.variant);
   // whether the swing's variant is one there is: a keyed path, or the
   // sword's chop
-  const known = (swing) => !!keysOf(swing) || (swing.variant === "chop" && styleOf(swing) === STYLES.blade) || isStomp(swing) || isGround(swing);
+  const known = (swing) => !!keysOf(swing) || ((swing.variant === "chop" || swing.variant === "slam") && styleOf(swing) === STYLES.blade) || isStomp(swing) || isGround(swing);
   const isStomp = (swing) => !!swing && swing.style === "fists" && swing.variant === "stomp";
   // of a heavy windup, when it is drawn back (`via`); of its recovery, how
   // long it follows through
@@ -1182,9 +1227,9 @@ window.Attack = (() => {
   // dash, else the ms since it ended (null, or anything over LUNGE_WINDOW,
   // for none; from movement.js state: `s.boost ? 0 : s.t - s.boostAt -
   // C.BOOST_MS`).
-  // Moving forward stabs; strafing sweeps, right to left when moving right,
-  // a backhand when moving left; anything else (standing, backing off) is
-  // the diagonal slash. With `style` "spear" or "spear1" (from `style`: the
+  // Strafing (alone or on a diagonal) sweeps, right to left when moving
+  // right, a backhand when moving left; moving forward stabs, backing off
+  // chops straight down; standing is the diagonal slash. With `style` "spear" or "spear1" (from `style`: the
   // spear in two hands or in one): in the air the plunge, after a dash the
   // lunge, strafing a jab to that side, backing off the draw-thrust, else
   // (standing, moving forward) the thrust.
@@ -1196,21 +1241,32 @@ window.Attack = (() => {
   // (standing, moving forward) the stab.
   // With `style` "blade2" (a blade in two hands) and `kind` (the attack's,
   // "light" or "heavy"; absent: the blade's answer): the blade's, but a
-  // grounded heavy that is not the lunge is the cleave.
+  // grounded heavy that neither strafes nor lunges is the cleave.
   // With `style` "shield" (a row with a plate): the shove for a light, the
   // rim blow for a heavy, whatever the movement.
   // Crouched on the ground (`move.crouch`), the finishing blow, thrown down
-  // at the floor ahead (DOWN_VARIANTS): the dagger's and the spear's
-  // `crouch-plunge`, a shield's heavy `rim-down` (its light still the
-  // shove); the fists' (the gloves, bare hands) `stomp`, a leg's blow;
-  // any other weapon's as standing.
+  // at the floor ahead (DOWN_VARIANTS): a blade's `slam`, the dagger's and
+  // the spear's `crouch-plunge`, a shield's heavy `rim-down` (its light
+  // still the shove); the fists' (the gloves, bare hands) `stomp`, a leg's
+  // blow. Strafing crouched, a blade cuts low at the legs from that side
+  // (`low-sweep`, `low-backhand`) and a dagger or spear strikes as standing;
+  // so does a light one moving forward (the stab, the thrust).
   // (the readout and bodies, slice 2) Down on the ground (`move.down`),
   // every weapon's blow is the ground blow, `ground` (GROUND_KEYS).
   function variant(move, style, kind) {
     if (move.down) return GROUND;
     if (move.crouch && move.ground !== false) {
-      if (style === "dagger" || style === "spear" || style === "spear1") return "crouch-plunge";
       if (style === "shield" && kind === "heavy") return "rim-down";
+      if (style !== "shield" && style !== "fists") {
+        // strafing, a low blow to that side; a light one moving forward, the
+        // standing thrust from down there; every other, down at the floor
+        const thrusts = style === "dagger" || style === "spear" || style === "spear1";
+        const side = Math.abs(move.side) >= 0.5 && Math.abs(move.side) >= Math.abs(move.fwd);
+        const thrust = !side && kind !== "heavy" && move.fwd > 0.5;
+        if (thrusts && !side && !thrust) return "crouch-plunge";
+        if (!thrusts && side) return move.side > 0 ? "low-sweep" : "low-backhand";
+        if (!thrusts && !thrust) return "slam";
+      }
     }
     if (style === "shield") return kind === "heavy" ? "rim" : "shove";
     if (style === "fists") {
@@ -1242,10 +1298,12 @@ window.Attack = (() => {
     if (!move.ground) return "chop";
     const b = move.boost;
     if (b === true || (typeof b === "number" && b >= 0 && b <= LUNGE_WINDOW)) return "lunge";
+    // strafing (alone or on a diagonal), a level cut from that side
+    if (move.side >= 0.5) return "sweep";
+    if (move.side <= -0.5) return "backhand";
     if (style === "blade2" && kind === "heavy") return "cleave";
-    if (move.fwd > 0.5 && Math.abs(move.side) < 0.5) return "stab";
-    if (move.side > 0) return "sweep";
-    if (move.side < 0) return "backhand";
+    if (move.fwd > 0.5) return "stab";
+    if (move.fwd < -0.5) return "chop"; // (backing off: straight down)
     return "slash";
   }
 
@@ -1369,8 +1427,31 @@ window.Attack = (() => {
   // hold's `u` is its charge.
   // The finishing blows (`variant`, crouched): thrown down at the floor
   // ahead, the body sinking into them (Crouch.blowDrop).
-  const DOWN_VARIANTS = Object.freeze(["crouch-plunge", "rim-down", "stomp"]);
+  const DOWN_VARIANTS = Object.freeze(["crouch-plunge", "rim-down", "slam", "stomp"]);
   const isDown = (v) => DOWN_VARIANTS.includes(v);
+
+  // A blow gathers speed: how far along its path a swing is, `u` of the way
+  // through its active stage. A slash is fastest at mid-strike, where it
+  // meets its target; a thrust, and a blow that comes down, gains speed all
+  // the way to its end. The rest keep an even pace: a level cut's tip is
+  // the fastest there is already, a cleave's keys quicken by themselves, and a hooked stroke, a punch or a shield
+  // would bend or jerk with more.
+  const RUSH = 0.4; // how much faster than even at the fastest
+  const EVEN = new Set(["cleave", "sweep", "backhand", "low-sweep", "low-backhand", "hook-stab-right", "hook-stab-left", "jab-right", "jab-left"]);
+  const rush = (swing, u) =>
+    swing.style === "shield" || swing.style === "fists" || EVEN.has(swing.variant) ? u
+      : swing.variant === "slash" ? u - (RUSH * Math.sin(2 * Math.PI * u)) / (2 * Math.PI)
+        : u - RUSH * u * (1 - u);
+  // A blow stopped short (by a wall, the floor, a weapon) springs back:
+  // RECOIL of the active stage over RECOIL_MS from where it was stopped,
+  // and recovers from there. (Stuck, its clock waits, so it does not.)
+  const RECOIL = 0.1, RECOIL_MS = 70;
+  function sprung(swing, u) {
+    const s = stopped(swing);
+    return s === null || u <= s ? s : Math.max(0, s - RECOIL * smoothstep(clamp01(((u - s) * swing.active) / RECOIL_MS)));
+  }
+  // where a recovery starts from (0..1 along the path)
+  const endAt = (swing) => { const s = sprung(swing, 1); return s === null ? 1 : rush(swing, s); };
 
   function phase(swing, t) {
     let e = Math.max(0, t - swing.t0);
@@ -1380,7 +1461,7 @@ window.Attack = (() => {
     e -= swing.holdMs || 0;
     if (e < swing.active) {
       const u = e / swing.active, s = stopped(swing);
-      return { stage: "active", u: s === null ? u : Math.min(u, s) };
+      return { stage: "active", u: s === null || u <= s ? u : sprung(swing, u) };
     }
     e -= swing.active;
     if (e < swing.recover) return { stage: "recover", u: e / swing.recover };
@@ -1490,6 +1571,10 @@ window.Attack = (() => {
     if (swing.style === "shield") return 0; // (a shield strikes where the arm puts it)
     const v = swing.variant, pitch = pitchOf(swing) / DEG;
     if ((v === "chop" || v === "cleave") && !isStab(swing)) return clamp(pitch, -CHOP_AIM, CHOP_AIM) * clamp01((sig - span.a[0]) / (span.a[1] - span.a[0]));
+    // the slam goes to the floor whatever the aim; a low cut to the legs,
+    // the aim moving it a little
+    if (v === "slam") return swing.style === "blade2" ? -CHOP_AIM * clamp01((sig - span.a[0]) / (span.a[1] - span.a[0])) : 0;
+    if (LOW_CUTS.has(v)) { const [lo, hi] = LOW_TILT[swing.style === "blade2" ? 1 : 0]; return lerp(hi, lo, clamp01((8 - pitch) / 45)); }
     if (swing.style === "fists") return clamp(fistAim(c, swing, span).turn, swing.variant === "hammer" ? -HAMMER_DOWN : -STAB_AIM, STAB_AIM);
     if (isStab(swing)) {
       // a stab's line runs as far below the shoulder as the aim line looking
@@ -1523,6 +1608,7 @@ window.Attack = (() => {
   // shoulder's limits); where the line passes below the knuckles' reach, it
   // turns toward the line's point FIST_SPOT ahead, as far as it can.
   const HAMMER_DOWN = 80;
+  const LOW_CUTS = new Set(["low-sweep", "low-backhand"]);
   function fistAim(c, swing, span) {
     const w = keysAt(span, 0, [0, 0]), at = shoulderOf(c, { torso: [w[0], w[1], 0], lift: 0 }).at;
     const h = swing.variant === "hammer" && swing.aim && swing.aim.height > 0 ? swing.aim.height : 0, L = SLASH_LEVEL - h;
@@ -1542,7 +1628,7 @@ window.Attack = (() => {
   // All but the twist is the swing's own, so the path is the same whatever
   // the legs do.
   function swordAt(c, swing, span, sig, twist, o) {
-    chop(sig, o);
+    if (swing.variant === "slam") slamAt(sig, o); else chop(sig, o);
     const R = Ik.mul(Ik.axisTurn(0, -aimTurn(c, swing, span, sig) * DEG), Ik.axisTurn(1, twist * DEG));
     o.p = Ik.apply(R, o.p); o.y = Ik.apply(R, o.y); o.z = Ik.apply(R, o.z);
     o.normal = Ik.apply(R, UP);
@@ -1758,6 +1844,7 @@ window.Attack = (() => {
   // the pitch that aims there), radians.
   function planAim(swing) {
     const v = swing.variant, p = pitchOf(swing);
+    if (v === "slam") return 0;
     if (isStab(swing) || v === "chop") {
       const most = (v === "chop" ? CHOP_AIM : STAB_AIM) * DEG;
       return clamp(p, -most, most);
@@ -1869,7 +1956,7 @@ window.Attack = (() => {
   // its keys, the recovery eases back from where it left off.
   function waistOf(span, stage, u, swing, out) {
     const a0 = span.a[0], a1 = span.a[1];
-    if (stage === "active") { keysAt(span, lerp(a0, a1, u), out); out[2] = 1; }
+    if (stage === "active") { keysAt(span, lerp(a0, a1, rush(swing, u)), out); out[2] = 1; }
     else if (stage === "windup") {
       if (span.viaWaist) {
         // all the way round to `viaWaist` as the blade is drawn back, then
@@ -1882,7 +1969,7 @@ window.Attack = (() => {
       }
     } else {
       const s = stopped(swing), follow = s === null && span.follow !== undefined;
-      keysAt(span, lerp(a0, a1, s === null ? 1 : s), out);
+      keysAt(span, lerp(a0, a1, endAt(swing)), out);
       out[2] = stage === "done" ? 0 : 1 - smoothstep(follow ? clamp01((u - FOLLOW_FOR) / (1 - FOLLOW_FOR)) : u);
     }
     return out;
@@ -1905,7 +1992,7 @@ window.Attack = (() => {
     const a0 = span.a[0], a1 = span.a[1];
     const lean = fitLean(c, swing, span, stage, u);
     const on = keysOf(swing) ? (sig) => keyedAt(c, swing, span, sig, sh, lean) : planned(c, swing, span, sh);
-    if (stage === "active") return on(lerp(a0, a1, u));
+    if (stage === "active") return on(lerp(a0, a1, rush(swing, u)));
     if (stage === "windup") {
       if (span.via === undefined) return between(held(), on(a0), smoothstep(u));
       // drawn back to `via` over the first DRAW_AT (easing in and out), then
@@ -1914,7 +2001,7 @@ window.Attack = (() => {
       return on(lerp(span.via, a0, smoothstep((u - DRAW_AT) / (1 - DRAW_AT))));
     }
     const s = stopped(swing);
-    if (s !== null || span.follow === undefined) return between(on(lerp(a0, a1, s === null ? 1 : s)), held(), smoothstep(u));
+    if (s !== null || span.follow === undefined) return between(on(lerp(a0, a1, endAt(swing))), held(), smoothstep(u));
     // following through `follow` further along the path, slowing, then
     // easing back
     const end = a1 + span.follow;
@@ -2303,19 +2390,23 @@ window.Attack = (() => {
     const dy = spot[1] - pv[1], dz = spot[2] - pv[2], r = Math.hypot(dy, dz);
     const want = clamp(aimed - pv[1], -0.95 * r, 0.95 * r), most = v.aim ?? stroke.aim;
     const turn = clamp((Math.atan2(want, Math.sqrt(r * r - want * want)) - Math.atan2(dy, dz)) / DEG, -most, most);
-    const aim = { key, path, pv, turn, X: Ik.axisTurn(0, -turn * DEG), floor: (stroke.lowDraw || 0) * clamp01((path.low - LOW_FROM) / (1 - LOW_FROM - 0.1)) };
+    const aim = { key, path, pv, turn, X: Ik.axisTurn(0, -turn * DEG), yaw: v.yaw || 0, floor: (stroke.lowDraw || 0) * clamp01((path.low - LOW_FROM) / (1 - LOW_FROM - 0.1)) };
     swing.strokeAim = aim;
     return aim;
   }
+  // A strafing thrust goes to its side by the waist: the whole stroke (`p`,
+  // body frame) turned `yaw` degrees about the spine with it, so both hands
+  // keep their hold and the point its straight line.
+  const strafed = (aim, p) => (aim.yaw ? Ik.apply(Ik.axisTurn(1, aim.yaw * DEG), p) : p);
   // What the arm is solved for at s: the palm `P` and the weapon's way `D`
   // (body frame, the path turned for the aim) and the waist `w` [twist,
   // lean, side] (the path's, in the limits; `side` as given); `ref` the
   // reference arm there.
   function strokeTarget(c, swing, s, lever, side) {
     const aim = strokeAimOf(swing, lever), path = aim.path, w = path.waist, d = c.joint.torso.dofs;
-    const tw = clamp(lerp(w[0][0], w[1][0], s), d[0].lo + 1, d[0].hi - 1), ln = clamp(lerp(w[0][1], w[1][1], s), d[1].lo + 1, d[1].hi - 1);
+    const tw = clamp(lerp(w[0][0], w[1][0], s) + aim.yaw, d[0].lo + 1, d[0].hi - 1), ln = clamp(lerp(w[0][1], w[1][1], s), d[1].lo + 1, d[1].hi - 1);
     const pv = aim.pv, P = pathPalm(path, s), p = Ik.apply(aim.X, [P[0] - pv[0], P[1] - pv[1], P[2] - pv[2]]);
-    return { P: [p[0] + pv[0], p[1] + pv[1], p[2] + pv[2]], D: Ik.apply(aim.X, pathDir(path, s)), w: [tw, ln, side || 0], ref: path.ref(s, new Array(6)) };
+    return { P: strafed(aim, [p[0] + pv[0], p[1] + pv[1], p[2] + pv[2]]), D: strafed(aim, Ik.apply(aim.X, pathDir(path, s))), w: [tw, ln, path.side ? clamp(lerp(path.side[0], path.side[1], s), d[2].lo + 1, d[2].hi - 1) : side || 0], ref: path.ref(s, new Array(6)) };
   }
   // A stroke's aimed spot (body frame, standing): where its point is at the
   // middle of the active stage of a `kind` `variant` stroke of style
@@ -2325,7 +2416,7 @@ window.Attack = (() => {
     const swing = { style, kind, variant: variant || STROKES[style].fallback, aim: { pitch } }, lever = STROKES[style].lever(weapon), aim = strokeAimOf(swing, lever);
     const s = (strokeStart(swing, charge) + 1) / 2, p = pathPoint(aim.path, s, lever), pv = aim.pv; // (the aim known: its floor)
     const r = Ik.apply(aim.X, [p[0] - pv[0], p[1] - pv[1], p[2] - pv[2]]);
-    return [r[0] + pv[0], r[1] + pv[1], r[2] + pv[2]];
+    return strafed(aim, [r[0] + pv[0], r[1] + pv[1], r[2] + pv[2]]);
   }
   const spearSpot = (weapon, kind, charge, variant = "thrust", pitch) => strokeSpot("spear", weapon, kind, charge, variant, pitch);
   // The right arm's joints (into q, degrees: shoulder 3, elbow, wrist 2)
@@ -2442,10 +2533,9 @@ window.Attack = (() => {
     let s, ease = 0;
     if (ph.stage === "windup") { s = strokeStart(swing, 0); ease = smoothstep(ph.u); }
     else if (ph.stage === "hold") { s = strokeStart(swing, ph.u); ease = 1; }
-    else if (ph.stage === "active") { s = lerp(strokeStart(swing, swing.charge || 0), 1, ph.u); ease = 1; }
+    else if (ph.stage === "active") { s = lerp(strokeStart(swing, swing.charge || 0), 1, rush(swing, ph.u)); ease = 1; }
     else if (ph.stage === "recover") {
-      const st = stopped(swing);
-      s = lerp(strokeStart(swing, swing.charge || 0), 1, st === null ? 1 : st);
+      s = lerp(strokeStart(swing, swing.charge || 0), 1, endAt(swing));
       ease = 1 - smoothstep(ph.u);
     }
     if (s === undefined) {
@@ -2454,6 +2544,7 @@ window.Attack = (() => {
       const target = strokeTarget(c, swing, s, lever, tw[2]);
       tw[0] = lerp(tw[0], target.w[0], ease);
       tw[1] = lerp(tw[1], target.w[1], ease);
+      tw[2] = lerp(tw[2], target.w[2], ease);
       const q = strokeQ(c, lever, target);
       putArm(angles, ARM, ease < 1 ? mixQ(guard, q, ease, SG) : q);
     }
@@ -2483,11 +2574,10 @@ window.Attack = (() => {
       tw[0] = clamp(base * (1 - weight) + (left ? -w[0] : w[0]) * weight, d[0].lo, d[0].hi);
       tw[1] = clamp(tw[1] * (1 - weight) + w[1] * weight, d[1].lo, d[1].hi);
       const at = (sig, out) => keyedArm(c, swing, span, sig, out);
-      if (ph.stage === "active") q = at(lerp(a0, a1, ph.u), FQ);
+      if (ph.stage === "active") q = at(lerp(a0, a1, rush(swing, ph.u)), FQ);
       else if (ph.stage === "windup") q = mixQ(FIST_GUARD, at(a0, FQ0), smoothstep(ph.u), FQ);
       else if (ph.stage === "recover") {
-        const s = stopped(swing);
-        q = mixQ(at(lerp(a0, a1, s === null ? 1 : s), FQ0), FIST_GUARD, smoothstep(ph.u), FQ);
+        q = mixQ(at(lerp(a0, a1, endAt(swing)), FQ0), FIST_GUARD, smoothstep(ph.u), FQ);
       }
     } else tw[0] = base;
     const punch = left ? LEFT : ARM, guard = left ? ARM : LEFT;
@@ -2528,10 +2618,9 @@ window.Attack = (() => {
     let q;
     if (ph.stage === "windup") q = mixQ(GQA, raised, smoothstep(ph.u), GQ0);
     else if (ph.stage === "hold") q = raised;
-    else if (ph.stage === "active") q = mixQ(raised, struck, ph.u, GQ0);
+    else if (ph.stage === "active") q = mixQ(raised, struck, rush(swing, ph.u), GQ0);
     else if (ph.stage === "recover") {
-      const st = stopped(swing);
-      q = mixQ(mixQ(raised, struck, st === null ? 1 : st, GQ1), GQA, smoothstep(ph.u), GQ0);
+      q = mixQ(mixQ(raised, struck, endAt(swing), GQ1), GQA, smoothstep(ph.u), GQ0);
     } else return angles;
     putArm(angles, arm, q);
     const f = swing.hand === "left" ? LEFT_FINGERS : FINGERS;
@@ -2575,13 +2664,13 @@ window.Attack = (() => {
     let q;
     if (ph.stage === "windup") q = mixQ(SQL, lift, smoothstep(ph.u), SQ0);
     else if (ph.stage === "hold") q = lift;
-    else if (ph.stage === "active") q = mixQ(lift, plant, ph.u, SQ0);
+    else if (ph.stage === "active") q = mixQ(lift, plant, rush(swing, ph.u), SQ0);
     else if (ph.stage === "recover") {
       // (the foot taken back up and over: the knee and hip bent a little
       // more on the way, STOMP_STEP at the middle, so it never scrapes
       // through the floor)
-      const st = stopped(swing), w = smoothstep(ph.u), up = Math.sin(Math.PI * w);
-      q = mixQ(mixQ(lift, plant, st === null ? 1 : st, SQ1), SQL, w, SQ0);
+      const w = smoothstep(ph.u), up = Math.sin(Math.PI * w);
+      q = mixQ(mixQ(lift, plant, endAt(swing), SQ1), SQL, w, SQ0);
       q[0] += STOMP_STEP[0] * up; q[3] += STOMP_STEP[1] * up;
     } else return angles;
     hip[0] = q[0]; hip[1] = q[1]; hip[2] = q[2]; knee[0] = q[3]; foot[0] = q[4]; foot[1] = q[5];
@@ -4082,5 +4171,5 @@ window.Attack = (() => {
     return angles;
   }
 
-  return { fit, fits, fitAt, fitRange, DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, edge, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, reachPose, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
+  return { fit, fits, fitAt, fitRange, floorGive, DOWN_VARIANTS, isDown, isStomp, GROUND, GROUND_KEYS, isGround, heel, STOMP_KEYS, carry, lagArm, CARRIES, guard, guards, GUARDS, guardFamily, CARRY, carryThrough, endTravel, drivesIn, FIST_SPOT, fistHand, mirrorVariant, fistSpot, canSwing, variant, start, wield, style, isPick, isShortPoint, rowFor, carryOf, twoHands, offHand, offHandGap, OFF_HAND_DROP, FORWARD_HAND, spearSpot, daggerSpot, aimPitch, BLUNT_FOLLOW, release, charge, follow, asReleased, step, activeEnd, phase, apply, posed, blade, edge, give, GIVE_M, path, sword, swordMatrix, gloveMatrices, plateOf, plateLayers, plate, plateMatrix, itemMatrix, stowSpot, cellsBox, stowPlace, stowMatrix, stowSolid, STOW_KEYS, STOW_REACH, stowKey, stowMove, stowRunning, stowBusy, stowItemAt, stowWeight, stowPose, stowShown, stowPress, stowGuardBlocked, reachPose, PLATE_OFF, HAND_BACK, PLATE_GAP, _internals };
 })();

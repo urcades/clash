@@ -56,7 +56,7 @@ window.Flail = (() => {
   // arm's give follows it (per second).
   const PULL_MOST = 0.35, PULL_RATE = 12;
   // The swings that spin when held; the jabs.
-  const SPINS = new Set(["slash", "sweep", "backhand", "chop"]);
+  const SPINS = new Set(["slash", "sweep", "backhand", "chop", "low-sweep", "low-backhand", "slam"]);
   const JABS = new Set(["stab", "lunge"]);
   // The knobs' defaults (flail.spin_mm, flail.spin_push, flail.pull;
   // slice 4: flail.link_mm, the chain's half thickness, mm).

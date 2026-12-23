@@ -52,6 +52,7 @@ pub struct StrokePath {
     pub yaw: f64,
     pub turn: f64,
     pub waist: [[f64; 2]; 2],
+    pub side: Option<[f64; 2]>,
 }
 
 /// A stroke's variant (SPEAR_VARIANTS, DAGGER_VARIANTS): `start` light, heavy.
@@ -62,6 +63,7 @@ pub struct StrokeVariant {
     pub full: f64,
     pub drop: f64,
     pub aim: Option<f64>,
+    pub yaw: f64,
 }
 
 const DEG: f64 = std::f64::consts::PI / 180.0;
@@ -81,6 +83,11 @@ const AIM_DIST: f64 = 1.0;
 const STAB_AIM: f64 = 35.0;
 const CHOP_AIM: f64 = 20.0;
 const SLASH_TILT: [f64; 2] = [25.0, 40.0];
+const LOW_TILT: [[f64; 2]; 2] = [[-14.0, -4.0], [-14.0, -3.0]];
+const RUSH: f64 = 0.4;
+const RECOIL: f64 = 0.1;
+const RECOIL_MS: f64 = 70.0;
+const SHORT_GIVE: f64 = 0.15;
 const UP: V3 = [0.0, 1.0, 0.0];
 const ARM_SPAN: f64 = 1.4;
 const SHORT_MM: f64 = 400.0;
@@ -532,11 +539,22 @@ pub fn variant(m: &Move, style: Style, heavy: bool) -> &'static str {
         return "ground";
     }
     if m.crouch && m.ground != Some(false) {
-        if matches!(style, Style::Dagger | Style::Spear | Style::Spear1) {
-            return "crouch-plunge";
-        }
         if style == Style::Shield && heavy {
             return "rim-down";
+        }
+        if style != Style::Shield && style != Style::Fists {
+            let thrusts = matches!(style, Style::Dagger | Style::Spear | Style::Spear1);
+            let side = m.side.abs() >= 0.5 && m.side.abs() >= m.fwd.abs();
+            let thrust = !side && !heavy && m.fwd > 0.5;
+            if thrusts && !side && !thrust {
+                return "crouch-plunge";
+            }
+            if !thrusts && side {
+                return if m.side > 0.0 { "low-sweep" } else { "low-backhand" };
+            }
+            if !thrusts && !thrust {
+                return "slam";
+            }
         }
     }
     if style == Style::Shield {
@@ -596,17 +614,20 @@ pub fn variant(m: &Move, style: Style, heavy: bool) -> &'static str {
     if lunging {
         return "lunge";
     }
+    if m.side >= 0.5 {
+        return "sweep";
+    }
+    if m.side <= -0.5 {
+        return "backhand";
+    }
     if style == Style::Blade2 && heavy {
         return "cleave";
     }
-    if m.fwd > 0.5 && m.side.abs() < 0.5 {
+    if m.fwd > 0.5 {
         return "stab";
     }
-    if m.side > 0.0 {
-        return "sweep";
-    }
-    if m.side < 0.0 {
-        return "backhand";
+    if m.fwd < -0.5 {
+        return "chop";
     }
     "slash"
 }
@@ -645,6 +666,40 @@ pub fn fit(s: &mut Swing, m: f64) {
 fn stopped(s: &Swing) -> Option<f64> {
     s.stopped_at.map(clamp01)
 }
+fn is_low(v: &str) -> bool {
+    v == "low-sweep" || v == "low-backhand"
+}
+/// `rush(swing, u)`: how far along its path a blow is, gathering speed.
+fn rush(s: &Swing, u: f64) -> f64 {
+    let even = s.is(Style::Shield)
+        || s.is(Style::Fists)
+        || matches!(s.variant.as_str(), "cleave" | "sweep" | "backhand" | "hook-stab-right" | "hook-stab-left" | "jab-right" | "jab-left")
+        || is_low(&s.variant);
+    if even {
+        u
+    } else if s.variant == "slash" {
+        u - (RUSH * js::sin(2.0 * PI * u)) / (2.0 * PI)
+    } else {
+        u - RUSH * u * (1.0 - u)
+    }
+}
+/// `sprung(swing, u)`: a blow stopped short springs back.
+fn sprung(s: &Swing, u: f64) -> Option<f64> {
+    let st = stopped(s)?;
+    if u <= st {
+        return Some(st);
+    }
+    Some(js::max(0.0, st - RECOIL * smoothstep(clamp01(((u - st) * s.active) / RECOIL_MS))))
+}
+/// `endAt(swing)`: where a recovery starts from (0..1 along the path).
+fn end_at(s: &Swing) -> f64 {
+    sprung(s, 1.0).map_or(1.0, |st| rush(s, st))
+}
+/// `floorGive(swing)`: how far beyond a short weapon's point its crouched
+/// plunge meets the floor (m).
+pub fn floor_give(s: &Swing) -> f64 {
+    if s.is(Style::Dagger) && s.variant == "crouch-plunge" { SHORT_GIVE } else { 0.0 }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -674,7 +729,7 @@ pub fn phase(s: &Swing, t: f64) -> Phase {
     e -= s.hold_ms;
     if e < s.active {
         let u = e / s.active;
-        return Phase { stage: Stage::Active, u: match stopped(s) { None => u, Some(st) => js::min(u, st) } };
+        return Phase { stage: Stage::Active, u: match stopped(s) { Some(st) if u > st => sprung(s, u).unwrap_or(u), _ => u } };
     }
     e -= s.active;
     if e < s.recover {
@@ -791,7 +846,7 @@ pub fn is_ground(s: &Swing) -> bool {
     s.variant == "ground"
 }
 fn known(s: &Swing) -> bool {
-    keys_of(s).is_some() || (s.variant == "chop" && s.st() == Style::Blade) || is_stomp(s) || is_ground(s)
+    keys_of(s).is_some() || ((s.variant == "chop" || s.variant == "slam") && s.st() == Style::Blade) || is_stomp(s) || is_ground(s)
 }
 fn span_of(s: &Swing) -> Option<Span> {
     let table = match (s.st(), s.heavy) {
@@ -822,6 +877,8 @@ fn mirror_variant(v: &str) -> &str {
     match v {
         "sweep" => "backhand",
         "backhand" => "sweep",
+        "low-sweep" => "low-backhand",
+        "low-backhand" => "low-sweep",
         "hook-stab-right" => "hook-stab-left",
         "hook-stab-left" => "hook-stab-right",
         "jab-right" => "jab-left",
@@ -1181,6 +1238,14 @@ fn carry_pose(kind: CarryKind) -> Pose {
 }
 
 /// A chop: the arm near straight on an arc from up in front to down in front.
+/// `slamAt(sig)`: the crouched overhead blow, down at the floor.
+fn slam_at(sig: f64) -> Pose {
+    let f = (sig + 1.0) / 2.0;
+    let arm = 62.0 - 156.0 * f;
+    let blade = arm + 60.0 - 5.0 * clamp(f, 0.0, 1.0);
+    let r = 0.42 + 0.02 * clamp(f, 0.0, 1.0);
+    Pose::new([-0.1, r * s_(arm), r * c_(arm)], [0.0, s_(blade), c_(blade)], [0.0, -c_(blade), s_(blade)])
+}
 fn chop(sig: f64) -> Pose {
     let f = (sig + 1.0) / 2.0;
     let arm = 45.0 - 120.0 * f;
@@ -1215,6 +1280,14 @@ impl Cache {
         let pitch = pitch_of(s) / DEG;
         if (v == "chop" || v == "cleave") && !is_stab(s) {
             return clamp(pitch, -CHOP_AIM, CHOP_AIM) * clamp01((sig - span.a[0]) / (span.a[1] - span.a[0]));
+        }
+        let two = s.is(Style::Blade2);
+        if v == "slam" {
+            return if two { -CHOP_AIM * clamp01((sig - span.a[0]) / (span.a[1] - span.a[0])) } else { 0.0 };
+        }
+        if is_low(v) {
+            let [lo, hi] = LOW_TILT[two as usize];
+            return lerp(hi, lo, clamp01((8.0 - pitch) / 45.0));
         }
         if s.is(Style::Fists) {
             return clamp(self.fist_aim(s, span).0, if v == "hammer" { -HAMMER_DOWN } else { -STAB_AIM }, STAB_AIM);
@@ -1255,7 +1328,7 @@ impl Cache {
     }
 
     fn sword_at(&self, s: &Swing, span: &Span, sig: f64, twist: f64) -> Pose {
-        let mut o = chop(sig);
+        let mut o = if s.variant == "slam" { slam_at(sig) } else { chop(sig) };
         let r = ik::mul(&ik::axis_turn(0, -self.aim_turn(s, span, sig) * DEG), &ik::axis_turn(1, twist * DEG));
         o.p = ik::apply(&r, o.p);
         o.y = ik::apply(&r, o.y);
@@ -1431,6 +1504,9 @@ impl Cache {
 fn plan_aim(s: &Swing) -> f64 {
     let v = s.variant.as_str();
     let p = pitch_of(s);
+    if v == "slam" {
+        return 0.0;
+    }
     if is_stab(s) || v == "chop" {
         let most = (if v == "chop" { CHOP_AIM } else { STAB_AIM }) * DEG;
         return clamp(p, -most, most);
@@ -1462,7 +1538,7 @@ fn waist_of(span: &Span, stage: Stage, u: f64, s: &Swing) -> [f64; 3] {
     let (a0, a1) = (span.a[0], span.a[1]);
     let w2 = |w: [f64; 2], k: f64| [w[0], w[1], k];
     match stage {
-        Stage::Active => w2(keys_at(span, lerp(a0, a1, u)), 1.0),
+        Stage::Active => w2(keys_at(span, lerp(a0, a1, rush(s, u))), 1.0),
         Stage::Windup => {
             if let Some(vw) = span.via_waist {
                 let w: [f64; 2] = along(&[vw, keys_at(span, a0)], smoothstep(clamp01((u - DRAW_AT) / (1.0 - DRAW_AT))));
@@ -1474,7 +1550,7 @@ fn waist_of(span: &Span, stage: Stage, u: f64, s: &Swing) -> [f64; 3] {
         _ => {
             let st = stopped(s);
             let follow = st.is_none() && span.follow.is_some();
-            let w = keys_at(span, lerp(a0, a1, st.unwrap_or(1.0)));
+            let w = keys_at(span, lerp(a0, a1, end_at(s)));
             w2(w, if stage == Stage::Done { 0.0 } else { 1.0 - smoothstep(if follow { clamp01((u - FOLLOW_FOR) / (1.0 - FOLLOW_FOR)) } else { u }) })
         }
     }
@@ -1616,7 +1692,7 @@ impl Cache {
             }
         };
         if stage == Stage::Active {
-            return on(self, lerp(a0, a1, u));
+            return on(self, lerp(a0, a1, rush(s, u)));
         }
         if stage == Stage::Windup {
             let Some(via) = span.via else {
@@ -1631,7 +1707,7 @@ impl Cache {
         }
         let st = stopped(s);
         let Some(follow) = span.follow.filter(|_| st.is_none()) else {
-            let a = on(self, lerp(a0, a1, st.unwrap_or(1.0)));
+            let a = on(self, lerp(a0, a1, end_at(s)));
             let h = self.held_pose(kind, sh);
             return between(a, h, smoothstep(u));
         };
@@ -1929,6 +2005,7 @@ fn stroke_path(paths: Family, height: f64, mid: f64, lever: f64) -> MixedPath {
         yaw: mix(a.yaw, b.yaw),
         turn: 0.0,
         waist: std::array::from_fn(|j| [mix(a.waist[j][0], b.waist[j][0]), mix(a.waist[j][1], b.waist[j][1])]),
+        side: None,
     };
     MixedPath { path, low: if lo.0 == "low" { 1.0 - k } else { 0.0 }, lo: lo.2, hi: Some(hi.2), k }
 }
@@ -1939,7 +2016,16 @@ struct StrokeAim {
     path: MixedPath,
     pv: V3,
     x: M3,
+    yaw: f64,
     floor: f64,
+}
+/// `strafed(aim, p)`: a strafing thrust turned to its side about the spine.
+fn strafed(aim: &StrokeAim, p: V3) -> V3 {
+    if aim.yaw != 0.0 {
+        ik::apply(&ik::axis_turn(1, aim.yaw * DEG), p)
+    } else {
+        p
+    }
 }
 fn stroke_aimed(s: &Swing, stroke: &Stroke) -> f64 {
     if stroke.ahead != 0.0 {
@@ -1962,7 +2048,7 @@ fn stroke_aim_of(s: &Swing, lever: f64) -> StrokeAim {
     let want = clamp(aimed - pv[1], -0.95 * r, 0.95 * r);
     let most = v.aim.unwrap_or(stroke.aim);
     let turn = clamp((want.jatan2((r * r - want * want).sqrt()) - dy.jatan2(dz)) / DEG, -most, most);
-    StrokeAim { path, pv, x: ik::axis_turn(0, -turn * DEG), floor: stroke.low_draw * clamp01((path.low - LOW_FROM) / (1.0 - LOW_FROM - 0.1)) }
+    StrokeAim { path, pv, x: ik::axis_turn(0, -turn * DEG), yaw: v.yaw, floor: stroke.low_draw * clamp01((path.low - LOW_FROM) / (1.0 - LOW_FROM - 0.1)) }
 }
 struct Target {
     p: V3,
@@ -1975,12 +2061,12 @@ impl Cache {
         let path = &aim.path.path;
         let w = path.waist;
         let d = &self.torso.dofs;
-        let tw = clamp(lerp(w[0][0], w[1][0], s), d[0].lo + 1.0, d[0].hi - 1.0);
+        let tw = clamp(lerp(w[0][0], w[1][0], s) + aim.yaw, d[0].lo + 1.0, d[0].hi - 1.0);
         let ln = clamp(lerp(w[0][1], w[1][1], s), d[1].lo + 1.0, d[1].hi - 1.0);
         let pv = aim.pv;
         let pp = path_palm(path, s);
         let p = ik::apply(&aim.x, [pp[0] - pv[0], pp[1] - pv[1], pp[2] - pv[2]]);
-        Target { p: add(p, pv), d: ik::apply(&aim.x, path_dir(path, s)), w: [tw, ln, or(side, 0.0)], ref_: aim.path.ref_(s) }
+        Target { p: strafed(aim, add(p, pv)), d: strafed(aim, ik::apply(&aim.x, path_dir(path, s))), w: [tw, ln, path.side.map_or(or(side, 0.0), |p| clamp(lerp(p[0], p[1], s), d[2].lo + 1.0, d[2].hi - 1.0))], ref_: aim.path.ref_(s) }
     }
 
     fn stroke_arm(&self, w: &[f64; 3], p_: V3, d_: V3, length: f64, ref_: &[f64; 6], iters: usize) -> [f64; 6] {
@@ -2096,12 +2182,11 @@ impl Cache {
                     ease = 1.0;
                 }
                 Stage::Active => {
-                    at = Some(lerp(start(sw, sw.charge), 1.0, ph.u));
+                    at = Some(lerp(start(sw, sw.charge), 1.0, rush(sw, ph.u)));
                     ease = 1.0;
                 }
                 Stage::Recover => {
-                    let st = stopped(sw);
-                    at = Some(lerp(start(sw, sw.charge), 1.0, st.unwrap_or(1.0)));
+                    at = Some(lerp(start(sw, sw.charge), 1.0, end_at(sw)));
                     ease = 1.0 - smoothstep(ph.u);
                 }
                 Stage::Done => {}
@@ -2114,6 +2199,7 @@ impl Cache {
                 let target = self.stroke_target(aim.as_ref().unwrap(), sv, a.v[tw][2]);
                 a.v[tw][0] = lerp(a.v[tw][0], target.w[0], ease);
                 a.v[tw][1] = lerp(a.v[tw][1], target.w[1], ease);
+                a.v[tw][2] = lerp(a.v[tw][2], target.w[2], ease);
                 let q = self.stroke_arm(&target.w, target.p, target.d, lever, &target.ref_, SPEAR_ITER);
                 put_arm(a, &arm, &if ease < 1.0 { mix_q(&guard, &q, ease) } else { q });
             }
@@ -2144,11 +2230,10 @@ impl Cache {
             a.v[tw][0] = clamp(base * (1.0 - weight) + (if left { -w[0] } else { w[0] }) * weight, d[0].lo, d[0].hi);
             a.v[tw][1] = clamp(a.v[tw][1] * (1.0 - weight) + w[1] * weight, d[1].lo, d[1].hi);
             match ph.stage {
-                Stage::Active => q = self.keyed_arm(sw, &span, lerp(a0, a1, ph.u)),
+                Stage::Active => q = self.keyed_arm(sw, &span, lerp(a0, a1, rush(sw, ph.u))),
                 Stage::Windup => q = mix_q(&FIST_GUARD, &self.keyed_arm(sw, &span, a0), smoothstep(ph.u)),
                 Stage::Recover => {
-                    let st = stopped(sw);
-                    q = mix_q(&self.keyed_arm(sw, &span, lerp(a0, a1, st.unwrap_or(1.0))), &FIST_GUARD, smoothstep(ph.u));
+                    q = mix_q(&self.keyed_arm(sw, &span, lerp(a0, a1, end_at(sw))), &FIST_GUARD, smoothstep(ph.u));
                 }
                 _ => {}
             }
@@ -2195,10 +2280,9 @@ impl Cache {
         let q = match ph.stage {
             Stage::Windup => mix_q(&ga, &raised, smoothstep(ph.u)),
             Stage::Hold => raised,
-            Stage::Active => mix_q(&raised, &struck, ph.u),
+            Stage::Active => mix_q(&raised, &struck, rush(s, ph.u)),
             Stage::Recover => {
-                let st = stopped(s);
-                mix_q(&mix_q(&raised, &struck, st.unwrap_or(1.0)), &ga, smoothstep(ph.u))
+                mix_q(&mix_q(&raised, &struck, end_at(s)), &ga, smoothstep(ph.u))
             }
             Stage::Done => return,
         };
@@ -2223,12 +2307,11 @@ impl Cache {
         let q = match ph.stage {
             Stage::Windup => mix_q(&sql, &lift, smoothstep(ph.u)),
             Stage::Hold => lift,
-            Stage::Active => mix_q(&lift, &plant, ph.u),
+            Stage::Active => mix_q(&lift, &plant, rush(s, ph.u)),
             Stage::Recover => {
-                let st = stopped(s);
                 let w = smoothstep(ph.u);
                 let up = js::sin(PI * w);
-                let mut q = mix_q(&mix_q(&lift, &plant, st.unwrap_or(1.0)), &sql, w);
+                let mut q = mix_q(&mix_q(&lift, &plant, end_at(s)), &sql, w);
                 q[0] += STOMP_STEP[0] * up;
                 q[3] += STOMP_STEP[1] * up;
                 q
@@ -2527,7 +2610,7 @@ fn stroke_spot(st: Style, w: &Row, heavy: bool, charge: f64, variant: &str, pitc
     let p = path_point(&aim.path.path, sv, lever);
     let pv = aim.pv;
     let r = ik::apply(&aim.x, [p[0] - pv[0], p[1] - pv[1], p[2] - pv[2]]);
-    add(r, pv)
+    strafed(&aim, add(r, pv))
 }
 
 /// The rest stances the swing's measures pose from (Motion.angles of a

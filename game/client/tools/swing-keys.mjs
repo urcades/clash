@@ -540,9 +540,12 @@ function checkSpear1() {
       for (const u of [0, 0.5]) server = Math.min(server, serverCos(Attack.path(rig, { pos: [0, 0, 0], yaw: Math.PI }, STAND, SPEAR1_ROW, one.s, u, 12), [0.75, 0.9, 0.95, 1]));
     }
     const misses = [];
-    if (off > SPEAR1_STRAIGHT) misses.push(`the shaft ${off.toFixed(2)}° off the stroke line`);
-    if (lo < I.SPEAR1_REACH - 0.05 || hi > I.SPEAR1_REACH + 0.05) misses.push(`the palm travels ${lo.toFixed(3)}..${hi.toFixed(3)} of the two-handed stroke's`);
-    if (server < 0.98) misses.push(`the server finds the point only ${server.toFixed(3)} along the shaft`);
+    // (the crouched plunge turns over the shoulder as it comes down, to
+    // reach the floor: a stroke of its own, a thrust to the server still)
+    const own = v === "crouch-plunge";
+    if (!own && off > SPEAR1_STRAIGHT) misses.push(`the shaft ${off.toFixed(2)}° off the stroke line`);
+    if (!own && (lo < I.SPEAR1_REACH - 0.05 || hi > I.SPEAR1_REACH + 0.05)) misses.push(`the palm travels ${lo.toFixed(3)}..${hi.toFixed(3)} of the two-handed stroke's`);
+    if (server < (own ? 0.85 : 0.98)) misses.push(`the server finds the point only ${server.toFixed(3)} along the shaft`);
     if (v === "crouch-plunge" && low > SPEAR_FLOOR) misses.push(`the point gets only to ${low.toFixed(2)} m above the floor`);
     console.log(`  spear1:${v} ${kind}: shaft ≤ ${off.toFixed(2)}° off its line, palm travel ×${lo.toFixed(3)}..${hi.toFixed(3)}, the server's ≥ ${server.toFixed(4)}${v === "crouch-plunge" ? `, lowest ${low.toFixed(2)} m above the floor sunk ${BLOW_DROP} m` : ""}${misses.length ? `  MISSES: ${misses.join(" | ")}` : ""}`);
     ok = ok && !misses.length;

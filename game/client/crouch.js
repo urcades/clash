@@ -22,12 +22,12 @@
 //   Crouch.dashFrame(was, { boost, alpha, tickMs, totalMs, depth, travel,
 //     frameMs }) → the dash's drop this frame (m), from last frame's `was`
 //   Crouch.lower(crouchDrop, dashDrop) → the drop the body is posed with
-//   Crouch.BLOW_DROP: how low a body sinks into a plunge or rim-down (m)
+//   Crouch.BLOW_DROP: how low a body sinks into a blow of SINK (m)
 //   Crouch.STOMP_DROP: how low it stays rising into a stomp (m)
 //   Crouch.DOWN: the finishing blows' variants (Attack.variant, crouched);
 //     Crouch.SINK those it sinks into
 //   Crouch.blowWeight(swing, t) → how far into a finishing blow (0..1)
-//   Crouch.blowDrop(swing, t) → the sink a running plunge or rim-down asks for
+//   Crouch.blowDrop(swing, t) → the sink a running blow of SINK asks for
 //   Crouch.posed(drop, swing, t) → the drop a body crouched `drop` is posed
 //     with while `swing` runs
 //   Crouch.dropFor(variant, drop) → the drop a blow of `variant` is thrown
@@ -133,8 +133,8 @@ window.Crouch = (() => {
   const lower = (crouchDrop, dashDropM) => Math.max(Number(crouchDrop) || 0, Number(dashDropM) || 0);
 
   // The finishing blow (a downward blow thrown crouched, Attack.variant).
-  // The dagger's and spear's plunge and a shield's rim driven down (SINK):
-  // the body sinks into it below the crouch, to BLOW_DROP (the deepest a
+  // The dagger's and spear's plunge, a shield's rim driven down, a blade's
+  // slam and its low cuts (SINK): the body sinks into it below the crouch, to BLOW_DROP (the deepest a
   // standing body's legs lower it with the toes kept, measured on the
   // sculpted rig through Motion.crouch: 0.45 m keeps the toes within 2 mm,
   // 0.5 m does not). The fists' stomp: the body rises out of the crouch
@@ -143,7 +143,7 @@ window.Crouch = (() => {
   // Either eased in over the windup, held through any hold and the active
   // stage, eased out over the recovery. Not knobs: measured limits.
   const BLOW_DROP = 0.45, STOMP_DROP = 0.1;
-  const SINK = Object.freeze(["crouch-plunge", "rim-down"]);
+  const SINK = Object.freeze(["crouch-plunge", "rim-down", "slam", "low-sweep", "low-backhand"]);
   const DOWN = Object.freeze([...SINK, "stomp"]);
   // how far into its blow a running finishing blow is (0..1, eased), 0 for
   // any other swing or none
@@ -159,15 +159,26 @@ window.Crouch = (() => {
     e -= a;
     return e < r ? 1 - smooth(e / r) : 0;
   }
-  // the sink a running plunge or rim-down asks for (m; 0 for a stomp)
+  // the sink a running blow of SINK asks for (m; 0 for a stomp)
   const blowDrop = (swing, t) => (swing && SINK.includes(swing.variant) ? BLOW_DROP * blowWeight(swing, t) : 0);
   // the drop a body crouched (or ducked) `drop` is posed with while
-  // `swing` runs: sunk into a plunge or rim-down (the larger), risen toward
+  // `swing` runs: sunk into a blow of SINK (the larger), risen toward
   // STOMP_DROP for a stomp
   function posed(drop, swing, t) {
     const d = Number(drop) || 0;
     if (swing && swing.variant === "stomp") return d + (STOMP_DROP - d) * blowWeight(swing, t);
-    return Math.max(d, blowDrop(swing, t));
+    return Math.max(d + heft(swing, t), blowDrop(swing, t));
+  }
+  // A heavy blow is thrown with the body's weight: past mid-strike the
+  // knees give under it by HEFT (m), and straighten as it recovers. (After
+  // the blow has met its target, so where it lands is where it was aimed.)
+  const HEFT = 0.09;
+  function heft(swing, t) {
+    if (!swing || swing.kind !== "heavy" || swing.held || swing.style === "shield" || swing.style === "fists" || swing.variant === "ground" || !(swing.active > 0)) return 0;
+    const e = (Number(t) || 0) - (Number(swing.t0) || 0) - (Number(swing.windup) || 0) - (Number(swing.holdMs) || 0);
+    if (!(e > 0)) return 0;
+    const u = e / swing.active, r = (e - swing.active) / Math.max(1, Number(swing.recover) || 1);
+    return HEFT * (u < 1 ? smooth(Math.max(0, (u - 0.4) / 0.6)) : r < 1 ? 1 - smooth(r) : 0);
   }
   // the drop a blow of `variant` is thrown from by a body crouched `drop`
   const dropFor = (variant, drop) => (SINK.includes(variant) ? Math.max(BLOW_DROP, Number(drop) || 0) : variant === "stomp" ? STOMP_DROP : Number(drop) || 0);

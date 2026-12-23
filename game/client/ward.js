@@ -61,7 +61,7 @@ window.Ward = (() => {
   const LAND = 0.5; // of the active stage: where a blow meets its spot (mid-strike)
   const AIM_LEVEL = 1.3, AIM_AHEAD = 1.5, AIM_LOW = 0.25, AIM_HIGH = 2.0; // m: Attack's aim line (SLASH_*)
   const HIGH_M = 1.4, LOW_M = 0.95; // m above the feet: the guard bands' meeting points (blade.js's bands × 1.8 m)
-  const HIGH_KINDS = ["chop", "cleave"]; // variants that come down from above: read high
+  const HIGH_KINDS = ["chop", "cleave", "slam"]; // variants that come down from above: read high
   const SIDE = 0.5; // the guard's side (of Guard.SIDE_RAD) for a blow from one side
   const ONE_EYE_READ = 0.8, BLIND_SIDE_READ = 0.6, HURT_READ = 0.3; // what spoils its reading (8, 4.5)
   const REACH_PAD = 0.3; // m: a blow is a threat this far past the player's reach + radii (a step in)
@@ -108,13 +108,13 @@ window.Ward = (() => {
     const landAt = stage === "hold" ? null : swing.t0 + swing.windup + (stage === "windup" ? 0 : hold) + active * LAND;
     return { t0: swing.t0, kind: swing.kind, variant: swing.variant || null, hand: swing.hand === "left" ? "left" : "right", height, stage, landAt, endAt: landAt === null ? null : landAt + active * (1 - LAND) };
   }
-  const level = (height, variant) => (HIGH_KINDS.includes(variant) ? 1 : height >= HIGH_M ? 1 : height < LOW_M ? -1 : 0);
+  const level = (height, variant) => (HIGH_KINDS.includes(variant) ? 1 : height >= HIGH_M ? 1 : height < LOW_M || /^low-/.test(variant) ? -1 : 0);
   // the side of the clone (+ its left) a blow comes to: a right-handed
   // slash or sweep from the attacker's right, the backhand from its left
   function side(s) {
     const m = s.hand === "left" ? -1 : 1;
-    if (s.variant === "slash" || s.variant === "sweep") return SIDE * m;
-    if (s.variant === "backhand") return -SIDE * m;
+    if (s.variant === "slash" || s.variant === "sweep" || s.variant === "low-sweep") return SIDE * m;
+    if (s.variant === "backhand" || s.variant === "low-backhand") return -SIDE * m;
     return 0;
   }
   const word = (s) => `${s.kind === "heavy" ? "heavy " : ""}${s.variant === "stab" || s.variant === "lunge" ? "thrust" : "cut"}`;

@@ -143,11 +143,14 @@ test("the_carried_dagger_is_the_short_guard_and_swings_ease_back_to_it", () => {
   }
 });
 
-test("crouched_every_dagger_and_spear_input_is_the_finishing_plunge_and_the_rest_are_as_standing", () => {
+test("crouched_a_dagger_or_spear_plunges_unless_it_strafes_or_steps_in", () => {
   const v = (m, style, kind = "light") => Attack.variant({ fwd: 0, side: 0, ground: true, boost: null, crouch: true, ...m }, style, kind);
-  for (const style of ["dagger", "spear", "spear1"]) for (const m of [{}, { fwd: 1 }, { side: 1 }, { fwd: -1 }, { boost: true }]) {
-    assert.equal(v(m, style), "crouch-plunge", `${style} ${JSON.stringify(m)}`);
-    assert.equal(v(m, style, "heavy"), "crouch-plunge", `${style} heavy ${JSON.stringify(m)}`);
+  for (const style of ["dagger", "spear", "spear1"]) {
+    for (const m of [{}, { fwd: -1 }, { boost: true }]) assert.equal(v(m, style), "crouch-plunge", `${style} ${JSON.stringify(m)}`);
+    for (const m of [{}, { fwd: -1 }, { boost: true }, { fwd: 1 }]) assert.equal(v(m, style, "heavy"), "crouch-plunge", `${style} heavy ${JSON.stringify(m)}`);
+    // strafing, its blow to that side; a light one moving forward, its thrust
+    for (const kind of ["light", "heavy"]) for (const side of [1, -1]) assert.equal(v({ side }, style, kind), Attack.variant({ fwd: 0, side, ground: true, boost: null }, style, kind), `${style} ${kind} side ${side}`);
+    assert.equal(v({ fwd: 1 }, style), Attack.variant({ fwd: 1, side: 0, ground: true, boost: null }, style), `${style} forward`);
   }
   // a shield's heavy drives the rim down, its light is still the shove
   assert.equal(v({}, "shield", "heavy"), "rim-down");
@@ -156,10 +159,9 @@ test("crouched_every_dagger_and_spear_input_is_the_finishing_plunge_and_the_rest
   assert.equal(v({}, "fists"), "stomp");
   assert.equal(v({ fwd: 1 }, "fists", "heavy"), "stomp");
   assert.equal(v({ ground: false }, "fists"), "hammer");
-  // the sword, the mace and the morning star swing as standing (they reach)
-  assert.equal(v({}, "blade"), "slash");
-  assert.equal(v({ side: 1 }, "blade"), "sweep");
-  assert.equal(v({}, "blade2", "heavy"), "cleave");
+  // the sword, the mace and the morning star slam (attack.test.mjs has theirs)
+  assert.equal(v({}, "blade"), "slam");
+  assert.equal(v({}, "blade2", "heavy"), "slam");
   // not crouched: as before
   assert.equal(Attack.variant({ fwd: 0, side: 0, ground: true, boost: null, crouch: false }, "dagger"), "stab");
   assert.equal(Attack.variant({ fwd: 0, side: 0, ground: true, boost: null }, "spear"), "thrust");

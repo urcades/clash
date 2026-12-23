@@ -98,7 +98,16 @@ test("variant_follows_movement", () => {
   assert.equal(Attack.variant({ ...still, fwd: -1, side: 1 }), "sweep", "back and right");
   assert.equal(Attack.variant({ ...still, fwd: -1, side: -1 }), "backhand", "back and left");
   assert.equal(Attack.variant(still), "slash", "standing still");
-  assert.equal(Attack.variant({ ...still, fwd: -1 }), "slash", "backing off");
+  assert.equal(Attack.variant({ ...still, fwd: -1 }), "chop", "backing off");
+  // crouched: down at the floor, or a low cut to the side strafed to
+  const low = { ...still, crouch: true };
+  for (const style of ["blade", "blade2"]) for (const kind of ["light", "heavy"]) {
+    assert.equal(Attack.variant(low, style, kind), "slam", `${style} ${kind} crouched`);
+    assert.equal(Attack.variant({ ...low, side: 1 }, style, kind), "low-sweep", `${style} ${kind} crouched, moving right`);
+    assert.equal(Attack.variant({ ...low, side: -1 }, style, kind), "low-backhand", `${style} ${kind} crouched, moving left`);
+  }
+  assert.equal(Attack.variant({ ...low, fwd: 1 }, "blade", "light"), "stab", "crouched, moving forward");
+  assert.equal(Attack.variant({ ...low, fwd: 1 }, "blade", "heavy"), "slam", "crouched, a heavy moving forward");
 });
 
 test("phases_follow_the_attack_row", () => {

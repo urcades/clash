@@ -74,7 +74,7 @@ window.Pace = (() => {
   const LUNGE_MS = 900; // ms after a lunge it keeps closing to strike
   const LUNGE_BOLD = 0.2; // a clone this timid never lunges
   const DUCK_LAG_MS = 30; // ms more than the crouch's time the duck needs
-  const LEVEL_KINDS = ["chop", "cleave"]; // these come down: no duck under them
+  const LEVEL_KINDS = ["chop", "cleave", "slam"]; // these come down: no duck under them
   const HEAD = 0.92, NECK = 0.83, TALL = 1.8; // Blade.PARTS' head and neck, of a 1.8 m body
   const HIT = 0.12; // Blade.HIT: a blade this near a spot meets it
   const DUCK_PAD = 0.04; // m more than HIT the crouched head and neck must be clear by

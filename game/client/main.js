@@ -8689,13 +8689,15 @@ const duelMain = (DM) => {
     // (weather, slice 3) its point or head through the snow
     if (cut.prevBlade && Number.isFinite(cut.prevAt) && now > cut.prevAt) snowSweep(f.id, blade.tip, cut.prevBlade.tip, (now - cut.prevAt) / 1000, !!weapon && Weapons.zones(weapon).every((z) => z.contact === "blunt" && !z.pointed));
     if (!cut.prevBlade || !Live.meetsWalls(weapon)) return -1; // (fix 8: a fist's too)
-    const g = Live.crossing(cut.prevBlade, blade);
+    const was = floorBlade(swing, cut.prevBlade);
+    blade = floorBlade(swing, blade);
+    const g = Live.crossing(was, blade);
     if (g < 0) return -1;
     // (fix 8, 2026-12-09: a blow mostly into the surface stops there; one
     // that grazes it glances along it, Live.meeting, and the swing goes on)
-    const mt = Live.meeting(cut.prevBlade, blade, g), deeper = mt;
+    const mt = Live.meeting(was, blade, g), deeper = mt;
     if (!mt.glance) swing.stoppedAt = cut.prevU + (ph.u - cut.prevU) * g;
-    const met = Live.blend(cut.prevBlade, blade, g);
+    const met = Live.blend(was, blade, g);
     const dt = Number.isFinite(cut.prevAt) && now > cut.prevAt ? (now - cut.prevAt) / 1000 : 1 / 60;
     const end = mt.end, v = mt.v.map((x) => x / dt), n = mt.normal;
     const at = met[end], d = [0, 1, 2].map((k) => blade.tip[k] - blade.base[k]), len = Math.hypot(d[0], d[1], d[2]) || 1, axis = d.map((x) => x / len);
@@ -8710,6 +8712,7 @@ const duelMain = (DM) => {
     if (!soft) scuffAt(deeper.block, at, n); // (weapon damage, slice 5)
     if (!soft) blowMarks(at, n, end === "tip" ? axis.map((x) => -x) : axis, v, mt.glance ? Math.hypot(v[0], v[1], v[2]) / 2 : Math.max(0, into), blunt, mt.glance); // (fix 8: as hard as it came in)
     if (mt.glance) return -1;
+    if (f.id === PLAYER) jolt(now, Math.max(0, into), swing);
     if (npcs.has(f.id) && cut.sentAt === null) npcs.get(f.id).shy = { until: now + Live.SHY_MS, normal: n };
     // (a point driven in sticks; slice 4: an edge cutting into timber or
     // earth fast enough bites and lodges, held as a stuck point is)
@@ -8722,6 +8725,32 @@ const duelMain = (DM) => {
       if (npcs.has(f.id)) startPull(f.id, now); // (the clone pulls at once)
     }
     return g;
+  }
+
+  // Blade `b` of `swing` as it meets the place: a short weapon's crouched
+  // plunge a little beyond its point (Attack.floorGive), so it finds the
+  // floor it is thrown down at.
+  function floorBlade(swing, b) {
+    const give = Attack.floorGive(swing);
+    if (!give) return b;
+    const d = [0, 1, 2].map((k) => b.tip[k] - b.base[k]), len = Math.hypot(d[0], d[1], d[2]) || 1;
+    return { ...b, tip: b.tip.map((x, k) => x + (d[k] / len) * give) };
+  }
+  // The player's blow stopped by the place is felt in the view: a short dip
+  // and roll (JOLT: metres and radians at the hardest), as hard as it came
+  // in (`speed`, m/s), a heavy's harder, gone in about a fifth of a second.
+  const JOLT = { dip: 0.035, roll: 0.016, speed: 9, ms: 45 };
+  let jolted = null; // { at, much (0..1), side }
+  function jolt(now, speed, swing) {
+    const much = Math.min(1, speed / JOLT.speed) * (swing.kind === "heavy" ? 1 : 0.5);
+    if (much > 0.05) jolted = { at: now, much, side: /backhand|left/.test(swing.variant) ? -1 : 1 };
+  }
+  // { dip, roll } of the view at `now`
+  function joltNow(now) {
+    const t = jolted ? (now - jolted.at) / JOLT.ms : Infinity;
+    if (!(t >= 0 && t < 6)) return { dip: 0, roll: 0 };
+    const much = jolted.much * Math.exp(-t);
+    return { dip: JOLT.dip * much * Math.cos(1.6 * t), roll: JOLT.roll * much * jolted.side * Math.sin(2.2 * t) };
   }
 
   // (Solid bodies, slice 3) Fighter `f`'s forearm behind `weapon` as it is
@@ -8818,12 +8847,16 @@ const duelMain = (DM) => {
           if (u1 >= 0 && (u < 0 || u1 < u)) u = u1;
         }
         // (slice 5: not past a wall or the floor met on the way)
-        let gw = Live.meetsWalls(weapon) ? Live.crossing(cut.prevBlade, end) : -1;
-        if (gw >= 0 && Live.meeting(cut.prevBlade, end, gw).glance) gw = -1; // (fix 8: a graze glances)
+        // (and stops the swing there, heard and felt, as in the frames before:
+        // a blow thrown down often meets the floor in its last few ms)
+        const gw = ours ? swingWall(f, cut, swing, weapon, end, { stage: "active", u: 1 }, now) : -1;
         if (u >= 0 && (gw < 0 || u < cut.prevU + (1 - cut.prevU) * gw)) {
           sendStrike(f, now, weapon, u, false);
           blade = end; // (on the reveal's trail: its changes come in step)
         }
+      } else if (ph && ph.stage === "recover" && cut.prevBlade && swing.stoppedAt === null && posed && weapon) {
+        // (a body struck on the way: the floor behind it still stops the blow)
+        swingWall(f, cut, swing, weapon, Attack.path(rig, f.root, f.angles, weapon, swing, 1, 1)[0], { stage: "active", u: 1 }, now);
       }
       cut.prevBlade = null;
       cut.prevArm = null;
@@ -16153,7 +16186,9 @@ const duelMain = (DM) => {
       + (deaths.has(PLAYER) ? 0 : Nerve.shake(now / 1000, nerve, Date.now())); // (nerve: shaking hands)
     const merrySway = Math.sin(now / 1400) * 0.035 * Board.merry(board, now); // (the inn: ale)
     if ((playerWoozy > 0 || playerShake !== 0 || merrySway !== 0) && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, Stage.sway(now / 1000, playerWoozy).roll + playerShake + merrySway);
-    const viewM = view(eye, viewUp);
+    const knock = joltNow(now);
+    if (knock.roll !== 0 && !Input.over(input) && !input.third && viewUp === UP) viewUp = Mortal.up(input.yaw, knock.roll);
+    const viewM = view(knock.dip !== 0 && !Input.over(input) && !input.third ? [eye[0], eye[1] - knock.dip, eye[2]] : eye, viewUp);
     listenerView = viewM;
     rangedAim = rangedUp() ? centreAim() : null; // (ranged aiming: what the crosshair is on)
     const reach = !!aim.contact;
