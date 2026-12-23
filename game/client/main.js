@@ -976,7 +976,10 @@ const duelMain = (DM) => {
     // (hazards, slice 5: Hazard's goal comes with its height, goalY; swimming
     // out it goes straight, decision.straight; its way weighs the danger on it)
     if (decision.straight) return { goal: [g[0], g[1]], jump: false, routed: false };
-    let goal = [g[0], Number.isFinite(decision.goalY) ? decision.goalY : Math.hypot(g[0] - you[0], g[1] - you[2]) < 4 ? you[1] : (Place.groundAt(b, g[0], g[1]) ?? me[1]), g[1]];
+    // (the storey it stands on, or its foe's where the goal lies nearer to
+    // them: not the top of the column, a vault's or a roof's no way leads to)
+    const level = Math.hypot(g[0] - me[0], g[1] - me[2]) <= Math.hypot(g[0] - you[0], g[1] - you[2]) ? me[1] : you[1];
+    let goal = [g[0], Number.isFinite(decision.goalY) ? decision.goalY : Math.hypot(g[0] - you[0], g[1] - you[2]) < 4 ? you[1] : (Place.groundAt(b, g[0], g[1], level, Move.C.STEP) ?? me[1]), g[1]];
     let face;
     if (kind && nav && nav.done) {
       const s = cb.spot, at = s.spot && Math.hypot(s.spot.x - me[0], s.spot.z - me[2]) < 0.6 && Math.abs(s.spot.y - me[1]) < 0.4;
@@ -15549,7 +15552,10 @@ const duelMain = (DM) => {
       // (bodies, slice 1: both walkers push the ragdolls out of their way,
       // and are slowed by what they push)
       walkerPushes(Math.min(0.1, frameMs / 1000));
-      for (const l of Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now, place: Place.current(), water: ragWater, rag: ragKnobs })) noiseAt("drop", l.at, undefined, 0, 1, dropFacts(l), !underWater([l.at[0], l.at[1] + 0.05, l.at[2]])); // (the sound pass, slice 5: under water its going in was the splash)
+      // Until the server's place is built the page stands in the bare room:
+      // what lies about holds still, or it falls to that room's floor and
+      // then through the real one when it comes (lost, and awake forever).
+      for (const l of !serverPlace ? [] : Pieces.step(pieces, Math.min(0.1, frameMs / 1000), { gravity: Move.C.sv_gravity, now, place: Place.current(), water: ragWater, rag: ragKnobs })) noiseAt("drop", l.at, undefined, 0, 1, dropFacts(l), !underWater([l.at[0], l.at[1] + 0.05, l.at[2]])); // (the sound pass, slice 5: under water its going in was the splash)
       for (const line of Pieces.reports(pieces)) if (net) net.send(line);
       for (const piece of listed) {
         if (piece.kind === Pieces.ITEM) {

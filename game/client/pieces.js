@@ -42,6 +42,7 @@ window.Pieces = (() => {
   // the server's transform for an item no browser has placed: at the origin, unturned
   const zeroAt = (at) => at[0] === 0 && at[1] === 0 && at[2] === 0 && at[3] === 0 && at[4] === 0 && at[5] === 0;
 
+  const LOST_UNDER = 50; // m: a rigid piece this far under the field's lowest stops being moved
   const RELEASE_AFTER_MS = 3000; // a struck piece no cut released by then goes anyway
 
   // Makes `state` match `decoded` (Net's `pieces` map, raw integers); `now`
@@ -378,6 +379,15 @@ window.Pieces = (() => {
       if (sim.asleep) continue;
       const n = Math.min(MAX_SUBSTEPS, Math.max(1, Math.ceil(dt / SUBSTEP))), h = dt / n;
       for (let i = 0; i < n; i++) substep(piece, h, g);
+      // out of the world: nothing is under it to stop it, so it moves no more
+      // (not reported: the server keeps the last place it had)
+      if (sim.c[1] < window.Place.current().field[1] - LOST_UNDER) {
+        sim.asleep = true;
+        sim.v = [0, 0, 0];
+        sim.w = [0, 0, 0];
+        draw(piece);
+        continue;
+      }
       if (sim.touch & 1 && !sim.landed) {
         sim.landed = true;
         landed.push({ id: piece.id, kind: piece.kind, at: sim.touchAt[0].slice() });

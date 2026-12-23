@@ -173,7 +173,9 @@ window.Nav = (() => {
     if (!nav || !nav.done) return direct;
     const maxDrop = Number.isFinite(o.maxDrop) ? o.maxDrop : Infinity;
     const moved = !r.goal || Math.hypot(r.goal[0] - goal[0], r.goal[2] - goal[2]) > GOAL_MOVED;
-    let stray = true;
+    // (with no way there is none to stray from: looked for again as it falls
+    // due, not every frame)
+    let stray = !!r.way;
     if (r.way) for (let i = Math.max(0, r.at - 1); i < Math.min(r.way.length, r.at + 3); i++) if (Math.hypot(r.way[i].x - pos[0], r.way[i].z - pos[2]) < STRAY) stray = false;
     // (bots over both cores: a goal that moves, or no way found, looked for
     // again at most each REFIND_MS, the bots' thinking, not every frame)
