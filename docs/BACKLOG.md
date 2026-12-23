@@ -214,7 +214,8 @@ whole yet.
 | #241 | The page and its worker read the Tower's generated boxes without splitting each line; all eight places build the same blocks. Reading the Tower's plan takes about half the time | live, gen 126 |
 | #243 | In Shellshock, one shot already waiting on a player's connection can land between two explosions of a grenade chain, so a player can fire and then die to the next grenade. A second shot into a chain registers in about 51 ms at the median, was 77 (24 paired local matches). No delay is added between explosions. The worst case is still open: one large burst can hold a shot longer | live, gen 127 |
 | #248 | Bots aim for the storey they or their foe stand on, not the ceiling (they searched the whole map and failed every beat: half the server's CPU with 15 bots); the painted filter costs half as much for the same picture; strewn loot waits for the server's place before it falls | live, gen 129 (2026-12-23) |
-| #249 | Damaged walls are drawn again in the place worker instead of on the page. With 15 bots on the worn wheel the page spent about 42 ms on each change (11.8 s of a 35 s match); now under 1 ms, to put the finished chunks in. The walls come out byte for byte the same (wheel, Tower, resets). A falling piece shows by itself until its chunks come. Without the worker the page draws them as before | open |
+| #249 | Damaged walls are drawn again in the place worker instead of on the page. With 15 bots on the worn wheel the page spent about 42 ms on each change (11.8 s of a 35 s match); now under 1 ms, to put the finished chunks in. The walls come out byte for byte the same (wheel, Tower, resets). A falling piece shows by itself until its chunks come. Without the worker the page draws them as before | live, gen 130 (2026-12-23) |
+| #250 | Walls already damaged when a page joins or respawns come from the place worker with their damage in them, instead of being drawn again on the page at once (0.35 to 1.3 s on the test machine, more the longer the match). Changes that land while the place loads go to the worker too | open |
 | #247 | The wheel, worn: Shellshock's floor given one pervasive treatment instead of single set pieces. Moss over every floor, rain stains down every wall, rust, iron railings along the edges, worn stairs (12-tread great steps for the 0.5 m ones, round garden stairs, horseshoe stairs at the cloister), chipped and heaved slabs, round tree crowns, lamps that light the bridges, ivy and roots hanging from the ceiling's hole, and 147 carved figures (`tools/wheel-statues.py`: angels on the turrets, bridges and arcades, 13 wall shrines, garden and cloister figures, 4 fountains). The plan's `wear` line takes a fifth number for whole-place weather. 257k blocks, 919k faces (was 89k blocks); chunks past 45 m skip their sliver faces. Bots now climb from the field to the gallery and the cloister. NOT measured: frame rate on a real GPU. | live, gen 128 (2026-12-23) |
 | #250 | Blood back on the floor. Blood stored by the server is laid when the page's place is in (since #170 it came first and most was dropped, so the floor was wiped at every respawn), dark rather than dried brown; a body's drips fall clear of it (they landed where they left, for ever, and no pool formed); a corpse runs out over 30 s; a hand grenade sprays blood where it tore flesh (lost in #238); cloth no longer stops a wound bleeding; thin spatter shows on the worn wheel's moss; twice the painted cells kept | PR open |
 
@@ -1074,9 +1075,10 @@ Started 2026-11-19 at the owner's request: alternatives set aside while the
 projects above are built in order, and new things that come up along the way.
 Add to it as work goes; nothing here is scheduled.
 
-- **Performance, from the 2026-12-23 review** (not started): the walls
-  already damaged when a page joins or respawns, still drawn again on the page
-  in one go (about 0.9 s on the test machine); one body drawn as limb boxes with its voxels found in the shader, as a
+- **Performance, from the 2026-12-23 review** (not started): a respawn
+  in a deathmatch loads the whole page again: put the fighter back without that
+  (the weather grid, the far view and every body are built anew each time);
+  one body drawn as limb boxes with its voxels found in the shader, as a
   prototype; the walls' wear and noise kept in the wall-paint texture; blood arcs
   drawn on the GPU with each landing worked out once; the Tower lowering its
   resolution when slow, as Shellshock does.

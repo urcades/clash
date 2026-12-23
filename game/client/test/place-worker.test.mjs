@@ -173,3 +173,14 @@ test("a fight's changes drawn again by the worker match the page's own drawing",
     });
   }
 });
+
+test("a place with damage already comes from the worker with it", () => {
+  const mine = Place.build(Place.parse(plan)), w = worker();
+  const changes = [[mine.groundCount, 2, 0], [mine.groundCount + 1, Place.GONE, 0], [mine.groundCount + 2, 1, 700]];
+  Place.apply(mine, changes);
+  w.post({ t: "build", id: 8, text: plan, lod: false, sharedQuads: true, changes });
+  w.drain();
+  const by = (list) => new Map(list.map((c) => [c.key, c]));
+  const came = w.messages.filter((m) => m.t === "chunks").flatMap((m) => m.chunks);
+  assert.deepEqual(by(came), by(Place.mesh(mine, { sharedQuads: true }).filter((c) => c.faces).map(Place.pack)));
+});

@@ -7,8 +7,8 @@
 // (Place.pack), its buffers handed over, not copied. The page puts them
 // on the GPU as they come.
 //
-// Messages in: `build` { id, text, lod, sharedQuads, focus ([x, z] m, or null: the plan's
-// `player` anchor) }, `focus` { id, at, y } (the chunks still to draw sorted
+// Messages in: `build` { id, text, lod, sharedQuads, changes (the damage it has:
+// [block, level, drop]), focus ([x, z] m, or null: the plan's `player` anchor) }, `focus` { id, at, y } (the chunks still to draw sorted
 // again from there: the page's player once it is placed), `stop` { id },
 // `redraw` { id, seq, keys, rows, skip, loose }.
 // Out: `chunks` { id, chunks }, `done` { id, count, digest, ms },
@@ -134,6 +134,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       const t0 = performance.now();
       try {
         const b = P.build(P.parse(m.text));
+        if (m.changes && m.changes.length) P.apply(b, m.changes); // (the damage it has already)
         const a = P.anchor(b, "player");
         job = { id: m.id, b, sharedQuads: !!m.sharedQuads, size: m.lod ? window.Lod.cubeSize(b) : 0, y: a ? a.pos[1] : 0, left: keysOf(b), focus: Array.isArray(m.focus) ? m.focus : a ? [a.pos[0], a.pos[2]] : [0, 0], batch: FIRST, t0 };
         kept = job;
