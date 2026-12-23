@@ -819,7 +819,9 @@ impl World {
             "recoil" => rec! { "up" => n.recoil.up, "aside" => n.recoil.aside },
             "vel" => num_list(&n.vel),
             "dragC" => super::gun::drag_per_m(&self.bow_knobs(), kg),
-            "sees" => self.sees(i, false),
+            // (its senses look through walls: with a gun, no wall or floor
+            // between, or it stands and shoots at those)
+            "sees" => self.sees(i, false) && self.open_line(i),
             "youReach" => if you_reach.finite() { you_reach.clone() } else { 1.0.into() },
             "putLine" => format!("put {id} {} feet", if gun.hand != 0 { 1 } else { 0 }).as_str(),
         }
@@ -936,7 +938,14 @@ impl World {
         let n = &self.npcs[i];
         let mut arch = n.minds.arch.clone();
         let archer = minds::archer_args(&arch, seen, &actx, &ak, now, limit, zm);
-        let gctx = if asks { self.gunner_ctx(i, seen) } else { Val::Null };
+        let mut gctx = if asks { self.gunner_ctx(i, seen) } else { Val::Null };
+        // (in a nest of the keep: as far as its gun carries, its aim steadied)
+        if gctx.truthy()
+            && let Some((far, share)) = self.at_nest(i)
+        {
+            gctx.set("fireM", far.into());
+            gctx.set("aimRad", (ak.get("aimRad").num() * share).into());
+        }
         let gunner = minds::gunner_args(&n.minds.gnr, seen, &gctx, &ak, now, limit, zm);
         let trk = rec! {
             "on" => tvk(self, "clone.throw", 1000.0) > 0.0,

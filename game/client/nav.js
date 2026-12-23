@@ -61,7 +61,7 @@
 //     than where it starts (snow lies unevenly everywhere). None: as before.
 window.Nav = (() => {
   const CELL = 0.5; // m: the map's grid
-  const LEVELS = 6; // places one above another in a column, at most (hazards: the tower's five floors)
+  const LEVELS = 10; // places one above another in a column, at most (Shellshock's keep: nine)
   const REPATH_MS = 500; // ms: its way found again at most this often
   const STRAY = 1.5; // m off its way before it finds it again at once
   const REFIND_MS = 100; // ms: (bots over both cores) a moved goal's way found again at most this often
@@ -71,6 +71,7 @@ window.Nav = (() => {
   const LOOK = 8; // waypoints ahead it heads straight for when it can
   const EDGE = 0.75; // m from a jump's edge it jumps
   const DIRECT = 12; // m: a goal nearer than this on one clear level is walked straight to
+  const DIRECT_UP = 2; // m up or down from it such a goal lies at most (not one on another storey)
   const LINE_HULL = 0.2; // m: the hull a straight walk is tried with (Clone.step slides along the rest)
   const SAFE_PAD = 0.2; // m under the legs' give it keeps to
   const EDGE_LOOK = 2, EDGE_STEP = 0.25; // (2026-12-21) m looked ahead for a deadly drop on a straight walk with no way, and the steps
@@ -169,7 +170,7 @@ window.Nav = (() => {
     // a deadly drop (Shellshock's bots walked off the wheel's edge)
     const direct = { goal: deadlyAhead(b, pos, goal, o.step, Number.isFinite(o.lethalM) && o.lethalM > 0 ? o.lethalM : LETHAL_M) ? null : [goal[0], goal[2]], jump: false };
     const far = Math.hypot(goal[0] - pos[0], goal[2] - pos[2]);
-    if (far < DIRECT && clear(b, pos, g3, o)) { r.way = null; r.direct = true; return direct; }
+    if (far < DIRECT && !(Math.abs(g3[1] - pos[1]) > DIRECT_UP) && clear(b, pos, g3, o)) { r.way = null; r.direct = true; return direct; }
     if (!nav || !nav.done) return direct;
     const maxDrop = Number.isFinite(o.maxDrop) ? o.maxDrop : Infinity;
     const moved = !r.goal || Math.hypot(r.goal[0] - goal[0], r.goal[2] - goal[2]) > GOAL_MOVED;

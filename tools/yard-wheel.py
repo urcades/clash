@@ -1027,7 +1027,9 @@ for i in range(900):  # the garden's floor, deep in it
 
 
 # ---------------------------------------------------------------- the keep
-def keep_storey(tag, rr, wall, y0, y1, nwin, doors):
+def keep_storey(tag, rr, wall, y0, y1, nwin, doors, nests=False):
+    """`nests`: each window open from the floor through the wall to a low
+    parapet at its face, so that a body stands in it and shoots down"""
     def f(x, z):
         d = math.hypot(x, z)
         if d < rr - wall or d > rr:
@@ -1035,7 +1037,11 @@ def keep_storey(tag, rr, wall, y0, y1, nwin, doors):
         a = ang(x, z)
         if doors and any(adiff(a, k * math.pi / 2) * rr < 2200 for k in range(4)):
             return [(y0 + 4500, y1, "oldstone")]
-        if any(adiff(a, (k + 0.5) * 2 * math.pi / nwin) * rr < 900 for k in range(nwin)):
+        # (a nest is splayed: wide within, so that a body gets round its corners)
+        half = 900 + (1000 * (rr - d) / wall if nests else 0)
+        if any(adiff(a, (k + 0.5) * 2 * math.pi / nwin) * rr < half for k in range(nwin)):
+            if nests:
+                return [(y0, y0 + 900, "oldstone"), (y0 + 4200, y1, "oldstone")] if d > rr - 500 else [(y0 + 4200, y1, "oldstone")]
             return [(y0, y0 + 1500, "oldstone"), (y0 + 4200, y1, "oldstone")]
         return [(y0, y1, "oldstone")]
     patch(f"keep-{tag}-wall", 250, rr - wall, rr, f, {"oldstone": (1000, 1500, 1000)})
@@ -1062,12 +1068,13 @@ def keep_storey(tag, rr, wall, y0, y1, nwin, doors):
 
 
 LANES = ((-2500, -500), (500, 2500))  # the keep's stairs, storey by storey in turn
+FLIGHT = 6000  # half a stair's length: treads 500 deep, the least the bots' map climbs
 
 
 def keep_floor(tag, r_in, y, slot=None):
     """the floor inside a storey's wall (r_in: the wall's inner face), on the walls' 0.5 m grid"""
     def f(x, z):
-        if math.hypot(x, z) < r_in and not (slot is not None and abs(x) < 4000 and LANES[slot][0] - 500 <= z <= LANES[slot][1] + 500):
+        if math.hypot(x, z) < r_in and not (slot is not None and abs(x) < FLIGHT and LANES[slot][0] - 500 <= z <= LANES[slot][1] + 500):
             return [(y - 400, y, "concrete")]
     raster(f"keep-{tag}-floor", 500, r_in + 250, f, {"concrete": (1000, 400, 500)})
 
@@ -1087,9 +1094,9 @@ line("# ---- the keep ----")
 R1, W1, SH = 15000, 2500, 6000
 y = DECK
 for s in range(5):
-    keep_storey(f"1-{s}", R1, W1, y, y + SH, 12, s == 0)
+    keep_storey(f"1-{s}", R1, W1, y, y + SH, 12, s == 0, nests=s > 0)
     keep_floor(f"1-{s}", R1 - W1, y + SH, slot=s % 2)
-    stair(f"keep-1-{s}-stair", "oldstone", -4000, y, LANES[s % 2][0], 4000, LANES[s % 2][1], "px" if s % 2 == 0 else "nx", SH // 250, 250)
+    stair(f"keep-1-{s}-stair", "oldstone", -FLIGHT, y, LANES[s % 2][0], FLIGHT, LANES[s % 2][1], "px" if s % 2 == 0 else "nx", SH // 250, 250)
     y += SH
 merlons("1", R1, y)
 ROOF1 = y
@@ -1342,6 +1349,31 @@ for q in range(4):
     x, z = math.cos(a) * 35300, math.sin(a) * 35300
     k += 1
     line(f"anchor gun-spawn-{k} {int(x)} {DECK} {int(z)} {int(math.atan2(-x, -z) * 1000)}")
+line("# ---- in the keep: spawns on three storeys, the stairs' landings floor by floor, and the vantages (window nests, the roof's crenels) ----")
+
+
+def keep_mark(name, deg, r, y):
+    x, z = math.cos(math.radians(deg)) * r, math.sin(math.radians(deg)) * r
+    line(f"anchor {name} {int(x)} {y} {int(z)} {int(math.atan2(-x, -z) * 1000)}")
+
+
+for s, deg in ((1, 75), (1, 255), (2, 105), (2, 285), (3, 75), (3, 255)):
+    k += 1
+    keep_mark(f"gun-spawn-{k}", deg, 10500, DECK + s * SH)
+for s in range(6):
+    line(f"anchor climb-{s + 1} {7000 if s % 2 else -7000} {DECK + s * SH} 0 0")
+k = 0
+for s in range(1, 5):
+    for w in range(12):
+        if w % 3 != 1:  # (a turret stands before every third)
+            k += 1
+            keep_mark(f"vantage-{k}", (w + 0.5) * 30, 13950, DECK + s * SH)
+crenels = int(2 * math.pi * R1 / 2000)
+for w in range(crenels):
+    deg = (w + 0.5) * 360 / crenels
+    if w % 3 == 0 and abs((deg % 90) - 45) > 17:
+        k += 1
+        keep_mark(f"vantage-{k}", deg, 13800, ROOF1)
 line("# the duel's marks (unused by Shellshock); the duel's racks and stands put")
 line("# far off past the floor's sight (Ed 2026-12-19: they stood on the field)")
 line(f"anchor player 0 {DECK} -17000 0")

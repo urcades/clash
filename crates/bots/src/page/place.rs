@@ -596,6 +596,8 @@ pub struct Built {
     pub half: f64,
     pub z_more: f64,
     pub anchors: Vec<(String, [i64; 4])>,
+    /// the keep's window nests and its stairs' landings (`vantage`)
+    pub marks: super::vantage::Marks,
     pub drop: Vec<i32>,
     pub orig: Option<Vec<i32>>,
     pub mech_of: Vec<i16>,
@@ -794,6 +796,7 @@ pub fn build(plan: Plan) -> Result<Built, String> {
         ground_bottom: g.bottom,
         half: (fx1.min(-fx0).min(fz1).min(-fz0)) as f64 / 1000.0,
         z_more: (0i64.max(fz1.min(-fz0) - fx1.min(-fx0))) as f64 / 1000.0,
+        marks: super::vantage::Marks::of(&anchors),
         anchors,
         drop: vec![0; count],
         orig: None,

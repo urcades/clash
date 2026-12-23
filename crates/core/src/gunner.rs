@@ -126,6 +126,9 @@ pub fn decide(s: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rn
     let you_reach = num(ctx.get("youReach"), 1.0);
     let long = z_more > 0.0;
     let (near_m, far_m, fire_m) = if long { (LONG[0], LONG[1], LONG[2]) } else { (NEAR, FAR, FIRE) };
+    // (at a vantage: as far as its gun carries, and its aim there)
+    let fire_m = num(ctx.get("fireM"), fire_m);
+    let aim_rad = num(ctx.get("aimRad"), k.get("aimRad").num());
     let here = || Val::pair(m[0], m[1]);
     let stand = |out: &Val| over(out, vec![("goal", here()), ("run", false.into())]);
 
@@ -205,7 +208,7 @@ pub fn decide(s: &mut Val, view: &Val, d: &Val, ctx: &Val, k: &Val, now: f64, rn
         let vel = if yv.truthy() { [yv.n(0), yv.n(1)] } else { [0.0, 0.0] };
         let at = [t_at.n(0), t_at.n(1), t_at.n(2)];
         let aimed = archer::aim(from0, at, vel, speed, num(ctx.get("dragC"), 0.0), led, None);
-        let dir = kicked(archer::spread(aimed.0, k.get("aimRad").num(), rng), ctx.get("recoil"));
+        let dir = kicked(archer::spread(aimed.0, aim_rad, rng), ctx.get("recoil"));
         fire = obj(vec![("round", loaded.at(0).clone()), ("from", arr3(archer::from_of(mp, dir))), ("dir", arr3(dir)), ("legs", legs.into())]);
         inc(s, "shots");
         let b = s.get("burst").num() - 1.0;
