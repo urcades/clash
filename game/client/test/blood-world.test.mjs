@@ -211,3 +211,23 @@ test("a_weapon_scuffs_the_face_it_meets_and_blood_stays_over_it", () => {
   assert.equal(Paint.scuff(s, deck, TOP, [0.3, 2.2, 0.3]), false);
   assert.equal(Paint.scuff(s, -1, TOP, [0, 0, 0]), false);
 });
+
+test("blood_loaded_before_the_place_is_built_is_laid_when_it_is", () => {
+  const plain = Place.build(Place.parse(Place.FLAT_TEXT)), s = Paint.create({ place: plain });
+  assert.ok(deck >= plain.count, "the deck is a block the stand-in place has not got");
+  Paint.load(s, [{ kind: "face", block: deck, face: TOP, u: 10, v: 12, s: 3 }], { look: 1 });
+  s.place = b;
+  assert.equal(Paint.faceLevel(s, deck, TOP, 10, 12), 3);
+  assert.equal(Paint.faceLook(s, deck, TOP, 10, 12), 1);
+});
+
+test("a_drip_falls_clear_of_the_body_it_leaves", () => {
+  const m = 0.025, k = Blood.knobs();
+  const voxels = [{ part: 0, x: 0, y: 0, z: 0 }], world = Float32Array.from([3, 0.5, 3]);
+  const body = { id: 1000, centre: [3, 0.5, 3], radius: 0.03, world, count: 1, voxels };
+  const shell = { ...body, id: 5001000, of: 1000 };
+  const blood = Blood.create(), hit = Blood.hitter([body, shell], m);
+  Blood.drip(blood, [3, 0.5 - m / 2 - 0.002, 3, 1000], k.max_drops);
+  for (let i = 0; i < 60; i++) Blood.step(blood, 1 / 60, hit);
+  assert.deepEqual(Blood.takeLandings(blood).map((l) => l.kind), ["floor"]);
+});

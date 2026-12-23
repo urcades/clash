@@ -1344,6 +1344,9 @@ void main() {
   }
   int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 4);
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
+  // (a worn, mossy place is speckled all over: a thin spatter mixed as on
+  // bare stone goes to brown and is lost in it, so it covers more there)
+  if (uWorld > 0.5) { mixes[1] = 0.72; mixes[2] = 0.88; }
   // (slice 3) the looks: wet, tacky (darker), dry (brown); wet blood shines a little
   // (creatures, slice 4: look 3 is oil, near black, with a sheen; it never dries)
   // (weapon damage, slice 5: look 4 is a scuff, a pale scrape where a
