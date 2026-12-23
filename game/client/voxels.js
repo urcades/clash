@@ -238,22 +238,20 @@ window.Voxels = (() => {
   // intact skin voxel of the set drawn in that colour, as armour's colour
   // is (tight hair and stubble on the scalp, Groom.fit); armour's own
   // colour (the voxel's rgb) wins over it.
-  // (performance pass, slice 5) `cache` (optional, Voxels.cache()'s, kept
-  // with the set): what was worked out for each voxel last time (shown or a
-  // cap, its normal, ao, over and tone) is reused for the voxels further
-  // than MEMO_REACH from every voxel added, removed or changed since; only
-  // the rest are worked out again. The output is the same, array for array.
-  // Bodies only (with `origins`, no `under`); anything else ignores it.
+  // (performance pass, slice 5; cheap wounds) `cache` (optional,
+  // Voxels.cache()'s, kept with the set): the body as last built, so only
+  // what lies near a voxel added, removed or changed since is worked out
+  // again (`mended`). The output is the same, array for array, with `masks`
+  // (Render's faceMasks, already worked out) and `at` (a voxel's key → its
+  // instance, undefined when not shown) beside it. Bodies only (with
+  // `origins`, no `wear` nor `under`); anything else ignores it.
   function exposed(set, origins, skin, wear, look, cache) {
-    const colours = (look && look.palette) || COLORS, scarRgb = (look && look.scar) || SCAR_RGB;
-    const glows = look && Array.isArray(look.glow) && look.glow.length ? look.glow : null;
-    const soreOff = !!look && look.sore === false;
-    const tone = look && (look.define > 0 || look.gaunt > 0) ? look : null;
-    const pale = look && look.pale > 0 ? Math.min(1, look.pale) : 0;
-    const cold = look && look.cold > 0 ? Math.min(1, look.cold) : 0;
-    const bands = look && Array.isArray(look.bands) && look.bands.length ? look.bands : null;
-    const painted = look && look.paint && look.paint.size ? look.paint : null;
+    const L = shading(look, wear);
     const all = Array.from(set.voxels.values());
+    if (cache && origins && !wear && !(look && look.under && look.under.voxels)) {
+      if (all.length) { set.dirty = false; return mended(cache, set, all, origins, skin, L); }
+      forget(cache);
+    }
     let groups = [all];
     if (!origins) {
       const byPart = new Map();
@@ -265,68 +263,12 @@ window.Voxels = (() => {
     }
     const shown = [], caps = [];
     const under = look && look.under && look.under.voxels && origins ? look.under : null;
-    const memo = cache && origins && !under ? cache : null;
-    for (const group of groups) surface(group, origins, skin, shown, caps, tone, under, memo);
+    for (const group of groups) surface(group, origins, skin, shown, caps, L.tone, under);
     const out = shown.concat(caps), n = out.length;
-    const parts = new Uint8Array(n), positions = new Int8Array(3 * n), colors = new Uint8Array(3 * n);
-    const normals = new Int8Array(3 * n), ao = new Uint8Array(n);
-    const bones = new Uint8Array(n), bones2 = new Uint8Array(n), weights = new Uint8Array(n);
-    const pushes = new Int8Array(3 * n);
-    // (performance pass, slice 2) the skin the look mixes on the graphics
-    // card (Render.setLook): its colour before the pallor, the cold and the
-    // bands, and what comes after them (its code: SHADE's, below)
-    const pre = new Float32Array(3 * n), codes = new Uint8Array(n);
+    const to = instances(n), bones = new Uint8Array(n), bones2 = new Uint8Array(n), weights = new Uint8Array(n);
     out.forEach((s, i) => {
-      const v0 = s.voxel;
-      // (body cosmetics: a painted skin voxel is drawn as a coloured one)
-      const paintRgb = painted && !s.cap && !v0.rgb && v0.tissue === SKIN && v0.state !== CRUSHED ? painted.get(key(v0.part, v0.x, v0.y, v0.z)) : undefined;
-      const v = paintRgb ? { ...v0, rgb: paintRgb } : v0;
-      parts[i] = v.part;
       bones[i] = s.bone; bones2[i] = s.bone2; weights[i] = Math.round(s.w * 255);
-      positions[3 * i] = v.x; positions[3 * i + 1] = v.y; positions[3 * i + 2] = v.z;
-      // A cap has a neighbouring part across the joint, so it never shows its
-      // inside and wears skin. A voxel whose neighbour is gone is open, not a
-      // cap, and shows its own tissue: that is a cut face.
-      let rgb = (s.cap ? colours[SKIN] : v.rgb || colours[v.tissue]) || colours[SKIN];
-      if (!s.cap && isScar(v)) rgb = scarRgb;
-      else if (s.tone) rgb = toned(rgb, s.tone);
-      if (wear && !v.rgb && (s.cap || v.tissue === SKIN) && wear.parts.has(v.part)) rgb = rgb.map((k, c) => k + (wear.rgb[c] - k) * wear.mix);
-      const sore = s.sore && !soreOff ? SORE_MIX[s.sore - 1] : 0;
-      const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
-      if (!v.rgb && (s.cap || v.tissue === SKIN)) {
-        for (let c = 0; c < 3; c++) pre[3 * i + c] = rgb[c];
-        const op = v.state === CRUSHED ? 1 : v.state === CHARRED ? 2 : s.over ? 3 : 0;
-        codes[i] = 1 | (level << 1) | ((sore ? s.sore : 0) << 3) | (op << 5);
-      }
-      // (blood, slice 1) a body short of blood pales: its skin toward PALE
-      // by `look.pale` (0..1, Stage.pallor), never a meter, only the skin
-      if (pale > 0 && !v.rgb && (s.cap || v.tissue === SKIN)) rgb = rgb.map((k, c) => k + (PALE[c] - k) * pale);
-      // (weather, slice 6) a cold body's skin toward a pale blue-grey by
-      // `look.cold` (0..1, Cold.look), its hands, feet and face the most
-      if (cold > 0 && !v.rgb && (s.cap || v.tissue === SKIN)) { const m = 0.7 * cold * (COLD_PART[v.part] ?? 0.5); rgb = rgb.map((k, c) => k + (COLD_RGB[c] - k) * m); }
-      // (blood, slice 2) a band: the skin of its part at its rows cream,
-      // reddened while the wound under it still drains (`look.bands`)
-      if (bands && !v.rgb && (s.cap || v.tissue === SKIN)) {
-        const b = bands.find((b) => b.part === v.part && Math.abs(b.y - v.y) <= 1);
-        if (b) rgb = b.red ? BAND_STAINED : BAND;
-      }
-      for (let c = 0; c < 3; c++) {
-        const base = bruise ? rgb[c] + (bruise[c] - rgb[c]) * b : rgb[c];
-        let k = Math.round(base + (SORE[c] - base) * sore);
-        if (v.state === CRUSHED) k >>= 1;
-        else if (v.state === CHARRED) k = Math.round(k + (CHAR[c] - k) * CHAR_MIX);
-        else if (s.over) k = Math.round(k * OVER_DARK);
-        colors[3 * i + c] = k;
-        normals[3 * i + c] = Math.round(s.normal[c] * 127);
-      }
-      ao[i] = glows && !s.cap && v.state !== CRUSHED && glows.includes(v.tissue) ? GLOW : s.ao;
-      const dent = v.state === CRUSHED ? dentStep(v.mark) : null;
-      if (dent) {
-        const len = Math.hypot(dent[0], dent[1], dent[2]);
-        for (let c = 0; c < 3; c++) pushes[3 * i + c] = Math.round((DENT_PUSH * dent[c]) / len);
-      } else if (s.over) {
-        for (let c = 0; c < 3; c++) pushes[3 * i + c] = Math.round(-OVER_PUSH * s.normal[c]);
-      }
+      bake(to, i, s.voxel, s, L);
     });
     set.dirty = false;
     // (slice 5) with origins: per voxel of the set, in its order (Cut.rigid's),
@@ -336,7 +278,84 @@ window.Voxels = (() => {
       instance = new Int32Array(all.length).fill(-1);
       for (let i = 0; i < shown.length; i++) instance[shown[i].i] = i;
     }
-    return { count: n, caps: caps.length, parts, positions, colors, normals, ao, bones, bones2, weights, pushes, pre, codes, instance };
+    return { count: n, caps: caps.length, ...to, bones, bones2, weights, instance };
+  }
+
+  // The arrays of `n` instances that `bake` fills.
+  const instances = (n) => ({
+    parts: new Uint8Array(n), positions: new Int8Array(3 * n), colors: new Uint8Array(3 * n), normals: new Int8Array(3 * n), ao: new Uint8Array(n), pushes: new Int8Array(3 * n),
+    // (performance pass, slice 2) the skin the look mixes on the graphics
+    // card (Render.setLook): its colour before the pallor, the cold and the
+    // bands, and what comes after them (its code: SHADE's, below)
+    pre: new Float32Array(3 * n), codes: new Uint8Array(n),
+  });
+  // What `look` and `wear` (exposed's) make of a body's colours.
+  const shading = (look, wear) => ({
+    wear, colours: (look && look.palette) || COLORS, scarRgb: (look && look.scar) || SCAR_RGB,
+    glows: look && Array.isArray(look.glow) && look.glow.length ? look.glow : null,
+    soreOff: !!look && look.sore === false,
+    tone: look && (look.define > 0 || look.gaunt > 0) ? look : null,
+    pale: look && look.pale > 0 ? Math.min(1, look.pale) : 0,
+    cold: look && look.cold > 0 ? Math.min(1, look.cold) : 0,
+    bands: look && Array.isArray(look.bands) && look.bands.length ? look.bands : null,
+    painted: look && look.paint && look.paint.size ? look.paint : null,
+  });
+  // Instance `i` of `to` (instances'): voxel `v0` as `s` found it ({ cap,
+  // normal, ao, sore, over, tone }) in the look `L` (shading's).
+  function bake(to, i, v0, s, L) {
+    const { parts, positions, colors, normals, ao, pushes, pre, codes } = to;
+    const { wear, colours, scarRgb, glows, soreOff, pale, cold, bands, painted } = L;
+    pre[3 * i] = pre[3 * i + 1] = pre[3 * i + 2] = 0;
+    pushes[3 * i] = pushes[3 * i + 1] = pushes[3 * i + 2] = 0;
+    codes[i] = 0;
+    // (body cosmetics: a painted skin voxel is drawn as a coloured one)
+    const paintRgb = painted && !s.cap && !v0.rgb && v0.tissue === SKIN && v0.state !== CRUSHED ? painted.get(key(v0.part, v0.x, v0.y, v0.z)) : undefined;
+    const v = paintRgb ? { ...v0, rgb: paintRgb } : v0;
+    parts[i] = v.part;
+    positions[3 * i] = v.x; positions[3 * i + 1] = v.y; positions[3 * i + 2] = v.z;
+    // A cap has a neighbouring part across the joint, so it never shows its
+    // inside and wears skin. A voxel whose neighbour is gone is open, not a
+    // cap, and shows its own tissue: that is a cut face.
+    let rgb = (s.cap ? colours[SKIN] : v.rgb || colours[v.tissue]) || colours[SKIN];
+    if (!s.cap && isScar(v)) rgb = scarRgb;
+    else if (s.tone) rgb = toned(rgb, s.tone);
+    if (wear && !v.rgb && (s.cap || v.tissue === SKIN) && wear.parts.has(v.part)) rgb = rgb.map((k, c) => k + (wear.rgb[c] - k) * wear.mix);
+    const sore = s.sore && !soreOff ? SORE_MIX[s.sore - 1] : 0;
+    const level = bruiseOf(v, s.cap), bruise = level ? BRUISE[level - 1] : null, b = level ? BRUISE_MIX[level - 1] : 0;
+    if (!v.rgb && (s.cap || v.tissue === SKIN)) {
+      for (let c = 0; c < 3; c++) pre[3 * i + c] = rgb[c];
+      const op = v.state === CRUSHED ? 1 : v.state === CHARRED ? 2 : s.over ? 3 : 0;
+      codes[i] = 1 | (level << 1) | ((sore ? s.sore : 0) << 3) | (op << 5);
+    }
+    // (blood, slice 1) a body short of blood pales: its skin toward PALE
+    // by `look.pale` (0..1, Stage.pallor), never a meter, only the skin
+    if (pale > 0 && !v.rgb && (s.cap || v.tissue === SKIN)) rgb = rgb.map((k, c) => k + (PALE[c] - k) * pale);
+    // (weather, slice 6) a cold body's skin toward a pale blue-grey by
+    // `look.cold` (0..1, Cold.look), its hands, feet and face the most
+    if (cold > 0 && !v.rgb && (s.cap || v.tissue === SKIN)) { const m = 0.7 * cold * (COLD_PART[v.part] ?? 0.5); rgb = rgb.map((k, c) => k + (COLD_RGB[c] - k) * m); }
+    // (blood, slice 2) a band: the skin of its part at its rows cream,
+    // reddened while the wound under it still drains (`look.bands`)
+    if (bands && !v.rgb && (s.cap || v.tissue === SKIN)) {
+      const b = bands.find((b) => b.part === v.part && Math.abs(b.y - v.y) <= 1);
+      if (b) rgb = b.red ? BAND_STAINED : BAND;
+    }
+    for (let c = 0; c < 3; c++) {
+      const base = bruise ? rgb[c] + (bruise[c] - rgb[c]) * b : rgb[c];
+      let k = Math.round(base + (SORE[c] - base) * sore);
+      if (v.state === CRUSHED) k >>= 1;
+      else if (v.state === CHARRED) k = Math.round(k + (CHAR[c] - k) * CHAR_MIX);
+      else if (s.over) k = Math.round(k * OVER_DARK);
+      colors[3 * i + c] = k;
+      normals[3 * i + c] = Math.round(s.normal[c] * 127);
+    }
+    ao[i] = glows && !s.cap && v.state !== CRUSHED && glows.includes(v.tissue) ? GLOW : s.ao;
+    const dent = v.state === CRUSHED ? dentStep(v.mark) : null;
+    if (dent) {
+      const len = Math.hypot(dent[0], dent[1], dent[2]);
+      for (let c = 0; c < 3; c++) pushes[3 * i + c] = Math.round((DENT_PUSH * dent[c]) / len);
+    } else if (s.over) {
+      for (let c = 0; c < 3; c++) pushes[3 * i + c] = Math.round(-OVER_PUSH * s.normal[c]);
+    }
   }
 
   // (performance pass, slice 1) For the bots' host, which draws nothing:
@@ -407,12 +426,121 @@ window.Voxels = (() => {
     return level >= 1 && level <= 3 ? level : 0;
   }
 
+  // The steps to the cells within `reach` (Chebyshev), its own included.
+  function around(reach, sx, sy) {
+    const out = [];
+    for (let z = -reach; z <= reach; z++) for (let y = -reach; y <= reach; y++) for (let x = -reach; x <= reach; x++) out.push(x + sx * (y + sy * z));
+    return out;
+  }
+  // What a voxel's shading reads of a dense grid (`grid`: 0 empty, else k + 1,
+  // `of`: { part, tissue, state } by k; `below`: exposed's `under`, or null).
+  const normalKeySpan = REACH * (REACH + 1) * ROWS + 1; // (components in [-75, 75])
+  const directions = new Map(); // (reader's: a normal's sums → it and its outward cells, the same for every body)
+  function reader(grid, sx, sy, of, below) {
+    const delta = (x, y, z) => x + sx * (y + sy * z), cube = around(REACH, sx, sy).filter((d) => d !== 0);
+    // `part` < 0: any voxel counts as solid; otherwise only that part's.
+    const solid = (c, part) => {
+      const g = grid[c];
+      if (g === 0) return part < 0 && !!below && below[c] === 1;
+      return part < 0 || of.part[g - 1] === part;
+    };
+    // Sample the neighbourhood once, retaining its rows for AO. The
+    // centre contributes zero to the normal. Caps and shells keep their
+    // part and underlay rules, even where two cells overlap.
+    const occupied = new Uint8Array(ROWS);
+    function direction(c, part) {
+      let x = 0, y = 0, z = 0, row = 0;
+      for (let dz = -REACH; dz <= REACH; dz++) for (let dy = -REACH; dy <= REACH; dy++) {
+        const start = c + delta(-REACH, dy, dz);
+        let mask = 0;
+        if (part < 0 && !below) {
+          for (let k = 0; k < WIDTH; k++) if (grid[start + k]) mask |= 1 << k;
+        } else {
+          for (let k = 0; k < WIDTH; k++) if (solid(start + k, part)) mask |= 1 << k;
+        }
+        occupied[row++] = mask;
+        x += towardX[mask];
+        y -= dy * countBits[mask];
+        z -= dz * countBits[mask];
+      }
+      // A smooth patch often shares a normal: its outward masks are kept. Use the same normalized dot product as before so
+      // nearly tangent cells round to the same side of the plane.
+      const key = x + normalKeySpan * (y + normalKeySpan * z);
+      const saved = directions.get(key);
+      if (saved) return saved;
+      const len = Math.hypot(x, y, z);
+      const normal = len === 0 ? [0, 0, 0] : [x / len, y / len, z / len];
+      const outward = new Uint8Array(ROWS);
+      let cells = 0;
+      row = 0;
+      for (let dz = -REACH; dz <= REACH; dz++) for (let dy = -REACH; dy <= REACH; dy++) {
+        let mask = 0;
+        for (let dx = -REACH; dx <= REACH; dx++) {
+          if (len === 0 ? (dx || dy || dz) : dx * normal[0] + dy * normal[1] + dz * normal[2] > 0) {
+            mask |= 1 << (dx + REACH);
+          }
+        }
+        outward[row++] = mask;
+        cells += countBits[mask];
+      }
+      const result = { normal, outward, cells };
+      if (directions.size > 20000) directions.clear();
+      directions.set(key, result);
+      return result;
+    }
+    // The normal and the ao of cell c, among all voxels (`part` < 0) or its part's.
+    const shadeAt = (c, part) => {
+      const { normal, outward, cells } = direction(c, part);
+      let empty = 0;
+      for (let j = 0; j < ROWS; j++) empty += countBits[outward[j] & ~occupied[j]];
+      return { normal, ao: Math.round(255 * (AO_FLOOR + (1 - AO_FLOOR) * (cells === 0 ? 1 : empty / cells))) };
+    };
+    // Whether the voxel one step inward along `nrm` (the 26-neighbour
+    // nearest −nrm) from cell c is crushed.
+    const overCrushed = (c, nrm) => {
+      if (nrm[0] === 0 && nrm[1] === 0 && nrm[2] === 0) return false;
+      let best = -Infinity, step = null;
+      for (const d of STEPS) {
+        const cos = -(d.unit[0] * nrm[0] + d.unit[1] * nrm[1] + d.unit[2] * nrm[2]);
+        if (cos > best) { best = cos; step = d.step; }
+      }
+      const g = grid[c + delta(step[0], step[1], step[2])];
+      return g !== 0 && of.state[g - 1] === CRUSHED;
+    };
+
+    // (slice 1b) the shade of the skin at cell c, outward `nrm`: its fill
+    // (any part's voxels counted, so a groove between parts reads too), and
+    // the Bone one or two cells in, if any (see BONE)
+    // (what the grid gives of it; toneOf, what the look makes of that)
+    const toneGeo = (c, nrm) => {
+      let solidN = 0, boneK = 0;
+      for (const d of cube) if (grid[c + d] !== 0) solidN++;
+      if (nrm[0] || nrm[1] || nrm[2]) {
+        for (let k = 1; k <= BONE_MIX.length && !boneK; k++) {
+          const at = delta(Math.round(-nrm[0] * k), Math.round(-nrm[1] * k), Math.round(-nrm[2] * k));
+          const g = grid[c + at];
+          if (g !== 0 && of.tissue[g - 1] === BONE) boneK = k;
+        }
+      }
+      return { solidN, boneK };
+    };
+    return { shadeAt, overCrushed, toneGeo };
+  }
+  const CUBE = WIDTH ** 3 - 1;
+  function toneOf(geo, t) {
+    const fill = geo.solidN / CUBE;
+    let lit = DEFINE_GAIN * (t.define + 0.5 * t.gaunt) * (0.5 - fill) * 2;
+    const bone = t.gaunt > 0 && geo.boneK ? t.gaunt * BONE_MIX[geo.boneK - 1] : 0;
+    lit = Math.max(-0.5, Math.min(0.5, lit));
+    return { lit, bone };
+  }
+
   // Classifies the voxels of one space (the whole body, or one part) on a
   // dense grid over their bounding box, padded so every neighbourhood lookup
   // stays inside it. Pushes `{ voxel, cap, normal, ao, bone, bone2, w }` to
   // shown or caps.
-  function surface(group, origins, skin, shown, caps, tone, under, memo) {
-    if (group.length === 0) { forget(memo); return; } // (after the performance pass: was `memo.map.clear()`, a memo with no map: an emptied body threw and kept its last mesh)
+  function surface(group, origins, skin, shown, caps, tone, under) {
+    if (group.length === 0) return;
     const PAD = CAP_REACH, n = group.length;
     const bx = new Int32Array(n), by = new Int32Array(n), bz = new Int32Array(n);
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
@@ -443,124 +571,13 @@ window.Voxels = (() => {
     }
     const delta = (x, y, z) => x + sx * (y + sy * z);
     const faces = NEIGHBOURS.map(([x, y, z]) => delta(x, y, z));
-    const near = [], cube = [];
-    for (let z = -CAP_REACH; z <= CAP_REACH; z++) for (let y = -CAP_REACH; y <= CAP_REACH; y++) {
-      for (let x = -CAP_REACH; x <= CAP_REACH; x++) {
-        near.push(delta(x, y, z));
-        if ((x || y || z) && Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) <= REACH) cube.push(delta(x, y, z));
-      }
-    }
+    const near = around(CAP_REACH, sx, sy);
 
-    // `part` < 0: any voxel counts as solid; otherwise only that part's.
-    const solid = (c, part) => {
-      const g = grid[c];
-      if (g === 0) return part < 0 && below !== null && below[c] === 1;
-      return part < 0 || group[g - 1].part === part;
-    };
-    // Sample the neighbourhood once, retaining its rows for AO. The
-    // centre contributes zero to the normal. Caps and shells keep their
-    // part and underlay rules, even where two cells overlap.
-    const occupied = new Uint8Array(ROWS);
-    const normalKeySpan = REACH * (REACH + 1) * ROWS + 1; // components in [-75,75]
-    const directions = new Map();
-    function direction(c, part) {
-      let x = 0, y = 0, z = 0, row = 0;
-      for (let dz = -REACH; dz <= REACH; dz++) for (let dy = -REACH; dy <= REACH; dy++) {
-        const start = c + delta(-REACH, dy, dz);
-        let mask = 0;
-        if (part < 0 && !below) {
-          for (let k = 0; k < WIDTH; k++) if (grid[start + k]) mask |= 1 << k;
-        } else {
-          for (let k = 0; k < WIDTH; k++) if (solid(start + k, part)) mask |= 1 << k;
-        }
-        occupied[row++] = mask;
-        x += towardX[mask];
-        y -= dy * countBits[mask];
-        z -= dz * countBits[mask];
-      }
-      // A smooth patch often shares a normal. Cache only this rebuild's
-      // outward masks. Use the same normalized dot product as before so
-      // nearly tangent cells round to the same side of the plane.
-      const key = x + normalKeySpan * (y + normalKeySpan * z);
-      const saved = directions.get(key);
-      if (saved) return saved;
-      const len = Math.hypot(x, y, z);
-      const normal = len === 0 ? [0, 0, 0] : [x / len, y / len, z / len];
-      const outward = new Uint8Array(ROWS);
-      let cells = 0;
-      row = 0;
-      for (let dz = -REACH; dz <= REACH; dz++) for (let dy = -REACH; dy <= REACH; dy++) {
-        let mask = 0;
-        for (let dx = -REACH; dx <= REACH; dx++) {
-          if (len === 0 ? (dx || dy || dz) : dx * normal[0] + dy * normal[1] + dz * normal[2] > 0) {
-            mask |= 1 << (dx + REACH);
-          }
-        }
-        outward[row++] = mask;
-        cells += countBits[mask];
-      }
-      const result = { normal, outward, cells };
-      directions.set(key, result);
-      return result;
-    }
+    const of = { part: new Uint8Array(n), tissue: new Uint8Array(n), state: new Uint8Array(n) };
+    group.forEach((v, i) => { of.part[i] = v.part; of.tissue[i] = v.tissue; of.state[i] = v.state; });
+    const { shadeAt, overCrushed, toneGeo } = reader(grid, sx, sy, of, below);
     const { bone, bone2, w } = weigh(group, skin, origins ? { grid, cell, faces } : null);
-    // (slice 5) what is kept of each voxel from last time (null: none,
-    // work everything out), and the records made this time
-    const kept = memo ? recall(memo, origins, group, bx, by, bz) : null;
-    const recs = memo ? new Array(n) : null;
-    const shade = (i, part, cap) => {
-      const { normal, outward, cells } = direction(cell[i], part);
-      let empty = 0;
-      for (let j = 0; j < ROWS; j++) empty += countBits[outward[j] & ~occupied[j]];
-      const open = cells === 0 ? 1 : empty / cells;
-      const ao = Math.round(255 * (AO_FLOOR + (1 - AO_FLOOR) * open));
-      return { voxel: group[i], i, cap, normal, ao, bone: bone[i], bone2: bone2[i], w: w[i], sore: 0, over: false, tone: undefined };
-    };
-    // (slice 5) a kept shade, its bones and weight (made afresh) put in
-    const again = (i, r) => {
-      const s = r.s;
-      s.i = i; s.bone = bone[i]; s.bone2 = bone2[i]; s.w = w[i];
-      return s;
-    };
-
-    // Whether the voxel one step inward along `nrm` (the 26-neighbour
-    // nearest −nrm) from cell c is crushed.
-    const overCrushed = (c, nrm) => {
-      if (nrm[0] === 0 && nrm[1] === 0 && nrm[2] === 0) return false;
-      let best = -Infinity, step = null;
-      for (const d of STEPS) {
-        const cos = -(d.unit[0] * nrm[0] + d.unit[1] * nrm[1] + d.unit[2] * nrm[2]);
-        if (cos > best) { best = cos; step = d.step; }
-      }
-      const g = grid[c + delta(step[0], step[1], step[2])];
-      return g !== 0 && group[g - 1].state === CRUSHED;
-    };
-
-    // (slice 1b) the shade of the skin at cell c, outward `nrm`: its fill
-    // (any part's voxels counted, so a groove between parts reads too), and
-    // the Bone one or two cells in, if any (see BONE)
-    // (slice 5: in two halves, what the grid gives and what the look makes
-    // of it, so a new look needs no grid: the same arithmetic as one)
-    const toneGeo = (c, nrm) => {
-      let solidN = 0, boneK = 0;
-      for (const d of cube) if (grid[c + d] !== 0) solidN++;
-      if (nrm[0] || nrm[1] || nrm[2]) {
-        for (let k = 1; k <= BONE_MIX.length && !boneK; k++) {
-          const at = delta(Math.round(-nrm[0] * k), Math.round(-nrm[1] * k), Math.round(-nrm[2] * k));
-          const g = grid[c + at];
-          if (g !== 0 && group[g - 1].tissue === BONE) boneK = k;
-        }
-      }
-      return { solidN, boneK };
-    };
-    const toneOf = (geo, t) => {
-      const fill = geo.solidN / cube.length;
-      let lit = DEFINE_GAIN * (t.define + 0.5 * t.gaunt) * (0.5 - fill) * 2;
-      const bone = t.gaunt > 0 && geo.boneK ? t.gaunt * BONE_MIX[geo.boneK - 1] : 0;
-      lit = Math.max(-0.5, Math.min(0.5, lit));
-      return { lit, bone };
-    };
-
+    const shade = (i, part, cap) => ({ voxel: group[i], i, cap, ...shadeAt(cell[i], part), bone: bone[i], bone2: bone2[i], w: w[i], sore: 0, over: false, tone: undefined });
     const isExposed = new Uint8Array(sx * sy * sz);
     const boundary = [], open = new Uint8Array(n);
     const [f0, f1, f2, f3, f4, f5] = faces;
@@ -571,155 +588,339 @@ window.Voxels = (() => {
     const sore = origins ? soreness(group, open, cell, grid.length, sx, sy) : null;
     for (let i = 0; i < n; i++) {
       const c = cell[i], part = group[i].part;
-      // (slice 5: a kept voxel's hidden or cap needs no cut test: as it was)
-      if (!open[i] && kept && kept.use[i] && kept.recs[i].kind !== 1) {
-        if (kept.recs[i].kind === 2) boundary.push(i); else recs[i] = kept.recs[i];
-        continue;
-      }
-      let cut = false;
-      if (!open[i]) for (let f = 0; f < 6; f++) {
-        const g = grid[c + faces[f]];
-        if (g !== 0 && group[g - 1].part !== part) { cut = true; break; }
-      }
       if (open[i]) {
         isExposed[c] = 1;
-        const r = kept && kept.use[i] ? kept.recs[i] : null;
         const toned = group[i].tissue === SKIN && group[i].state !== CRUSHED && !group[i].rgb;
-        if (r && r.kind === 1) {
-          const s = again(i, r);
-          s.sore = sore && group[i].tissue === SKIN && sore[c] > 0 ? sore[c] : 0;
-          // (what the tone reads of the grid: kept, or read now; the grid
-          // round a kept voxel is as it was)
-          s.tone = tone && toned ? toneOf(r.geo || (r.geo = toneGeo(c, s.normal)), tone) : undefined;
-          shown.push(s);
-          recs[i] = r;
-          continue;
-        }
-        if (kept) kept.stats.redone++;
         const s = shade(i, -1, false);
         if (sore && group[i].tissue === SKIN && sore[c] > 0) s.sore = sore[c];
         if (toned && overCrushed(c, s.normal)) s.over = true;
-        const geo = tone && toned ? toneGeo(c, s.normal) : null;
-        if (geo) s.tone = toneOf(geo, tone);
+        if (tone && toned) s.tone = toneOf(toneGeo(c, s.normal), tone);
         shown.push(s);
-        if (recs) { recs[i] = remember(group[i], bx[i], by[i], bz[i], 1, s); recs[i].geo = geo; }
-      } else if (cut) boundary.push(i);
-      else if (recs) recs[i] = kept && kept.use[i] && kept.recs[i].kind === 0 ? kept.recs[i] : remember(group[i], bx[i], by[i], bz[i], 0, null);
+      } else for (const d of faces) {
+        const g = grid[c + d];
+        if (g !== 0 && group[g - 1].part !== part) { boundary.push(i); break; }
+      }
     }
     // Joint caps: hidden in the rest pose, but on a cut a limb rotating about
     // its pivot can open. Shaded as their own part's surface, which is what
     // shows when it opens.
-    for (const i of boundary) {
-      const r = kept && kept.use[i] ? kept.recs[i] : null;
-      if (r && r.kind !== 1) {
-        if (r.kind === 2) caps.push(again(i, r));
-        recs[i] = r;
-        continue;
-      }
-      if (kept) kept.stats.redone++;
-      if (near.some((d) => isExposed[cell[i] + d])) {
-        const s = shade(i, group[i].part, true);
-        caps.push(s);
-        if (recs) recs[i] = remember(group[i], bx[i], by[i], bz[i], 2, s);
-      } else if (recs) recs[i] = remember(group[i], bx[i], by[i], bz[i], 0, null);
-    }
-    if (memo) keep(memo, group, recs);
+    for (const i of boundary) if (near.some((d) => isExposed[cell[i] + d])) caps.push(shade(i, group[i].part, true));
   }
 
-  // (performance pass, slice 5) A body's memo of its surface (exposed's
-  // `cache`): per voxel key, the voxel as it was (tissue, state, mark, rgb)
-  // and what it was found to be: kind 0 hidden, 1 shown, 2 a cap; its
-  // normal and ao, and for shown skin whether it is over crushed tissue and
-  // what its tone reads of the grid (geo: the cells filled round it, the
-  // bone under it). What a voxel is found to be depends on the voxels within
-  // MEMO_REACH of it (Chebyshev): its faces (open, cut: 1), the cube of its
-  // normal, ao and tone (REACH 2, and the bone two in), the voxel under it
-  // (over: 1 past the normal's 2), and for a cap whether any cell within
-  // CAP_REACH is open (one more: 4). Its sore red, bones, blend weights,
-  // colours and its tone from the look now are worked out afresh for every
-  // voxel each time (cheap), so a new look, a new skin (a break) or the
-  // breadth of a joint's blend does not widen it. New origins: everything
-  // is worked out again.
+  // (performance pass, slice 5; cheap wounds) A body as last built (`cache`,
+  // exposed's), kept so that a wound costs what it touches: each voxel has a
+  // slot, which it keeps while it does not change, and by slot everything
+  // found out about it: hidden, shown or a cap (kind 0, 1, 2), its bones and
+  // blend, its instance as baked, and its hidden faces. What a voxel is found
+  // to be depends on the voxels within MEMO_REACH of it (Chebyshev): its
+  // faces (open, cut: 1), the cube of its normal, ao and tone (REACH 2, and
+  // the bone two in), the voxel under it (over: 1 past the normal's 2), the
+  // cut faces that redden it (3, and a face is open by the voxel beside it:
+  // 4), and for a cap whether any cell within CAP_REACH is open (4). The
+  // blend is worked out again only into the bones a change could reach. A new
+  // skin (a break) blends the whole body again, a new look bakes it again,
+  // new origins or a voxel outside its box build it whole.
   const MEMO_REACH = CAP_REACH + 1;
   // Beyond this share of the body's voxels changed, the whole body is
   // worked out again (as cheap, and no marking).
   const MEMO_MOST = 0.25;
-  const REC = Symbol("surface"); // (a voxel's record in its body's memo)
-  const cache = () => ({ prev: [], origins: null, stamp: 0, stats: { builds: 0, full: 0, changed: 0, redone: 0, still: 0, why: {} } });
+  const REC = Symbol("surface"); // (a voxel's slot in its body's memo, true while the memo has that voxel in it)
+  const cache = () => ({ body: null, stats: { builds: 0, full: 0, changed: 0, redone: 0, still: 0, why: {} } });
   const sameRgb = (a, b) => a === b || (!!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
-  function remember(v, x, y, z, kind, s) {
-    return { memo: null, part: v.part, vx: v.x, vy: v.y, vz: v.z, tissue: v.tissue, state: v.state, mark: v.mark, rgb: v.rgb ? v.rgb.slice() : undefined, x, y, z, kind, s, geo: null, seen: -1 };
-  }
-  // Which voxels of `group` keep what the memo has (use[i]) and their
-  // records (bx, by, bz: each voxel's cell in body space). Null: everything
-  // is worked out again.
-  function recall(memo, origins, group, bx, by, bz) {
-    const n = group.length, st = memo.stats;
-    st.builds++;
-    const stamp = ++memo.stamp, prev = memo.prev;
-    memo.prev = group;
-    if (memo.origins !== origins) {
-      const why = memo.origins === null ? "new" : "origins";
-      st.why[why] = (st.why[why] || 0) + 1;
-      memo.origins = origins;
-      st.full++;
-      return null;
-    }
-    const recs = new Array(n), changed = [];
-    for (let i = 0; i < n; i++) {
-      const v = group[i], r = v[REC];
-      if (r && r.memo === memo && r.part === v.part && r.vx === v.x && r.vy === v.y && r.vz === v.z && r.tissue === v.tissue && r.state === v.state && r.mark === v.mark && sameRgb(r.rgb, v.rgb)) { recs[i] = r; r.seen = stamp; }
-      else changed.push(bx[i], by[i], bz[i]);
-    }
-    // (gone, or replaced by another object: its place changed)
-    for (const v of prev) { const r = v[REC]; if (r && r.memo === memo && r.seen !== stamp) changed.push(r.x, r.y, r.z); }
-    st.changed += changed.length / 3;
-    if (!changed.length) st.still++;
-    if (changed.length / 3 > MEMO_MOST * n) { st.full++; st.why.most = (st.why.most || 0) + 1; return null; }
-    // the changes gathered in boxes (a wound, as a rule, is one): a change
-    // within MEMO_REACH of a box grows it, else starts one; a voxel within
-    // MEMO_REACH of a box is worked out again
-    const R = MEMO_REACH, boxes = [];
-    for (let c = 0; c < changed.length; c += 3) {
-      const x = changed[c], y = changed[c + 1], z = changed[c + 2];
-      let b = null;
-      for (const e of boxes) if (Math.max(e[0] - x, x - e[3], e[1] - y, y - e[4], e[2] - z, z - e[5]) <= R) { b = e; break; }
-      if (!b) boxes.push((b = [x, y, z, x, y, z]));
-      if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (z < b[2]) b[2] = z;
-      if (x > b[3]) b[3] = x; if (y > b[4]) b[4] = y; if (z > b[5]) b[5] = z;
-    }
-    const use = new Uint8Array(n);
-    for (let i = 0; i < n; i++) {
-      if (!recs[i]) continue;
-      const x = bx[i], y = by[i], z = bz[i];
-      let near = false;
-      for (const b of boxes) if (x >= b[0] - R && x <= b[3] + R && y >= b[1] - R && y <= b[4] + R && z >= b[2] - R && z <= b[5] + R) { near = true; break; }
-      if (!near) use[i] = 1;
-    }
-    return { use, recs, stats: st };
+  const sameList = (a, b) => a === b || (a.length === b.length && a.every((x, i) => x === b[i]));
+  const sameSkin = (a, b) => a === b || (!!a && !!b && sameList(a.parent, b.parent) && sameList(a.radius, b.radius) && a.splits.length === b.splits.length &&
+    a.splits.every((s, i) => { const t = b.splits[i]; return s === t || (s.part === t.part && s.bone === t.bone && s.below === t.below && s.above === t.above && s.where === t.where); }));
+  // A look's words (all but its paint, which is compared cell by cell).
+  const words = (L) => JSON.stringify([L.colours, L.scarRgb, L.glows, L.soreOff, L.tone && [L.tone.define, L.tone.gaunt], L.pale, L.cold, L.bands]);
+  function samePaint(a, b) {
+    if (!a || !b) return !a && !b;
+    if (a.size !== b.size) return false;
+    for (const [k, rgb] of b) if (!sameRgb(a.get(k), rgb)) return false;
+    return true;
   }
   // (after the performance pass) A memo let go: its records taken off the
-  // voxels they are on (the last build's), so a body that has not changed
-  // for a while does not hold them (about 2.5 MB a body: fifty corpses'
-  // made each full collection of the page's heap several times longer).
-  // The memo is as new after: its next build works out the whole body,
-  // exactly as exposed without one.
+  // voxels they are on, so a body that has not changed for a while does not
+  // hold them (fifty corpses' made each full collection of the page's heap
+  // several times longer). The memo is as new after: its next build works
+  // out the whole body, exactly as exposed without one.
   function forget(memo) {
-    if (!memo) return;
-    for (const v of memo.prev) if (v[REC] && v[REC].memo === memo) v[REC] = undefined;
-    memo.prev = [];
-    memo.origins = null;
+    if (!memo || !memo.body) return;
+    const { vox } = memo.body;
+    for (let k = 0; k < vox.length; k++) if (vox[k] && vox[k][REC] === k) vox[k][REC] = undefined;
+    memo.body = null;
   }
-  // The memo now: this time's records, each on its voxel.
-  function keep(memo, group, recs) {
-    const stamp = memo.stamp;
-    for (let i = 0; i < group.length; i++) {
-      const r = recs[i];
-      if (r.seen === stamp && r.memo === memo) continue; // (kept: already on it)
-      r.memo = memo; r.seen = stamp;
-      group[i][REC] = r;
+
+  // The steps to the cells within SORE_MIX's reach and how far each is, the
+  // nearest first.
+  function rings(sx, sy) {
+    const out = [], reach = SORE_MIX.length;
+    for (let z = -reach; z <= reach; z++) for (let y = -reach; y <= reach; y++) for (let x = -reach; x <= reach; x++) {
+      const far = Math.max(Math.abs(x), Math.abs(y), Math.abs(z));
+      if (far) out.push([x + sx * (y + sy * z), far]);
     }
+    out.sort((a, b) => a[1] - b[1]);
+    return { step: Int32Array.from(out, (e) => e[0]), far: Uint8Array.from(out, (e) => e[1]) };
   }
+
+  // An empty body for the voxels `all`, with room for some more.
+  function emptyBody(all, origins) {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const v of all) {
+      const o = origins[v.part];
+      if (!o) throw new Error(`voxel part ${v.part} has no rest-pose origin (${origins.length} parts)`);
+      const x = v.x + o[0], y = v.y + o[1], z = v.z + o[2];
+      if (x < lo[0]) lo[0] = x; if (y < lo[1]) lo[1] = y; if (z < lo[2]) lo[2] = z;
+      if (x > hi[0]) hi[0] = x; if (y > hi[1]) hi[1] = y; if (z > hi[2]) hi[2] = z;
+    }
+    const PAD = CAP_REACH, [sx, sy, sz] = [0, 1, 2].map((k) => hi[k] - lo[k] + 1 + 2 * PAD), room = Math.ceil(all.length * 1.1) + 64;
+    const u8 = () => new Uint8Array(room);
+    const of = { part: u8(), tissue: u8(), state: u8() }, grid = new Int32Array(sx * sy * sz); // (slot + 1; 0 when empty)
+    return {
+      origins, skin: undefined, words: null, paint: null, lo, hi, sx, sy, sz, room, grid, of,
+      doubles: new Map(), // cell → its slots, where parts overlap (the grid has the last of them in the set's order)
+      faces: NEIGHBOURS.map(([x, y, z]) => x + sx * (y + sy * z)), near: around(CAP_REACH, sx, sy), rings: rings(sx, sy),
+      vox: new Array(room).fill(null), cell: new Int32Array(room), nth: new Int32Array(room), used: 0, free: [], keys: new Map(), live: new Int32Array(0),
+      bone: u8(), bone2: u8(), w: new Float32Array(room),
+      kind: u8(), found: new Array(room).fill(null), open: new Uint8Array(grid.length), seed: new Uint8Array(grid.length), seedRow: new Uint8Array(grid.length),
+      marks: new Array(room).fill(0), rgbs: new Array(room).fill(null), // (as last seen, with of's and the baked cells)
+      baked: instances(room), bones2: u8(), weights: u8(), masks: u8(),
+      // (one of each, reused: which slots this build has marked)
+      mark: new Int32Array(room), stamp: 0, seen: new Int32Array(grid.length), passes: 0,
+    };
+  }
+
+  // exposed's output for the voxels `all` of `set`, from the memo's body
+  // brought up to them.
+  function mended(memo, set, all, origins, skin, L) {
+    const st = memo.stats, n = all.length;
+    st.builds++;
+    let B = memo.body, why = !B ? "new" : B.origins !== origins ? "origins" : null;
+    // each voxel's slot (−1: none yet, it is new or changed), and the slots let go
+    let live = new Int32Array(n), added = [], gone = [];
+    if (!why) {
+      const { mark, vox, nth, of, baked, marks, rgbs } = B, stamp = ++B.stamp, was = B.live, p = baked.positions;
+      for (let i = 0, j = 0; i < n; i++) {
+        // (as a rule the next in the last build's order: its record is not read)
+        const v = all[i];
+        let k = j < was.length ? was[j] : -1;
+        if (k < 0 || vox[k] !== v) { k = v[REC]; if (k === undefined || vox[k] !== v) k = -1; else j = nth[k]; }
+        if (k >= 0) j++;
+        if (k >= 0 && of.tissue[k] === v.tissue && of.state[k] === v.state && marks[k] === v.mark && (v.rgb ? sameRgb(rgbs[k], v.rgb) : rgbs[k] === null) && of.part[k] === v.part && p[3 * k] === v.x && p[3 * k + 1] === v.y && p[3 * k + 2] === v.z) {
+          live[i] = k; mark[k] = stamp;
+        } else { live[i] = -1; added.push(i); }
+      }
+      for (const k of was) if (mark[k] !== stamp) gone.push(k);
+      st.changed += added.length + gone.length;
+      if (!added.length && !gone.length) st.still++;
+      if (added.length + gone.length > MEMO_MOST * n) why = "most";
+      else if (added.length > gone.length + B.free.length + B.room - B.used) why = "room";
+      else if (added.some((i) => { const v = all[i], o = origins[v.part]; return !o || [v.x + o[0], v.y + o[1], v.z + o[2]].some((c, k) => c < B.lo[k] || c > B.hi[k]); })) why = "box";
+    }
+    if (why) {
+      st.full++;
+      st.why[why] = (st.why[why] || 0) + 1;
+      forget(memo);
+      B = emptyBody(all, origins);
+      live = new Int32Array(n);
+      added = Array.from(all, (_, i) => i);
+      gone = [];
+    }
+    memo.body = null; // (put back when done: a build that throws leaves none half made)
+    const { grid, sx, sy, of, doubles, faces, vox, cell, nth, marks, rgbs, bone, bone2, w, kind, found, open, seed, seedRow, baked, bones2, weights, masks, mark } = B;
+
+    // ---- the voxels gone and come ----
+    const skinned = !!why || !sameSkin(B.skin, skin); // (the whole body's blend is made again)
+    const at = new Map(); // changed cell → the blend of the voxel gone from it, for one changed in place; null: none to keep
+    const from = new Set(), into = new Set(); // changed cells the blend may turn on, and the bones to blend into again
+    for (const k of gone) {
+      const c = cell[k], two = doubles.get(c), p = baked.positions, kk = key(of.part[k], p[3 * k], p[3 * k + 1], p[3 * k + 2]);
+      if (two) { two.splice(two.indexOf(k), 1); from.add(c); into.add(bone[k]); } else grid[c] = 0;
+      at.set(c, two || at.has(c) ? null : { bone: bone[k], bone2: bone2[k], w: w[k] });
+      if (B.keys.get(kk) === k) B.keys.delete(kk);
+      if (vox[k][REC] === k) vox[k][REC] = undefined;
+      vox[k] = null; kind[k] = 0; found[k] = null;
+      B.free.push(k);
+    }
+    const come = [], kept = new Set(); // (kept: cells whose voxel changed in place, its bone the same)
+    for (const i of added) {
+      const v = all[i], o = origins[v.part], b = boneOf(v, skin), k = B.free.length ? B.free.pop() : B.used++;
+      const c = v.x + o[0] - B.lo[0] + CAP_REACH + sx * (v.y + o[1] - B.lo[1] + CAP_REACH + sy * (v.z + o[2] - B.lo[2] + CAP_REACH));
+      const two = doubles.get(c);
+      const was = why ? undefined : at.get(c);
+      if (why) bone[k] = b;
+      else if (was && !grid[c] && was.bone === b) { kept.add(c); bone[k] = b; bone2[k] = was.bone2; w[k] = was.w; } else { from.add(c); into.add(b); bone[k] = bone2[k] = b; w[k] = 0; }
+      if (!why && !at.has(c)) at.set(c, null);
+      if (two) two.push(k); else if (grid[c]) doubles.set(c, [grid[c] - 1, k]); else grid[c] = k + 1;
+      const kk = key(v.part, v.x, v.y, v.z);
+      vox[k] = v; cell[k] = c; live[i] = k;
+      of.part[k] = v.part; of.tissue[k] = v.tissue; of.state[k] = v.state;
+      marks[k] = v.mark; rgbs[k] = v.rgb ? v.rgb.slice() : null;
+      baked.positions[3 * k] = v.x; baked.positions[3 * k + 1] = v.y; baked.positions[3 * k + 2] = v.z;
+      v[REC] = k;
+      B.keys.set(kk, k);
+      if (!why) come.push(k);
+    }
+    B.live = live;
+    // where parts overlap the grid has the last voxel in the set's order
+    for (let i = 0; i < n; i++) nth[live[i]] = i;
+    if (doubles.size) {
+      for (const [c, two] of doubles) {
+        let last = -1;
+        for (const k of two) if (last < 0 || nth[k] > nth[last]) last = k;
+        if (grid[c] !== last + 1) { grid[c] = last + 1; from.add(c); if (!at.has(c)) at.set(c, null); }
+        if (two.length < 2) doubles.delete(c);
+      }
+    }
+    // the slots at cell c
+    const slotsAt = (c, each) => { const two = doubles.size ? doubles.get(c) : undefined; if (two) for (const k of two) each(k); else if (grid[c]) each(grid[c] - 1); };
+
+    // ---- the blend ----
+    let blent = come;
+    if (skinned) {
+      B.skin = skin; blent = live;
+      for (const k of live) { bone[k] = bone2[k] = boneOf(vox[k], skin); w[k] = 0; }
+      if (skin) blend(skin, { grid, cell, faces, bone, bone2, w }, live, null);
+    } else if (skin) {
+      // a voxel gone that no joint's blend had reached (w 0) was in no
+      // blend's way; any other, and every voxel come, may be in one into its
+      // own bone or into those beside it
+      for (const [c, was] of at) {
+        if (kept.has(c) && !from.has(c)) continue;
+        if (!from.has(c) && !from.size && !doubles.size && was && was.w === 0) continue;
+        if (was) into.add(was.bone);
+        slotsAt(c, (k) => into.add(bone[k]));
+        for (const d of faces) slotsAt(c + d, (k) => into.add(bone[k]));
+      }
+      if (into.size) {
+        const list = [];
+        for (const k of live) if (into.has(bone[k])) { list.push(k); bone2[k] = bone[k]; w[k] = 0; }
+        blend(skin, { grid, cell, faces, bone, bone2, w }, list, into);
+        blent = list.concat(come);
+      }
+    }
+
+    // ---- what is worked out again: the voxels within MEMO_REACH of a change ----
+    let redo = live, close = 0; // (close: the mark of those within REACH, whose own shading may differ)
+    if (!why) {
+      redo = [];
+      close = ++B.stamp;
+      for (const c of spreadOut(B, at.keys(), REACH)) if (grid[c]) slotsAt(c, (k) => { mark[k] = close; redo.push(k); });
+      for (const c of spreadOut(B, at.keys(), MEMO_REACH)) if (grid[c]) slotsAt(c, (k) => { if (mark[k] !== close) redo.push(k); });
+    }
+    // the open faces and the cut ones (soreness's seeds), by cell
+    const was = [], RED = SORE_MIX.length;
+    const shut = (c) => { open[c] = 0; if (seed[c]) { seed[c] = 0; was.push(c); } };
+    for (const c of at.keys()) shut(c);
+    for (const k of redo) { const c = cell[k]; shut(c); for (const d of faces) if (grid[c + d] === 0) { open[c] = 1; break; } }
+    for (const k of redo) { const c = cell[k]; if (open[c] && !seed[c] && isSeed(vox[k])) { seed[c] = 1; was.push(c); } }
+    // (seedRow: whether a cut face lies within RED along x, so that skin far from any is soon passed over)
+    for (const c of was) for (let e = c - RED; e <= c + RED; e++) { seedRow[e] = 0; for (let d = -RED; d <= RED; d++) if (seed[e + d]) { seedRow[e] = 1; break; } }
+    const { shadeAt, overCrushed, toneGeo } = reader(grid, sx, sy, of, null);
+    const soreAt = (c) => {
+      if (seed[c]) return 0;
+      let any = 0;
+      for (let z = -RED; z <= RED && !any; z++) for (let y = -RED; y <= RED; y++) if (seedRow[c + sx * (y + sy * z)]) { any = 1; break; }
+      if (!any) return 0;
+      const { step, far } = B.rings;
+      for (let j = 0; j < step.length; j++) if (seed[c + step[j]]) return far[j];
+      return 0;
+    };
+    const isToned = (v) => v.tissue === SKIN && v.state !== CRUSHED && !v.rgb;
+    const anew = []; // the slots whose instance may differ
+    for (const k of redo) {
+      const c = cell[k], v = vox[k], had = found[k], hadKind = kind[k];
+      let is = 0;
+      if (open[c]) is = 1;
+      else {
+        for (const d of faces) if (of.part[grid[c + d] - 1] !== v.part) { is = 2; break; }
+        if (is && !B.near.some((d) => open[c + d])) is = 0;
+      }
+      kind[k] = is;
+      if (!is) { found[k] = null; if (hadKind) anew.push(k); continue; }
+      const sore = is === 1 && v.tissue === SKIN ? soreAt(c) : 0;
+      if (hadKind === is && !why && mark[k] !== close) { if (had.sore !== sore) { had.sore = sore; anew.push(k); } continue; }
+      if (!why) st.redone++;
+      const s = shadeAt(c, is === 1 ? -1 : v.part);
+      found[k] = { cap: is === 2, normal: s.normal, ao: s.ao, sore, over: is === 1 && isToned(v) && overCrushed(c, s.normal), tone: undefined, geo: null };
+      anew.push(k);
+    }
+
+    // ---- the instances ----
+    const said = words(L), looked = said !== B.words || !samePaint(B.paint, L.painted);
+    if (looked) { B.words = said; B.paint = L.painted ? new Map(L.painted) : null; }
+    for (const k of looked ? live : anew) {
+      if (!kind[k]) continue;
+      const s = found[k];
+      s.tone = L.tone && !s.cap && isToned(vox[k]) ? toneOf(s.geo || (s.geo = toneGeo(cell[k], s.normal)), L.tone) : undefined;
+      bake(baked, k, vox[k], s, L);
+    }
+    // the faces hidden by a voxel that moves with it (Render's faceMasks)
+    const stamp = ++B.stamp, faced = [];
+    const face = (k) => { if (mark[k] !== stamp) { mark[k] = stamp; faced.push(k); } };
+    const round = (c) => { slotsAt(c, face); for (const d of faces) slotsAt(c + d, face); };
+    for (const k of blent) {
+      const b = Math.round(w[k] * 255);
+      if (skinned) { bones2[k] = bone2[k]; weights[k] = b; } else if (bones2[k] !== bone2[k] || weights[k] !== b) { bones2[k] = bone2[k]; weights[k] = b; round(cell[k]); }
+    }
+    if (skinned) for (const k of live) faced.push(k);
+    else { for (const c of at.keys()) round(c); for (const k of anew) round(cell[k]); }
+    const { pushes } = baked;
+    const plain = (k) => kind[k] && of.part[k] < 64 && bone[k] < 32 && bone2[k] < 32 && !pushes[3 * k] && !pushes[3 * k + 1] && !pushes[3 * k + 2];
+    const mates = (g, k) => of.part[g] === of.part[k] && bone[g] === bone[k] && bone2[g] === bone2[k] && weights[g] === weights[k] && plain(g);
+    for (const k of faced) {
+      let m = 0;
+      if (plain(k)) for (let f = 0; f < 6; f++) {
+        const c = cell[k] + faces[f], g = grid[c] - 1;
+        if (g < 0) continue;
+        if (mates(g, k) || (doubles.size && (doubles.get(c) || []).some((o) => mates(o, k)))) m |= 1 << f;
+      }
+      masks[k] = m;
+    }
+
+    // ---- all of them, in the set's order, the caps last ----
+    let shown = 0, caps = 0;
+    for (let i = 0; i < n; i++) { const q = kind[live[i]]; if (q === 1) shown++; else if (q === 2) caps++; }
+    const count = shown + caps, order = new Int32Array(count), instance = new Int32Array(n).fill(-1), bySlot = new Int32Array(B.used).fill(-1);
+    for (let i = 0, a = 0, b = shown; i < n; i++) {
+      const k = live[i], q = kind[k];
+      if (q === 1) { instance[i] = bySlot[k] = a; order[a++] = k; } else if (q === 2) order[b++] = k;
+    }
+    memo.body = B;
+    return {
+      count, caps, parts: picked(baked.parts, order), positions: picked3(baked.positions, order), colors: picked3(baked.colors, order), normals: picked3(baked.normals, order), ao: picked(baked.ao, order),
+      bones: picked(bone, order), bones2: picked(bones2, order), weights: picked(weights, order), pushes: picked3(baked.pushes, order), pre: picked3(baked.pre, order), codes: picked(baked.codes, order),
+      instance, masks: picked(masks, order), at: finder(B.keys, bySlot),
+    };
+  }
+  // `a` (one or three values a slot) for the slots `order`.
+  function picked(a, order) {
+    const n = order.length, out = new a.constructor(n);
+    for (let i = 0; i < n; i++) out[i] = a[order[i]];
+    return out;
+  }
+  function picked3(a, order) {
+    const n = order.length, out = new a.constructor(3 * n);
+    for (let i = 0; i < n; i++) { const k = 3 * order[i]; out[3 * i] = a[k]; out[3 * i + 1] = a[k + 1]; out[3 * i + 2] = a[k + 2]; }
+    return out;
+  }
+  // (apart, so that it holds no more of a body than it needs)
+  const finder = (keys, bySlot) => (k) => { const s = keys.get(k), i = s === undefined ? -1 : bySlot[s]; return i >= 0 ? i : undefined; };
+  // The cells of body `B` within `reach` (Chebyshev) of `cells`, each once.
+  function spreadOut(B, cells, reach) {
+    const { sx, sy, sz, seen } = B, top = [sx, sx * sy, sx * sy * sz];
+    let from = Array.from(cells);
+    for (let axis = 0; axis < 3; axis++) { // (a line of them along x, then y, then z)
+      const step = axis === 0 ? 1 : top[axis - 1], span = top[axis], stamp = ++B.passes, out = [];
+      for (const c of from) {
+        const line = c - (c % span), a = Math.max(line + (c % step), c - reach * step), b = Math.min(line + span - 1, c + reach * step);
+        for (let e = a; e <= b; e += step) if (seen[e] !== stamp) { seen[e] = stamp; out.push(e); }
+      }
+      from = out;
+    }
+    return from;
+  }
+  // Whether a voxel with an open face reddens the skin round it.
+  const isSeed = (v) => v.tissue !== SKIN && !v.rgb && !(isEye(v.tissue) && v.state !== CRUSHED);
 
   // Per grid cell, its Chebyshev distance (1..3, 0 for none or further) to
   // the nearest cut face: a non-skin voxel with an open face, but not an
@@ -728,7 +929,7 @@ window.Voxels = (() => {
   // when there is no cut. A breadth-first walk over the 26 neighbours.
   function soreness(group, open, cell, size, sx, sy) {
     const seeds = [];
-    for (let i = 0; i < group.length; i++) if (open[i] && group[i].tissue !== SKIN && !group[i].rgb && !(isEye(group[i].tissue) && group[i].state !== CRUSHED)) seeds.push(cell[i]);
+    for (let i = 0; i < group.length; i++) if (open[i] && isSeed(group[i])) seeds.push(cell[i]);
     if (!seeds.length) return null;
     const dist = new Uint8Array(size), steps = [];
     for (let z = -1; z <= 1; z++) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) if (x || y || z) steps.push(x + sx * (y + sy * z));
@@ -752,18 +953,27 @@ window.Voxels = (() => {
   function weigh(group, skin, space) {
     const n = group.length;
     const bone = new Uint8Array(n), w = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const v = group[i];
-      bone[i] = v.part;
-      if (skin) for (const sp of skin.splits) if (v.part === sp.part && v.y < sp.below && (sp.above === undefined || v.y > sp.above) && (!sp.where || sp.where(v))) bone[i] = sp.bone;
-    }
+    for (let i = 0; i < n; i++) bone[i] = boneOf(group[i], skin);
     const bone2 = bone.slice();
-    if (!skin || !space) return { bone, bone2, w };
-    const { grid, cell, faces } = space;
+    if (skin && space) blend(skin, { ...space, bone, bone2, w }, null, null);
+    return { bone, bone2, w };
+  }
+  // The first bone of voxel `v`.
+  function boneOf(v, skin) {
+    let bone = v.part;
+    if (skin) for (const sp of skin.splits) if (v.part === sp.part && v.y < sp.below && (sp.above === undefined || v.y > sp.above) && (!sp.where || sp.where(v))) bone = sp.bone;
+    return bone;
+  }
+  // The blend of weigh: over the voxels `list` (null: all), into the bones
+  // `only` (a Set; null: all), each of whose voxels must be in the list with
+  // w 0 and bone2 its own.
+  function blend(skin, { grid, cell, faces, bone, bone2, w }, list, only) {
+    const n = bone.length, m = list ? list.length : n;
     // Voxels touching another bone, as (voxel, that bone) pairs: the seeds.
     const edgeAt = [], edgeTo = [];
     const seen = new Int16Array(faces.length); // bones already paired with voxel i
-    for (let i = 0; i < n; i++) {
+    for (let l = 0; l < m; l++) {
+      const i = list ? list[l] : l;
       let count = 0;
       for (const d of faces) {
         const g = grid[cell[i] + d];
@@ -806,10 +1016,9 @@ window.Voxels = (() => {
     for (let j = 0; j < skin.parent.length; j++) {
       const p = skin.parent[j], R = skin.radius[j];
       if (p < 0 || !(R > 0)) continue;
-      spread(p, j, R);
-      spread(j, p, R);
+      if (!only || only.has(j)) spread(p, j, R);
+      if (!only || only.has(p)) spread(j, p, R);
     }
-    return { bone, bone2, w };
   }
 
   // (performance pass, slice 2) what the voxel shader needs to mix a body's

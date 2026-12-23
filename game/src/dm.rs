@@ -189,7 +189,7 @@ pub fn acting(msg: &ClientMsg) -> Option<BodyId> {
         M::Surge(b) | M::Grit(b, _) | M::Retch(b) | M::Suffocate(b) | M::Nock(b) | M::LetDown(b) | M::WindUp(b, _) | M::Fetch(b, _) => *b,
         M::Reload(b, _) | M::Pull(b, _, _) | M::PullFrom(b, _, _) | M::WrapAt(b, _, _) | M::PullAt(b, _, _, _) | M::Strap(b, _, _, _) => *b,
         M::Belt(b, _) | M::Hone(b, _) | M::Mend(b, _) | M::Unbelt(b, _, _) | M::Hang(b, _, _) | M::Unhang(b, _, _) | M::Gear(b, _) => *b,
-        M::Pack(b, _) | M::Unpack(b, _, _) | M::Pocket(b, _) | M::Unpocket(b, _, _) | M::Stash(b, _) | M::Buy(b, _) | M::Deliver(b) | M::Look(b, _) | M::Outfit(b, _) | M::GiveIn(b) | M::Prime(b) | M::CookOff(b) => *b,
+        M::Pack(b, _) | M::Unpack(b, _, _) | M::Pocket(b, _) | M::Unpocket(b, _, _) | M::Stash(b, _) | M::Buy(b, _) | M::Board(b, _) | M::Deliver(b) | M::Look(b, _) | M::Outfit(b, _) | M::GiveIn(b) | M::Prime(b) | M::CookOff(b) => *b,
         M::Lob(b, _, _, _, _, _) => *b,
         M::Grab(b, _, _, _) | M::LetGo(b, _) | M::Struggle(b) | M::Wrestle(b, _, _, _) => *b,
         M::Loose(l) => l.body,

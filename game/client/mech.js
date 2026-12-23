@@ -137,8 +137,12 @@ window.Mech = (() => {
 
   // Part i's matrix at t (column-major, metres): from where its mesh was
   // built to where it is drawn now.
-  function model(m, i, t, out = new Float32Array(16)) {
-    const d = m.b.plan.mechs[i], p = pose(m, i, t);
+  // (`ajar`, the inn's people: a hinge drawn at least this share of the way
+  // open for someone who is not a body the server knows; drawn only)
+  function model(m, i, t, out = new Float32Array(16), ajar = 0) {
+    const d = m.b.plan.mechs[i];
+    let p = pose(m, i, t);
+    if (ajar > 0 && d.kind === "hinge") { const a = d.hi * ajar * ajar * (3 - 2 * ajar); if (Math.abs(a) > Math.abs(p)) p = a; }
     out.fill(0);
     out[15] = 1;
     if (d.kind === "slide") {
