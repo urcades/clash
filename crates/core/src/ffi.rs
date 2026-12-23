@@ -685,6 +685,30 @@ pub unsafe extern "C" fn cower_pose(h: u32) {
     }
 }
 
+// ---- arms kept out of the body (crate::clear) ----
+
+/// `clear::arm` for motion `h`'s rig. MIO: 3 angles a joint, in the rig's
+/// order (written back); the arm the `left` or right, holding a weapon from
+/// `back` behind the palm to `ahead` of it (metres), its line kept `firm`
+/// times as hard, or the `second` hand on one; `ask`: nothing moved. How deep it was (`clear::depth`) if asked.
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+pub unsafe extern "C" fn clear_arm(h: u32, left: u32, back: f64, ahead: f64, firm: f64, second: u32, ask: u32) -> f64 {
+    let (m, io) = unsafe { (&*(h as usize as *const Motion), &mut *core::ptr::addr_of_mut!(MIO)) };
+    let mut a = m.rig.zero();
+    for (v, o) in a.v.iter_mut().zip(io.chunks_exact(3)) {
+        v.copy_from_slice(o);
+    }
+    let held = crate::clear::Held { back, ahead, firm };
+    if ask != 0 {
+        return crate::clear::depth(&m.rig, &a, left != 0, held, second != 0);
+    }
+    crate::clear::arm(&m.rig, &mut a, left != 0, held, second != 0);
+    for (v, o) in a.v.iter().zip(io.chunks_exact_mut(3)) {
+        o.copy_from_slice(v);
+    }
+    0.0
+}
+
 // ---- page records on a tape (crate::val) ----
 
 static mut TAPE: Vec<f64> = Vec::new();

@@ -648,20 +648,40 @@ ${SKIN_GLSL ? `  if ((aShade.x & 1u) != 0u && (look0.y > 0.0 || look0.z > 0.0 ||
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  // Soft skinning: where each of the two bones puts the voxel, blended by
-  // the weight. The cell is in the first bone's frame, so it is moved into
-  // the second's (by the difference of their rest origins) before that
-  // bone transforms it; at rest both give the same point. Normals turn by
-  // the blend of the two rotations (not quite a rotation near a joint;
-  // the fragment shader normalises).
-${batch ? `  mat4 b1 = boneAt(aBone), b2 = boneAt(aBone2);
-  vec3 r12 = rest1.xyz - restAt(aBone2).xyz;` : `  uint i1 = min(aBone, ${BONES - 1}u), i2 = min(aBone2, ${BONES - 1}u);
-  mat4 b1 = uBones[i1], b2 = uBones[i2];
-  vec3 r12 = uRest[i1] - uRest[i2];`}
+  // Every voxel moves as a solid cube: with its first bone alone, or (in the
+  // band round a joint: Voxels.exposed) turned part of the way from that
+  // bone to the second, by the weight, about the joint itself, so the band
+  // keeps its own grid and nothing shears or shrinks. The second bone's
+  // frame is taken in the first's (its turn a quaternion, joints turning
+  // less than half a turn; the difference of their rest origins between
+  // them), and the two blended as rigid motions (dual quaternions).
+${batch ? `  mat4 b1 = boneAt(aBone);` : `  uint i1 = min(aBone, ${BONES - 1}u);
+  mat4 b1 = uBones[i1];`}
   float w = aWeight;
   vec3 local = (aCell + aPush * 0.0625 + aCorner * uGrow) * uVoxel;
-  vec4 p = b1 * vec4(local, 1.0) * (1.0 - w) + b2 * vec4(local + r12, 1.0) * w;
-  mat3 turn = mat3(b1) * (1.0 - w) + mat3(b2) * w;
+  mat3 turn = mat3(b1);
+  if (w > 0.0) {
+${batch ? `    mat4 b2 = boneAt(aBone2);
+    vec3 r12 = rest1.xyz - restAt(aBone2).xyz;` : `    uint i2 = min(aBone2, ${BONES - 1}u);
+    mat4 b2 = uBones[i2];
+    vec3 r12 = uRest[i1] - uRest[i2];`}
+    mat3 rel = transpose(turn) * mat3(b2);
+    vec3 off = transpose(turn) * ((b2 * vec4(r12, 1.0)).xyz - b1[3].xyz);
+    vec4 q = normalize(vec4(rel[1][2] - rel[2][1], rel[2][0] - rel[0][2], rel[0][1] - rel[1][0], 1.0 + rel[0][0] + rel[1][1] + rel[2][2]));
+    vec4 r = mix(vec4(0.0, 0.0, 0.0, 1.0), q, w);
+    float size = dot(r, r);
+    // the dual part, w (off, 0) q / 2, by r's conjugate: the way it moves
+    vec4 d = w * vec4(off * q.w + cross(off, q.xyz), -dot(off, q.xyz));
+    vec3 way = (d.xyz * r.w - r.xyz * d.w - cross(d.xyz, r.xyz)) / size;
+    r /= sqrt(size);
+    local += 2.0 * cross(r.xyz, cross(r.xyz, local) + r.w * local) + way;
+    vec3 a = 2.0 * r.xyz;
+    turn = turn * mat3(
+      1.0 - a.y * r.y - a.z * r.z, a.x * r.y + a.z * r.w, a.x * r.z - a.y * r.w,
+      a.x * r.y - a.z * r.w, 1.0 - a.x * r.x - a.z * r.z, a.y * r.z + a.x * r.w,
+      a.x * r.z + a.y * r.w, a.y * r.z - a.x * r.w, 1.0 - a.x * r.x - a.y * r.y);
+  }
+  vec4 p = b1 * vec4(local, 1.0);
   vNormal = turn * aNormal;
   vSmooth = turn * aSmooth;
   vWorld = p.xyz;

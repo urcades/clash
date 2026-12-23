@@ -28,22 +28,23 @@ window.Rig = (() => {
   // (degrees)], composed in this order (the first is outermost). `sign` -1
   // marks a dof whose positive direction is a negative right-handed turn;
   // "S" mirrors the right side (left +1, right -1) so a positive angle means
-  // the same motion on both. `blend` is the soft-skinning radius in mm.
+  // the same motion on both. `blend` is how far (mm) either side of the
+  // joint the voxels turn half-way with it (Voxels.exposed; 0: a hard cut).
   const TYPES = {
-    waist: { blend: 100, dofs: [["twist", "y", 1, -35, 35], ["bend", "x", 1, -15, 30], ["side", "z", 1, -15, 15]] },
-    neck: { blend: 40, dofs: [["yaw", "y", 1, -25, 25], ["pitch", "x", -1, -15, 20], ["roll", "z", 1, -10, 10]] },
-    head: { blend: 40, dofs: [["yaw", "y", 1, -45, 45], ["pitch", "x", -1, -30, 30], ["roll", "z", 1, -10, 10]] },
+    waist: { blend: 60, dofs: [["twist", "y", 1, -35, 35], ["bend", "x", 1, -15, 30], ["side", "z", 1, -15, 15]] },
+    neck: { blend: 20, dofs: [["yaw", "y", 1, -25, 25], ["pitch", "x", -1, -15, 20], ["roll", "z", 1, -10, 10]] },
+    head: { blend: 20, dofs: [["yaw", "y", 1, -45, 45], ["pitch", "x", -1, -30, 30], ["roll", "z", 1, -10, 10]] },
     // flexion raises forward, abduction moves away from the body (negative,
     // toward and across the midline: 30° of adduction, which with the arm
     // raised forward brings it across the chest); flexion is applied about
     // the body's x axis after abduction
-    shoulder: { blend: 60, dofs: [["flex", "x", -1, -60, 170], ["abd", "z", "S", -30, 150], ["twist", "y", "S", -60, 60]] },
-    elbow: { blend: 50, dofs: [["bend", "x", -1, 0, 145]] }, // forearm swings forward
-    wrist: { blend: 30, dofs: [["flex", "x", -1, -50, 50], ["dev", "z", "S", -20, 20]] },
+    shoulder: { blend: 0, dofs: [["flex", "x", -1, -60, 170], ["abd", "z", "S", -30, 150], ["twist", "y", "S", -60, 60]] },
+    elbow: { blend: 40, dofs: [["bend", "x", -1, 0, 145]] }, // forearm swings forward
+    wrist: { blend: 20, dofs: [["flex", "x", -1, -50, 50], ["dev", "z", "S", -20, 20]] },
     knuckles: { blend: 20, dofs: [["curl", "x", -1, 0, 90]] },
-    hip: { blend: 80, dofs: [["flex", "x", -1, -20, 110], ["abd", "z", "S", -10, 45], ["twist", "y", "S", -30, 30]] },
-    knee: { blend: 60, dofs: [["bend", "x", 1, 0, 140]] }, // shin swings back (-z)
-    ankle: { blend: 40, dofs: [["pitch", "x", -1, -35, 25], ["roll", "z", "S", -10, 10]] }, // + lifts the toes
+    hip: { blend: 20, dofs: [["flex", "x", -1, -20, 110], ["abd", "z", "S", -10, 45], ["twist", "y", "S", -30, 30]] },
+    knee: { blend: 40, dofs: [["bend", "x", 1, 0, 140]] }, // shin swings back (-z)
+    ankle: { blend: 20, dofs: [["pitch", "x", -1, -35, 25], ["roll", "z", "S", -10, 10]] }, // + lifts the toes
   };
   // The joint joining each part to its rig parent, by part id.
   const JOINTS = {
@@ -202,9 +203,9 @@ window.Rig = (() => {
     return out;
   }
 
-  // What soft skinning needs from the rig, in voxels of `voxelMm`: per bone,
-  // its parent bone (-1 for the root) and the blend radius of the joint that
-  // joins them; and the splits that give a shin the leg voxels below its knee
+  // What skinning needs from the rig, in voxels of `voxelMm`: per bone,
+  // its parent bone (-1 for the root) and the band of the joint that
+  // joins them (`blend`); and the splits that give a shin the leg voxels below its knee
   // plane (part-local y, in cells, on a layer boundary).
   function skin(rig, voxelMm) {
     const n = rig.bones.length;

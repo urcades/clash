@@ -243,6 +243,28 @@ window.Core = (() => {
     return [o[0], o[1], o[2]];
   }
 
+  // ---- arms kept out of the body (crates/core/src/clear.rs) ----
+  // One arm of angle set `a` (its three joints `ids`) moved out of the
+  // body, in place, with the weapon it holds from `back` behind the palm to
+  // `ahead` of it (metres; 0, 0: none), or as the `second` hand on one;
+  // `rig` Motion.coreRig's { h, keys }.
+  function anglesIn(rig, a) {
+    const io = mio(), keys = rig.keys;
+    for (let i = 0; i < keys.length; i++) { const v = a[keys[i]]; for (let k = 0; k < 3; k++) io[3 * i + k] = (v && v[k]) || 0; }
+    return io;
+  }
+  function clearArm(rig, a, ids, left, back, ahead, second, firm = 1) {
+    const io = anglesIn(rig, a);
+    X.clear_arm(rig.h, left ? 1 : 0, back, ahead, firm, second ? 1 : 0, 0);
+    for (const id of ids) { const v = a[id], i = 3 * rig.keys.indexOf(id); for (let k = 0; k < v.length; k++) v[k] = io[i + k]; }
+    return a;
+  }
+  // how much of it is in the body as posed (clear::depth; tools)
+  function armDepth(rig, a, left, back, ahead, second) {
+    anglesIn(rig, a);
+    return X.clear_arm(rig.h, left ? 1 : 0, back, ahead, 1, second ? 1 : 0, 1);
+  }
+
   // ---- the helpless clone's body (Cower; slice 5) ----
   const COWER_MODE = { cower: 1, plead: 2 };
   function cowerCreate(seed) {
@@ -556,5 +578,5 @@ window.Core = (() => {
   }
 
   const pinned = () => pins.size; // (how many page objects the core holds)
-  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, feetDecide, think, hazardMake, hazardDecide, hazardBankOut, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
+  return { ready: true, call, pinned, rowKey, trialPath, sensesNew, sensesCall, sensesBearing, mindDecide, mindSwung, mindChargeHold, mindHeadClearOff, mindAimAt, wardDecide, paceDecide, mendDecide, archerDecide, gunnerDecide, throwerDecide, gearDecide, gearBlow, bladeFn, feetDecide, think, hazardMake, hazardDecide, hazardBankOut, weatherCost, weatherTemper, weatherDecide, cowerCreate, cowerStep, cowerPose, clearArm, armDepth, body, moved, firstTouch, fly, weaponTouch, motion, mio, motionStep, motionAngles, walkIO, walkStep, place, sync, navNew, navFree, navGrow, navTouch, navNodes, navDigest, navNodeAt, navNodeXYZ, navFind, navReachable, navClear, freed };
 })();

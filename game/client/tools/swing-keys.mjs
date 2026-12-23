@@ -88,7 +88,7 @@
 // with the edge, the cleave and chop down the middle; the cleave's own
 // figures.
 //   node game/client/tools/swing-keys.mjs search <variant> --two [iterations] [seed.json]
-//     a (1+1)-ES over that variant's 36 arm keys and its waist's three
+//     a CMA-ES over that variant's 36 arm keys and its waist's three
 //     twist and three lean keys, from the committed ARM_KEYS_2H (or
 //     seed.json), scoring the sword and the mace, light and heavy, through
 //     the real pose: the left palm's gap (0.015 m with a margin, aimed
@@ -97,7 +97,7 @@
 //     slashes' cut through the target (as the one-handed ones: passing it
 //     mid-stage, edge first, the point across it; the diagonal from high
 //     right to low left; the sweeps level), the thrusts within 0.03 m of the aim line, the
-//     cleave's figures, the blade and hands out of the torso and head, the
+//     cleave's figures, the blade and both arms out of the body, the
 //     edge leading (90% within 25°, never 45° off), the cleave and chop
 //     within 0.08 m of the centre plane (aimed level and ±0.35), the
 //     keys 3° inside the arm's limits, the waist turning and leaning one
@@ -748,19 +748,21 @@ function install2(v, x) {
   const h = I.SPANS_2H.heavy[v];
   if (h.viaWaist && !(v === "cleave" || v === "chop")) h.viaWaist[1] = W[0][1];
 }
-// the blade and grip out of the torso (a box in the twisted chest's
-// frame) and the head (a ball), as the one-handed search judges them
-function inside2(st) {
-  let inside = 0;
-  for (const o of st) {
-    const Rt = Ik.axisTurn(1, -o.twist * DEG);
-    for (const P of [o.grip, ...[0.15, 0.4, 0.7, 1.0].map((t) => o.grip.map((g, k) => g + (o.tip[k] - o.grip[k]) * t))]) {
-      const L = Ik.apply(Rt, [P[0], P[1] - 1.07, P[2]]);
-      if (L[1] > -0.2 && L[1] < 0.45) inside += 40 * hinge(0.17 - Math.abs(L[0])) * hinge(0.15 - Math.abs(L[2] - 0.01));
-      inside += 5 * hinge(0.16 - Math.hypot(P[0], P[1] - 1.66, P[2] + 0.01));
-    }
+// How much of both arms and the blade is in the body over a whole swing
+// (Core.armDepth, m²; the keys as they are, not moved out by Attack.clear):
+// the right arm with the blade, then the left on the grip.
+const clearing = globalThis.Core.clearArm, asKeyed = (f) => { globalThis.Core.clearArm = (r, a) => a; try { return f(); } finally { globalThis.Core.clearArm = clearing; } };
+const HANDLE = 0.12, CORE_RIG = globalThis.Motion.coreRig(rig);
+function inside2(id, swing, n = 14) {
+  const total = swing.windup + swing.active + swing.recover, row = TWO_ROWS[id];
+  let sum = 0;
+  for (let i = 1; i <= n; i++) {
+    const a = Attack.apply(rig, copyAngles(STAND), swing, swing.t0 + (total * (i - 0.5)) / n, row);
+    sum += globalThis.Core.armDepth(CORE_RIG, a, false, HANDLE, (row.grip_mm + row.length_mm) / 1000, false);
+    Attack.offHand(rig, a, row);
+    sum += globalThis.Core.armDepth(CORE_RIG, a, true, 0, 0, true);
   }
-  return inside;
+  return sum / n;
 }
 // What a search pays for missing the MEET limits (with a margin).
 function meetCost(f) {
@@ -773,7 +775,9 @@ function meetCost(f) {
   }
   return c;
 }
-function score2(v, x, report) {
+const INSIDE = Number(process.env.SWING_INSIDE) || 600;
+const score2 = (v, x, report) => asKeyed(() => scoreKeys2(v, x, report));
+function scoreKeys2(v, x, report) {
   install2(v, x);
   let cost = 0;
   const parts = {}, mark = (name) => { parts[name] = cost - Object.values(parts).reduce((a, b) => a + b, 0); }, figures = {};
@@ -784,7 +788,7 @@ function score2(v, x, report) {
   const holds = [["mace", "heavy", 0], ["mace", "heavy", -1.55], ["morning-star", "heavy", -0.6], ["morning-star", "light", 0.4]];
   for (const kind of ["light", "heavy"]) for (const pitch of [-1.55, -0.3, 0, 0.4, 1.55]) holds.push(["broadsword", kind, pitch]);
   for (const [id, kind, pitch] of holds) {
-    const h = twoHold(ENV2, id, twoSwing(ENV2, id, kind, v, pitch), 20);
+    const h = twoHold(ENV2, id, twoSwing(ENV2, id, kind, v, pitch), report ? 20 : 11);
     gap = Math.max(gap, h.solved);
     cost += 600 * hinge(h.solved - 0.015) + 3000 * hinge(h.solved - 0.024) + 30 * h.limit;
   }
@@ -847,9 +851,11 @@ function score2(v, x, report) {
         cost += 10 * hinge(level - 0.2);
       }
     }
-    cost += 30 * inside2(st);
   }
   mark("figures");
+  // out of the body, aimed level and up and down
+  for (const [kind, pitch] of [["light", 0], ["heavy", 0], ["light", -0.35], ["heavy", 0.35]]) cost += INSIDE * inside2("broadsword", twoSwing(ENV2, "broadsword", kind, v, pitch));
+  mark("inside");
   // the keys in the arm's limits (3° inside), the waist's twist within
   // 34.5° and its lean -12..27°
   let lim = 0, smooth = 0;
@@ -868,17 +874,49 @@ function score2(v, x, report) {
   mark("smooth");
   return report ? { cost, figures, parts } : cost;
 }
+// The two-handed search: CMA-ES (Hansen's, its standard constants), which
+// learns which angles go together: `iters` scorings, from the seed with
+// steps of SWING_SIGMA degrees (default 3).
 function search2(v, x0, iters) {
-  let x = x0.slice(), fx = score2(v, x), sigma = Number(process.env.SWING_SIGMA) || 2;
-  for (let it = 0; it < iters; it++) {
-    const y = x.map((val) => (Math.random() < 0.3 ? Math.round((val + sigma * gauss()) * 10) / 10 : val));
-    const fy = score2(v, y);
-    if (fy <= fx) { x = y; fx = fy; sigma = Math.min(20, sigma * 1.1); } else sigma = Math.max(0.05, sigma * 0.985);
-    if (process.env.SWING_LOG && it % 500 === 0) console.log(`  ${it}: ${fx.toFixed(3)} (σ ${sigma.toFixed(2)})`);
+  const n = x0.length, lam = 4 + Math.floor(3 * Math.log(n)), mu = lam >> 1;
+  const w = Array.from({ length: mu }, (_, i) => Math.log(mu + 0.5) - Math.log(i + 1)), ws = w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < mu; i++) w[i] /= ws;
+  const mueff = 1 / w.reduce((a, b) => a + b * b, 0), cc = (4 + mueff / n) / (n + 4 + (2 * mueff) / n), cs = (mueff + 2) / (n + mueff + 5);
+  const c1 = 2 / ((n + 1.3) ** 2 + mueff), cmu = Math.min(1 - c1, (2 * (mueff - 2 + 1 / mueff)) / ((n + 2) ** 2 + mueff)), damps = 1 + 2 * Math.max(0, Math.sqrt((mueff - 1) / (n + 1)) - 1) + cs;
+  const chiN = Math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n * n)), eye = () => Array.from({ length: n }, (_, i) => Float64Array.from({ length: n }, (_, k) => (i === k ? 1 : 0)));
+  let mean = x0.slice(), sigma = Number(process.env.SWING_SIGMA) || 3, C = eye(), L = eye(), pc = new Float64Array(n), ps = new Float64Array(n), best = x0.slice(), fbest = score2(v, best);
+  const round = (x) => x.map((val) => Math.round(val * 10) / 10);
+  for (let g = 0, evals = 0; evals < iters; g++) {
+    const pop = [];
+    for (let k = 0; k < lam; k++, evals++) {
+      const z = Float64Array.from({ length: n }, gauss), y = L.map((r, i) => { let t = 0; for (let j = 0; j <= i; j++) t += r[j] * z[j]; return t; }), x = mean.map((m, i) => m + sigma * y[i]);
+      pop.push({ z, y, x, f: score2(v, x) });
+    }
+    pop.sort((a, b) => a.f - b.f);
+    const kept = round(pop[0].x), f = score2(v, kept);
+    if (f < fbest) { fbest = f; best = kept; }
+    // (the path of steps in the drawn numbers' own frame: L's inverse in place of the root's)
+    const y = Array.from({ length: n }, (_, i) => w.reduce((t, wi, k) => t + wi * pop[k].y[i], 0)), z = Array.from({ length: n }, (_, i) => w.reduce((t, wi, k) => t + wi * pop[k].z[i], 0));
+    mean = mean.map((m, i) => m + sigma * y[i]);
+    for (let i = 0; i < n; i++) ps[i] = (1 - cs) * ps[i] + Math.sqrt(cs * (2 - cs) * mueff) * z[i];
+    const pn = Math.hypot(...ps), hs = pn / Math.sqrt(1 - (1 - cs) ** (2 * (g + 1))) / chiN < 1.4 + 2 / (n + 1) ? 1 : 0;
+    for (let i = 0; i < n; i++) pc[i] = (1 - cc) * pc[i] + hs * Math.sqrt(cc * (2 - cc) * mueff) * y[i];
+    for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+      let r = 0;
+      for (let k = 0; k < mu; k++) r += w[k] * pop[k].y[i] * pop[k].y[j];
+      C[i][j] = C[j][i] = (1 - c1 - cmu) * C[i][j] + c1 * (pc[i] * pc[j] + (1 - hs) * cc * (2 - cc) * C[i][j]) + cmu * r;
+    }
+    sigma *= Math.exp((cs / damps) * (pn / chiN - 1));
+    // (Cholesky)
+    for (let i = 0; i < n; i++) for (let j = 0; j <= i; j++) {
+      let t = C[i][j];
+      for (let k = 0; k < j; k++) t -= L[i][k] * L[j][k];
+      L[i][j] = i === j ? Math.sqrt(Math.max(t, 1e-12)) : t / L[j][j];
+    }
+    if (process.env.SWING_LOG && g % 40 === 0) console.log(`  ${evals}: ${fbest.toFixed(3)} (σ ${sigma.toFixed(2)})`);
   }
-  x = x.map((val) => Math.round(val * 10) / 10);
-  install2(v, x);
-  return x;
+  install2(v, best);
+  return best;
 }
 // The check of every two-handed variant (see the header): whether all pass.
 // The stomp's check (the fists' finishing blow, crouched: attack.js
@@ -1031,7 +1069,7 @@ function checkTwo() {
       for (const pitch of TWO_LIMITS.pitches) {
         const h = twoHold(ENV2, id, twoSwing(ENV2, id, kind, v, pitch));
         gap = Math.max(gap, h.gap); limit = Math.max(limit, h.limit);
-        if (h.gap > TWO_LIMITS.gap) misses.push(`${id} pitch ${pitch}: the left palm ${h.gap.toFixed(3)} m off its spot at ${h.gapAt.toFixed(2)} of the swing`);
+        if (h.loose > 0) misses.push(`${id} pitch ${pitch}: the left palm ${h.gap.toFixed(3)} m off its spot at ${h.gapAt.toFixed(2)} of the swing`);
         if (h.limit > TWO_LIMITS.limit) misses.push(`${id} pitch ${pitch}: a joint ${h.limit.toFixed(2)}° past its limit at ${h.limitAt.toFixed(2)}`);
       }
       const s = twoSwing(ENV2, id, kind, v), st = twoStage(ENV2, id, s, 60), arc = twoArc(st);
