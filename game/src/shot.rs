@@ -289,8 +289,13 @@ pub fn spawn_rows() -> Vec<(ItemId, ItemRow)> {
 /// Inventory, slice 2: where each rack's loose arrows lie (x, z mm): at the
 /// foot of its wall under its bow (the browser's `Rack` lays the bows out
 /// 3.6 m from the middle, the player's on the `rack` anchor's wall, the
-/// clone's mirrored).
+/// clone's mirrored); at the place's `bundle-1` and `bundle-2` anchors when
+/// it has them (the Mausoleum, whose bows hang on its pillars).
 pub(crate) fn bundle_spots() -> [(i32, i32); 2] {
+    let place = crate::place::get();
+    if let (Some(a), Some(b)) = (place.anchor("bundle-1"), place.anchor("bundle-2")) {
+        return [(a[0], a[2]), (b[0], b[2])];
+    }
     let wall = crate::place::get().anchor("rack").map_or(-12000, |a| a[2]);
     [(-3600, wall + 350), (3600, -wall - 350)]
 }

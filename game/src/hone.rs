@@ -22,8 +22,12 @@ use fold3::schema::Db;
 use crate::items::{EDGE, HONED, POINT, PUSHED, WHOLE};
 use crate::schema::{Arena, BodyId, ItemVoxel};
 
-/// Where the anvil stands, mm (feet): along the rack anchor's wall.
+/// Where the anvil stands, mm (feet): at the place's `anvil` anchor, else
+/// along the rack anchor's wall.
 pub fn anvil() -> [i32; 3] {
+    if let Some(a) = crate::place::get().anchor("anvil") {
+        return [a[0], a[1], a[2]];
+    }
     let z = crate::place::get().anchor("rack").map_or(-12_000, |a| a[2]);
     [7_500, 0, z + if z < 0 { 1_000 } else { -1_000 }]
 }

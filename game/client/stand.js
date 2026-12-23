@@ -31,7 +31,7 @@ window.Stand = (() => {
   // the place's `stand` anchor (the old room's −12 and −4: the player's
   // spawn; the arena's keep's west wall's inner face); the clone's
   // mirrored through the middle (setPlace)
-  let WALL = 12, CENTRE_Z = -4;
+  let WALL = 12, CENTRE_Z = -4, FLOOR = 0;
   const OUT = 0.6; // (m) how far a mannequin stands off its wall
   const SPACING = 0.9; // (m) between mannequins
   const REACH = 1.6, FACING = (50 * Math.PI) / 180; // as the rack's
@@ -63,7 +63,7 @@ window.Stand = (() => {
       SUITS.forEach((suit, i) => {
         const z = s * (CENTRE_Z + (i - 1.5) * SPACING), x = s * (-WALL + OUT);
         // (power armour's drawn bodies 156, 157: clear of the four suits' 160..167)
-        MANNEQUINS.push({ body, suit, pos: [x, 0, z], facing: [s, 0], draw: suit === POWER ? DRAW - 4 + (body - 1) : DRAW + 4 * (body - 1) + (suit - 1) });
+        MANNEQUINS.push({ body, suit, pos: [x, FLOOR, z], facing: [s, 0], draw: suit === POWER ? DRAW - 4 + (body - 1) : DRAW + 4 * (body - 1) + (suit - 1) });
       });
     }
   }
@@ -73,6 +73,7 @@ window.Stand = (() => {
     const a = b && b.anchors && b.anchors.get("stand");
     WALL = a ? Math.abs(a[0]) / 1000 : 12;
     CENTRE_Z = a ? a[2] / 1000 : -4;
+    FLOOR = a ? a[1] / 1000 : 0; // (the Mausoleum's stand on a dais)
     const power = !!(b && b.anchors && b.anchors.get("square"));
     SUITS.splice(0, SUITS.length, 1, 2, 3, 4, ...(power ? [POWER] : []));
     layout();

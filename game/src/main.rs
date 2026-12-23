@@ -63,7 +63,9 @@ fn main() {
     };
     // (the Tower's world: the melee match's second floor, the Mausoleum,
     // its own match and store; the hall's and it taken in turn)
-    let crypt_dir = format!("{data}/deathmatch-crypt");
+    // (rebuilt with its stair and its wear, its blocks' ids moved: the old
+    // `{data}/deathmatch-crypt`'s broken blocks would be others here)
+    let crypt_dir = format!("{data}/deathmatch-mausoleum");
     let crypt = match duel::dm::Match::open_in(std::path::Path::new(&crypt_dir), duel::dm::CRYPT_PLACE, false) {
         Ok(m) => {
             if let Ok(addr) = listener.local_addr() {
