@@ -2594,6 +2594,8 @@ void main() {
     const airSeen = (prog) => ({ airEven: gl.getUniformLocation(prog, "uAirEven"), airEye: gl.getUniformLocation(prog, "uAirEye") });
     return {
       gl, canvas, failed: false, voxelSize: DEFAULT_VOXEL,
+      // (prototype: Limbs builds its own programs on these)
+      linkProgram: (vs, fs, name) => program(gl, vs, fs, name, warnOptional), shaders: { VOXEL_FS }, litUniforms: (prog) => ({ ...murk(prog), ...lit(prog) }),
       // (L1) the shadows: the programs, the two atlases, what the kept one
       // was drawn for (per cascade), the matrices of this frame
       shadow: shadowOk ? {
@@ -3348,7 +3350,7 @@ void main() {
     if (!B.off) {
       for (const b of frame.bodies) {
         const body = r.bodies.get(b.id);
-        if (!body || !body.count || !body.data || !b.bones || b.bones.length < 16) continue;
+        if (!body || body.vol || !body.count || !body.data || !b.bones || b.bones.length < 16) continue;
         if (b.clear > 0 || (b.hide && b.hide.size) || (b.shadowHide && b.shadowHide.size)) { B.seen.delete(b.id); continue; }
         const sig = mix32(poseSig(b, body) | 0, body.version | 0);
         let e = B.seen.get(b.id);
@@ -3600,6 +3602,11 @@ void main() {
       const m = s.vp, o = 16 * i, bx = b.bones[12], by = b.bones[13], bz = b.bones[14];
       const px = m[o] * bx + m[o + 4] * by + m[o + 8] * bz + m[o + 12], py = m[o + 1] * bx + m[o + 5] * by + m[o + 9] * bz + m[o + 13];
       if (Math.abs(px) * CASCADES[i].half > half || Math.abs(py) * CASCADES[i].half > half) return;
+      if (body.vol) {
+        window.Limbs.cast(r, b, body, s.vp.subarray(o, o + 16), [s.dir[0], s.dir[1], s.dir[2], 0]);
+        gl.useProgram(v.prog);
+        return;
+      }
       let mask = 0;
       const hide = b.shadowHide || b.hide;
       if (hide) for (const part of hide) if (part >= 0 && part < 16) mask |= 1 << part;
@@ -3820,7 +3827,9 @@ void main() {
       const { F, R, U } = CUBE_FACES[f], along = dot(F, o) + FLAME_CAST;
       return along > 0 && Math.abs(dot(R, o)) <= along + FLAME_CAST && Math.abs(dot(U, o)) <= along + FLAME_CAST;
     };
-    const drawBodies = (list) => {
+    const drawBodies = (all, p) => {
+      const list = all.filter((e) => !e.body.vol);
+      for (const { b, body } of all) if (body.vol) window.Limbs.cast(r, b, body, CUBE_VP, [p[0], p[1], p[2], 1]);
       gl.useProgram(v.prog);
       gl.uniformMatrix4fv(v.viewProj, false, CUBE_VP);
       gl.uniform1f(v.size, r.voxelSize);
@@ -3876,7 +3885,7 @@ void main() {
             gl.drawElements(gl.TRIANGLES, ch.count, gl.UNSIGNED_INT, 0);
           }
           const here = c.still.filter((e) => inFace(f, e.o));
-          if (here.length) drawBodies(here);
+          if (here.length) drawBodies(here, p);
         }
       }
     }
@@ -3921,7 +3930,7 @@ void main() {
             gl.drawElements(gl.TRIANGLES, ch.count, gl.UNSIGNED_INT, 0);
           }
         }
-        if (here.length) drawBodies(here);
+        if (here.length) drawBodies(here, p);
       }
     }
     gl.disable(gl.SCISSOR_TEST);
@@ -4116,6 +4125,7 @@ void main() {
 
     // (weather and light, slice L1) the shadow maps first, round the eye
     // and ahead of it
+    if (window.Limbs) window.Limbs.frame(r, frame); // (prototype: bodies drawn by a shader)
     stillFrame(r, frame); // (deathmatch, slice 6b: the still bodies batched)
     const shadowed = frame.budget !== 2 && shadowPass(r, frame, light, [eye[12], eye[13], eye[14]], [-eye[8], -eye[9], -eye[10]]);
     // (L2) the flames lighting this frame, and their shadows
@@ -4133,6 +4143,7 @@ void main() {
     const vista = frame.vista && window.Vista ? frame.vista : null;
     const offT = airOn || filterOn || vista ? airTargets(r, gl.drawingBufferWidth, gl.drawingBufferHeight, airDiv) : null;
     const airT = airOn ? offT : null;
+    if (window.Limbs) window.Limbs.march(r, viewProj, [eye[12], eye[13], eye[14]], outOfView);
     if (offT) gl.bindFramebuffer(gl.FRAMEBUFFER, offT.scene.fb);
     // the sky: murked by the lesser eye (all of it only when both are blind)
     const clear = blind ? window.Sight.murkColor(horizon, Math.min(blind.left, blind.right), blind.keep) : horizon;
@@ -4230,7 +4241,7 @@ void main() {
     const shown = []; // the bodies drawn one by one: { b, body, own (its voxels; not batched), lit (its highlight) }
     for (const b of frame.bodies) {
       const body = r.bodies.get(b.id);
-      if (!body || body.count === 0) continue;
+      if (!body || body.count === 0 || body.vol) continue;
       if (outOfView(b.bound)) continue;
       const inBatch = !!B && B.ids.has(b.id) && !(b.tint && b.tint.amount > 0);
       const lit = hl && r.highlights.get(b.id);
@@ -4290,6 +4301,7 @@ void main() {
         gl.bindVertexArray(body.vao);
         gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, body.count);
       }
+      if (window.Limbs) window.Limbs.depth(r);
       gl.colorMask(true, true, true, true);
     }
     gl.useProgram(r.arena.prog);
@@ -4467,6 +4479,7 @@ void main() {
         gl.disable(gl.BLEND);
       }
     }
+    if (window.Limbs) window.Limbs.shade(r, invViewProj, (p) => { setMurk(gl, p, blind, noise); setLight(p); });
     // (fix 6) breath and steam: faint mist over what is solid, lit as it is
     if (r.puff && r.debris && db && db.puffs > 0) {
       const p = r.puff;

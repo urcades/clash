@@ -812,10 +812,25 @@ window.Voxels = (() => {
     return { bone, bone2, w };
   }
 
+  // (prototype: bodies drawn by a shader, Limbs) each voxel of `set`, in its
+  // order: its first and second bone and the second's weight, as `exposed`
+  // gives them
+  function weights(set, origins, skin) {
+    const group = Array.from(set.voxels.values()), n = group.length;
+    if (!n) return { bone: [], bone2: [], w: [] };
+    const at = group.map((v) => { const o = origins[v.part]; return [v.x + o[0], v.y + o[1], v.z + o[2]]; });
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const p of at) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+    const sx = hi[0] - lo[0] + 3, sy = hi[1] - lo[1] + 3, sz = hi[2] - lo[2] + 3;
+    const grid = new Int32Array(sx * sy * sz), cell = new Int32Array(n);
+    at.forEach((p, i) => { cell[i] = p[0] - lo[0] + 1 + sx * (p[1] - lo[1] + 1 + sy * (p[2] - lo[2] + 1)); grid[cell[i]] = i + 1; });
+    return weigh(group, skin, { grid, cell, faces: NEIGHBOURS.map(([x, y, z]) => x + sx * (y + sy * z)) });
+  }
+
   // (performance pass, slice 2) what the voxel shader needs to mix a body's
   // pallor, cold and bands into its skin as `exposed` would (render.js,
   // SKIN_GLSL): an instance's code is 1 (skin) | bruise level << 1 | sore
   // level << 3 | op << 5 (1 crushed, 2 charred, 3 over crushed tissue)
   const SHADE = { PALE, COLD_RGB, COLD_PART, BAND, BAND_STAINED, BRUISE, BRUISE_MIX, SORE, SORE_MIX, CHAR, CHAR_MIX, OVER_DARK };
-  return { cache, forget, MEMO_REACH, SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, shownIndex, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { cache, forget, MEMO_REACH, SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, shownIndex, weights, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();

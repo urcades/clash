@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shader bodies prototype</title>
+<meta name="claude:search" content="A 3D prototype that draws the same voxel fighter two ways side by side: as cubes, as the game does today, and by a shader that steps through a 3D texture. Click a body to shoot it, change its armour, pose and light, and press Measure to time both on this computer's graphics card. A voxel character viewer and graphics benchmark.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:#17181a;color:#ece9e1;font:16px/1.45 Georgia,"Times New Roman",serif;display:flex;flex-direction:column;overflow:hidden}
+#stage{position:relative;flex:1;min-height:0;overflow:hidden;background:#8cadd1}
+#view{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.tag{position:absolute;top:0;left:0;padding:2px 9px;background:#17181ad9;border-radius:3px;font-size:15px;white-space:nowrap;pointer-events:none;will-change:transform}
+#say{position:absolute;left:16px;top:14px;padding:6px 11px;background:#17181ad9;border-radius:3px;font-size:15px;max-width:min(26rem,calc(100% - 32px));pointer-events:none}
+#say:empty{display:none}
+#bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:end;padding:10px 16px 12px}
+label{display:grid;gap:2px;font-size:13px;color:#b9b4a8}
+select,button{font:16px Georgia,"Times New Roman",serif;height:44px;border-radius:3px;border:1px solid #4c4a45;background:#26272a;color:#ece9e1;padding:0 12px}
+button{cursor:pointer}
+button:hover,select:hover{border-color:#a49d8c}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid #d8b45a;outline-offset:2px}
+#measure{background:#b3282d;border-color:#b3282d;color:#fff}
+#fps{margin-left:auto;font-size:15px;color:#b9b4a8;align-self:center;font-variant-numeric:tabular-nums}
+#results{position:absolute;inset:0;overflow:auto;background:#17181af5;padding:22px max(16px,5%);display:none}
+#results.on{display:block}
+h1{font-size:32px;line-height:1.1;margin:0 0 6px;font-weight:600}
+#results p{max-width:44rem;margin:0 0 14px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:16px;margin:0 0 16px}
+th,td{text-align:right;padding:7px 14px 7px 0;border-bottom:1px solid #3a3a3c;font-weight:400;white-space:nowrap}
+th{color:#b9b4a8;font-size:14px}
+th:first-child,td:first-child{text-align:left}
+td b{color:#f0c96a;font-weight:600}
+#results button{margin:0 8px 8px 0}
+@media(max-width:600px){#bar{gap:8px}label{flex:1 1 40%}label select{width:100%}th,td{padding-right:9px;font-size:14px}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="view"></canvas>
+  <div class="tag" id="tagA">Cubes, as today</div>
+  <div class="tag" id="tagB">Drawn by the shader</div>
+  <div id="say">Loading…</div>
+  <div id="results">
+    <h1>Cost of drawing the bodies</h1>
+    <p id="how"></p>
+    <div class="scroll"><table><thead id="thead"></thead><tbody id="rows"></tbody></table></div>
+    <button id="copy">Copy results</button><button id="close">Back to the bodies</button>
+  </div>
+</div>
+<div id="bar">
+  <label for="show">Show<select id="show"><option value="both">Both, side by side</option><option value="cubes">Cubes only</option><option value="shader">Shader only</option></select></label>
+  <label for="count">Bodies<select id="count"><option>1</option><option>4</option><option>16</option></select></label>
+  <label for="figure">Wearing<select id="figure"></select></label>
+  <label for="pose">Doing<select id="pose"></select></label>
+  <label for="light">Light<select id="light"><option value="day">Day</option><option value="night">Night, torches</option></select></label>
+  <label for="gun">Click to<select id="gun"><option value="rifle">Shoot a rifle</option><option value="shotgun">Shoot a shotgun</option><option value="cut">Cut through</option></select></label>
+  <button id="heal">Heal</button>
+  <button id="measure">Measure</button>
+  <span id="fps"></span>
+</div>
+<script>/*META*/</script>
+<script>/*CODE*/</script>
+</body>
+</html>
