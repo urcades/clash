@@ -825,13 +825,13 @@ mod search_tests {
         assert_eq!(find(west, east, true), [(west, WALK), (LEVELS, WALK), (east, WALK)]);
         assert_eq!(find(west, upper, false), [(west, WALK), (centre, WALK), (upper, 1)]);
         assert_eq!(find(upper, west, false), [(upper, WALK), (centre, 2), (west, WALK)]);
-        assert_eq!(danger_at, [24, 36, 0, 42, 6, 12, 30, 48]);
+        assert_eq!(danger_at, [4, 6, 0, 7, 1, 2, 5, 8].map(|k| k * LEVELS as i64));
 
         let mut near = Vec::new();
         assert!(nav.reachable(&mut scratch, nav.node_xyz(upper), 100., 0.5, 100., None, &mut near));
         assert_eq!(near, [(upper, 0.)]);
         assert!(nav.reachable(&mut scratch, nav.node_xyz(west), 1.1, 1.5, 100., None, &mut near));
         let diag = f64::from((CELL * std::f64::consts::SQRT_2) as f32);
-        assert_eq!(near, [(west, 0.), (centre, CELL), (36, CELL), (0, CELL), (42, diag), (6, diag)]);
+        assert_eq!(near, [(west, 0.), (centre, CELL), (6 * LEVELS, CELL), (0, CELL), (7 * LEVELS, diag), (LEVELS, diag)]);
     }
 }
