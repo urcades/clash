@@ -244,14 +244,17 @@ window.Move = (() => {
     s.v = v0.slice();
     const lifted = s.p.slice();
     lifted[1] += lift;
-    if (env.hits(lifted, C.HEIGHT)) { s.p = down.p; s.v = down.v; return; }
-    s.p = lifted;
+    // (no room for a whole step, under a door's lintel: as high as there is;
+    // before 2026-12-23 it gave up, and a mat 4 mm thick stopped a body there)
+    if (env.hits(lifted, C.HEIGHT)) sweep(s, 1, lift, env); else s.p = lifted;
+    const rise = s.p[1] - p0[1];
+    if (rise < 1e-4) { s.p = down.p; s.v = down.v; return; }
     const vy = s.v[1];
     s.v[1] = 0;
     tryMove(s, dt, env);
     s.v[1] = vy;
     // back down onto what's there
-    sweep(s, 1, -lift - C.GROUND_PROBE, env);
+    sweep(s, 1, -rise - C.GROUND_PROBE, env);
     const up = { p: s.p.slice(), v: s.v.slice() };
     const far = (q) => Math.hypot(q.p[0] - p0[0], q.p[2] - p0[2]);
     // a step that leaves you in the air (off an edge) is no step

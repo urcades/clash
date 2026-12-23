@@ -225,11 +225,11 @@ window.Inn = (() => {
   }
   // the doors drawn open for whoever is passing: `was` the last frame's
   // map (eased toward this one's)
-  const DOORS = WAYS.filter((w) => w[2]).map(([a, b, door]) => ({ door: `door-inn-${door}`, x: (N[a][0] + N[b][0]) / 2, y: (N[a][1] + N[b][1]) / 2, z: (N[a][2] + N[b][2]) / 2 }));
+  const DOORS = WAYS.filter((w) => w[2]).flatMap(([a, b, door]) => (door === "front" ? [door, "front-half"] : [door]).map((leaf) => [a, b, leaf, door])).map(([a, b, leaf, door]) => ({ door: `door-inn-${leaf}`, way: `door-inn-${door}`, x: (N[a][0] + N[b][0]) / 2, y: (N[a][1] + N[b][1]) / 2, z: (N[a][2] + N[b][2]) / 2 }));
   function ajar(folk, was, dt) {
     for (const d of DOORS) {
       const by = folk.some((f) => f.kind === "inn" && f.way && !f.away && f.settled <= 0 && Math.abs(f.y - d.y) < 1 && Math.hypot(f.x - d.x, f.z - d.z) < 1.7
-        && ((f.way[f.leg] && f.way[f.leg].door && `door-inn-${f.way[f.leg].door}` === d.door) || (f.leg && f.way[f.leg - 1].door && `door-inn-${f.way[f.leg - 1].door}` === d.door)));
+        && ((f.way[f.leg] && f.way[f.leg].door && `door-inn-${f.way[f.leg].door}` === d.way) || (f.leg && f.way[f.leg - 1].door && `door-inn-${f.way[f.leg - 1].door}` === d.way)));
       const u = was.get(d.door) || 0, next = by ? Math.min(1, u + dt * 2.2) : Math.max(0, u - dt * 1.4);
       if (next > 0) was.set(d.door, next); else was.delete(d.door);
     }

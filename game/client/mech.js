@@ -200,7 +200,7 @@ window.Mech = (() => {
   // the place made so, and { caught: [{ body, mech, block, what }], plates:
   // [{ body, pos (mm) }], touched: [[x0, z0, x1, z1] m] (where the clone's
   // map is out of date), changed: [mechanism] (blocks whose solidity changed) }.
-  function step(m, t, bodies) {
+  function step(m, t, bodies, ajar = null) {
     const b = m.b, mechs = b.plan.mechs, out = { caught: [], plates: [], touched: [], changed: [] };
     const B = b.blocks;
     for (let i = 0; i < mechs.length; i++) {
@@ -258,7 +258,7 @@ window.Mech = (() => {
             }
           }
         }
-        const off = open || inWay ? 1 : 0;
+        const off = open || inWay || (ajar && ajar.get(d.name) > 0.5) ? 1 : 0; // (`ajar`: drawn open for one of the inn's people, it lets the player by too)
         if (off !== m.off[i]) { m.off[i] = off; Place.setOff(b, ids, !!off); out.touched.push(area); out.changed.push(i); }
         if (mov && d.lo !== d.hi && Math.abs(d.hi - d.lo) > 1000) {
           for (const body of bodies) {
@@ -306,29 +306,34 @@ window.Mech = (() => {
     return out;
   }
 
+  // How near thing k's nearest block is to a chest at p (mm), and its middle: { d (m), at: [x, z] (m) }, or null with none left
+  function reachOf(m, k, p, t) {
+    const b = m.b, chest = [p[0] * 1000, p[1] * 1000 + 1200, p[2] * 1000];
+    let dmin = Infinity, mid = null;
+    for (const id of b.useBlocks[k]) {
+      if (b.level[id] >= Place.GONE) continue;
+      const mi = b.mechOf[id];
+      let at;
+      if (mi >= 0) at = posed(m, mi, id, pose(m, mi, t));
+      else {
+        const B = b.blocks, o = 7 * id;
+        at = { mid: [(B[o] + B[o + 3]) / 2, (B[o + 1] + B[o + 4]) / 2, (B[o + 2] + B[o + 5]) / 2], half: [(B[o + 3] - B[o]) / 2, (B[o + 4] - B[o + 1]) / 2, (B[o + 5] - B[o + 2]) / 2] };
+      }
+      let d2 = 0;
+      for (let a = 0; a < 3; a++) d2 += Math.max(0, Math.abs(at.mid[a] - chest[a]) - at.half[a]) ** 2;
+      if (Math.sqrt(d2) < dmin) { dmin = Math.sqrt(d2); mid = at.mid; }
+    }
+    return mid ? { d: dmin / 1000, at: [mid[0] / 1000, mid[2] / 1000] } : null;
+  }
   // What E would do at the nearest thing within reach of a body at p
   // (feet, m) at t: { use (the `use` line's index), text, d (m) } or null.
   function offer(m, p, t) {
-    const b = m.b, chest = [p[0] * 1000, p[1] * 1000 + 1200, p[2] * 1000];
+    const b = m.b;
     let best = null;
     b.plan.uses.forEach((u, k) => {
-      let dmin = Infinity, mid = null;
-      for (const id of b.useBlocks[k]) {
-        if (b.level[id] >= Place.GONE) continue;
-        const mi = b.mechOf[id];
-        let at;
-        if (mi >= 0) at = posed(m, mi, id, pose(m, mi, t));
-        else {
-          const B = b.blocks, o = 7 * id;
-          at = { mid: [(B[o] + B[o + 3]) / 2, (B[o + 1] + B[o + 4]) / 2, (B[o + 2] + B[o + 5]) / 2], half: [(B[o + 3] - B[o]) / 2, (B[o + 4] - B[o + 1]) / 2, (B[o + 5] - B[o + 2]) / 2] };
-        }
-        let d2 = 0;
-        for (let a = 0; a < 3; a++) d2 += Math.max(0, Math.abs(at.mid[a] - chest[a]) - at.half[a]) ** 2;
-        if (Math.sqrt(d2) < dmin) { dmin = Math.sqrt(d2); mid = at.mid; }
-      }
-      const dm = dmin / 1000;
+      const r = reachOf(m, k, p, t);
       // (a little short of the server's reach: a moment's walk is forgiven there)
-      if (dm <= m.knobs.reach * 0.9 && (!best || dm < best.d)) best = { use: k, text: `hold E: ${VERB[u.action] || "use it"}`, d: dm, at: [mid[0] / 1000, mid[2] / 1000] };
+      if (r && r.d <= m.knobs.reach * 0.9 && (!best || r.d < best.d)) best = { use: k, text: `hold E: ${VERB[u.action] || "use it"}`, d: r.d, at: r.at };
     });
     if (best) {
       const u = b.plan.uses[best.use], d = b.plan.mechs[u.target], tp = pose(m, u.target, t);
@@ -342,5 +347,16 @@ window.Mech = (() => {
     return best;
   }
 
-  return { DEFAULTS, LINEAR, FALL, SWING, STEP_MS, make, set, rowOf, root, pose, poseRow, moving, model, posed, step, offer, rotate };
+  // The other leaf of a pair of doors (`<name>` and `<name>-half`) by use k,
+  // when it stands as k's does (both shut, or both open) and is in reach: its use, or -1
+  function pair(m, k, p, t) {
+    const b = m.b, name = b.plan.mechs[b.plan.uses[k].target].name, other = name.endsWith("-half") ? name.slice(0, -5) : `${name}-half`;
+    const o = b.plan.uses.findIndex((u) => u.action === "door" && b.plan.mechs[u.target].name === other);
+    if (o < 0) return -1;
+    const open = (u) => { const i = b.plan.uses[u].target; return Place.hingeOpen(b.plan.mechs[i], pose(m, i, t)); };
+    const r = reachOf(m, o, p, t);
+    return open(o) === open(k) && r && r.d <= m.knobs.reach * 0.95 ? o : -1;
+  }
+
+  return { pair, DEFAULTS, LINEAR, FALL, SWING, STEP_MS, make, set, rowOf, root, pose, poseRow, moving, model, posed, step, offer, rotate };
 })();
