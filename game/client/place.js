@@ -894,6 +894,19 @@ window.Place = (() => {
   }
   // The chunk a block is drawn in (by its low corner: a fall keeps it).
   const chunkKey = (b, id) => `${Math.floor(b.blocks[7 * id] / chunkMm(b))},${Math.floor(b.blocks[7 * id + 2] / chunkMm(b))}`;
+  // The parts' blocks of each chunk, in their order: chunkKey → [id]. Made
+  // the first time some chunks are drawn again and kept (a block falls or is
+  // raised, but never leaves its chunk).
+  function chunkBlocks(b) {
+    if (b.byChunk) return b.byChunk;
+    const by = new Map();
+    for (let id = b.groundCount; id < b.count; id++) {
+      const key = chunkKey(b, id), ids = by.get(key);
+      if (ids) ids.push(id);
+      else by.set(key, [id]);
+    }
+    return (b.byChunk = by);
+  }
   // The blocks still there that touch or overlap the box `bx` (mm: x0 y0
   // z0 x1 y1 z1), other than `not`.
   function touching(b, bx, not = -1) {
@@ -1194,11 +1207,10 @@ window.Place = (() => {
       }
     }
     // the parts' blocks
-    for (let id = b.groundCount; id < b.count; id++) {
-      if (b.level[id] >= GONE) continue;
-      if (only ? !only.has(id) : skip && skip.has(id)) continue;
-      if (!only && b.mechOf && b.mechOf[id] >= 0 && !b.mechLoose[b.mechOf[id]]) continue; // (hazards, slice 4: drawn moving, by itself)
-      if (keys && !only && !keys.has(chunkKey(b, id))) continue;
+    const partBlock = (id) => {
+      if (b.level[id] >= GONE) return;
+      if (only ? !only.has(id) : skip && skip.has(id)) return;
+      if (!only && b.mechOf && b.mechOf[id] >= 0 && !b.mechLoose[b.mechOf[id]]) return; // (hazards, slice 4: drawn moving, by itself)
       // (`whole`, with `only`: a mechanism's part, drawn by itself, its
       // blocks' faces inside the part left out as the place's are)
       const o = 7 * id, box = b.boxes[b.owner[id]].box, bare = (only && !whole) || b.drop[id] || open.has(id), cull = hides(id);
@@ -1213,6 +1225,12 @@ window.Place = (() => {
           face(id, k, side);
         }
       }
+    };
+    if (keys && !only) {
+      const by = chunkBlocks(b);
+      for (const key of keys) for (const id of by.get(key) || []) partBlock(id);
+    } else {
+      for (let id = b.groundCount; id < b.count; id++) partBlock(id);
     }
     // (weather, slice 1) the drainage grates: iron bars across each, laid
     // on the floor there and standing GRATE_UP proud of it (not blocks:
