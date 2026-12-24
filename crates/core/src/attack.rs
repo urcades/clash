@@ -25,10 +25,18 @@ pub type Samples = std::rc::Rc<Vec<(V3, V3)>>;
 pub struct Span {
     pub a: [f64; 2],
     pub w: Option<[f64; 2]>,
-    pub waist: &'static [[f64; 2]],
+    /// The waist's keys, three or four (`keys`).
+    pub waist: [[f64; 2]; 4],
+    pub keys: usize,
     pub via: Option<f64>,
     pub via_waist: Option<[f64; 2]>,
     pub follow: Option<f64>,
+}
+
+impl Span {
+    fn keys(&self) -> &[[f64; 2]] {
+        &self.waist[..self.keys]
+    }
 }
 
 /// A carried pose (CARRIES).
@@ -848,6 +856,11 @@ pub fn is_ground(s: &Swing) -> bool {
 fn known(s: &Swing) -> bool {
     keys_of(s).is_some() || ((s.variant == "chop" || s.variant == "slam") && s.st() == Style::Blade) || is_stomp(s) || is_ground(s)
 }
+/// `downOf(swing)`: how far toward its down keys (DOWN_KEYS_2H) a two-handed
+/// blade's swing is posed.
+fn down_of(s: &Swing) -> f64 {
+    if s.is(Style::Blade2) && find(data::DOWN_KEYS_2H, &s.variant).is_some() { clamp01((SLASH_LEVEL - aimed_height(s)) / (SLASH_LEVEL - SLASH_LOW)) } else { 0.0 }
+}
 fn span_of(s: &Swing) -> Option<Span> {
     let table = match (s.st(), s.heavy) {
         (Style::Blade, false) => data::SPANS_LIGHT,
@@ -861,6 +874,14 @@ fn span_of(s: &Swing) -> Option<Span> {
         _ => return None,
     };
     let mut span = find(table, &s.variant)?;
+    let down = down_of(s);
+    if down > 0.0 {
+        // (downSpan: the waist's keys blended as the arm's are)
+        let low = find(data::DOWN_WAIST_2H, &s.variant)?;
+        for (w, l) in span.waist.iter_mut().zip(low) {
+            *w = [lerp(w[0], l[0], down), lerp(w[1], l[1], down)];
+        }
+    }
     let k = s.follow_scale;
     if let Some(f) = span.follow {
         if f != 0.0 && k.is_finite() && k != 1.0 {
@@ -1262,7 +1283,7 @@ fn waist_at(span: &Span, sig: f64) -> [f64; 2] {
 }
 fn keys_at(span: &Span, sig: f64) -> [f64; 2] {
     let w = span.w.unwrap_or(span.a);
-    along(span.waist, clamp01((sig - w[0]) / (w[1] - w[0])))
+    along(span.keys(), clamp01((sig - w[0]) / (w[1] - w[0])))
 }
 fn pitch_of(s: &Swing) -> f64 {
     if s.pitch.is_finite() { s.pitch } else { 0.0 }
@@ -1337,7 +1358,15 @@ impl Cache {
     }
 
     fn keyed_arm(&self, s: &Swing, span: &Span, sig: f64) -> [f64; 6] {
-        let mut q = along_past(arm_keys(s).unwrap(), (sig + ARM_SPAN) / (2.0 * ARM_SPAN));
+        let (at, down) = ((sig + ARM_SPAN) / (2.0 * ARM_SPAN), down_of(s));
+        let mut q = along_past(arm_keys(s).unwrap(), at);
+        if let Some(low) = find(data::DOWN_KEYS_2H, &s.variant).filter(|_| down > 0.0) {
+            let l = along_past(low, at);
+            let dofs = self.shoulder.dofs.iter().chain(&self.elbow.dofs).chain(&self.wrist.dofs);
+            for (k, d) in dofs.enumerate() {
+                q[k] = clamp(lerp(q[k], l[k], down), d.lo, d.hi);
+            }
+        }
         let j = &self.shoulder;
         let turn = self.aim_turn(s, span, sig);
         if is_stab(s) {
@@ -1618,8 +1647,8 @@ impl Cache {
         let span = span_of(s)?;
         let mid = keys_at(&span, 0.0);
         let d = self.torso.dofs[1];
-        let lo = min_of(span.waist.iter().map(|k| k[1]));
-        let hi = max_of(span.waist.iter().map(|k| k[1]));
+        let lo = min_of(span.keys().iter().map(|k| k[1]));
+        let hi = max_of(span.keys().iter().map(|k| k[1]));
         let z = |b: f64| self.shoulder_of(&[mid[0], b, 0.0], 0.0).at[2];
         let z0 = z(mid[1]);
         Some([js::min(0.0, z(mid[1] + js::min(0.0, d.lo - lo)) - z0), js::max(0.0, z(mid[1] + js::max(0.0, d.hi - hi)) - z0)])
@@ -1637,8 +1666,8 @@ impl Cache {
         }
         let mid = keys_at(span, 0.0);
         let d = self.torso.dofs[1];
-        let lo = min_of(span.waist.iter().map(|k| k[1]));
-        let hi = max_of(span.waist.iter().map(|k| k[1]));
+        let lo = min_of(span.keys().iter().map(|k| k[1]));
+        let hi = max_of(span.keys().iter().map(|k| k[1]));
         self.lean_for(mid[0], mid[1], 0.0, shift, [d.lo - lo, d.hi - hi]) * w[2]
     }
     fn unlean(&self, q: &mut [f64; 6], sh: &Sh, lean: f64) {
@@ -1739,7 +1768,7 @@ fn hold_life(s: &Swing, span: &Span, ph: Phase, t: f64) -> [f64; 2] {
     }
     let since = at - s.t0 - s.windup;
     let k = clamp01(since / s.charge_ms) * fade;
-    let w = span.waist;
+    let w = span.keys();
     let d = w[0][0] - w[w.len() - 1][0];
     let sign = if d > 0.0 {
         1.0
@@ -1777,7 +1806,9 @@ impl Cache {
     /// `apply(rig, angles, swing, t, weapon, hand, grip, paired)`.
     pub fn apply(&mut self, rig: &Rig, a: &mut Angles, s: Option<&Swing>, t: f64, w: Option<&Row>, left: bool, grip: Option<f64>, paired: bool) {
         self.posed_arm(rig, a, s, t, w, left, grip, paired);
-        if !s.is_some_and(is_ground) {
+        if let Some(s) = s.filter(|s| matches!(s.style, Some(Style::Spear | Style::Spear1 | Style::Dagger))) {
+            clear_stroke(rig, a, s, t, w);
+        } else if !s.is_some_and(is_ground) {
             clear(rig, a, w, s.map(Swing::st), s.map_or(1.0, |s| firmness(s, t)));
         }
     }
@@ -1906,6 +1937,29 @@ fn clear(rig: &Rig, a: &mut Angles, w: Option<&Row>, kind: Option<Style>, firm: 
     }
     let held = w.map_or_else(Default::default, |w| crate::clear::Held { back: HANDLE, ahead: base_ahead(w) / 1000.0 + w.len / 1000.0, firm });
     crate::clear::arm(rig, a, false, crate::clear::Held { firm, ..held }, false);
+}
+
+/// `clearStroke(rig, angles, swing, t, weapon)`: a stroke's arm (the
+/// spear's, the dagger's) and what it holds moved out of the body on the way
+/// to its path and back from it; the path itself is never touched.
+fn clear_stroke(rig: &Rig, a: &mut Angles, s: &Swing, t: f64, w: Option<&Row>) {
+    let Some(w) = w else { return };
+    let ph = phase(s, t);
+    let u = match ph.stage {
+        Stage::Windup => clamp01(ph.u),
+        Stage::Recover => clamp01(1.0 - (ph.u * s.recover) / FIRM_OUT),
+        _ => return,
+    };
+    let v = u * u * (3.0 - 2.0 * u);
+    let grip = w.grip_mm / 1000.0;
+    let len = or(w.len, 0.0) / 1000.0;
+    let (back, ahead) = match s.st() {
+        Style::Dagger => (0.0, len + grip),
+        Style::Spear1 => (0.0, 0.0),
+        _ => (grip, len),
+    };
+    let left = s.left && !s.is(Style::Spear);
+    crate::clear::arm(rig, a, left, crate::clear::Held { back, ahead, firm: 1.0 + (FIRM - 1.0) * v * v * v }, false);
 }
 
 fn mirrors(s: Option<&Swing>, w: Option<&Row>, grip: Option<f64>) -> bool {
