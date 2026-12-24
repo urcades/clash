@@ -21,6 +21,7 @@ pub mod clash;
 pub mod cords;
 pub mod cold;
 pub mod creature;
+pub mod creature_lab;
 pub mod damage;
 pub mod dog;
 pub mod bots;
@@ -333,6 +334,15 @@ fn lab_route(req: &Request) -> Option<Response> {
     Some(match req.path.as_str() {
         "/lab" => page::lab_page(),
         "/lab.js" => page::lab_js(),
+        // the creature lab (docs/creature-format.md): look, do not touch
+        "/creatures" => page::creatures_page(),
+        "/creatures.js" => page::creatures_js(),
+        "/creatures/list" => json_response(paperdoll::Json::Arr(creature_lab::FILES.iter().map(|(n, _)| paperdoll::Json::Str((*n).into())).collect())),
+        "/creatures/man" => json_text(creature_lab::man_json()),
+        "/creatures/body" => match creature_lab::kept(req.param("name").unwrap_or("")) {
+            Some(j) => json_text(j.into()),
+            None => Response { status: "404 Not Found", ..Response::text("no such creature\n".into()) },
+        },
         "/lab/list" => json_response(lab::list_json()),
         "/lab/open" => match lab::starting_point(req.param("weapon").unwrap_or("")) {
             Some(text) => Response::text(text),
@@ -382,10 +392,11 @@ fn lab_route(req: &Request) -> Option<Response> {
 
 /// A JSON answer.
 fn json_response(j: paperdoll::Json) -> Response {
-    Response {
-        headers: vec![("Content-Type", "application/json".into())],
-        ..Response::text(j.to_string())
-    }
+    json_text(j.to_string())
+}
+
+fn json_text(j: String) -> Response {
+    Response { headers: vec![("Content-Type", "application/json".into())], ..Response::text(j) }
 }
 
 /// A design the lab refused, and why.
