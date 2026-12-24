@@ -1015,6 +1015,8 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
     let mut spawn_rate = Rate::per_second(crate::respawn::PER_SECOND);
     // (deathmatch, slice 2: the extra fighters' lines)
     let mut fighter_rate = Rate::per_second(crate::fighters::PER_SECOND);
+    let mut town_rate = Rate::per_second(crate::fighters::TOWN_PER_SECOND);
+    let mut off_rate = Rate::per_second(crate::fighters::OFF_PER_SECOND);
     // (and each extra fighter's own limits, so the duel's two keep theirs: `allow`)
     let mut extra_rates: std::collections::HashMap<(&'static str, BodyId), Rate> = std::collections::HashMap::new();
     // (stats and builds, slice 3: a browser reports each body's effort
@@ -1745,7 +1747,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 }
             }
             Ok(ClientMsg::Town(who)) => {
-                if fighter_rate.allow(came) {
+                if town_rate.allow(came) {
                     crate::fighters::add_town(&db, who).map(|(body, stance)| {
                         postures.forget(Some(body));
                         held.forget(Some(body));
@@ -1757,7 +1759,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 }
             }
             Ok(ClientMsg::FighterOff(body)) => {
-                if fighter_rate.allow(came) {
+                if off_rate.allow(came) {
                     postures.forget(Some(body));
                     held.forget(Some(body));
                     crate::fighters::remove(&db, body)
