@@ -1,5 +1,5 @@
 //! How the giant crab takes blows as a body of the game: `cargo run
-//! --release -p duel --example crab [weapon:way:part[:attack] ...]`. Each blow falls on a crab made anew,
+//! --release -p duel --example crab [weapon:way:part[:attack[:charge]] ...]`. Each blow falls on a crab made anew,
 //! standing at rest, and the line says what it did and how long it took.
 use duel::schema::{Tissue, VoxelKey};
 use duel::strike::{Placement, Request, Sample, Target};
@@ -56,11 +56,19 @@ fn main() {
         let struck: Vec<[f32; 3]> = placed.iter().filter(|v| v.key.part == part(at)).map(|v| v.world_mm).collect();
         let m = [0, 1, 2].map(|i| struck.iter().map(|v| v[i]).sum::<f32>() / struck.len() as f32);
         let top = struck.iter().filter(|v| (v[0] - m[0]).abs() < 30.0 && (v[2] - m[2]).abs() < 30.0).map(|v| v[1]).fold(f32::MIN, f32::max);
+        // (a fifth word: how far it was wound up, 0 to 1)
+        let wound: f32 = words.get(4).map_or(1.0, |v| v.parse().expect("a share"));
         if items::give(&db, bodies::PLAYER, bodies::RIGHT, weapon, 1_000_000).is_err() {
             println!("   no such weapon");
             continue;
         }
         let row = db.read(|x| x.weapons.get(&weapon.to_string())).unwrap().unwrap();
+        if row.hands == 2 {
+            db.write(|tx| {
+                let held = tx.holds.get(&(bodies::PLAYER, bodies::RIGHT))?.expect("just given");
+                tx.holds.upsert((bodies::PLAYER, bodies::LEFT), held).map(|_| ())
+            }).unwrap();
+        }
         let len = row.length_mm as f32;
         let ms = db.read(|x| x.attacks.get(&(weapon.to_string(), attack.to_string()))).unwrap().map_or(200, |a| a.active_ms.max(1));
         for k in 0..4u64 {
@@ -77,7 +85,7 @@ fn main() {
             }).collect();
             let req = Request {
                 attacker: bodies::PLAYER, weapon: weapon.into(), attack: attack.into(), variant: if attack == "shot" { "point".into() } else { way.into() }, speed_mm_s: 0,
-                charge_pm: 1000, span_ms: flown(weapon).map_or(ms, |v| (420.0f32 / v).ceil() as i32), path, targets: vec![Target { body: c, at: Placement::Posed(pose) }], weapons: vec![], hand: None,
+                charge_pm: (wound * 1000.0) as i32, span_ms: flown(weapon).map_or(ms, |v| (420.0f32 / v).ceil() as i32), path, targets: vec![Target { body: c, at: Placement::Posed(pose) }], weapons: vec![], hand: None,
             };
             let t = Instant::now();
             match strike::apply(&db, &req, 1_000_000 + 5_000 * k, 1000) {

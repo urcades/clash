@@ -20,6 +20,9 @@ material craw digests 1050 20 40 22 60 200 #c98a5a
 material heart pumps 1060 30 55 30 70 250 #3b6fb0
 material eye sees 1020 25 45 20 60 100 #0d0b12
 material horn holds 1900 130 150 60 100 150 #2b2020
+# (a heavy head or a pick breaks shell: at this force a piece comes out, so
+# far round the blow, mm; at half of it, it cracks)
+cracks shell 600 70
 
 layers carapace shell 62 meat 34 lymph
 layers belly plate 24 meat 34 lymph
