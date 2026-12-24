@@ -652,6 +652,8 @@ pub struct Doing {
 /// A reload under way.
 #[derive(Debug, Clone, Copy)]
 pub struct Reload {
+    /// the gun
+    pub item: i64,
     pub since: f64,
     pub ms: f64,
     pub rounds: f64,
@@ -748,9 +750,12 @@ impl World {
             return;
         }
         let id = self.npcs[i].id;
-        self.npcs[i].reload = (words.nth(1) == Some("0"))
+        let step = words.nth(1);
+        // (two guns at once: the hand whose gun it is)
+        let hand: Option<i64> = words.next().and_then(|h| h.parse().ok());
+        self.npcs[i].reload = (step == Some("0"))
             .then(|| {
-                let gun = super::gun::held(&self.holds, self.arms.as_ref(), id)?;
+                let gun = super::gun::both(&self.holds, self.arms.as_ref(), id).into_iter().find(|g| hand.is_none_or(|h| g.hand == h))?;
                 let r = self.gun_rounds(id, &gun);
                 let mag = gun.row.get("mag").num();
                 let from_mag = !r.spare.iter().any(|x| (x.slot as f64) < mag + 1000.0) && r.mags.iter().any(|q| q.1 > 0);
@@ -758,7 +763,7 @@ impl World {
                 let rounds = (js::min(r.spare.len() as f64, js::max(0.0, mag - r.loaded.len() as f64)) / pellets).ceil();
                 let per = gun.row.get("round_ms").num();
                 let ms = super::gun::reload_ms(&gun.row, r.loaded.len(), r.spare.len(), super::gun::knobs(&self.tuning).reload_ms);
-                Some(Reload { since: now, ms: if from_mag && per > 0.0 { 2.0 * per } else { ms }, rounds: if per > 0.0 && !from_mag { rounds } else { 0.0 } })
+                Some(Reload { item: gun.item, since: now, ms: if from_mag && per > 0.0 { 2.0 * per } else { ms }, rounds: if per > 0.0 && !from_mag { rounds } else { 0.0 } })
             })
             .flatten();
     }
@@ -1084,11 +1089,24 @@ impl World {
 
     /// gunPose(body, angles, look, yaw, can, now)
     fn npc_gun(&mut self, i: usize, can: bool, now: f64) {
+        let mut guns = super::gun::both(&self.holds, self.arms.as_ref(), self.npcs[i].id).into_iter();
+        let (gun, off) = (guns.next(), guns.next());
+        let pair = off.is_some();
+        // (two guns at once: the other hand's by its own record)
+        if pair {
+            self.npc_gun_of(i, can, now, off, true, true);
+        } else {
+            self.npcs[i].off_show = Default::default();
+        }
+        self.npc_gun_of(i, can, now, gun, false, pair);
+    }
+    /// gunPoseOf: that for its gun `gun` (`off`: the second it holds;
+    /// `pair`: of two).
+    fn npc_gun_of(&mut self, i: usize, can: bool, now: f64, gun: Option<super::gun::GunHeld>, off: bool, pair: bool) {
         let (Some(r), Some(arms)) = (self.rig.as_ref(), self.arms_of.as_ref()) else { return };
         let id = self.npcs[i].id;
-        let gun = super::gun::held(&self.holds, self.arms.as_ref(), id);
         let n = &mut self.npcs[i];
-        let st = &mut n.gun_show;
+        let st = if off { &mut n.off_show } else { &mut n.gun_show };
         let dt = js::max(0.0, js::min(100.0, now - st.t.unwrap_or(now)));
         st.t = Some(now);
         let want = gun.is_some() && can;
@@ -1113,7 +1131,7 @@ impl World {
         // (reloading, or the hands at other work, the gun down: main.js's gunPose)
         let busy = n.work.as_ref().filter(|k| matches!(k.what, What::Tend { .. })).map_or(0.0, |k| k.w);
         let work = match n.reload {
-            Some(rl) if now >= rl.since && now < rl.since + rl.ms => Some(reload_work(&g.weapon, (now - rl.since) / rl.ms, rl.rounds, side, hands > 1 || self.holds.get(&(id, 1 - g.hand)).is_none())),
+            Some(rl) if (!pair || rl.item == g.item) && now >= rl.since && now < rl.since + rl.ms => Some(reload_work(&g.weapon, (now - rl.since) / rl.ms, rl.rounds, side, hands > 1 || self.holds.get(&(id, 1 - g.hand)).is_none())),
             _ if busy > 0.0 => Some(Work { tip: 0.5 * busy, cant: 0.0, drop: 0.12 * busy, back: 0.1 * busy, feed: None }),
             _ => None,
         };

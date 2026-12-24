@@ -292,16 +292,48 @@ window.Gun = (() => {
   }
   // The gun row of weapon `weapon` (arms.guns), or null.
   const rowOf = (arms, weapon) => (arms && arms.guns && arms.guns[weapon]) || null;
-  // The gun body `body` holds (Net's holds: "body:hand" → { item, weapon };
-  // the right hand first): { item, weapon, hand (0 left, 1 right), row },
-  // or null.
-  function held(holds, arms, body) {
+  // The guns body `body` holds (Net's holds: "body:hand" → { item, weapon };
+  // the right hand first): [{ item, weapon, hand (0 left, 1 right), row }],
+  // one, or (two guns at once, 2026-12-24) a one-handed gun in each hand.
+  function both(holds, arms, body) {
+    const out = [];
     for (const hand of [1, 0]) {
       const h = holds && holds.get(`${body}:${hand}`);
       const row = h && rowOf(arms, h.weapon);
-      if (row) return { item: h.item, weapon: h.weapon, hand, row };
+      if (row && !(out.length && out[0].item === h.item)) out.push({ item: h.item, weapon: h.weapon, hand, row });
     }
-    return null;
+    return out;
+  }
+  // The first of them, or null.
+  const held = (holds, arms, body) => both(holds, arms, body)[0] || null;
+  // How much of an aim (0..1) a gun in each hand gets: one eye cannot look
+  // down two barrels, so its cone narrows half as far, and the arms come
+  // only part of the way together.
+  const PAIR_AIM = 0.5, PAIR_AIM_POSE = 0.4;
+  // Which of its guns a bot uses now (`guns`: both()'s; crates/bots does the
+  // same): the one it is reloading, to the end; after a reload, the other
+  // if that is empty too; else one with rounds in it, by turns; else one it
+  // has rounds for. `two` keeps { last, loading, done, refill } (items);
+  // `have(gun)` is [its loaded rounds, its spare ones].
+  const twoNew = () => ({ last: null, loading: null, done: null, refill: false });
+  function pick(guns, two, have) {
+    if (guns.length < 2) return guns[0] || null;
+    const now = guns.map((g) => ({ g, n: have(g) })), of = (f) => (now.find(f) || {}).g || null;
+    const loading = of((x) => x.g.item === two.loading);
+    if (loading) return loading;
+    if (two.refill) {
+      const next = of((x) => !x.n[0] && x.n[1] > 0 && x.g.item !== two.done);
+      if (next) return next;
+      two.refill = false;
+    }
+    return of((x) => x.n[0] > 0 && x.g.item !== two.last) || of((x) => x.n[0] > 0) || of((x) => x.n[1] > 0) || guns[0];
+  }
+  // A bot's reload line's step (0 begun, 1 done, 2 stopped) for gun `item`.
+  function picked(two, step, item) {
+    two.loading = step === 0 ? item : null;
+    if (step === 0) two.refill = true;
+    if (step === 1) two.done = item;
+    if (step === 2) two.refill = false;
   }
   // The rounds in gun `gun` (the arrows map): { loaded, spare }, each
   // [{ round, slot }] by slot, for magazine `mag`.
@@ -839,7 +871,7 @@ window.Gun = (() => {
     NAPALM, FLAME_RGB, GRENADE, BLAST_CUT, BLAST_RADIUS, BLAST_CRATER, BLAST_FLASH_MS, bursts, toBox, inBowl, burstDebris, fragsSeen, fragmentMarks,
     BEAM_PULSE, BEAM_M, BEAM_MS, BEAM_RANGE_MS, BEAM_RGB, BEAM_WIDTH, boxExit,
     FIRST, ROUND_DRAG, cone, heat, scatter, heatNow, TRACER_M, TRACER_MS, TRACER_RGB, FLASH_MS,
-    knobs, rowOf, held, rounds, magOf, canReload, roundKg, dragPerM, leaving,
+    knobs, rowOf, held, both, PAIR_AIM, PAIR_AIM_POSE, twoNew, pick, picked, rounds, magOf, canReload, roundKg, dragPerM, leaving,
     recoilNew, settleMs, shot, settle, kickAt, pose, matrix, hands, holdOf, topOf, inGun, kindOf, GUN_CURL, workOf,
     auto, reloadMs,
     burstOf, restMs, spinMs, zoomOf, twoHand, triggerNew,

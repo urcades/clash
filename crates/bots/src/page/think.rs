@@ -805,7 +805,8 @@ impl World {
         }
         let n = &self.npcs[i];
         let id = n.id;
-        let Some(gun) = super::gun::held(&self.holds, Some(arms), id) else { return Val::Null };
+        let (Some(gun), off) = self.gun_in_use(i) else { return Val::Null };
+        let recoil = if off { n.off_recoil } else { n.recoil };
         let r = self.gun_rounds(id, &gun);
         let kg = super::gun::round_kg(Some(arms), gun.row.get("round"));
         let you_reach = view.get("other").get("reach");
@@ -816,7 +817,7 @@ impl World {
             "loaded" => Val::Arr(r.loaded.iter().map(|q| q.round).filter(|q| !self.flying.contains_key(q)).map(|q| Val::Num(q as f64)).collect()),
             "spare" => r.spare.len() as f64,
             "reloadMs" => if gun.row.get("reload_ms").num() > 0.0 { gun.row.get("reload_ms").num() } else { super::gun::knobs(&self.tuning).reload_ms }, // (modern guns: its own)
-            "recoil" => rec! { "up" => n.recoil.up, "aside" => n.recoil.aside },
+            "recoil" => rec! { "up" => recoil.up, "aside" => recoil.aside },
             "vel" => num_list(&n.vel),
             "dragC" => super::gun::drag_per_m(&self.bow_knobs(), kg),
             // (its senses look through walls: with a gun, no wall or floor
@@ -825,6 +826,51 @@ impl World {
             "youReach" => if you_reach.finite() { you_reach.clone() } else { 1.0.into() },
             "putLine" => format!("put {id} {} feet", if gun.hand != 0 { 1 } else { 0 }).as_str(),
         }
+    }
+
+    /// cloneGun: the gun npc `i` uses now (Gun.pick), and whether it is the
+    /// second of two. Two with rounds in them fire by turns, so twice as
+    /// often as one.
+    pub fn gun_in_use(&self, i: usize) -> (Option<super::gun::GunHeld>, bool) {
+        let (id, mut two) = (self.npcs[i].id, self.npcs[i].two);
+        let mut guns = super::gun::both(&self.holds, self.arms.as_ref(), id);
+        if guns.is_empty() {
+            return (None, false);
+        }
+        let n = self.gun_counts(id, &guns);
+        let k = super::gun::pick(&mut two, &n);
+        let mut gun = guns.swap_remove(k);
+        if n.len() > 1 && n.iter().all(|g| g.1 > 0) {
+            let cycle = gun.row.get("cycle_ms").num();
+            gun.row = gun.row.spread(); // (its own copy: the arms frame's is shared)
+            gun.row.set("cycle_ms", Val::Num(cycle / 2.0));
+        }
+        (Some(gun), k > 0)
+    }
+    /// Each of `guns` (body `id`'s): its item, its rounds loaded and spare.
+    fn gun_counts(&self, id: i64, guns: &[super::gun::GunHeld]) -> Vec<(i64, usize, usize)> {
+        guns.iter()
+            .map(|g| {
+                let r = self.gun_rounds(id, g);
+                (g.item, r.loaded.iter().filter(|q| !self.flying.contains_key(&q.round)).count(), r.spare.len())
+            })
+            .collect()
+    }
+    /// cloneReload(line): a reload line of npc `i`'s, said of the gun it
+    /// uses when it holds two.
+    fn gun_reload(&mut self, i: usize, l: &str) -> String {
+        let step = match l {
+            "reload 2 0" => 0,
+            "reload 2 1" => 1,
+            "reload 2 2" => 2,
+            _ => return l.to_string(),
+        };
+        if super::gun::both(&self.holds, self.arms.as_ref(), self.npcs[i].id).len() < 2 {
+            return l.to_string();
+        }
+        let Some(gun) = self.gun_in_use(i).0 else { return l.to_string() };
+        super::gun::picked(&mut self.npcs[i].two, step, gun.item);
+        format!("{l} {}", gun.hand)
     }
 
     /// gunRounds(body, gun).
@@ -898,6 +944,12 @@ impl World {
             let hands = cg.as_ref().map_or(1, |g| super::gun::hands(&self.holds, id, g));
             let muscle = self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64);
             super::gun::settle(&mut self.npcs[i].recoil, muscle, hands, self.frame_ms);
+            super::gun::settle(&mut self.npcs[i].off_recoil, muscle, hands, self.frame_ms);
+        }
+        // (Gun.pick's own keeping: whether it is done reloading both)
+        if self.npcs[i].two.refill {
+            let n = self.gun_counts(id, &super::gun::both(&self.holds, self.arms.as_ref(), id));
+            super::gun::pick(&mut self.npcs[i].two, &n);
         }
         self.foot_new.set(0);
         let b = self.place.as_ref();
@@ -1297,8 +1349,9 @@ impl World {
             if k == fire_at && fire.truthy() {
                 self.clone_fire(i, &fire, now);
             }
-            self.npc_send(id, l);
-            self.reload_said(i, l, now);
+            let l = self.gun_reload(i, l);
+            self.npc_send(id, &l);
+            self.reload_said(i, &l, now);
         }
         if fire_at == lines.len() && fire.truthy() {
             self.clone_fire(i, &fire, now);
@@ -1321,7 +1374,8 @@ impl World {
     fn clone_fire(&mut self, i: usize, f: &Val, now: f64) {
         let id = self.npcs[i].id;
         let Some(arms) = self.arms.as_ref() else { return };
-        let Some(gun) = super::gun::held(&self.holds, Some(arms), id) else { return };
+        let (Some(gun), off) = self.gun_in_use(i) else { return };
+        let recoil = if off { self.npcs[i].off_recoil } else { self.npcs[i].recoil };
         let r = self.gun_rounds(id, &gun);
         let round = f.get("round").num();
         let mut loaded: Vec<i64> = r.loaded.iter().filter(|q| q.round as f64 == round).map(|q| q.round).collect();
@@ -1339,7 +1393,7 @@ impl World {
             return;
         }
         let hands = super::gun::hands(&self.holds, id, &gun);
-        let cone = super::gun::cone(&self.npcs[i].recoil, &row, vel, hands, still, now);
+        let cone = super::gun::cone(&recoil, &row, vel, hands, still, now);
         // (crippling, felt wounds and desperate fire, as the player's: a
         // wounded arm throws its rounds wider; lying, legless or one-handing
         // a two-handed gun, every round goes wild)
@@ -1373,9 +1427,12 @@ impl World {
         if !any {
             return;
         }
-        super::gun::heat(&mut self.npcs[i].recoil, &row, now);
         let muscle = self.figures.get(&id).map_or(1000.0, |f| f.muscle as f64);
-        super::gun::shot(&mut self.npcs[i].recoil, &row, muscle, hands, now);
+        let n = &mut self.npcs[i];
+        n.two.last = Some(gun.item);
+        let recoil = if off { &mut n.off_recoil } else { &mut n.recoil };
+        super::gun::heat(recoil, &row, now);
+        super::gun::shot(recoil, &row, muscle, hands, now);
     }
 
     /// npcThink after its layers: its order of the decision, its guard,

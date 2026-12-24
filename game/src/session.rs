@@ -2127,10 +2127,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                     })
                     .map_err(|why| format!("body {body}: round {}: {why}", f.round))
             }
-            Ok(ClientMsg::Reload(body, step)) => match step {
-                wire::WRAP_START => crate::gun::reload_start(&db, body, at_ms),
-                wire::WRAP_DONE => crate::gun::reload_done(&db, body, at_ms),
-                _ => crate::gun::reload_stop(&db, body, at_ms),
+            Ok(ClientMsg::Reload(body, step, hand)) => match step {
+                wire::WRAP_START => crate::gun::reload_start(&db, body, hand, at_ms),
+                wire::WRAP_DONE => crate::gun::reload_done(&db, body, hand, at_ms),
+                _ => crate::gun::reload_stop(&db, body, hand, at_ms),
             },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 use crate::benchstat::Schedule;

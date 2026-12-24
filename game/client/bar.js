@@ -31,8 +31,8 @@ window.Bar = (() => {
   //     points } or null (off the ring and the range)
   //   figures: { frame, muscle, fat, endurance, speed, weight (g) } or null
   //   holds: [left, right] each { item, weapon } or null
-  //   gun: { item, cap, per (pellets a shell), loaded, mags: [{ n, cap }],
-  //     loose, reload (0..1 or null) } for the gun in hand, or null
+  //   guns: [{ item, cap, per (pellets a shell), loaded, mags: [{ n, cap }],
+  //     loose, reload (0..1 or null) }] for the guns in hand
   //   arrows: arrows to hand (a bow held), or null
   //   stowed, back: { item, weapon } or null; hung: [{ spot, item, weapon }]
   //   belt: [{ slot, item }] (rolls); pouches: [{ slot, item, weapon }]
@@ -65,8 +65,9 @@ window.Bar = (() => {
     if (l && l.weapon && !(r && r.item === l.item)) items.push({ hand: "left", ...l });
     for (const h of items) {
       const card = { hand: h.hand, item: h.item, weapon: h.weapon, name: nameOf(h.weapon), count: null, of: null, pips: [], note: null, reload: null, n: num(`item:${h.item}`) };
-      if (v.gun && v.gun.item === h.item) {
-        const g = v.gun, per = Math.max(1, g.per || 1), sh = (k) => Math.ceil(k / per);
+      const g = (v.guns || []).find((x) => x.item === h.item);
+      if (g) {
+        const per = Math.max(1, g.per || 1), sh = (k) => Math.ceil(k / per);
         card.count = String(sh(g.loaded));
         card.of = `/${sh(g.cap)}`;
         card.pips = (g.mags || []).map((m) => Math.max(0, Math.min(1, m.n / Math.max(1, m.cap))));

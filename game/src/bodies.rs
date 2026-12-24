@@ -1322,6 +1322,9 @@ fn remove_body(
     if r.draws.get(&body)?.is_some() {
         tx.draws.remove(&body)?;
     }
+    if r.draws.get(&crate::gun::left_key(body))?.is_some() {
+        tx.draws.remove(&crate::gun::left_key(body))?;
+    }
     if r.wraps.get(&body)?.is_some() {
         tx.wraps.remove(&body)?;
     }

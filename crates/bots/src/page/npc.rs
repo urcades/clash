@@ -261,7 +261,11 @@ pub struct Npc {
     pub archer_seen_at: f64,
     pub thrower_seen_at: f64,
     /// Its gun's recoil (Gun.recoilNew), wrapping, a take asked (item, at).
+    /// (Two guns at once) `off_recoil`: the second gun's; `two`: which it
+    /// uses.
     pub recoil: super::gun::Recoil,
+    pub off_recoil: super::gun::Recoil,
+    pub two: super::gun::Two,
     pub wrapping: bool,
     pub wrap_asked: bool,
     pub take: Option<(i64, f64)>,
@@ -315,6 +319,7 @@ pub struct Npc {
     pub bones: Vec<f32>,
     /// gunShows' record
     pub gun_show: super::arms::Show,
+    pub off_show: super::arms::Show,
     /// (gun stances) its reload's, its throw's and its wrap's part of its arms' pose
     pub reload: Option<super::arms::Reload>,
     pub work: Option<super::arms::Doing>,
@@ -392,6 +397,8 @@ impl Npc {
             archer_seen_at: f64::NEG_INFINITY,
             thrower_seen_at: f64::NEG_INFINITY,
             recoil: super::gun::recoil_new(),
+            off_recoil: super::gun::recoil_new(),
+            two: Default::default(),
             wrapping: false,
             wrap_asked: false,
             take: None,
@@ -424,6 +431,7 @@ impl Npc {
             top: None,
             bones: Vec::new(),
             gun_show: Default::default(),
+            off_show: Default::default(),
             reload: None,
             work: None,
             tossed: None,

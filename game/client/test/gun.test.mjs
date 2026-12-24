@@ -198,3 +198,15 @@ test("the_rifle_is_automatic_and_the_revolver_reloads_by_the_round", () => {
   assert.equal(Gun.reloadMs(REVOLVER, 0, 2, 2000), 1000, "only the spares there are");
   assert.equal(Gun.reloadMs(PISTOL, 0, 30, 2000), 2000);
 });
+
+test("a_bot_uses_two_guns_by_turns_and_reloads_both", () => {
+  const guns = [{ item: 1 }, { item: 2 }], two = Gun.twoNew(), n = { 1: [2, 6], 2: [2, 6] }, have = (g) => n[g.item], fired = [];
+  while (n[1][0] || n[2][0]) { const g = Gun.pick(guns, two, have); n[g.item][0]--; two.last = g.item; fired.push(g.item); }
+  assert.deepEqual(fired, [1, 2, 1, 2]);
+  const filled = [];
+  for (let i = 0; i < 2; i++) { const g = Gun.pick(guns, two, have); Gun.picked(two, 0, g.item); assert.equal(Gun.pick(guns, two, have), g); Gun.picked(two, 1, g.item); n[g.item] = [6, 0]; filled.push(g.item); }
+  assert.deepEqual(filled, [1, 2]);
+  Gun.pick(guns, two, have); // (both full: it goes back to firing)
+  n[1] = [0, 6]; // (one empty alone: it fights on with the other)
+  assert.equal(Gun.pick(guns, two, have).item, 2);
+});

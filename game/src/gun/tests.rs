@@ -497,10 +497,10 @@ fn the_pistol_fires_its_magazine_and_reloads_from_its_spares() {
     let spare = db.read(|r| rounds(r, gun)).unwrap()[0].1;
     assert!(fire_at(spare, now).unwrap_err().contains("not loaded"));
     // the reload
-    reload_start(&db, PLAYER, now).unwrap();
+    reload_start(&db, PLAYER, None, now).unwrap();
     assert!(fire_at(spare, now + 10).unwrap_err().contains("reloading"));
-    assert!(reload_done(&db, PLAYER, now + 500).unwrap_err().contains("done in"));
-    reload_done(&db, PLAYER, now + 2000).unwrap();
+    assert!(reload_done(&db, PLAYER, None, now + 500).unwrap_err().contains("done in"));
+    reload_done(&db, PLAYER, None, now + 2000).unwrap();
     assert_eq!(loaded(&db).len(), 15);
     assert_eq!(db.read(|r| rounds(r, gun)).unwrap().len(), 30);
     // (stopped, nothing moves)
@@ -508,9 +508,9 @@ fn the_pistol_fires_its_magazine_and_reloads_from_its_spares() {
         now += 3000;
         fire_at(round, now).unwrap();
     }
-    reload_start(&db, PLAYER, now).unwrap();
-    reload_stop(&db, PLAYER, now + 10).unwrap();
-    assert!(reload_done(&db, PLAYER, now + 5000).is_err());
+    reload_start(&db, PLAYER, None, now).unwrap();
+    reload_stop(&db, PLAYER, None, now + 10).unwrap();
+    assert!(reload_done(&db, PLAYER, None, now + 5000).is_err());
     assert_eq!(loaded(&db).len(), 12);
     // R
     crate::bodies::reset(&db).unwrap();
@@ -525,7 +525,7 @@ fn no_gun_no_shot() {
     let round = FIRST + 2;
     let e = fire(&db, &Fire { body: PLAYER, round, from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0, 0, 0], charged: false }, T0).unwrap_err();
     assert!(e.contains("not holding a gun"), "{e}");
-    assert!(reload_start(&db, PLAYER, T0).unwrap_err().contains("not holding a gun"));
+    assert!(reload_start(&db, PLAYER, None, T0).unwrap_err().contains("not holding a gun"));
 }
 
 /// Slice 3: the revolver loads a round at a time (`round_ms`), a stopped
@@ -552,13 +552,13 @@ fn the_revolver_loads_a_round_at_a_time_and_the_rifle_is_fast() {
         assert_eq!(fire_at(round, now), Ok(440_000));
         now += 300;
     }
-    reload_start(&db, PLAYER, now).unwrap();
-    assert!(reload_done(&db, PLAYER, now + 200).unwrap_err().contains("in in"));
+    reload_start(&db, PLAYER, None, now).unwrap();
+    assert!(reload_done(&db, PLAYER, None, now + 200).unwrap_err().contains("in in"));
     // (stopped after 1.2 s: two rounds in)
-    reload_stop(&db, PLAYER, now + 1200).unwrap();
+    reload_stop(&db, PLAYER, None, now + 1200).unwrap();
     assert_eq!(loaded(&db, revolver, 6).len(), 2);
-    reload_start(&db, PLAYER, now + 2000).unwrap();
-    reload_done(&db, PLAYER, now + 2000 + 5000).unwrap();
+    reload_start(&db, PLAYER, None, now + 2000).unwrap();
+    reload_done(&db, PLAYER, None, now + 2000 + 5000).unwrap();
     assert_eq!(loaded(&db, revolver, 6).len(), 6);
     // the rifle: two hands, and fast
     let rifle = gun_of(RIFLE);
@@ -968,4 +968,41 @@ fn a_round_barely_pushes_its_body() {
     let v = s.shoves.iter().find(|(b, _)| *b == CLONE).map_or(0, |(_, v)| v[0].abs().max(v[1].abs()));
     println!("pistol point blank chest: momentum {}, stopped {}, shove {v} mm/s, {:?}", s.momentum, s.stopped_pm, s.shoves);
     assert!(v < 100, "a round shoved its body {v} mm/s");
+}
+
+/// A revolver in each hand: each fires at its own cycle, whatever the other
+/// does, and each is reloaded by its own hand's lines.
+#[test]
+fn two_guns_fire_and_reload_each_on_its_own() {
+    let db = arena();
+    let guns = db.write(|tx| {
+        bodies::move_item(tx, 1, Place::Rack(0))?;
+        let mut guns = Vec::new();
+        for hand in [RIGHT, LEFT] {
+            let gun = arm(tx, PLAYER, REVOLVER, hand)?;
+            bodies::set_grip(tx, PLAYER, gun, 1, hand)?;
+            guns.push(gun);
+        }
+        Ok(guns)
+    }).unwrap();
+    let g = row(REVOLVER).unwrap();
+    let loaded = |gun| -> Vec<ItemId> { db.read(|r| rounds(r, gun)).unwrap().into_iter().filter(|(s, _)| *s < g.mag).map(|(_, id)| id).collect() };
+    let shoot = |gun, t| {
+        fire(&db, &Fire { body: PLAYER, round: loaded(gun)[0], from: [0, 1500, 5000], dir: [0, 0, -1000], body_mm_s: [0; 3], charged: false }, t)
+    };
+    assert_ne!(guns[0], guns[1]);
+    assert_eq!((loaded(guns[0]).len(), loaded(guns[1]).len()), (usize::from(g.mag), usize::from(g.mag)));
+    for gun in &guns {
+        shoot(*gun, T0).unwrap();
+        assert!(shoot(*gun, T0 + 20).unwrap_err().contains("fires again"));
+    }
+    shoot(guns[0], T0 + g.cycle_ms as u64).unwrap();
+    // the left one's reload: nothing fires during it, and only it is filled
+    let t = T0 + 5_000;
+    reload_start(&db, PLAYER, Some(LEFT), t).unwrap();
+    for gun in &guns {
+        assert!(shoot(*gun, t + 10).unwrap_err().contains("reloading"));
+    }
+    reload_done(&db, PLAYER, Some(LEFT), t + 20_000).unwrap();
+    assert_eq!((loaded(guns[0]).len(), loaded(guns[1]).len()), (usize::from(g.mag) - 2, usize::from(g.mag)));
 }

@@ -322,13 +322,18 @@ pub fn swap(
         // (Shellshock: an ammo box lying about the yard makes the held
         // gun's spares whole, and goes; no hand changes)
         if taken_row.weapon == crate::strew::AMMO_BOX {
-            let Some((gun, _, g)) = crate::gun::held(tx, body)? else {
+            let guns = crate::gun::both(tx, body)?;
+            if guns.is_empty() {
                 return refuse("hold a gun to take rounds for it".into());
-            };
-            if g.battery {
+            }
+            if guns.iter().all(|(.., g)| g.battery) {
                 return refuse("that gun charges itself".into());
             }
-            if crate::gun::top_up(tx, gun)? == 0 {
+            let mut n = 0;
+            for (gun, ..) in guns {
+                n += crate::gun::top_up(tx, gun)?;
+            }
+            if n == 0 {
                 return refuse("your gun's spares are full".into());
             }
             if let Take::Floor(id) = take {
