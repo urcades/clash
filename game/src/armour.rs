@@ -272,7 +272,7 @@ impl BodyAt<'_> {
 /// A body's armour for `suit` (the suit of each of its sixteen pieces), from
 /// its `fills`: per piece worn, what it is made of and its voxels, in a
 /// fixed order. A piece with no voxels is left out.
-pub fn build(fills: &[Fill; 16], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cell>)> {
+pub fn build(fills: &[Fill], suit: &[u8; PIECES]) -> Vec<(u8, Stuff, Vec<Cell>)> {
     let og = origins();
     type W = [i32; 3];
     let world = |p: PartIx, c: [i32; 3]| -> W { [0, 1, 2].map(|i| og[p as usize][i] + c[i]) };

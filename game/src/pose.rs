@@ -7,7 +7,6 @@
 //! dof's angle (centidegrees) in `rig::JOINT_ORDER`. The root is
 //! `T(pos + (0, lift, 0)) · Ry(yaw + π) · Rx(pitch) · Rz(roll)`.
 
-use crate::anatomy::PARTS;
 use crate::rig::{self, BONES, DOFS};
 use crate::schema::{ArenaRead, BodyId, PartIx, VoxelKey, VoxelRow};
 use crate::voxels::VOXEL_MM;
@@ -25,7 +24,7 @@ pub const POSE_INTS: usize = 7 + DOFS;
 /// a piece's frozen pose of this length is read as untilted.
 pub const UNTILTED_POSE_INTS: usize = 5 + DOFS;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Pose {
     pub pos_mm: [i32; 3],
     pub yaw_mrad: i32,
@@ -35,6 +34,29 @@ pub struct Pose {
     /// The root's turn about its own z axis after the pitch, mrad.
     pub roll_mrad: i32,
     pub angles_cdeg: [i32; DOFS],
+    /// The kind whose plan (`plan.rs`) the body has; 0 for a man's parts,
+    /// and then `limbs` says nothing.
+    pub plan: u8,
+    /// A creature's parts in its plan's order: each one's turn about its
+    /// joint, x, y, z, centidegrees (its `angles_cdeg` say nothing).
+    pub limbs: [[i16; 3]; BONES],
+}
+
+/// A man's as it always read; a creature's with its plan and its limbs.
+impl std::fmt::Debug for Pose {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("Pose");
+        s.field("pos_mm", &self.pos_mm)
+            .field("yaw_mrad", &self.yaw_mrad)
+            .field("lift_mm", &self.lift_mm)
+            .field("pitch_mrad", &self.pitch_mrad)
+            .field("roll_mrad", &self.roll_mrad)
+            .field("angles_cdeg", &self.angles_cdeg);
+        if self.plan != 0 {
+            s.field("plan", &self.plan).field("limbs", &self.limbs);
+        }
+        s.finish()
+    }
 }
 
 impl Pose {
@@ -47,6 +69,8 @@ impl Pose {
             pitch_mrad: 0,
             roll_mrad: 0,
             angles_cdeg: [0; DOFS],
+            plan: 0,
+            limbs: [[0; 3]; BONES],
         }
     }
 
@@ -72,7 +96,13 @@ impl Pose {
     pub fn ints(&self) -> Vec<i32> {
         let mut v = self.pos_mm.to_vec();
         v.extend([self.yaw_mrad, self.lift_mm, self.pitch_mrad, self.roll_mrad]);
-        v.extend(self.angles_cdeg);
+        match crate::plan::of_kind(self.plan) {
+            None => v.extend(self.angles_cdeg),
+            Some(p) => {
+                v.push(self.plan.into());
+                v.extend(self.limbs[..p.parts.len()].iter().flatten().map(|&a| i32::from(a)));
+            }
+        }
         v
     }
 
@@ -87,7 +117,7 @@ impl Pose {
                 v.splice(5..5, [0, 0]);
                 v
             }
-            _ => return None,
+            _ => ints.iter().map(|&v| i64::from(v)).collect(),
         };
         parse_pose(&wide).ok()
     }
@@ -112,9 +142,23 @@ pub fn check(pose: &Pose) -> Result<(), String> {
     Ok(())
 }
 
-/// A pose from its `POSE_INTS` integers.
+/// How many integers a pose of kind `kind` is on the wire: a creature's is
+/// its root's 7, its kind, and three angles a part.
+pub fn ints_of(kind: u8) -> usize {
+    crate::plan::of_kind(kind).map_or(POSE_INTS, |p| 8 + 3 * p.parts.len())
+}
+
+/// The kind of the pose that begins a list of integers of `n`: a man's by
+/// its length, else the kind it names.
+fn plan_in(ints: &[i64]) -> Option<&'static crate::plan::Plan> {
+    let kind = u8::try_from(*ints.get(7)?).ok()?;
+    crate::plan::of_kind(kind).filter(|p| ints.len() == 8 + 3 * p.parts.len())
+}
+
+/// A pose from its integers.
 pub fn parse_pose(ints: &[i64]) -> Result<Pose, String> {
-    if ints.len() != POSE_INTS {
+    let plan = if ints.len() == POSE_INTS { None } else { plan_in(ints) };
+    if ints.len() != POSE_INTS && plan.is_none() {
         return Err(format!(
             "a pose is {POSE_INTS} integers, not {}",
             ints.len()
@@ -128,8 +172,15 @@ pub fn parse_pose(ints: &[i64]) -> Result<Pose, String> {
         *p = int(k)?;
     }
     let mut angles_cdeg = [0; DOFS];
-    for (k, a) in angles_cdeg.iter_mut().enumerate() {
-        *a = int(7 + k)?;
+    let mut limbs = [[0; 3]; BONES];
+    if let Some(p) = plan {
+        for (k, a) in limbs[..p.parts.len()].iter_mut().flatten().enumerate() {
+            *a = i16::try_from(ints[8 + k]).map_err(|_| format!("pose value {} is out of range", ints[8 + k]))?;
+        }
+    } else {
+        for (k, a) in angles_cdeg.iter_mut().enumerate() {
+            *a = int(7 + k)?;
+        }
     }
     let pose = Pose {
         pos_mm,
@@ -138,6 +189,8 @@ pub fn parse_pose(ints: &[i64]) -> Result<Pose, String> {
         pitch_mrad: int(5)?,
         roll_mrad: int(6)?,
         angles_cdeg,
+        plan: plan.map_or(0, |p| p.kind),
+        limbs,
     };
     check(&pose)?;
     Ok(pose)
@@ -227,13 +280,15 @@ pub fn place_with(
     };
     let hi = VoxelKey {
         body,
-        part: (PARTS.len() - 1) as PartIx,
+        part: PartIx::MAX,
         x: i16::MAX,
         y: i16::MAX,
         z: i16::MAX,
     };
+    let known = crate::anatomy::origins();
     r.voxels
         .range(lo..=hi)
+        .filter(|row| row.as_ref().map_or(true, |(key, _)| known[usize::from(key.part)].is_some()))
         .map(|row| {
             let (key, row) = row?;
             let bone = rig::bone_of(key.part, key.y);
@@ -334,7 +389,7 @@ impl FragmentTarget {
             // For bulk removals keep the single linear compaction below.
             if commit.changes.len() <= 8 {
                 for (key, change) in commit.changes {
-                    if key.body != self.body || (key.part as usize) >= PARTS.len() {
+                    if key.body != self.body || crate::anatomy::origins()[usize::from(key.part)].is_none() {
                         continue;
                     }
                     let Ok(i) = voxels.binary_search_by(|p| p.key.cmp(&key)) else {
@@ -358,7 +413,7 @@ impl FragmentTarget {
             let mut changes = commit
                 .changes
                 .into_iter()
-                .filter(|(key, _)| key.body == self.body && (key.part as usize) < PARTS.len())
+                .filter(|(key, _)| key.body == self.body && crate::anatomy::origins()[usize::from(key.part)].is_some())
                 .peekable();
             if changes.peek().is_none() {
                 continue;
@@ -389,7 +444,7 @@ impl FragmentTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::anatomy::{LEFT_FOOT, LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, body_pivot};
+    use crate::anatomy::{LEFT_FOOT, LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM, PARTS, body_pivot};
     use crate::bodies::{self, PLAYER};
     use crate::rig::{BONES, first_dof, limits, matrices};
     use crate::schema;
@@ -1000,6 +1055,7 @@ mod tests {
                 let ints: Vec<String> = pose_ints(p).iter().map(|v| v.to_string()).collect();
                 let ms: Vec<String> = matrices(p)
                     .iter()
+                    .take(crate::rig::MAN_BONES)
                     .map(|m| {
                         let e: Vec<String> = m
                             .iter()

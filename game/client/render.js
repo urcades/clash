@@ -122,7 +122,7 @@
 // the floor's grid lines and the walls' top, foot and corners.
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
-  const BONES = 26; // the rig's 18 and Rig.BREAK_BONES
+  const BONES = 40; // the most a body has: a creature's parts (Plans), or the rig's 18 and Rig.BREAK_BONES
   const BONE_TEXELS = 5, BONE_TEX_W = 2000; // (deathmatch, slice 6b) a batched bone's texels (its matrix, its rest), and the bones' texture's width (a bone never across a row)
   const STILL_REACH = 0.1; // m: (deathmatch, slice 6) kept round a frozen corpse's bounds before it is out of the view
   const GROW = 1.06; // a highlight cube's size, in voxels

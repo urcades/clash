@@ -131,7 +131,7 @@ pub fn grab(db: &Db<Arena>, body: BodyId, part: PartIx, target: BodyId, tpart: P
         if target == body || crate::schema::is_loose(target) || !r.bodies.contains(&target)? {
             return Ok(Err(format!("body {target} cannot be held")));
         }
-        if usize::from(tpart) >= crate::anatomy::PARTS.len() || !has_part(&r, target, tpart)? {
+        if crate::anatomy::origins()[usize::from(tpart)].is_none() || !has_part(&r, target, tpart)? {
             return Ok(Err(format!("body {target} has no part {tpart}")));
         }
         if r.deaths.get(&target)?.is_some() {

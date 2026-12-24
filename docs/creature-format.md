@@ -13,11 +13,24 @@ The checker prints what is so (size, weight, what each brain moves, how
 well each organ is covered) and a line beginning `WRONG` for each fault. It
 ends "sound" when there is nothing to mend.
 
-**Where this stands.** This is the first slice: sculpt, check, move and look. A
-creature made here plays its attacks on the page but cannot fight yet: the game's bodies are still a man's 16
-parts (`anatomy.rs`). The code is `game/src/creature_lab.rs`; the page is
-`game/client/creatures.js`; the game's own creatures are in
-`game/models/creatures/`, and a new one is added to `FILES`.
+**Where this stands.** A creature made here can be sculpted, checked, moved
+and looked at (slice 1), and have a body in the game (slice 2): as many parts
+as its file gives it, each a part the damage code strikes, cuts and drops, with
+its own organs and nerves. It cannot fight back yet, and dies as anything does,
+by its brain, its heart or its blood. The giant crab stands in the meadow
+(`/?meadow=1`). The code is `game/src/creature_lab.rs` (the file) and
+`game/src/plan.rs` (its body in the game); the page's are
+`game/client/creatures.js` and `game/client/plans.js`. The game's own creatures
+are in `game/models/creatures/`, and a new one is added to `FILES`.
+
+**Giving one a body in the game.** Add it to `PLANS` in `plan.rs` and to `LIST`
+in `plans.js` with a kind of its own and the first of its part numbers (a man's
+are 0 to 15; there are 256 in all, and at most 64 parts a creature), and give
+the kind its words in `client/creature.js`. Up to 40 parts can be drawn. What each
+material does under a blow comes from the figures in its file. To strike it
+without the page:
+
+    cargo run --release -p duel --example crab -- broadsword:sweep:leg-l-b-2
 
 ## How a file reads
 
