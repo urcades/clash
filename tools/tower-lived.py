@@ -41,7 +41,7 @@ STONES = ("brick", "bands", "plaster", "stone", "marble")
 
 # ---------------------------------------------------------------- what stands
 name, mat, B = [], [], []
-for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer", "tower-buyer", "tower-worn"):
+for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer", "tower-buyer", "tower-hall", "tower-worn"):
     for line in open(os.path.join(MODELS, f + ".txt")):
         if line.startswith("box "):
             w = line.split()
