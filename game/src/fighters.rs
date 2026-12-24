@@ -134,6 +134,60 @@ pub fn add(db: &Db<Arena>, seed: u64) -> Result<(BodyId, Stance), String> {
     .map_err(|e| said(e, "make a fighter"))
 }
 
+/// One of the Tower town's people to be made a full body (a `town` line).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Townsperson {
+    /// A guard (mail, a spear and a shield) or not (empty-handed, bare
+    /// under the clothes of its look).
+    pub guard: bool,
+    pub form: u8,
+    /// Feet (mm) and yaw (mrad): where the page drew it.
+    pub at: [i32; 4],
+    /// Its look (`build::set_look`'s code), clothes with it.
+    pub look: i64,
+}
+
+/// What a townsperson wears and holds as a full body: nothing.
+const TOWNSFOLK: crate::kits::Kit = crate::kits::Kit { name: "townsfolk", armour: [crate::armour::NONE; crate::armour::PIECES], right: None, left: None, pack: false };
+
+/// A town guard's: mail over head, neck, body and hips, a spear and a shield.
+const GUARD: crate::kits::Kit = {
+    use crate::armour::{MAIL as M, NONE as N};
+    crate::kits::Kit { name: "guard", armour: [M, M, M, M, N, N, N, N, N, N, N, N, N, N, N, N], right: Some(("spear", 1)), left: Some("kite-shield"), pack: false }
+};
+
+/// A `town` line: one of the Tower town's people, drawn until now by the
+/// page alone, made an extra fighter where it stands, in its own look, in
+/// one transaction. Refused anywhere but in the tower, and when every id
+/// has a body. The page drives it, as it does every extra fighter.
+pub fn add_town(db: &Db<Arena>, who: Townsperson) -> Result<(BodyId, Stance), String> {
+    if !crate::place::is_tower() {
+        return Err("there is no town here".into());
+    }
+    if !(0..crate::build::LOOK_MAX).contains(&who.look) {
+        return Err(format!("no look {}", who.look));
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        let mut free = None;
+        for body in CLONE + 1..=MAX_FIGHTERS {
+            if !r.bodies.contains(&body)? {
+                free = Some(body);
+                break;
+            }
+        }
+        drop(r);
+        let Some(body) = free else {
+            return refuse(format!("{MAX_FIGHTERS} bodies already stand"));
+        };
+        let (name, kit) = if who.guard { ("guard", &GUARD) } else { ("townsperson", &TOWNSFOLK) };
+        let stance = make_in(tx, body, name, &crate::ladder::slight().in_form(who.form), kit, 0, Some(who.at))?;
+        crate::build::look_in(tx, body, who.look)?;
+        Ok((body, stance))
+    })
+    .map_err(|e| said(e, "make a townsperson"))
+}
+
 /// (Deathmatch, slice 3) Body `body` made in this transaction as `build`
 /// named `name`, in kit `kit`, with a full belt, standing at [`spot`]
 /// (drawn from `seed`), or at anchor `at` when given (deathmatch, slice 5:

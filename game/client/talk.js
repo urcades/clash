@@ -658,6 +658,10 @@ window.Talk = (() => {
     browse1: { name: "A shopper", start: "a", nodes: { a: { say: "I'm only looking. My husband says I'm only ever looking. He's not wrong.", choices: [
       { say: "Find anything?", to: "b" }, BYE ] }, b: { say: "A comb. Silver. Older than this town, the man says. It hasn't a scratch on it.", choices: [ BYE ] } } },
     browse2: { name: "A shopper", start: "a", nodes: { a: { say: "Don't buy the dried fish at the end stall. Trust me.", choices: [ BYE ] } } },
+    guard: { name: "A Warden on his round", start: "a", nodes: {
+      a: { say: "Keep it sheathed in the square and we'll get along.", choices: [ { say: "And if I don't?", to: "b" }, BYE ] },
+      b: { say: "Then somebody shouts, and I come. I'm not fast, but it's a small town.", choices: [ BYE ] },
+    } },
     walk0: { name: "A passer-by", start: "a", nodes: { a: { say: "Evening. Or is it? The fog makes it hard to tell, and the bell's no help.", choices: [ BYE ] } } },
     walk1: { name: "A passer-by", start: "a", nodes: { a: { say: "You're new. Going up? Don't look at me like that, everyone new is going up.", choices: [
       { say: "And if I am?", to: "b" }, BYE ] }, b: { say: "Then go in daylight, and count your steps. My brother didn't count his.", choices: [ BYE ] } } },
@@ -778,6 +782,7 @@ window.Talk = (() => {
   function scriptFor(f) {
     if (!f) return null;
     if (f.kind === "keeper" || (f.kind === "inn" && f.name)) return S[f.name] ? f.name : WALK[0];
+    if (f.role === "guard") return "guard";
     const list = f.kind === "browse" ? BROWSE : WALK;
     return list[(f.seed >>> 0) % list.length];
   }

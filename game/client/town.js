@@ -1,8 +1,9 @@
 // The hub's townsfolk (the Tower level's Hall Square quarter, 2026-12-18):
-// passive figures that keep the shops, browse in them and walk loops
-// through the square, along the quay and up the road. Page-local: the
-// server knows nothing of them, they never fight, and nothing strikes
-// them. Only on the tower's page, from the place's anchors
+// figures that keep the shops, browse in them and walk loops through the
+// square, along the quay and up the road. Page-local: the server knows
+// nothing of them, until one of the walkers, browsers or guards is made a
+// full body (harm.js), which then follows its figure here (`f.full`, the
+// body's id) unless something has happened to it (`f.busy`). Only on the tower's page, from the place's anchors
 // (tools/tower-city.mjs):
 //
 //   keeper-<shop> x y z yaw   a shopkeeper, standing at the counter facing
@@ -41,6 +42,7 @@ window.Town = (() => {
   const ARRIVE = 0.25; // m
   const HOLD = 3; // s
   const WALKERS = { square: 3, quay: 3, road: 2 }; // per route (others: 1)
+  const GUARDED = ["square", "quay"]; // the routes with a guard on them
   const SHOP_OUTFITS = ["peasant", "chiton", "nomad", "druid"];
   const DYES = ["madder", "woad", "weld", "green", "linen", "black", "murrey", "russet"];
 
@@ -131,6 +133,14 @@ window.Town = (() => {
       }
     }
     for (const f of inn) add(f);
+    // (harm.js) two of the town's guards on their rounds, one of the square
+    // and one of the quay; last, so nobody else's looks are drawn anew
+    for (const name of GUARDED) {
+      const pts = P.routes[name];
+      if (!pts) continue;
+      const ways = lanes(pts, name), p = along(ways[0], length(ways[0]) * 0.7);
+      add({ kind: "walk", role: "guard", route: name, ways, way: 0, loop: ways.length === 1, next: p.next, x: p.x, z: p.z, yaw: p.yaw, wait: 0, form: 0, outfit: "peasant", kit: "none", dye: "madder", trim: "black", pace: 1.05 });
+    }
     return { folk, rand: R, plan: P, hour, flags };
   }
   function length(pts) { let l = 0; for (let i = 1; i < pts.length; i++) l += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return l; }
@@ -185,6 +195,7 @@ window.Town = (() => {
     if (!T || !(dt > 0)) return;
     const R = T.rand;
     for (const f of T.folk) {
+      if (f.busy || f.gone) continue; // (harm.js: hurt, frightened, hunting or dead: not its day's)
       // (talk: one spoken to stops where it is and turns to the speaker)
       if (f.talk) {
         pace(f, 0, dt);
@@ -247,7 +258,7 @@ window.Town = (() => {
     if (!T || !player) return null;
     let best = null;
     T.folk.forEach((f, i) => {
-      if (f.away || f.pose === "lie" || (y !== null && f.y !== undefined && Math.abs(f.y - y) > 1.2)) return;
+      if (f.away || f.busy || f.pose === "lie" || (y !== null && f.y !== undefined && Math.abs(f.y - y) > 1.2)) return;
       const dx = f.x - player[0], dz = f.z - player[1], d = Math.hypot(dx, dz);
       if (d > (OVER_BAR.has(f.spot) ? reach + 0.8 : reach)) return;
       const off = d > 0.4 ? Math.abs(wrap(yawOf(dx, dz) - yaw)) : 0, score = d * (1 + 2 * off); // (at a full bar: the one faced, not the one beside)
