@@ -4,11 +4,11 @@
 // what they say (talk.js) and what there is to look at and overhear
 // (tale.js).
 //
-// Its stories. **Two names on the slate**: Eneko fights to clear his sister
+// Its stories. **Two names on the slate**: Ander fights to clear his sister
 // Zurin's debt; Oyan to clear his own. Zurin loads the guns, and has filed
 // the pin of Oyan's first round. Keep quiet (duelDud: Oyan dies), tell Vesk
-// (duelTold: Eneko does), or have the thing settled as the lane was built
-// to settle it, with the ball: Olin knows the rule (courtRule), Katalin
+// (duelTold: Ander does), or have the thing settled as the lane was built
+// to settle it, with the ball: Olin knows the rule (courtRule), Miren
 // will take money on it (oddsBall), and then Vesk may be asked (duelBall).
 // It is always tomorrow night until one of them is chosen; the next morning
 // shows which (`...Day`, tale.js).
@@ -92,7 +92,7 @@
     { name: "keeper-gallery-smith", form: 0, outfit: "peasant", dye: "russet", trim: "linen", kit: "dyed", day: [[0, "galBunk3"], [6.2, "galEat2"], [7, "galBench"], [11.2, "galTest"], [12, "galBench"], [13, "galEat2"], [13.8, "galBench"], [18, "galStove"], [20.8, "galBench"], [23.4, "galBunk3"]] },
     { name: "keeper-gallery-loader", form: 1, outfit: "peasant", dye: "weld", trim: "woad", kit: "dyed", day: [[0, "galDoorway"], [2.4, "galLoft1"], [8, "galLoad"], [13, "galEat4"], [13.8, "galLoad"], [18.2, "galVisitW"], [19.6, "galLoad"], [22.4, "galDoorway"]],
       turns: [["duelToldDay", [[0, "galVigil"], [3, "galLoft1"], [9, "galGrave"], [12, "galLoad"], [22, "galVigil"]]], ["duelBallDay", [[0, "galLoft1"], [8, "galEat4"], [9, "galLoad"], [12.4, "galEat4"], [13.2, "galRing"], [16.4, "galBalc"], [18, "galLoad"], [22.6, "galLoft1"]]]] },
-    { name: "keeper-gallery-eneko", form: 0, outfit: "peasant", dye: "madder", trim: "weld", day: [[0, "galWaitW"], [1.6, "galLoft2"], [9.4, "galRoofSit"], [11.4, "galTest"], [12, "galRoofSit"], [13, "galEat3"], [14, "galCards3"], [16.4, "galWaitW"]],
+    { name: "keeper-gallery-ander", form: 0, outfit: "peasant", dye: "madder", trim: "weld", day: [[0, "galWaitW"], [1.6, "galLoft2"], [9.4, "galRoofSit"], [11.4, "galTest"], [12, "galRoofSit"], [13, "galEat3"], [14, "galCards3"], [16.4, "galWaitW"]],
       turns: [["duelToldDay", AWAY], ["duelDudDay", [[0, "galStoolB"], [3, "galLoft2"], [11, "galRail2"], [15, "galStoolB"]]], ["duelBallDay", [[0, "galLoft2"], [8.6, "galRoofSit"], [12.4, "galEat3"], [13.2, "galRing2"], [17, "galBeans"], [18.8, "galStoolB"], [22, "galLoft2"]]]] },
     { name: "keeper-gallery-oyan", form: 0, outfit: "druid", dye: "green", trim: "linen", day: [[0, "galWaitE"], [2, "galGoneN"], [10, "galDoves"], [12.8, "galEat1"], [13.1, "galDoves"], [14, "galLong1"], [16, "galWaitE"]],
       turns: [["duelDudDay", AWAY], ["duelToldDay", [[0, "galGoneN"], [9, "galGrave2"], [11, "galGoneN"]]], ["duelBallDay", [[0, "galGoneN"], [12, "galThrow"], [16.6, "galOlin2"], [18.8, "galLong1"], [21, "galGoneN"]]]] },
@@ -161,7 +161,7 @@
           { say: "Put me in the lane.", to: "lane", if: "mindCruel" },
           { say: "Who do I fight?", to: "who" },
           { say: "Oyan's first round is a dud. The pin's filed.", to: "dud", if: "dudKnown", unless: SET },
-          { say: "Settle Eneko and Oyan with the ball instead.", to: "ball", if: "courtRule", unless: SET },
+          { say: "Settle Ander and Oyan with the ball instead.", to: "ball", if: "courtRule", unless: SET },
           { say: "Is the ring on the wall for sale?", to: "ring", if: "ringLetter" },
           { say: "What do I get?", to: "get" },
           { say: "Is this allowed?", to: "law" },
@@ -186,7 +186,7 @@
           { say: "Good night.", end: true } ] },
         wrong: { say: "Maybe you did. Go and look again. I'm at the table till it's light.", choices: [ BYE ] },
         ball: { say: "Olin's been at you. The ball! There's a rule, I know there's a rule, he's told me the rule every winter for twenty years. The crews paid to see a death. Who's going to pay to watch two men fall over a ball?", when: [
-          ["oddsBall", "Katalin says she'll take money on it? Katalin does? ... She's not wrong about money. She's wrong about everything else. Both their debts stand on it, mind. Whoever loses still owes. And if nobody comes, I'll have two men in the lane and a table full of guns."],
+          ["oddsBall", "Miren says she'll take money on it? Miren does? ... She's not wrong about money. She's wrong about everything else. Both their debts stand on it, mind. Whoever loses still owes. And if nobody comes, I'll have two men in the lane and a table full of guns."],
         ], choices: [
           { say: "Tomorrow night, then. The ball.", to: "balled", if: "oddsBall", set: "duelBall" },
           { say: "I'll find somebody who'd pay.", to: "pay", unless: "oddsBall" },
@@ -267,12 +267,12 @@
           { say: "What do you owe?", to: "owe" },
           { say: "What will you do now?", to: "now", if: DONE[2] },
           BYE ] },
-        tray: { say: "The left's Eneko's. The right's Oyan's. For tomorrow night. It's always done the day before, so nobody can say it was done in a hurry. Would you mind not touching it?", choices: [ BYE ] },
+        tray: { say: "The left's Ander's. The right's Oyan's. For tomorrow night. It's always done the day before, so nobody can say it was done in a hurry. Would you mind not touching it?", choices: [ BYE ] },
         clicks: { say: "He's deaf. He hears clicks in his soup. ... I was trying something. It was a bad batch. They're all counted, you can see they're all counted. Please don't stand so close to the tray.", choices: [ BYE ] },
         brother: { say: "It's my debt. Four winters of rent, and my mother's cough. He came down here and said, put me up for it, and they put him up for it, and he told me at supper. He'd already eaten his. He said, don't let yours get cold.", choices: [
           { say: "Is he any good?", to: "good" }, BYE ] },
         good: { say: "He's lovely. He can't hit a wall. He thinks nobody knows. He says he's saving the shot for the night. ... Oyan can shoot. Oyan can take the head off a match.", choices: [ BYE ] },
-        filed: { say: "Shut the door. ... Only the first. It'll click, and Eneko will be running, he's fast, and by the time... It's one click. Oyan's a stranger. He's a nice man. He gave me an egg. I've got one brother.", set: "dudKnown", choices: [
+        filed: { say: "Shut the door. ... Only the first. It'll click, and Ander will be running, he's fast, and by the time... It's one click. Oyan's a stranger. He's a nice man. He gave me an egg. I've got one brother.", set: "dudKnown", choices: [
           { say: "I haven't seen anything.", to: "quiet", set: "duelDud" },
           { say: "I can't keep that to myself.", to: "tell" },
           { say: "There has to be another way.", to: "way" } ] },
@@ -282,31 +282,31 @@
           { say: "I'm sorry.", end: true } ] },
         way: { say: "Find me one. I've been round and round it. There's an old man lives under the floor who says the lane was never built for this. He says it to everyone. He says it to the wall. Down the back stair, if you want to hear it too.", set: "olinHint", choices: [ BYE ] },
         owe: { say: "Eleven silver, it was. It's nineteen now. It's thirty with the coffin. They put the coffin on first, so it's there. Mattin says that's just how it's done.", when: [
-          ["duelBallDay", "Nothing. Katalin turned the page over to show me. It's only blank on the back, there's nothing special about it. I asked if I could have it."],
+          ["duelBallDay", "Nothing. Miren turned the page over to show me. It's only blank on the back, there's nothing special about it. I asked if I could have it."],
           ["duelToldDay", "Nothing. It clears if he fights. It doesn't say he has to win. I read it all the way down, after."],
           ["duelDudDay", "Nothing. It's cleared. He won. He bought me a drink, and we sat there with them."],
         ], choices: [ BYE ] },
         now: { say: "Load. Somebody's got to, and I'm good. And they asked for the ball again, one night in the week. I've told Vesk I'll count the crowd in and I'll count their coats out.", choices: [ BYE ] },
       },
     },
-    "keeper-gallery-eneko": {
-      name: "Eneko, on the slate",
+    "keeper-gallery-ander": {
+      name: "Ander, on the slate",
       start: "hi",
       nodes: {
-        hi: { say: "Hello! Is that... no, sorry, I thought you were somebody. Come in, sit down, mind the bucket. Did you see my name? It's the top one. She does a lovely E.", when: [
+        hi: { say: "Hello! Is that... no, sorry, I thought you were somebody. Come in, sit down, mind the bucket. Did you see my name? It's the top one. She does a lovely A.", when: [
           ["duelBallDay", "There's a bird on that chimney. Did you know about the birds? You can see each one. And there's writing on everything. Nobody ever told me there was this much writing."],
           ["duelDudDay", "People keep shaking my hand. I didn't do anything. It clicked, and he just stood there, he looked so puzzled. I think he said a name. I was six feet off by then. That's when I could see him."],
         ], choices: [
           { say: "Are you frightened?", to: "afraid", unless: SET },
           { say: "Can you shoot?", to: "shoot", unless: SET },
-          { say: "Read me what's on that wall.", to: "read", if: "enekoShoot", unless: SET },
+          { say: "Read me what's on that wall.", to: "read", if: "anderShoot", unless: SET },
           { say: "Your sister loads the guns.", to: "sister", unless: SET },
           { say: "What was the name he said?", to: "name", if: DONE[0] },
           { say: "How did the match go?", to: "match", if: DONE[2] },
           BYE ] },
         afraid: { say: "I've been sick in the bucket. That's just supper. I'm not frightened of the fellow. I'm frightened of the stand. All those people, and I'll walk out there and bow to the wrong end.", choices: [ BYE ] },
-        shoot: { say: "I'm saving it. You don't want to go using it all up in practice. I had a go at Unax's barrel this morning. It's a very good barrel. There's not a mark on it.", set: "enekoShoot", choices: [ BYE ] },
-        read: { say: "It says... it's some sort of a list. ... All right. There's a wall. Is it that wall? Don't tell Zurin. I can see about as far as my own boots. It's fine! They'll give us a minute, and I'll run at him till he gets clear.", set: "enekoBlind", choices: [
+        shoot: { say: "I'm saving it. You don't want to go using it all up in practice. I had a go at Unax's barrel this morning. It's a very good barrel. There's not a mark on it.", set: "anderShoot", choices: [ BYE ] },
+        read: { say: "It says... it's some sort of a list. ... All right. There's a wall. Is it that wall? Don't tell Zurin. I can see about as far as my own boots. It's fine! They'll give us a minute, and I'll run at him till he gets clear.", set: "anderBlind", choices: [
           { say: "Oyan can take the head off a match.", to: "match2" }, BYE ] },
         match2: { say: "Can he? Good for him. Well, it's got to be somebody who's good, hasn't it? It'd be horrible if it was somebody who wasn't.", choices: [ BYE ] },
         sister: { say: "She does. So it's all been counted by somebody who likes me. Not many people walk out there and can say that.", choices: [ BYE ] },
@@ -326,7 +326,7 @@
         ], set: "oyanMet", choices: [
           { say: "Who's Clover?", to: "hens", unless: DONE[2] },
           { say: "What do you owe?", to: "owe", unless: DONE },
-          { say: "What do you think of Eneko?", to: "eneko", unless: SET },
+          { say: "What do you think of Ander?", to: "ander", unless: SET },
           { say: "Would you settle it another way, if you could?", to: "way", if: "courtRule", unless: SET },
           { say: "How did it feel?", to: "feel", if: DONE[2] },
           BYE ] },
@@ -334,7 +334,7 @@
           { say: "Does she know you're here?", to: "daughter" }, BYE ] },
         daughter: { say: "She thinks I'm night watchman at a mill. She asked me what they mill. I said, 'oh, corn.' She said, 'at night?'", choices: [ BYE ] },
         owe: { say: "A cart, and a horse, and a man's leg. It was icy. I've had four walks down that lane to clear it and this makes five. I'm good at it. Isn't that a thing to find out. Forty years old, and I find out what I'm good at.", choices: [ BYE ] },
-        eneko: { say: "He came and shook my hand. He shook it a bit to the left of where it was. I thought, oh no. ... He's through that wall. There's a knot out of it. We wished each other good luck through it, and then neither of us knew how to stop.", choices: [
+        ander: { say: "He came and shook my hand. He shook it a bit to the left of where it was. I thought, oh no. ... He's through that wall. There's a knot out of it. We wished each other good luck through it, and then neither of us knew how to stop.", choices: [
           { say: "Could you miss him?", to: "miss" }, BYE ] },
         miss: { say: "Then it goes again the next night, and the next. They've paid, you see. I've thought about it a good deal. I've thought about it by lamplight and I've thought about it with the hens.", choices: [ BYE ] },
         way: { say: "The ball? With the old man? I played it in the street, with a cabbage. We all did. ... I'd fall over. I'd fall over in front of two hundred people. I'd love to.", choices: [ BYE ] },
@@ -342,18 +342,18 @@
       },
     },
     "keeper-gallery-book": {
-      name: "Katalin, who keeps the book",
+      name: "Miren, who keeps the book",
       start: "hi",
       nodes: {
-        hi: { say: "Evens on Oyan, nines on Eneko, a hundred on neither. I don't take buttons, I don't take teeth, and I don't take 'I'll see you right.' What are you after?", when: [
+        hi: { say: "Evens on Oyan, nines on Ander, a hundred on neither. I don't take buttons, I don't take teeth, and I don't take 'I'll see you right.' What are you after?", when: [
           ["duelBallDay", "I paid out at a thousand to one. One woman. She'd put a copper on it 'to be kind.' I counted it out to her and my hand shook, and I've never been so happy. Next week it's nine hundreds."],
-          ["duelToldDay", "Book's shut for an hour. I'd nines on Eneko and nobody'd taken it. Not one. I've never minded a clean sheet before."],
+          ["duelToldDay", "Book's shut for an hour. I'd nines on Ander and nobody'd taken it. Not one. I've never minded a clean sheet before."],
           ["duelDudDay", "Nines came in. Eleven people had it. They were very loud. ... I've written 'misfire' in the margin. I write small, in the margin."],
         ], choices: [
           { say: "Can I bet?", to: "bet" },
           { say: "What about odds on the old ball game?", to: "ball", if: ["courtRule"], unless: ["oddsBall", ...SET] },
           { say: "How do you make the odds?", to: "odds" },
-          { say: "Eneko can't see past his own boots.", to: "blind", if: "enekoBlind", unless: SET },
+          { say: "Ander can't see past his own boots.", to: "blind", if: "anderBlind", unless: SET },
           { say: "Whose are the pictures along the wall?", to: "faces" },
           BYE ] },
         bet: { say: "Not you. You might walk in the lane, and then where would I be? I don't take money off people who might be the horse.", choices: [ BYE ] },
@@ -373,7 +373,7 @@
       start: "hi",
       nodes: {
         hi: { say: "What'll it be? There's ale, and there's the other thing, and you don't want the other thing. There's a pot on upstairs if you've not eaten.", when: [
-          ["duelBallDay", "What'll it be? It's all on Katalin's lady today. The one with the thousand. She came in, ordered for everybody, and went and hid in the yard."],
+          ["duelBallDay", "What'll it be? It's all on Miren's lady today. The one with the thousand. She came in, ordered for everybody, and went and hid in the yard."],
           ["duelToldDay", "What'll it be? I'm keeping it quiet in here. His sister's just through there, and you can hear a laugh through that wall."],
         ], choices: [
           { say: "Ale.", to: "ale", give: "ale" },
@@ -548,10 +548,10 @@
         b: { say: "Because one night it'll be a leg. I'm very good on legs.", choices: [ BYE ] } },
     },
     // ---- what can be looked at
-    "thing-gal-slate": { name: "The slate", start: "hi", nodes: { hi: { say: "ENEKO. OYAN. Chalk, big, gone over twice. Tallies beside each. Under them the night's small business, rubbed out and written on so many times that the black has gone grey, and under the grey, if you tilt your head, other names, dozens deep.", when: [
-      ["duelBallDay", "ENEKO. OYAN. Somebody's drawn a ring round the two of them. Under it, in Katalin's small hand: 1000 : 1. PAID."],
-      ["duelToldDay", "ENEKO. OYAN. Nobody's wiped the top one. There's a clean patch under it where somebody started to, and stopped."],
-      ["duelDudDay", "ENEKO. OYAN. The second one's been struck through with a ruler."],
+    "thing-gal-slate": { name: "The slate", start: "hi", nodes: { hi: { say: "ANDER. OYAN. Chalk, big, gone over twice. Tallies beside each. Under them the night's small business, rubbed out and written on so many times that the black has gone grey, and under the grey, if you tilt your head, other names, dozens deep.", when: [
+      ["duelBallDay", "ANDER. OYAN. Somebody's drawn a ring round the two of them. Under it, in Miren's small hand: 1000 : 1. PAID."],
+      ["duelToldDay", "ANDER. OYAN. Nobody's wiped the top one. There's a clean patch under it where somebody started to, and stopped."],
+      ["duelDudDay", "ANDER. OYAN. The second one's been struck through with a ruler."],
     ], choices: [ { say: "Read the names underneath.", to: "under" }, CLOSE ] },
       under: { say: "Tuesday. Tuesday. A man called Ott. Tuesday. Somebody has spelt a name wrong and the next hand has kept it wrong. Near the bottom, faint and very neat, the first of all: VESK, and a stroke through it, and then the stroke rubbed out.", choices: [ CLOSE ] } } },
     "thing-gal-tray": { name: "The loader's table", start: "hi", nodes: { hi: { say: "Two trays, five rounds in each, set out on green cloth like silver. A card on the left says E, and one on the right says O. Between them, a very small file.", when: [
@@ -589,7 +589,7 @@
       { say: "Turn it on the Tower.", to: "tower" }, CLOSE ] },
       tower: { say: "Windows. A great many, all lit, all the same yellow. In one a woman's doing her hair. In the next one up a woman's doing her hair. You take your eye away and wipe the glass, and look again, and somebody's drawn the curtain.", choices: [ CLOSE ] } } },
     "thing-gal-graves": { name: "The ones nobody fetched", start: "hi", nodes: { hi: { say: "Low heaps, a board at the head of each. Some have a hat on, some have boots. 'Ott.' 'A singer.' 'Tuesday.' 'Tuesday.' 'Tuesday.' On every Tuesday there's a fresh marigold.", when: [
-      ["duelToldDay", "Low heaps, a board at each. The new one's by the wall that gets the sun. ENEKO. She's done a lovely E."],
+      ["duelToldDay", "Low heaps, a board at each. The new one's by the wall that gets the sun. ANDER. She's done a lovely A."],
       ["duelDudDay", "Low heaps, a board at each. On the new one there's an egg, and nobody's touched it, not even the birds."],
     ], choices: [ CLOSE ] } } },
     "thing-gal-cage": { name: "The book in the cage", start: "hi", nodes: { hi: { say: "Open, upside down to you, through the bars. Figures so small and even they look like stitching. In the margin of some lines, one word, smaller still: 'misfire.' 'Misfire.' There are more of those than Unax would like.", choices: [ CLOSE ] } } },
@@ -600,7 +600,7 @@
     "keeper-gallery-bar": { shaken: "Water. Here. In the big one.", hollow: "You've been in the lane already, then. I'll get you the big one.", cruel: "You pay first." },
     "keeper-gallery-olin": { shaken: "You're all of a shake. Hold the ball. Go on, both arms. There.", cruel: "Not in here. Whatever that is, you leave it at the top of the stair." } });
 
-  const V = ["keeper-gallery", "Vesk"], GAN = ["keeper-gallery-guard", "Ganix"], SOR = ["keeper-gallery-night", "Sorne"], UNA = ["keeper-gallery-smith", "Unax"], ZUR = ["keeper-gallery-loader", "Zurin"], ENE = ["keeper-gallery-eneko", "Eneko"], OYA = ["keeper-gallery-oyan", "Oyan"], KAT = ["keeper-gallery-book", "Katalin"], GAR = ["keeper-gallery-left", "Garbi"], ARA = ["keeper-gallery-wash", "Arantza"], OLI = ["keeper-gallery-olin", "Olin"], WID = ["keeper-gallery-widow", "A woman"], GEN = ["keeper-gallery-gent", "A gentleman"];
+  const V = ["keeper-gallery", "Vesk"], GAN = ["keeper-gallery-guard", "Ganix"], SOR = ["keeper-gallery-night", "Sorne"], UNA = ["keeper-gallery-smith", "Unax"], ZUR = ["keeper-gallery-loader", "Zurin"], ENE = ["keeper-gallery-ander", "Ander"], OYA = ["keeper-gallery-oyan", "Oyan"], KAT = ["keeper-gallery-book", "Miren"], GAR = ["keeper-gallery-left", "Garbi"], ARA = ["keeper-gallery-wash", "Arantza"], OLI = ["keeper-gallery-olin", "Olin"], WID = ["keeper-gallery-widow", "A woman"], GEN = ["keeper-gallery-gent", "A gentleman"];
   const DRINK = ["galStoolA", "A man at the bar"], CROWD = ["galRowB", "A woman on the stand"], CROWD2 = ["galRowA", "The man beside her"], BARM = ["keeper-gallery-bar", "Mattin"];
   window.Tale.add({
     things: [
@@ -624,9 +624,9 @@
     ],
     heard: [
       { id: "gal-coat", who: [OYA, OLI], if: "duelBallDay", lines: [[0, "Like this?"], [1, "Lower. From the hip. You're not opening a door."], [0, "It hurts."], [1, "It's supposed to hurt! It's instead of dying!"]] },
-      { id: "gal-bird", who: [ENE, ZUR], if: "duelBallDay", lines: [[0, "What's that?"], [1, "That's a ladder, Eneko."], [0, "It's got all the rungs on!"]] },
+      { id: "gal-bird", who: [ENE, ZUR], if: "duelBallDay", lines: [[0, "What's that?"], [1, "That's a ladder, Ander."], [0, "It's got all the rungs on!"]] },
       { id: "gal-lamp", who: [ZUR, ARA], if: "duelToldDay", lines: [[1, "You can go up, if you want. I'll sit with him."], [0, "He doesn't like the dark. He can't see in it."], [1, "Then we'll leave the lamp."]] },
-      { id: "gal-supper", who: [ZUR, ENE], unless: SET, lines: [[0, "Eat it."], [1, "I am eating it."], [0, "That's the candle, Eneko."], [1, "... It's a very good candle."]] },
+      { id: "gal-supper", who: [ZUR, ENE], unless: SET, lines: [[0, "Eat it."], [1, "I am eating it."], [0, "That's the candle, Ander."], [1, "... It's a very good candle."]] },
       { id: "gal-wall", who: [ENE, ZUR], unless: SET, lines: [[1, "If it clicks. If his clicks. You run at him."], [0, "Why would it click?"], [1, "They do sometimes. You just run."], [0, "I was going to run at him anyway. I thought I'd shake his hand."]] },
       { id: "gal-boots", who: [WID, GAR], unless: "bootsGiven", lines: [[0, "Brown. Red on the left."], [1, "And have you a name for me?"], [0, "... I'll come back tomorrow."], [1, "I'll be here, love."]] },
       { id: "gal-ring", who: [V, GEN], unless: SET, set: "ringLetter", lines: [[1, "My men could have it down by Friday. You'd hardly know."], [0, "I'd know."], [1, "It's a stone with a hole in it."], [0, "So's my roof. I'll write to you."]] },

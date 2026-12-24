@@ -130,7 +130,7 @@ def lines(b, a0, a1, y0, y1, o, n, m="dark", tall=0.012):
 
 
 FONT = {"E": "###/#../##./#../###", "N": "#..#/##.#/#.##/#..#/#..#", "K": "#..#/#.#./##../#.#./#..#", "O": ".##./#..#/#..#/#..#/.##.",
-        "Y": "#.#/#.#/.#./.#./.#.", "A": ".##./#..#/####/#..#/#..#"}
+        "Y": "#.#/#.#/.#./.#./.#.", "A": ".##./#..#/####/#..#/#..#", "D": "###./#..#/#..#/#..#/###.", "R": "###./#..#/###./#.#./#..#"}
 
 
 def word(b, text, a, y, q, o, m, way=-1):
@@ -706,7 +706,7 @@ for (a0, a1, y0, y1) in ((-1.4, 1.4, 0.92, 1.0), (-1.4, 1.4, 2.75, 2.85), (-1.4,
 t.box("oak", -1.3, 1.3, 0.9, 0.93, 0, 0.14)
 tb = lambda m, a0, a1, y0, y1, o0, o1: t.box(m, a0, a1, y0, y1, o0, o1)
 chalk = lambda m, a0, a1, y0, y1, o0, o1: t.box(m, a0, a1, y0, y1, o0, o1)
-for y, who, n in ((2.42, "ENEKO", 9), (2.02, "OYAN", 5)):  # two names, big, and what's on each
+for y, who, n in ((2.42, "ANDER", 9), (2.02, "OYAN", 5)):  # two names, big, and what's on each
     word(chalk, who, 1.12, y, 0.036, 0.03, "wax")
     tally(lambda m, a0, a1, y0, y1, o0, o1: t.box(m, a0, a1, y0, y1, 0.03 + o0, 0.03 + o1), -0.95, y + 0.06, n)
 t.box("wax", -1.12, 1.1, 2.33, 2.34, 0.03, 0.035)
@@ -1098,7 +1098,7 @@ for k in range(7):
     t.box("fresco-red", a + 0.035, a + 0.055, y + 0.085, y + 0.1, 0, 0.005)
     t.box("dark", a - 0.07, a - 0.045, y + 0.03, y + 0.075, 0, 0.004)
     t.box("dark", a - 0.01, a - 0.005, y - 0.03, y, 0, 0.004)
-t = At(-158.47, F1, -224.2, "e")                              # Eneko's coat, the good one
+t = At(-158.47, F1, -224.2, "e")                              # Ander's coat, the good one
 pegs(t, 0.9, ["cloak", "hat"])
 
 # ---- Vesk's office
@@ -1303,7 +1303,7 @@ box("iron", -169.47, F1 + 2.05, -237.46, -169.43, F1 + 2.2, -237.42)
 box("linen", -169.457, F1 + 1.05, -237.447, -169.443, F1 + 1.62, -237.433)
 for q, x in enumerate((-184.2, -158.6)):                                     # over the rail, to be read from the lane
     box("boards", x - 0.8, F1 + 0.2, D0 + 0.0, x + 0.8, F1 + 0.85, D0 + 0.03)
-    word(lambda m, a0, a1, y0, y1, o0, o1: box(m, x - a1, y0, D0 - o1, x - a0, y1, D0 - o0), ("ENEKO", "OYAN")[q], -0.62 + q * 0.13, F1 + 0.36, 0.045, 0, "limewash", 1)
+    word(lambda m, a0, a1, y0, y1, o0, o1: box(m, x - a1, y0, D0 - o1, x - a0, y1, D0 - o0), ("ANDER", "OYAN")[q], -0.62 + q * 0.13, F1 + 0.36, 0.045, 0, "limewash", 1)
 b = on("x", Z0, -1)                                                          # the house's back wall, as the crowd has it
 for a in (-165.2, -160.4, -159.4, -146.8):
     bill(b, a, F1 + 1.2, hot=R.random() < 0.5)
