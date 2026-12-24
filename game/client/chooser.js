@@ -3,7 +3,9 @@
 // `life 0`) and after `R` (a fresh start: today's way on from a death,
 // "YOU DIED — press R"), four flat blue screens, one at a time (`step`):
 //
-//   "title": CLASH and a New Game button (Enter);
+//   "title": CLASH and a New Game button (Enter), in the open sky right of
+//            the Tower seen from far off (Title; the plain blue where it
+//            can't be drawn, and on the range and the meadow);
 //   "body":  the slight man and the slight woman, side by side (←/→ or A D
 //            move, 1/2 or Enter choose, or click one);
 //   "look":  (body cosmetics) the chosen body from the front and the back,
@@ -47,6 +49,8 @@
 //     place of the body's where they meet, lit by their open sides
 //   Chooser.toMatch(s, guns, form, kit): an open screen put at a match's
 //     kits (the town's Usher); back from there, key gives { cancel: true }
+//   Chooser.covers(s) → whether the title's picture hides the world (nothing
+//     of it need be drawn)
 //   Chooser.mount(s, { onStart, onCancel }) / Chooser.draw(s) / Chooser.setOpen(s,
 //     open): the DOM screens (browser only)
 window.Chooser = (() => {
@@ -65,6 +69,7 @@ window.Chooser = (() => {
   const ARMOURS = ["power armour", "tactical", "tactical-urban", "tactical-arctic", "response-swat", "response-gasmask", "response-ranger", "response-cap",
     "powered-scout", "powered-marine", "powered-heavy", "powered-recon", "powered-medic", "powered-engineer", "powered-vanguard", "powered-salvage", "visor-rig"];
   const create = () => ({ open: false, step: "title", dm: false, guns: false, armour: 0, gunKits: new Set(), offKits: new Set(), name: "", bodies: [], sel: 0, kit: 0, kits: KITS.slice(), looks: new Map(), groom: null, lookRow: 0, asked: false, dom: null, drawn: false, views: new Map() });
+  const covers = (s) => !!(s.open && s.picture);
   const formOf = (b) => (b && b.form === 1 ? 1 : 0);
 
   function lineup(s, bodies) {
@@ -329,7 +334,7 @@ window.Chooser = (() => {
     return out;
   }
 
-  const api = { create, lineup, body, kits, kitsOffered, look, offered, ready, chosen, key, back, toMatch, chooseLine, startLines, kitName, project, groomed, lookCode, stepLook, rollLook, armourName, armourOutfit, armourOf, stepArmour, KITS, STEPS, LOOK_ROWS, ARMOURS };
+  const api = { create, lineup, body, kits, kitsOffered, look, offered, ready, chosen, key, back, toMatch, chooseLine, startLines, kitName, project, groomed, lookCode, stepLook, rollLook, armourName, armourOutfit, armourOf, stepArmour, covers, KITS, STEPS, LOOK_ROWS, ARMOURS };
   if (typeof document === "undefined") return api;
 
   // (the sound pass, slice 6) the interface layer's sound `n` (Sound.ui),
@@ -535,15 +540,46 @@ window.Chooser = (() => {
     armour: "← → a kit · ↑ ↓ its armour · a number or Enter to choose · Esc: back",
     start: "Enter: start · Esc: back",
   };
+  // The title's picture put up on its step and taken down off it (Title).
+  function pictured(s) {
+    const d = s.dom, want = s.open && s.step === "title" && !s.range && !s.meadow && !!window.Title;
+    if (want && !s.picture && !s.unpictured) {
+      s.picture = window.Title.show(d.root);
+      s.unpictured = !s.picture; // (not tried again)
+    } else if (!want && s.picture) { window.Title.hide(s.picture); s.picture = null; d.root.style.background = BLUE; }
+    const on = !!s.picture;
+    d.root.style.alignItems = on ? "flex-start" : "center";
+    d.root.style.paddingBottom = on ? "3vh" : "";
+    d.root.style.paddingLeft = "";
+    d.hint.style.textAlign = on ? "right" : "center";
+    d.hint.style.right = on ? "20px" : "0";
+    d.hint.style.opacity = on ? "0.8" : "0.6";
+    d.root.style.boxSizing = "border-box";
+    d.root.style.textShadow = on ? "0 1px 30px rgba(14,20,40,0.35)" : "";
+  }
+  // The words fitted to the open sky between the Tower and the window's
+  // right edge, in its middle.
+  function inTheSky(s) {
+    const d = s.dom, w = window.innerWidth, left = window.Title.shot(w, window.innerHeight).left * w, room = w - left - Math.min(60, w * 0.04);
+    let px = Math.min(170, 0.18 * window.innerHeight);
+    const size = (v) => { d.heading.style.fontSize = `${v}px`; return d.heading.getBoundingClientRect().width; };
+    let wide = size(px);
+    if (wide > room) wide = size((px *= (room / wide) * 0.99));
+    d.heading.style.marginBottom = `${Math.round(Math.max(14, px * 0.2))}px`;
+    d.root.style.paddingLeft = `${Math.round(left + (room - wide) * 0.45)}px`;
+    d.action.style.marginLeft = `${Math.round(px * 0.05)}px`; // (under the C's own edge)
+  }
   function draw(s) {
     const d = s.dom;
-    if (!d || !s.open) return;
+    if (!d) return;
+    pictured(s);
+    if (!s.open) return;
     const figs = figures(s);
     if (d.step !== s.step || d.cols.length !== figs.length) { columns(s, figs); d.step = s.step; s.drawn = false; }
     const title = s.step === "title";
     d.heading.textContent = s.dm && s.step === "start" ? (s.guns ? "Shellshock" : "Deathmatch") : HEADINGS[s.step];
     d.heading.style.cssText = title
-      ? "font-size:min(22vw,150px);font-weight:700;letter-spacing:0.06em;line-height:1;margin-bottom:28px;"
+      ? "white-space:nowrap;font-size:min(22vw,150px);font-weight:700;letter-spacing:0.06em;line-height:1;margin-bottom:28px;"
       : "font-size:34px;font-weight:600;margin-bottom:26px;";
     d.backButton.style.display = title ? "none" : "";
     d.titleLink.style.display = title || s.trip ? "none" : "";
@@ -590,6 +626,8 @@ window.Chooser = (() => {
     if (s.range && title) d.heading.textContent = "THE RANGE";
     if (s.meadow && title) d.heading.textContent = "THE MEADOW";
     if (s.tower && title) d.heading.textContent = "THE TOWER";
+    d.action.style.marginLeft = "";
+    if (s.picture) inTheSky(s);
   }
 
   function setOpen(s, open, origins) {
@@ -602,7 +640,7 @@ window.Chooser = (() => {
     if (s.open) {
       if (document.pointerLockElement && document.exitPointerLock) document.exitPointerLock();
       draw(s);
-    }
+    } else pictured(s);
   }
 
   return { ...api, mount, draw, setOpen };
