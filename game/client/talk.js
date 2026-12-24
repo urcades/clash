@@ -15,6 +15,9 @@
 // names something the page then does (main.js talkGo): it is left in the
 // talk's `go` and the talk ends. A choice's `wear` is part of a look (Groom's
 // fields: outfit, dye, ...) the page puts on the player, the talk going on.
+// A `say` (a node's, a `when`'s, a choice's) or a choice's `to` may also be
+// a function of the flags, for what cannot be written down beforehand (what
+// is said of you, regard.js; the throw of a die, dice.js).
 //
 //   Talk.scriptFor(folk) → the script's key for one of the town's folk
 //     (Town: a keeper by its anchor's name, the rest by kind and seed)
@@ -58,13 +61,25 @@ window.Talk = (() => {
           { say: "Bread.", to: "served", give: "bread" },
           { say: "Nothing, thanks.", to: "hi" } ] },
         served: { say: "Take it to the fire, love, and eat it while it argues with you.", choices: [ BYE ] },
-        stay: { say: "Room or bunk? A room's quiet. A bunk's company.", choices: [
-          { say: "A room.", to: "room", set: ["innBed", "innRoom"] },
+        stay: { say: "Room or bunk? A room's quiet. A bunk's company.", when: [
+          ["cold-inn", "I've a bunk. I've rooms as well, and I'm not giving you one, and I think you know why."],
+          ["warm-inn", "You'll have the good room. I've put a brick in the bed already. I do it when I hear your boots."],
+        ], choices: [
+          { say: "A room.", to: "room", set: ["innBed", "innRoom"], unless: "cold-inn" },
           { say: "A bunk will do.", to: "bunk", set: ["innBunk", "innRoom"] },
           { say: "Not tonight.", to: "hi" } ] },
         room: { say: "The third, then. First floor, end of the passage. Lie down when you like, I'll not let anyone up after you.", choices: [ BYE ] },
         bunk: { say: "Off the stairs, first floor. Take a low one. Somebody'll snore. It might be you.", choices: [ BYE ] },
-        news: { say: "The bell in the gate rang twice last week. Nobody pulled it. Wardens say the wind. Wardens say a lot of things.", choices: [
+        news: { say: "The bell in the gate rang twice last week. Nobody pulled it. Wardens say the wind. Wardens say a lot of things.", when: [
+          ["knows-inn-killedwarden", "There's a Warden dead. They've turned my kitchen over for a knife, and it's a kitchen. ... And the bell in the gate rang twice last week."],
+          ["knows-inn-killed", "There's been somebody killed in the street. In the street! Nobody's gone up from it, either. They just stopped. ... And the bell rang twice last week, and nobody pulled it."],
+          ["knows-inn-rolltold", "They've read the healer's roll out. With the ages. I've never heard this room so quiet, and I've had it full of drowned men. ... The bell rang twice last week. I'd thought that was the news."],
+          ["knows-inn-fetched", "They took somebody out of the healer's in a chair. I don't know who. I know she'd her own hair. ... And the bell rang twice last week."],
+          ["knows-inn-strip", "They've had word at the outfitter's! He's alive, he's married, he's thirty-eight across the shoulder. I don't know when I last had news I could say out loud. ... Oh, and the bell rang twice."],
+          ["knows-inn-blade", "The smith's girl has cut her own mark in something. He's pretending he hasn't seen it. He's told everyone he hasn't seen it. ... And the bell in the gate rang twice last week."],
+          ["skySnow", "Snow. That's the news. There was a winter it lay on the ninth step for a month and there was one line of footprints, coming down, and they stopped at the third. ... And the bell rang twice last week."],
+          ["skyWet", "It's raining, and the whole quay's in here saying so. ... And the bell in the gate rang twice last week. Nobody pulled it."],
+        ], choices: [
           { say: "What does the bell mean?", to: "bell" },
           { say: "Something else.", to: "hi" },
           BYE ] },
@@ -98,6 +113,40 @@ window.Talk = (() => {
           { say: "Here. Put it back.", to: "back", set: ["pageWenna", "pageGiven"], drop: "pageHeld" },
           { say: "Then I'll ask her.", end: true } ] },
         back: { say: "There. That's that. I'll tell the scholar it was mice, and I'll tell him to his face, and he can take his ruler home.", choices: [ BYE ] },
+      },
+    },
+    // (in only while it rains or snows: inn.js)
+    "keeper-inn-drover": {
+      name: "A drover, steaming",
+      start: "hi",
+      nodes: {
+        hi: { say: "Don't come too close, I'm mostly river. I'll go when it goes.", when: [["skySnow", "I can't feel the end of me. Either end. I'll go when it goes."]], choices: [
+          { say: "Where are you driving to?", to: "where" },
+          { say: "Is it bad out there?", to: "bad" },
+          BYE ] },
+        where: { say: "Forty geese, to the foot of the stair. They won't go past the bridge in the wet. They won't go past it in the dry either, but in the wet they've an excuse. So they're under your eaves, being rude to people.", choices: [
+          { say: "Who wants forty geese?", to: "who" },
+          BYE ] },
+        who: { say: "There's a docket. It says forty, white, and it's signed. It's the same docket my father had. I don't mean the same sort of docket.", choices: [ BYE ] },
+        bad: { say: "It's only weather. It's how quiet it gets under it. You can hear the Tower isn't wet.", when: [["skySnow", "It's up to the hock on the quay. And the ninth step's bare. I put my hand on it. I'd put my hand on it again, it's the only warm thing out there."]], choices: [
+          { say: "Hear it?", to: "hear", unless: "skySnow" },
+          BYE ] },
+        hear: { say: "Rain on stone makes a noise. You go and stand there. You'll see what I mean about the noise.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-pilgrim": {
+      name: "A pilgrim, drying out",
+      start: "hi",
+      nodes: {
+        hi: { say: "They said wait till it stops. The stair's been there a while, they said. It can wait for my stockings.", choices: [
+          { say: "Are you going up?", to: "up" },
+          { say: "Is it a good inn?", to: "inn" },
+          BYE ] },
+        up: { say: "To the ninth, and set down what I've brought, and home. That's all I ever meant. ... It's only that I've been here two hours and nobody's said 'and home' back to me.", choices: [
+          { say: "And home.", to: "home" },
+          BYE ] },
+        home: { say: "Thank you. I feel silly. Thank you.", choices: [ BYE ] },
+        inn: { say: "It's warm. There's a woman who keeps counting the loaves. And they put a lamp in the window when it rains, for whoever's still out. I thought that was for us. It's facing the wrong way.", choices: [ BYE ] },
       },
     },
     // (the way into the deathmatches, 2026-12-23: a teleporter in
@@ -145,18 +194,33 @@ window.Talk = (() => {
           { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "What do you keep in the cellar?", to: "cellar", if: "innCellar", unless: ["cellarSeen", "cellarHaskDay", "ringJoss"] },
           { say: "I've been down in your cellar.", to: "seen", if: "cellarSeen", unless: ["cellarHask", "cellarHaskDay", "ringJoss"] },
+          { say: "What are they saying about me?", to: "me" },
           { say: "Whose tab is the longest?", to: "tab" },
           { say: "What's upstairs?", to: "up" },
           { say: "This place is bigger than it looks.", to: "big" },
           BYE ] },
-        order: { say: "Stew, ale, bread. It's a short song but we know all the words.", choices: [
+        me: { say: (flags) => window.Regard.told(flags), choices: [
+          { say: "Who's saying it?", to: "whosays", if: "knows-inn" },
+          { say: "Something else.", to: "hi" },
+          BYE ] },
+        whosays: { say: "Everyone who wasn't there. Smith's people say it to the quay people, the quay people say it in here, and in here says it to the Wardens. It takes about a day to get round. It takes a week to get round right.", choices: [
+          { say: "Something else.", to: "hi" },
+          BYE ] },
+        order: { say: "Stew, ale, bread. It's a short song but we know all the words.", when: [
+          ["warm-inn", "Stew, ale, bread. And there's a pie. There isn't a pie. There's a pie for some people."],
+          ["cold-inn", "Stew, ale, bread. The stew's from the bottom of the pot."],
+        ], choices: [
+          { say: "The pie there isn't.", to: "pie", give: "pie", if: "warm-inn" },
           { say: "A bowl of the stew.", to: "served", give: "stew" },
           { say: "A mug of ale.", to: "served", give: "ale" },
           { say: "Bread.", to: "served", give: "bread" },
           { say: "Nothing, thanks.", to: "hi" } ] },
+        pie: { say: "Marta's. Eel and onion. Eat it facing the wall, or they'll all want to know what you did.", choices: [ BYE ] },
         served: { say: "There. Mind, it's hot, or it's heavy, or it's yesterday's. Sit anywhere that's empty.", choices: [ BYE ] },
-        stay: { say: "Wenna's the one for beds, but I know where the hooks are. Room or bunk?", choices: [
-          { say: "A room.", to: "room", set: ["innBed", "innRoom"] },
+        stay: { say: "Wenna's the one for beds, but I know where the hooks are. Room or bunk?", when: [
+          ["cold-inn", "The rooms are full. All of them. I know. It surprised me too. There's the bunks, where people can keep an eye on you."],
+        ], choices: [
+          { say: "A room.", to: "room", set: ["innBed", "innRoom"], unless: "cold-inn" },
           { say: "A bunk will do.", to: "bunk", set: ["innBunk", "innRoom"] },
           { say: "Not tonight.", to: "hi" } ] },
         room: { say: "Three. First floor, far end of the passage. There's a warming pan if you ask the bed nicely.", choices: [ BYE ] },
@@ -771,21 +835,6 @@ window.Talk = (() => {
         dark: { say: "Vesk lends you a gun, and you find out if you're any good with it. Bring nothing you'd miss.", choices: [ BYE ] },
       },
     },
-    "keeper-buyer": {
-      name: "Tull, who buys things",
-      start: "hi",
-      nodes: {
-        hi: { say: "Bring it down, I'll weigh it. Bronze, glass, anything with a crest on it. Especially anything with a crest on it.", choices: [
-          { say: "Why the crests?", to: "crest" },
-          { say: "What's worth the most?", to: "most" },
-          BYE ] },
-        crest: { say: "There's a gentleman pays well for them. Never comes himself. Sends a boy with a sealed note and a full purse. I don't open the note.", choices: [
-          { say: "Who is he?", to: "who" },
-          BYE ] },
-        who: { say: "If I knew, I'd charge him more. Bring me crests.", choices: [ BYE ] },
-        most: { say: "Things nobody's touched in a thousand years and that still look new. You'd be amazed how much of that comes down the stair. Gives me the shivers, honestly. Pays well, though.", choices: [ BYE ] },
-      },
-    },
     "keeper-healer": {
       name: "Sister Maelis, the healer",
       start: "hi",
@@ -962,12 +1011,13 @@ window.Talk = (() => {
     const n = S[talk.key].nodes[talk.node];
     return n.choices.filter((c) => holds(c.if, flags) && !hidden(c, flags));
   }
+  const words = (w, flags) => (typeof w === "function" ? w(flags) : w);
   function view(talk, flags) {
     const s = S[talk.key], n = s.nodes[talk.node], r = talk.remark;
     const now = (n.when || []).find(([cond]) => holds(cond, flags)), said = now ? now[1] : n.say;
-    const text = r && talk.node === s.start ? (r.shun ? r.say : `${r.say} ${said}`) : said;
+    const text = r && talk.node === s.start ? (r.shun ? r.say : `${r.say} ${words(said, flags)}`) : words(said, flags);
     const known = (s.names || []).find(([cond]) => holds(cond, flags));
-    return { name: known ? known[1] : s.name, text, choices: choicesOf(talk, flags).map((c) => c.say) };
+    return { name: known ? known[1] : s.name, text, choices: choicesOf(talk, flags).map((c) => words(c.say, flags)) };
   }
   function choose(talk, k, flags) {
     const c = choicesOf(talk, flags)[k];
@@ -982,9 +1032,10 @@ window.Talk = (() => {
     if (c.calm) talk.calm = Math.max(talk.calm || 0, c.calm);
     if (talk.remark && talk.remark.shun) return false;
     if (c.go) { talk.go = c.go; return false; }
-    if (c.end || !c.to || !S[talk.key].nodes[c.to]) return false;
-    talk.node = c.to;
-    mark(S[talk.key].nodes[c.to], flags); // (a line heard sets its flags too)
+    const to = words(c.to, flags);
+    if (c.end || !to || !S[talk.key].nodes[to]) return false;
+    talk.node = to;
+    mark(S[talk.key].nodes[to], flags); // (a line heard sets its flags too)
     return true;
   }
   // (the errand) the outfitter's parcel, left by the healer's door across

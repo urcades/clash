@@ -8,7 +8,7 @@
 // scar in it. There is one on Aldric's desk he has not sealed in eleven
 // months; the name on it is his junior clerk's. Press it (sealPressed), burn
 // the stamp (sealGone), or tell Ane (aneTold). **The roll** of the gone-up is
-// read every dusk, the steward answering "present" for each. Eneko, whom the
+// read every dusk, the steward answering "present" for each. Markel, whom the
 // roll has upstairs, came down on the ninth day, and has been the vault's
 // night man since, as Hobb. His child comes every evening to hear him
 // answered for. Sit them together (rollTwo) or have him struck out
@@ -211,7 +211,7 @@
       name: "Steward Aldric, reading the roll",
       start: "hi",
       nodes: {
-        hi: { say: "... Tilda, of Rope Lane. Present. Oswin, his brother. Present. Little Mab. Present. Eneko, the lamp-man. ... Present.", when: [
+        hi: { say: "... Tilda, of Rope Lane. Present. Oswin, his brother. Present. Little Mab. Present. Markel, the lamp-man. ... Present.", when: [
           ["hobbStruckDay", "... Oswin, his brother. Present. Little Mab. Present. ... And then there's a line. I beg your pardon. I always take a breath there. Hanne, of the Stairs. Present."],
         ], set: "rollHeard", choices: [
           { say: "Who are you answering for?", to: "who" },
@@ -291,7 +291,7 @@
         number: { say: "Oh, that's a good one. That's only seven off. The lady with the knitting is ahead of you, and Gorka's ahead of her, and he's next. He's been next for nineteen years.", choices: [ { say: "Why has it stopped?", to: "queue", unless: ROLLED }, ELSE, BYE ] },
         queue: { say: "Because of nineteen. Sixty-one thousand, two hundred and nineteen. He went in, and he asked his question, and the rule is I call the next when the last one comes out. And he never came out. He went up. A lamp-man, he was, with a little girl by the hand. I had to walk her home.", set: "queueKnown", choices: [
           { say: "What was his name?", to: "lampman" }, ELSE, BYE ] },
-        lampman: { say: "Eneko. They read him every night, about a third of the way through. Then I go home.", set: "enekoName", choices: [ BYE ] },
+        lampman: { say: "Markel. They read him every night, about a third of the way through. Then I go home.", set: "markelName", choices: [ BYE ] },
         reads: { say: "They go down the chute. And now and then, of a morning, there's one in my tray with an answer on the back. In a lovely hand. It's not the steward's, he does his sevens with a bar. I used to ask about it. Nine, there've been. I keep them in the pigeonholes.", set: "handKnown", choices: [ ELSE, BYE ] },
         petition: { say: "You don't need a number to put one in. You only need a number to be told about it. Say what it is, I'll write it, my writing's better than yours. I'm sorry, but it is, I've seen people's writing.", choices: [
           { say: "That Gorka be seen.", to: "posted", set: "petGorka" },
@@ -324,7 +324,7 @@
     },
     "keeper-hall-hobb": {
       name: "Hobb, the night man",
-      names: [["hobbStruckDay", "Eneko, the lamp-man"], ["hobbKnown", "Hobb, who is Eneko"]],
+      names: [["hobbStruckDay", "Markel, the lamp-man"], ["hobbKnown", "Hobb, who is Markel"]],
       start: "hi",
       nodes: {
         hi: { say: "Vault's shut. Well, it's open. But if anyone asks, it's shut, and you're a mouse. There's tea in the pot if you're a mouse.", when: [
@@ -334,7 +334,7 @@
         ], choices: [
           { say: "Your writing. It's on the backs of the petitions.", to: "hand", if: "handKnown", unless: "hobbHand" },
           { say: "You move your lips when they read the roll.", to: "lips", if: "rollHeard", unless: "hobbKnown" },
-          { say: "Were you a lamp-man, once?", to: "lips", if: "enekoName", unless: "hobbKnown" },
+          { say: "Were you a lamp-man, once?", to: "lips", if: "markelName", unless: "hobbKnown" },
           { say: "She knows you're here. Itziar.", to: "knows", if: ["hobbKnown", "itziarKnows"], unless: ROLLED },
           { say: "Why did you go up?", to: "why", if: "hobbKnown" },
           { say: "Do you want your name struck off?", to: "off", if: "strikeHint", unless: ROLLED },
@@ -344,7 +344,7 @@
         boxes: { say: "Everything anyone ever left. A harp. A crown made of antlers. Somebody's front door, that's jade, there, look, and the house went and the door stayed. I dust it. I knock, sometimes. It's only manners.", choices: [ ELSE, BYE ] },
         grille: { say: "The old library. I put a drop of oil in the saucers, so it isn't dark for it. Nobody told me to. The door at the end's a face, and it's got its mouth shut, and I've always felt it was being polite about something.", choices: [ ELSE, BYE ] },
         hand: { say: "Somebody has to. They come down that chute like snow. Most of them only want telling they've been heard. I do one a night. I do the oldest first, so generally they're dead, but it's nice for them. You'll not tell Usoa? She thinks it's somebody important.", set: "hobbHand", choices: [ ELSE, BYE ] },
-        lips: { say: "... Put that lamp down a bit. Eneko. That's right. I used to light the square. I'd a wife, that died, and I came up here with a ticket to ask could she have a stone, and they said no, but they'd a place for me upstairs. So up I went. And on the ninth day I got up out of the chair and came down again.", set: "hobbKnown", choices: [
+        lips: { say: "... Put that lamp down a bit. Markel. That's right. I used to light the square. I'd a wife, that died, and I came up here with a ticket to ask could she have a stone, and they said no, but they'd a place for me upstairs. So up I went. And on the ninth day I got up out of the chair and came down again.", set: "hobbKnown", choices: [
           { say: "Why?", to: "why" },
           { say: "Why not go home?", to: "home" } ] },
         why: { say: "They light the lamps up there as well. Every one, every night. And there was a fellow doing it badly. I sat and watched him do it badly for eight nights. And on the ninth I thought, I've left the child with that woman from the hatch.", choices: [ { say: "Why not go home?", to: "home", unless: ROLLED }, ELSE, BYE ] },
@@ -357,7 +357,7 @@
           { say: "Better she doesn't have to pretend.", to: "pretend" } ] },
         sit: { say: "What would I say? ... No. No, I'd not have to, would I. You don't talk during the roll.", choices: [ BYE ] },
         pretend: { say: "No. ... No, you'll be right. It's a good post.", choices: [ BYE ] },
-        off: { say: "Off? So I'd never gone? I'd have to be Eneko in the daytime. I've not got the clothes. ... You'd have to ask that lady on the front bench. I couldn't ask her. I used to do her porch.", choices: [ BYE ] },
+        off: { say: "Off? So I'd never gone? I'd have to be Markel in the daytime. I've not got the clothes. ... You'd have to ask that lady on the front bench. I couldn't ask her. I used to do her porch.", choices: [ BYE ] },
       },
     },
     "keeper-hall-itziar": {
@@ -371,7 +371,7 @@
           { say: "Is there one you come for?", to: "one" },
           { say: "There's a man by the post, behind us.", to: "post", if: "hobbKnown", unless: ROLLED },
           BYE ] },
-        one: { say: "My father. He's about a third of the way through. Eneko, the lamp-man. Then I stay for the rest, because it looks rude if you go after yours. You get to know the others. I'm very fond of Little Mab.", set: ["rollHeard", "enekoName"], choices: [
+        one: { say: "My father. He's about a third of the way through. Markel, the lamp-man. Then I stay for the rest, because it looks rude if you go after yours. You get to know the others. I'm very fond of Little Mab.", set: ["rollHeard", "markelName"], choices: [
           { say: "I'm sorry.", to: "sorry" }, BYE ] },
         sorry: { say: "Don't be. He's very well looked after. I get the feeling.", choices: [ BYE ] },
         post: { say: "Don't turn round. ... I know there is. I was seven. I'd dropped my mitten, and I went back for it, and he was standing there with it, crying, and he gave it me and said, 'mind how you go, miss.' Miss! So I thought, all right. It's a game. I'll be good at it.", set: "itziarKnows", choices: [
@@ -496,9 +496,9 @@
     // ---- what can be looked at
     "thing-hall-roll": look("The roll of the gone-up", "A book as long as a child. Name, street, and the spring they went. Every page has been turned so often that its corner is gone, and then its edge, and the names nearest the edge have been written in again further in.", { hi: { set: "rollHeard", when: [
       ["hobbStruckDay", "A third of the way through there's a ruled line, very straight, with initials at one end of it and a large blot at the other. Somebody has drawn a small lamp in the blot."],
-    ], choices: [ { say: "Turn to the end.", to: "end" }, { say: "Look for the lamp-man.", to: "eneko", if: "enekoName", unless: ROLLED }, CLOSE ] }, nodes: {
+    ], choices: [ { say: "Turn to the end.", to: "end" }, { say: "Look for the lamp-man.", to: "eneko", if: "markelName", unless: ROLLED }, CLOSE ] }, nodes: {
       end: { say: "The last entry's eleven months old. Under it somebody has ruled the next line, ready, in pencil. It's been rubbed out and ruled again a good many times. The paper's gone thin.", choices: [ CLOSE ] },
-      eneko: { say: "'Eneko, lamp-man, Hall Square.' Every name here has a small tick by it for each year it was read. By his there's a tick, and next to each tick, in a different ink, very small, another.", choices: [ CLOSE ] } } }),
+      eneko: { say: "'Markel, lamp-man, Hall Square.' Every name here has a small tick by it for each year it was read. By his there's a tick, and next to each tick, in a different ink, very small, another.", choices: [ CLOSE ] } } }),
     "thing-hall-chair": look("The chair under the sheet", "The sheet's been washed so often it's nearly gone. You can see the shape of the arms through it. It isn't the shape of a chair for a tall man. The step in front is worn in the middle, by people stopping there.", { hi: { choices: [ { say: "Lift the sheet.", to: "lift" }, { say: "Look up.", to: "up" }, CLOSE ] }, nodes: {
       lift: { say: "Grey stone, much older than the room. The seat's been cut for somebody to sit cross-legged. There's a cushion on it, quite new, with a note pinned to it: 'In case.'", choices: [ CLOSE ] },
       up: { say: "Nine steps of people, painted, going up the wall. The bottom ones have faces and hats, and each holds out a hand to the next. By the fifth step they've no hats. By the seventh they've no faces. At the top there's only the gold seal, with somebody's head on it, side on. It's the one thing in the picture that's been kept clean.", choices: [ CLOSE ] } } }),
@@ -578,7 +578,7 @@
     "keeper-hall-hobb": { shaken: "You've been up a way. It's in the hands. Sit by the lamp, it's a good lamp.", hollow: "Oh, I know that. I'd that look when I came down. Say your name. Go on. Every night, out loud, that's how you do it.", kind: "You shut the door quietly. I noticed that." },
     "keeper-hall-katalin": { shaken: "Sit. Drink. Don't talk. That's an order, and it's the only sort anyone keeps in this house." } });
 
-  const ALDRIC = ["keeper-hall", "Aldric"], AUMERY = ["keeper-hall-aumery", "Aumery"], ANE = ["keeper-hall-ane", "Ane"], USOA = ["keeper-hall-usoa", "Usoa"], GORKA = ["keeper-hall-gorka", "Gorka"], HOBB = ["keeper-hall-hobb", "Hobb"], ENEKO = ["keeper-hall-hobb", "Eneko"], ITZIAR = ["keeper-hall-itziar", "Itziar"], BELTRAN = ["keeper-hall-beltran", "Beltran"], KATALIN = ["keeper-hall-katalin", "Katalin"], XABAT = ["keeper-hall-xabat", "Xabat"], KNIT = ["keeper-hall-waiter", "The woman with the knitting"], NEW = ["keeper-hall-new", "The new man"], CLERK = ["keeper-hall-clerk", "A clerk"];
+  const ALDRIC = ["keeper-hall", "Aldric"], AUMERY = ["keeper-hall-aumery", "Aumery"], ANE = ["keeper-hall-ane", "Ane"], USOA = ["keeper-hall-usoa", "Usoa"], GORKA = ["keeper-hall-gorka", "Gorka"], HOBB = ["keeper-hall-hobb", "Hobb"], MARKEL = ["keeper-hall-hobb", "Markel"], ITZIAR = ["keeper-hall-itziar", "Itziar"], BELTRAN = ["keeper-hall-beltran", "Beltran"], KATALIN = ["keeper-hall-katalin", "Katalin"], XABAT = ["keeper-hall-xabat", "Xabat"], KNIT = ["keeper-hall-waiter", "The woman with the knitting"], NEW = ["keeper-hall-new", "The new man"], CLERK = ["keeper-hall-clerk", "A clerk"];
   window.Tale.add({
     things: [
       { key: "thing-hall-roll", at: [0, G + 1.15, 241.75], name: "read the roll", busy: ["hRoll"] },
@@ -617,8 +617,8 @@
       { key: "thing-hall-face", at: [-8.5, V + 1.25, 240.1], name: "look at the door" },
     ],
     heard: [
-      { id: "hall-budge", who: [ENEKO, ITZIAR], if: "rollTwoDay", lines: [[1, "You've still got my other mitten."], [0, "I have not."], [1, "Dad."], [0, "... It's in my coat."]] },
-      { id: "hall-steps", who: [ENEKO, ITZIAR], if: "hobbStruckDay", lines: [[0, "Who does the lamps now?"], [1, "A lad called Wim."], [0, "Does he trim them?"], [1, "He's never been told how."], [0, "... Is he about, do you know? This evening?"]] },
+      { id: "hall-budge", who: [MARKEL, ITZIAR], if: "rollTwoDay", lines: [[1, "You've still got my other mitten."], [0, "I have not."], [1, "Dad."], [0, "... It's in my coat."]] },
+      { id: "hall-steps", who: [MARKEL, ITZIAR], if: "hobbStruckDay", lines: [[0, "Who does the lamps now?"], [1, "A lad called Wim."], [0, "Does he trim them?"], [1, "He's never been told how."], [0, "... Is he about, do you know? This evening?"]] },
       { id: "hall-second", who: [ALDRIC, KATALIN], if: "sealGoneDay", lines: [[1, "That's your second slice."], [0, "Is it? I'll put it down as a first."], [1, "You can't do that."], [0, "Madam, I assure you, I've done a great deal worse."]] },
       { id: "hall-empty", who: [AUMERY, KATALIN], if: "sealPressedDay", lines: [[1, "I've laid four."], [0, "Yes."], [1, "I'll just, I'll leave it down."], [0, "Yes. I should leave it."]] },
       { id: "hall-late", who: [ALDRIC, AUMERY], if: "aneToldDay", lines: [[0, "Is there anything on the books, about a goose?"], [1, "There's one case, sir. Adjourned."], [0, "Then she'll be some time. Make a note."], [1, "I've made it, sir. I've made it in pencil."]] },
@@ -627,9 +627,59 @@
       { id: "hall-drain", who: [NEW, GORKA], lines: [[0, "Excuse me, is it always this quiet?"], [1, "It's busy today."], [0, "It's only a drain."], [1, "Mine's only a window. Do you play stones?"]] },
       { id: "hall-tray", who: [USOA, KATALIN], set: "handKnown", lines: [[0, "There was another in my tray. 'Blue is best.'"], [1, "Is that the door woman?"], [0, "She died in the spring. I took it round to the daughter."], [1, "What did she say?"], [0, "She went out and bought a brush."]] },
       { id: "hall-tea", who: [ALDRIC, XABAT], unless: "sealGone", lines: [[1, "You'll be wanting the good red, this month."], [0, "Not this month, I think."], [1, "I've had it warm since last month."], [0, "Then you had better let it cool, Xabat. There's no sense in wasting it."]] },
-      { id: "hall-whisper", who: [ITZIAR, KATALIN], if: "enekoName", unless: ROLLED, set: "itziarKnows", lines: [[1, "He's had his soup. In case anyone was wondering."], [0, "Nobody was wondering."], [1, "He ate the crust and all."], [0, "... He never used to like the crust."]] },
+      { id: "hall-whisper", who: [ITZIAR, KATALIN], if: "markelName", unless: ROLLED, set: "itziarKnows", lines: [[1, "He's had his soup. In case anyone was wondering."], [0, "Nobody was wondering."], [1, "He ate the crust and all."], [0, "... He never used to like the crust."]] },
       { id: "hall-dock", who: [BELTRAN, CLERK], lines: [[1, "They say you were here before the desks."], [0, "I helped carry them up."], [1, "Weren't you under arrest?"], [0, "It was a very awkward corner. They needed a third."]] },
     ],
     dawns: { sealPressed: "sealPressedDay", sealGone: "sealGoneDay", aneTold: "aneToldDay", rollTwo: "rollTwoDay", hobbStruck: "hobbStruckDay", gooseFree: "gooseFreeDay", gooseGuilty: "gooseGuiltyDay", petGorka: "petGorkaDay", petKing: "petKingDay", petWho: "petWhoDay" },
+  });
+
+  // ---- what the town hears of it (regard.js)
+  window.Regard.add({
+    people: { "keeper-hall-gorka": "street", "keeper-hall-waiter": "street", "keeper-hall-new": "street", "keeper-hall-lady": "street", "keeper-hall-reader": "street", "keeper-hall-warden": "wardens" },
+    deeds: {
+      chair: { flag: "sealPressedDay", from: ["hall"], minds: { hall: 1, street: -2.5, inn: -2, healer: -1.5 } },
+      noseal: { flag: "sealGone", from: ["hall"], quiet: true, minds: { hall: 2 }, out: { hall: -1.5, wardens: -2, street: 2, inn: 1.5 } },
+      saidno: { flag: "aneToldDay", from: ["hall"], quiet: true, minds: { hall: 1 }, out: { wardens: -1, street: 2, inn: 1.5 } },
+      present: { flag: "rollTwoDay", from: ["hall"], quiet: true, minds: { hall: 1.5 }, out: { hall: -4, street: -0.5 } },
+      struck: { flag: "hobbStruckDay", from: ["hall", "street"], minds: { hall: 1, street: 2.5, inn: 2, crews: 0.5 } },
+      goose: { flag: "gooseFree", from: ["hall"], minds: { hall: 0.5, street: 1, inn: 1 } },
+      gander: { flag: "gooseGuilty", from: ["hall"], minds: { hall: 1, street: -0.5, wardens: 0.5 } },
+      window: { flag: "petGorkaDay", from: ["hall", "street"], minds: { street: 1 } },
+    },
+    news: {
+      chair: {
+        hall: "It went up to the bell this morning. It was a very clean one. You held the candle, I'm told.", inn: "They've sent for another. Sixteen. I hear he'd been putting it off for a year, till somebody came in and told him it was the law.",
+        street: "There's a girl called Ane gone up to sit in that window. My two are eleven and nine. I count, you know. I never used to count.", healer: "They brought her in to be weighed and looked at. There was nothing the matter with her. That's what I had to write down.",
+      },
+      noseal: { hall: "The box is empty. Nobody's said a word about it. I'm not saying one now." },
+      "noseal!": {
+        hall: "You've said it out loud, I hear. In a public house. He'd been so happy not knowing.", inn: "In the wax! I'd have paid to see it. No, I wouldn't. I'd have had to have seen it, then.",
+        wardens: "The King's seal is a hanging matter. It's only that nobody can seal the paper for it.", street: "My two are eleven and nine. I'll not say thank you, because I never heard. But if you ever want your chimney done.",
+      },
+      saidno: { hall: "The second desk's empty. The Bens are done, right to the end. She'd ruled the page for the next one." },
+      "saidno!": { wardens: "I'm told you know where a clerk got to. I'm told you're not going to say. I'll put 'was civil'.", street: "Is it true you can just say no? I said it to my brother-in-law this morning. It was lovely.", inn: "So she said no. I keep turning it over. You'd think somebody would have tried it before." },
+      present: { hall: "There are two of them on the back row now. We don't look round." },
+      "present!": { hall: "It was a small thing, and it was kept very carefully by a good many people for nineteen years. And then you were bought a drink.", street: "They say there's a dead man in the Hall's cellar, and he answers to his name. It's put me off my tea." },
+      struck: {
+        hall: "One name fewer. I have ruled the line myself. I had to look up how.", street: "The lamp-man's back! He was in the cellar! He's been round every post on the square with a cloth, telling them off.", inn: "He came in and asked for the usual, and it was a boy on the bar who'd never seen him. So he told him what it was. It took an hour.",
+        crews: "You got a man off the roll? With a pen? There's a few of us might want a word with you.",
+      },
+      goose: { hall: "Not guilty, after all that. He's still in the dock. He says it's the draught he's used to.", inn: "The goose man's been acquitted. He bought everyone a half, and then he asked could he still say 'the accused'.", street: "He got off! My gran was at the first hearing. She said all along that goose followed him." },
+      gander: { hall: "Guilty. He's asked for it in writing. He wants to frame it.", street: "They found against the goose man. It was somebody just walked in and sat down in the chair, I heard.", wardens: "We've a conviction. It's a goose, but I'll take it." },
+      window: { street: "Gorka's been seen! He came out and stood on the steps, and he didn't know which way home was. We'd to point." },
+    },
+    said: {
+      chair: "That there's a girl gone up, and that you stood by for it. They don't raise their voices. I'd rather they did.",
+      noseal: "That the King's seal's gone in the wax pot. And that nobody did it. They're very firm about that, and then they look at you and go on being firm.",
+      saidno: "That a clerk was sent for, and said no, and that somebody had told her she could.",
+      struck: "That the lamp-man's been taken off the roll, by the lady with the cushions, and that it was you who asked her.",
+      goose: "That it's not guilty, about the goose. There's a song started. It isn't finished.",
+      gander: "That it's guilty, about the goose. They're split on it. There's a table over there not speaking to that table.",
+      window: "That Gorka's got his window. They've been to look at it. It's a window.",
+    },
+    mine: {
+      chair: "I told the steward to seal a warrant. It was for a girl of fifteen.", noseal: "I put the King's seal in the wax pot.", saidno: "I told a clerk she could say no, and she did.", present: "There's a man in the Hall's vault who's on the roll. I told him to sit with his daughter.",
+      struck: "I got a man taken off the roll, by asking.", goose: "I sat in the judge's chair and let a man off a goose.", gander: "I sat in the judge's chair and found a man guilty of a goose.", window: "I asked the Hall to see Gorka about his window.",
+    },
   });
 })();

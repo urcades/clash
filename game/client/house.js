@@ -1,5 +1,5 @@
 // The town's houses with a life of their own (the inn, inn.js; the shops,
-// smithy.js, outfitter.js, healer.js): who is in each at each hour, and how
+// smithy.js, outfitter.js, healer.js, buyer.js): who is in each at each hour, and how
 // they get about in it. A house's people have a day: a list of [hour,
 // spot], the spot theirs from that hour until the next. When the hour turns
 // they get up, walk there through the rooms, up the stairs and out of the
