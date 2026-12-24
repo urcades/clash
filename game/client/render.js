@@ -142,7 +142,7 @@ window.Render = (() => {
   ivec2 i = ivec2(mod(floor(gl_FragCoord.xy) + turn, 4.0));
   return a > (m[i.x + 4 * i.y] + 0.5) / 16.0;
 }`;
-  const DRY = 12; // the most dry boxes a worn town has (a plan's `dry` lines)
+  const DRY = 20; // the most dry boxes a worn town has (a plan's `dry` lines)
   // (weather and light, slice L1) the shadows and the ambient
   const SHADOW_SIZE = 2048; // texels a side of each cascade
   const CASCADES = [{ half: 8, snap: 1 }, { half: 48, snap: 3 }]; // m: each cascade's half-width, and the step its centre moves by (whole texels)

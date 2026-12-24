@@ -41,7 +41,7 @@ STONES = ("brick", "bands", "plaster", "stone", "marble")
 
 # ---------------------------------------------------------------- what stands
 name, mat, B = [], [], []
-for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer", "tower-worn"):
+for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer", "tower-gallery-house", "tower-worn"):
     for line in open(os.path.join(MODELS, f + ".txt")):
         if line.startswith("box "):
             w = line.split()
@@ -1034,6 +1034,8 @@ for a, (x0, x1, z0, z1) in enumerate(AREAS):
             continue
         i, k = int(x + WX), int(z + WZ)
         if way[i - 2:i + 3, k - 2:k + 3].any():
+            continue
+        if x < -132 and -234 < z < -212:  # (before the crews' house's front door, tools/tower-gallery-house.py)
             continue
         y = level(x, z, r)
         if y is None or not free((x - r - 1.2, 0.35, z - r - 1.2, x + r + 1.2, 5.2, z + r + 1.2), False):

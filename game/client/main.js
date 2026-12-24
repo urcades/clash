@@ -1306,7 +1306,7 @@ const duelMain = (DM) => {
   }
   const pit = { in: false, startDue: null };
   const GALLERY_GUNS = ["pistol", "revolver", "carbine", "rifle", "shotgun"];
-  const gallery = { in: false, away: false, gun: null, armAt: -Infinity, barAt: -Infinity, takeAt: -Infinity };
+  const gallery = { in: false, within: false, away: false, gun: null, armAt: -Infinity, barAt: -Infinity, takeAt: -Infinity };
   const galleryAt = (name) => { const a = serverPlace && serverPlace.anchors && serverPlace.anchors.get && serverPlace.anchors.get(name); return a ? [a[0] / 1000, a[1] / 1000, a[2] / 1000, a[3] / 1000] : null; };
   const holdsGun = (body) => [0, 1].some((h) => { const x = holds && holds.get(`${body}:${h}`); return !!x && GALLERY_GUNS.includes(x.weapon); });
   function galleryFrame(now) {
@@ -1314,15 +1314,17 @@ const duelMain = (DM) => {
     const mid = galleryAt("gallery-middle"), gate = galleryAt("gallery-gate");
     if (!mid || !gate) return;
     const night = Sky.phase(lightState.hour) === "night";
-    // by day, the guard at the gatehouse turns you back
+    // by day, the guard at the gatehouse turns you back; the yard has a way
+    // in through the crews' house, and whoever came by that may leave here
     const gx = player.p[0] - gate[0], gz = player.p[2] - gate[2];
-    if (!night && !gallery.in && gx < 0.8 && gx > -4 && Math.abs(gz) < 3) {
+    if (gx < -4.5 && Math.abs(gz) < 14) gallery.within = true; else if (gx > 1.2) gallery.within = false;
+    if (!night && !gallery.in && !gallery.within && gx < 0.8 && gx > -4 && Math.abs(gz) < 3) {
       player.p[0] = gate[0] + 1.2; player.v = [0, 0, 0];
       if (now - gallery.barAt > 4000) { gallery.barAt = now; modeNote = { text: "a crewman bars the way: \"Come back after dark.\"", since: now }; }
     }
     // the bout: in the lane (its square, x ±36 m, z ±12 m of its middle) with a gun
     const inLane = Math.abs(player.p[0] - mid[0]) < 36 && Math.abs(player.p[2] - mid[2]) < 12;
-    const go = inLane && holdsGun(PLAYER) && !deaths.has(PLAYER);
+    const go = inLane && (night || gallery.in) && holdsGun(PLAYER) && !deaths.has(PLAYER);
     if (go && !gallery.in) {
       gallery.in = true;
       if (!gallery.away) {
@@ -1338,6 +1340,12 @@ const duelMain = (DM) => {
       fighting = false;
       modeNote = { text: "out of the lane: the duel stands down", since: now };
     }
+    // (it falls: the stand has something to say, and the house knows who walked out)
+    if (gallery.in && deaths.has(CLONE) && !gallery.fell) {
+      talkFlags.laneWon = true;
+      modeNote = { text: ["up on the stand nobody breathes. then everyone talks at once", "a cheer off the stand, and somebody's hat", "the stand goes quiet. one person claps, and stops"][Math.floor(Math.random() * 3)], since: now };
+    }
+    gallery.fell = deaths.has(CLONE);
     // the opponent armed off the table (again after it falls and comes back)
     if (gallery.away && !deaths.has(CLONE) && !holdsGun(CLONE) && net && now - gallery.armAt > 2500) {
       gallery.armAt = now;

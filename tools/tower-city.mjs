@@ -213,6 +213,7 @@ const HOUSES = [
       { x0: 14.7, x1: 31.4, y0: 0.17, y1: 18, z0: 194.6, z1: 196.2 },
     ],
   },
+  { service: "The crews", clear: [{ x0: -165.8, x1: -155.65, y0: -3.4, y1: 0, z0: -226.6, z1: -215.15 }] }, // the cellar of their house at the Shooting Gallery (tools/tower-gallery-house.py), dug through the setts
 ];
 const ownHouse = (name) => HOUSES.some((h) => h.service === name);
 const inHouse = (x, z) => HOUSES.some((h) => h.clear.some((v) => x > v.x0 && x < v.x1 && z - TZ > v.z0 && z - TZ < v.z1));
