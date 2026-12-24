@@ -11,7 +11,8 @@
 // names**: Edurne takes the names off what has come down, so it will sell,
 // and hangs each on a strip of paper in the attic. Garazi, who comes every
 // day to see her husband's pawned coat, has his up there. Tell her
-// (buyNamesTold) or leave it (buyNamesKept).
+// (buyNamesTold) or leave it (buyNamesKept). What was done gets about the
+// town (regard.js).
 //
 // Weights are in beans, as cacao was counted, by the old twenties: tzon is
 // Nahuatl's tzontli, four hundred ("a head of hair"), pohual its pohualli,
@@ -151,7 +152,7 @@
     stone: "Stone. I could get you that from outside.",
     polymer: "I don't know what that is. Nobody knows what that is. It isn't horn and it isn't wood, it doesn't rot, and they come down by the armful.",
   };
-  const LENT = "But I don't buy what a hand's still round. Go a night without it. If you're alive in the morning and don't miss it, bring it back, and I'll name you a price.";
+  const LENT = "But I don't buy what a hand's still round, and yours hasn't let go since you came in. Keep it. You look like you'll want it.";
   function appraise(flags) {
     const h = flags.mindHand;
     if (!h) return "You've nothing in your hands. I can weigh you, if you like, the big pans will take it. People don't care for the answer.";
@@ -592,5 +593,30 @@
       { id: "buy-sack", who: [ENEKO, HATCH], set: "buyHatchSaid", lines: [[1, "Four tzon, I made it."], [0, "Three and fifteen."], [1, "It was four on the drain steps."], [0, "Then you want to wring it out before you weigh it."]] },
     ],
     dawns: { buyNoteTold: "buyNoteToldDay", buyNoteKept: "buyNoteKeptDay", buyNoteForged: "buyNoteForgedDay", buyNamesTold: "buyNamesToldDay" },
+  });
+
+  // ---- what the town hears of it (regard.js)
+  window.Regard.add({
+    people: { "keeper-buyer-oihan": "street", "keeper-buyer-assizer": "hall", "keeper-buyer-hatch": "crews", "keeper-buyer-peio": null, "keeper-buyer-garazi": null, "keeper-buyer-unai": null, "keeper-buyer-edurne": null },
+    deeds: {
+      buckle: { flag: "buyNoteTold", from: ["buyer"], minds: { buyer: 3, street: 1, inn: 1 } },
+      unsaid: { flag: "buyNoteKept", from: ["buyer"], quiet: true, minds: { buyer: 0.5 }, out: { buyer: -6, street: -1.5, inn: -1.5 } },
+      second: { flag: "buyNoteForged", from: ["buyer"], quiet: true, minds: { buyer: 2 } },
+      names: { flag: "buyNamesTold", from: ["buyer", "street"], minds: { buyer: 1.5, street: 2.5, inn: 1.5, healer: 1 } },
+    },
+    news: {
+      buckle: { street: "They say the buyer's boy was carried down the ninth step by the seat of his trousers, and that it was you who said to go.", inn: "Tull stood the whole room a drink. Tull! He said it was your health, and then he had to go outside for a minute." },
+      "unsaid!": { buyer: "You'd read it. You stood at that counter, with it read, and you were asked. You were asked.", street: "You knew about the buyer's boy, and you let the old man go on laying the table.", inn: "That's a thing to tell across a bar. You knew, and you had another drink." },
+      second: { buyer: "There were two buckles, weren't there? The one that came back's a bean light. ... Thank you for trying it." },
+      names: { street: "My mother's thimble was on that wall. With her name to it. I'd not have gone and looked if Garazi hadn't come knocking, and she'd not have known but for you.", inn: "There's been a queue at the buyer's all day, and nobody's selling. They come in here after and they don't say much, but they say it to each other.", healer: "I've written to the buyer's, for eleven names. She sent me fourteen." },
+    },
+    said: {
+      buckle: "That the buyer's boy's home, and cross, and that somebody read a thing they shouldn't have and said it out loud. They think the better of you for it.",
+      names: "That there's a wall of names over the buyer's shop, and it was you who told Garazi. There's been a good deal of quiet over it. It's the right sort.",
+    },
+    mine: {
+      buckle: "I read a sealed note, and told a man his son was on it.", unsaid: "I knew the buyer's boy was on a list. I didn't say.",
+      second: "I had a buckle made, to send in place of somebody.", names: "I told a woman where her husband's name was.",
+    },
   });
 })();
