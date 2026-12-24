@@ -59,6 +59,7 @@ window.Regard = (() => {
     "smith-nerea": "street", "smith-collier": "street", "keeper-outfitter-amaia": "street", "keeper-outfitter-climber": "street",
     "keeper-healer-bette": "street", "keeper-healer-birth": "street", "keeper-healer-light": "street",
     // (these three have their own reasons not to care)
+    "keeper-inn-drover": "street", "keeper-inn-pilgrim": "street",
     "keeper-inn-seventh": null, "keeper-inn-booth": null, "keeper-healer-quiet": null,
     "keeper-inn*": "inn", "keeper-smith*": "smithy", "smith-*": "smithy", "keeper-outfitter*": "outfitter", "keeper-healer*": "healer", "keeper-buyer*": "buyer",
     "keeper-usher": null, "thing-*": null, "*": "street",
