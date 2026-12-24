@@ -28,6 +28,12 @@ const EASE_RATE: f64 = 0.8;
 const RELAX_SHARE: f64 = 0.3;
 const OFF_HAND_DROP: f64 = 0.09;
 const OFF_HAND_HOLDS: f64 = 0.03;
+/// Further than that but within this it follows the grip open, ready to
+/// take it (a stab is drawn back beside the hip, where the left arm does
+/// not go); past it the arm hangs.
+const OFF_HAND_NEAR: f64 = 0.5;
+/// How much harder a hand on the grip stays there than one on its way.
+const FIRM_SECOND: f64 = 2000.0;
 const OFF_SWIVEL_MOST: f64 = 60.0;
 const OFF_SWIVEL_STEP: f64 = 10.0;
 const OFF_SWIVEL_COST: f64 = 0.0002;
@@ -189,7 +195,7 @@ const HAND_ROOT: Root = Root { pos: [0.0; 3], yaw: 0.0, pitch: 0.0, roll: 0.0 };
 
 /// The eased end shared by both: `out` the target, `reach` whether it
 /// holds there; sets the arm and the fingers.
-fn ease_end(rig: &Rig, l: &Left, a: &mut Angles, mut out: [f64; 6], reach: bool, st: &[f64; 6], state: &mut Hold, clock: f64, dt: f64, spear: bool) -> bool {
+fn ease_end(rig: &Rig, l: &Left, a: &mut Angles, mut out: [f64; 6], reach: bool, near: bool, st: &[f64; 6], state: &mut Hold, clock: f64, dt: f64, spear: bool) -> bool {
     let mut on;
     let shown = *state.shown.get_or_insert(*st);
     let e = if dt.is_finite() { dt } else { 0.0 };
@@ -208,7 +214,7 @@ fn ease_end(rig: &Rig, l: &Left, a: &mut Angles, mut out: [f64; 6], reach: bool,
             }
         }
         state.resting = !reach && (state.on || state.resting);
-    } else if !reach {
+    } else if !near {
         out = RELAXED_FLAT;
     }
     on = reach && state.on;
@@ -337,7 +343,7 @@ pub fn two_hands(rig: &Rig, l: &mut Left, a: &mut Angles, w: &Row, state: &mut H
     };
     let reach = miss <= HOLDS && near >= PLACE_MIN && leap <= PLACE_LEAP;
     let out = start_of(l, a);
-    let on = ease_end(rig, l, a, out, reach, &st, state, clock, dt, true);
+    let on = ease_end(rig, l, a, out, reach, reach, &st, state, clock, dt, true);
     state.place = Some(t);
     state.own = Some(own);
     let _ = FORWARD_HAND;
@@ -407,7 +413,8 @@ pub fn off_hand(rig: &Rig, c_hand: usize, l: &mut Left, a: &mut Angles, w: &Row,
     }
     let reach = gap <= OFF_HAND_HOLDS;
     let out = start_of(l, a);
-    let on = ease_end(rig, l, a, out, reach, &st, state, clock, dt, false);
+    let on = ease_end(rig, l, a, out, reach, gap <= OFF_HAND_NEAR, &st, state, clock, dt, false);
     state.swivel = Some(swivel);
+    crate::clear::arm(rig, a, true, crate::clear::Held { firm: if on { FIRM_SECOND } else { 1.0 }, ..Default::default() }, true);
     Some(on)
 }

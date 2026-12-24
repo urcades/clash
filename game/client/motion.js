@@ -935,7 +935,7 @@ window.Motion = (() => {
         for (const side of SIDES) { put(a, N[side].leg, FLEX, 0); put(a, N[side].knee, 0, 27); }
         // the arm underneath up past the head, the one on top bent across
         const under = N[f === 3 ? "right" : "left"], over = N[f === 3 ? "left" : "right"];
-        put(a, under.arm, FLEX, 165); put(a, under.arm, ABD, -30); put(a, under.forearm, 0, 22);
+        put(a, under.arm, FLEX, 165); put(a, under.arm, ABD, -15); put(a, under.forearm, 0, 22);
         put(a, over.arm, FLEX, 32); put(a, over.arm, ABD, 0); put(a, over.forearm, 0, 105);
         put(a, "torso", SIDE, 8 * k);
       }
@@ -986,7 +986,7 @@ window.Motion = (() => {
     if (which === SITBACK) {
       // (prone and rising) the sit-up from the back: leaning back on the
       // hands planted behind the hips, the knees up, the feet flat
-      pitch = -52 / RAD;
+      pitch = -40 / RAD;
       put(a, "torso", BEND, 14); put(a, "neck", PITCH, 8);
       for (const side of SIDES) {
         put(a, N[side].leg, FLEX, 86); put(a, N[side].leg, ABD, 8);
@@ -1204,7 +1204,7 @@ window.Motion = (() => {
   // (prone and rising) where the hands are planted, [out, ahead] (metres
   // from the body's place) leaning on them face down (the push-up, hands
   // and knees) and in the sit-up (behind the hips)
-  const HAND_PLANT = [0.2, 0.42], HAND_BEHIND = [0.2, -0.22];
+  const HAND_PLANT = [0.2, 0.42], HAND_BEHIND = [0.26, -0.12];
   // The working hands of state s planted on the floor for pose `which`
   // (PUSH, QUAD: under the shoulders, fingers ahead; SITBACK: behind,
   // fingers back); a hand that cannot lean hangs.

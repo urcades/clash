@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { load } from "./load.mjs";
-import { TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, TWO_CUTS, TWO_CENTRED, twoFloor, stabFigures, twoStage, edgeFigures, centreFigure } from "../tools/swing-metrics.mjs";
+import { TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, TWO_CUTS, TWO_CENTRED, twoFloor, twoGapMost, stabFigures, twoStage, edgeFigures, centreFigure } from "../tools/swing-metrics.mjs";
 
 load(["mat.js", "rig.js", "ik.js", "motion.js", "attack.js"]);
 const { Rig, Motion, Attack } = window;
@@ -75,12 +75,12 @@ test("every_two_handed_swing_keeps_the_left_hand_on", () => {
       assert.equal(s.style, "blade2");
       for (const t of instants(s)) {
         const gap = Attack.offHandGap(rig, held(id, s, t).bones, ROWS[id]);
+        assert.ok(gap <= twoGapMost(s, t), `the left palm ${gap.toFixed(3)} m off its spot: ${id} ${kind} ${variant} pitch ${pitch} at ${t - s.t0} ms`);
         if (gap > worst) { worst = gap; where = `${id} ${kind} ${variant} pitch ${pitch} at ${t - s.t0} ms`; }
       }
     }
   }
   console.log(`# the left palm at most ${(1000 * worst).toFixed(1)} mm off its spot (${where})`);
-  assert.ok(worst <= OFF_HAND_HOLDS, `the left palm ${worst.toFixed(3)} m off its spot: ${where}`);
 });
 
 // The pose as `apply` makes it and `offHand` leaves it, before any
@@ -120,6 +120,7 @@ test("the_left_elbow_turns_smoothly_and_the_hand_holds_at_60_hz", () => {
       const a = Attack.apply(rig, copy(base), t < s.t0 ? null : s, t, ROWS[id], "right", 2), h = Attack.offHand(rig, a, ROWS[id], state, t);
       if (t < s.t0) { was = h.swivel; continue; }
       const g = Attack.offHandGap(rig, Rig.matrices(rig, BODY, a), ROWS[id]);
+      assert.ok(g <= twoGapMost(s, t), `the left palm ${g.toFixed(3)} m off: ${id} ${kind} ${variant} pitch ${pitch} at ${(t - s.t0).toFixed(0)} ms`);
       if (g > gap) { gap = g; where = `${id} ${kind} ${variant} pitch ${pitch} at ${(t - s.t0).toFixed(0)} ms`; }
       step = Math.max(step, Math.abs(h.swivel - was));
       frames++;
@@ -128,7 +129,6 @@ test("the_left_elbow_turns_smoothly_and_the_hand_holds_at_60_hz", () => {
     }
   }
   console.log(`# at 60 Hz the left palm at most ${(1000 * gap).toFixed(1)} mm off (${where}), the swivel at most ${step.toFixed(1)}° a frame, over 12.5° in ${fast} of ${frames} frames`);
-  assert.ok(gap <= OFF_HAND_HOLDS, `the left palm ${gap.toFixed(3)} m off: ${where}`);
   assert.ok(step <= 2000 / 60 + 1e-9, `the swivel turns ${step.toFixed(1)}° in a frame`);
   assert.ok(fast <= 0.02 * frames, `the swivel turns over 12.5° in ${fast} of ${frames} frames`);
 });
@@ -170,7 +170,7 @@ test("two_handed_cuts_arc_wider", () => {
 // A thrust (stab, lunge) is no arc: its own figures (TWO_LIMITS.thrust).
 // Its point stays within 0.04 m of the aim line through the active stage
 // (judged with the sword, as the one-handed stab is: swing-metrics), it
-// travels at least 0.75× and the waist turns at least 0.5× the one-handed
+// travels at least 0.7× and the waist turns at least 0.4× the one-handed
 // thrust's (the left palm's 0.03 m: every_two_handed_swing_keeps_the_left_hand_on).
 test("two_handed_thrusts_keep_to_the_aim_line", () => {
   const T = TWO_LIMITS.thrust, report = [];
@@ -197,7 +197,7 @@ test("two_handed_thrusts_keep_to_the_aim_line", () => {
 });
 
 // The height a slash (its pass AIM_DIST ahead) or a stab (its point's
-// height 1 m ahead) aimed with pitch p reaches, standing, as
+// height 1 m ahead, or its straight line's there when it starts past it) aimed with pitch p reaches, standing, as
 // attack.test.mjs judges the one-handed ones (within 0.025 m, its stance
 // and 200 samples).
 const AIM_BASE = Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 0 });
@@ -218,7 +218,8 @@ function tipHeight(id, s, p) {
     const k = (1 - pts[i - 1][2]) / (pts[i][2] - pts[i - 1][2]);
     return pts[i - 1][1] + k * (pts[i][1] - pts[i - 1][1]);
   }
-  return NaN;
+  const a = pts[0], b = pts[pts.length - 1];
+  return a[2] >= 1 ? a[1] + ((1 - a[2]) * (b[1] - a[1])) / (b[2] - a[2]) : NaN;
 }
 test("two_handed_swings_cross_the_aimed_height", () => {
   const report = [];

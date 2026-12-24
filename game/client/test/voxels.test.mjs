@@ -349,8 +349,9 @@ test("rebuild_is_fast_enough", () => {
 
 // --- soft skinning: a second bone and a weight per instance ---
 
-// The formula from the brief: s = k - 0.5 for a voxel k layers from the cut.
-const weightAt = (k, R) => Math.max(0, Math.min(0.5, 0.5 - (k - 0.5) / (2 * R)));
+// A joint's band is one rigid piece, halfway between its two bones, so its
+// voxels stay on one grid: R layers either side of the cut, all at 0.5.
+const weightAt = (k, R) => (k <= Math.round(R) ? 0.5 : 0);
 
 // A 5×5×40 bar along y, split at y = 20 into part 0 (below) and part 1.
 function bar() {
@@ -378,14 +379,13 @@ test("bar_weights_follow_the_formula_and_are_symmetric", () => {
     assert.equal(r.bones2[i], w > 0 ? 1 - part : part, `part ${part} y ${y}`);
     byLayer.set(`${part}:${k}`, r.weights[i]);
   }
-  assert.equal(weightAt(1, 4), 0.4375);
   for (let k = 1; k <= 6; k++) assert.equal(byLayer.get(`0:${k}`), byLayer.get(`1:${k}`), `symmetric at ${k}`);
   for (let k = 1; k < 6; k++) assert.ok(byLayer.get(`0:${k}`) >= byLayer.get(`0:${k + 1}`), "monotonic");
   assert.equal(byLayer.get("0:5"), 0, "0 once s ≥ R");
   // caps on the cut blend the same way
   assert.ok(r.caps > 0);
   for (let i = r.count - r.caps; i < r.count; i++) {
-    assert.equal(r.weights[i], Math.round(0.4375 * 255));
+    assert.equal(r.weights[i], Math.round(0.5 * 255));
     assert.equal(r.bones2[i], 1 - r.parts[i]);
   }
 });

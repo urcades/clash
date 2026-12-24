@@ -212,6 +212,81 @@ fn dirs() -> Vec<[f64; 3]> {
     out
 }
 
+/// A bone's rods (ragdoll.js RODS): from, to, the radius at each; by the
+/// right side's bones, the left's mirrored.
+fn rods(id: &str) -> &'static [[f64; 8]] {
+    match id {
+        "head" => &[[0.0, 0.03, 0.02, 0.0, 0.12, 0.02, 0.075, 0.08]],
+        "torso" => &[[-0.055, 0.02, 0.01, -0.06, 0.3, 0.01, 0.085, 0.095], [0.055, 0.02, 0.01, 0.06, 0.3, 0.01, 0.085, 0.095]],
+        "hips" => &[[-0.05, 0.02, 0.0, 0.05, 0.02, 0.0, 0.095, 0.095]],
+        "right-leg" => &[[0.0, -0.06, -0.01, 0.0, -0.38, 0.0, 0.075, 0.055]],
+        "right-shin" => &[[0.0, -0.46, -0.015, 0.0, -0.78, -0.02, 0.055, 0.035]],
+        "right-foot" => &[[0.0, 0.0, 0.0, 0.0, -0.03, 0.12, 0.035, 0.03]],
+        "upper-right-arm" => &[[-0.015, -0.09, -0.01, -0.035, -0.25, -0.01, 0.05, 0.045]],
+        "lower-right-arm" => &[[-0.005, -0.03, 0.01, -0.03, -0.23, 0.01, 0.035, 0.035]],
+        "right-hand" => &[[0.0, -0.02, 0.0, -0.02, -0.08, 0.0, 0.03, 0.03]],
+        "right-fingers" => &[[0.0, -0.01, 0.0, 0.0, -0.05, 0.0, 0.025, 0.02]],
+        _ => &[],
+    }
+}
+/// A rod's push parts two bones by at most this in one go (metres).
+const PART_MOST: f64 = 0.003;
+
+/// A rod of body `b`: its end and run in the body's frame, and in the world.
+#[derive(Debug, Clone)]
+struct Rod {
+    b: usize,
+    a: V,
+    d: V,
+    ra: f64,
+    rb: f64,
+    p: V,
+    u: V,
+}
+/// The body kept out of itself: its rods, the pairs that may meet, and those near now.
+#[derive(Debug, Clone, Default)]
+struct Selves {
+    rods: Vec<Rod>,
+    pairs: Vec<(usize, usize)>,
+    near: Vec<(usize, usize)>,
+}
+
+fn limb_of(id: &str) -> u8 {
+    let side = u8::from(id.contains("right"));
+    if id.contains("arm") || id.contains("hand") || id.contains("fingers") {
+        1 + side
+    } else if id.contains("leg") || id.contains("shin") || id.contains("foot") {
+        3 + side
+    } else {
+        0
+    }
+}
+/// rodsOf(rig, bodies).
+fn rods_of(rig: &Rig, bodies: &[Body]) -> Selves {
+    let mut out = Selves::default();
+    let mut ids: Vec<&str> = Vec::new();
+    for (b, body) in bodies.iter().enumerate() {
+        let id = rig.bones[body.lead].id.as_str();
+        let left = id.contains("left");
+        let m = if left { -1.0 } else { 1.0 };
+        let c = body.c0;
+        for r in rods(&id.replace("left", "right")) {
+            ids.push(id);
+            out.rods.push(Rod { b, a: [m * r[0] - c[0], r[1] - c[1], r[2] - c[2]], d: [m * (r[3] - r[0]), r[4] - r[1], r[5] - r[2]], ra: r[6], rb: r[7], p: [0.0; 3], u: [0.0; 3] });
+        }
+    }
+    for i in 0..ids.len() {
+        for j in i + 1..ids.len() {
+            let thigh = |x: &str| x.ends_with("-leg");
+            if limb_of(ids[i]) == limb_of(ids[j]) || (ids[i] == "hips" && thigh(ids[j])) || (ids[j] == "hips" && thigh(ids[i])) {
+                continue;
+            }
+            out.pairs.push((i, j));
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct Body {
     pub lead: usize,
@@ -297,6 +372,7 @@ pub struct Ragdoll {
     pub touch_at: [Option<V>; 6],
     pool: Vec<Contact>,
     pub wet: bool,
+    selves: Selves,
     /// the rig's bone count, each bone's part (for pose's pivot)
     nb: usize,
 }
@@ -512,7 +588,9 @@ pub fn make(rig: &Rig, bone: &[u16], local: &[f32], half: f64, bones: &[f32], de
         let par = if (axes[1] + 3 - axes[0]) % 3 == 1 { 1.0 } else { -1.0 };
         joints.push(Joint { c: ci, p: pi, key, n: dofs.len(), dofs, rc, rp: d, wq, axes: [axes[0], axes[1], axes[2]], par });
     }
+    let selves = rods_of(rig, &bodies);
     let mut rd = Ragdoll {
+        selves,
         bodies,
         joints,
         of_bone,
@@ -771,6 +849,78 @@ fn vel_apply(b: &mut Body, r: &V, jx: f64, jy: f64, jz: f64) {
     b.w[2] += (r[0] * jy - r[1] * jx) / b.inertia;
 }
 
+/// rodAt: a rod's end and run in the world, as its body stands.
+fn rod_at(bodies: &[Body], k: &mut Rod) {
+    let b = &bodies[k.b];
+    k.p = rot_to(&b.q, k.a[0], k.a[1], k.a[2]);
+    k.u = rot_to(&b.q, k.d[0], k.d[1], k.d[2]);
+    for i in 0..3 {
+        k.p[i] += b.x[i];
+    }
+}
+/// nearRods: the pairs near enough to meet this substep.
+fn near_rods(bodies: &[Body], me: &mut Selves) {
+    for k in me.rods.iter_mut() {
+        rod_at(bodies, k);
+    }
+    me.near.clear();
+    for &(i, j) in &me.pairs {
+        let (a, c) = (&me.rods[i], &me.rods[j]);
+        let dx = a.p[0] + a.u[0] / 2.0 - c.p[0] - c.u[0] / 2.0;
+        let dy = a.p[1] + a.u[1] / 2.0 - c.p[1] - c.u[1] / 2.0;
+        let dz = a.p[2] + a.u[2] / 2.0 - c.p[2] - c.u[2] / 2.0;
+        let la = js::sqrt(a.u[0] * a.u[0] + a.u[1] * a.u[1] + a.u[2] * a.u[2]);
+        let lc = js::sqrt(c.u[0] * c.u[0] + c.u[1] * c.u[1] + c.u[2] * c.u[2]);
+        let r = (la + lc) / 2.0 + js::max(a.ra, a.rb) + js::max(c.ra, c.rb) + 0.02;
+        if dx * dx + dy * dy + dz * dz < r * r {
+            me.near.push((i, j));
+        }
+    }
+}
+fn clamp01(x: f64) -> f64 {
+    if x < 0.0 {
+        0.0
+    } else if x > 1.0 {
+        1.0
+    } else {
+        x
+    }
+}
+/// part: two rods that overlap parted where they are nearest.
+fn part(bodies: &mut [Body], rods: &mut [Rod], i: usize, j: usize) {
+    rod_at(bodies, &mut rods[i]);
+    rod_at(bodies, &mut rods[j]);
+    let (ra, rc) = (&rods[i], &rods[j]);
+    let (u, v) = (ra.u, rc.u);
+    let (wx, wy, wz) = (ra.p[0] - rc.p[0], ra.p[1] - rc.p[1], ra.p[2] - rc.p[2]);
+    let a = u[0] * u[0] + u[1] * u[1] + u[2] * u[2];
+    let b = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    let c = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    let d = u[0] * wx + u[1] * wy + u[2] * wz;
+    let e = v[0] * wx + v[1] * wy + v[2] * wz;
+    let dd = a * c - b * b;
+    let s = if dd > 1e-9 { clamp01((b * e - c * d) / dd) } else { 0.5 };
+    let t = clamp01((b * s + e) / c);
+    let s = clamp01((b * t - d) / a);
+    let mut nx = wx + s * u[0] - t * v[0];
+    let mut ny = wy + s * u[1] - t * v[1];
+    let mut nz = wz + s * u[2] - t * v[2];
+    let l = js::sqrt(nx * nx + ny * ny + nz * nz);
+    let depth = ra.ra + (ra.rb - ra.ra) * s + rc.ra + (rc.rb - rc.ra) * t - l;
+    if depth <= 0.0 || l < 1e-6 {
+        return;
+    }
+    nx /= l;
+    ny /= l;
+    nz /= l;
+    let (p, q) = two(bodies, ra.b, rc.b);
+    let r: V = std::array::from_fn(|k| ra.p[k] + s * u[k] - p.x[k]);
+    let r2: V = std::array::from_fn(|k| rc.p[k] + t * v[k] - q.x[k]);
+    let lam = js::min(depth, PART_MOST) / (weight(p, &r, nx, ny, nz) + weight(q, &r2, nx, ny, nz));
+    apply(p, &r, nx * lam, ny * lam, nz * lam, 1.0);
+    apply(q, &r2, nx * lam, ny * lam, nz * lam, -1.0);
+}
+
 const WALLS: [[f64; 2]; 4] = [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]];
 
 /// Ragdoll.step(rd, dt, env, k): env's water none (TODO: the water's basins).
@@ -898,12 +1048,17 @@ pub fn step(rd: &mut Ragdoll, dt: f64, gravity: f64, place: &Built, k: &Knobs) -
         if nc > 0 {
             out.touched = true;
         }
+        near_rods(&rd.bodies, &mut rd.selves);
         for _ in 0..iters {
             for j in &rd.joints {
                 pivot(&mut rd.bodies, j);
             }
             for j in &rd.joints {
                 limit(&mut rd.bodies, j);
+            }
+            for n in 0..rd.selves.near.len() {
+                let (i, j) = rd.selves.near[n];
+                part(&mut rd.bodies, &mut rd.selves.rods, i, j);
             }
             for c in pool.iter_mut().take(nc) {
                 contact(&mut rd.bodies, c);

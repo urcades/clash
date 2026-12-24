@@ -35,7 +35,7 @@ const QUAD: i64 = 6;
 const SITBACK: i64 = 7;
 const KNEELS: i64 = 8;
 const HAND_PLANT: [f64; 2] = [0.2, 0.42];
-const HAND_BEHIND: [f64; 2] = [0.2, -0.22];
+const HAND_BEHIND: [f64; 2] = [0.26, -0.12];
 const KEY_EASE: f64 = 0.6;
 const PLANTED: (f64, f64, f64) = (0.0, 0.0, 0.0);
 // (prone and rising, slice 2) the floor's slope under a body down; the
@@ -496,7 +496,7 @@ fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut
             }
             let (under, over) = if f == 3 { (1, 0) } else { (0, 1) };
             put(a, n[under].arm, FLEX, 165.0);
-            put(a, n[under].arm, ABD, -30.0);
+            put(a, n[under].arm, ABD, -15.0);
             put(a, n[under].forearm, 0, 22.0);
             put(a, n[over].arm, FLEX, 32.0);
             put(a, n[over].arm, ABD, 0.0);
@@ -557,7 +557,7 @@ fn build_pose(rig: &Rig, c: &Cache, s: &mut Pose, which: i64, fall: i64, a: &mut
     }
     if which == SITBACK {
         // (prone and rising) the sit-up from the back, on the hands behind
-        pitch = -52.0 / RAD;
+        pitch = -40.0 / RAD;
         put(a, c.torso, BEND, 14.0);
         put(a, c.neck, PITCH, 8.0);
         for side in 0..2 {
