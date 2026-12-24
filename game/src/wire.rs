@@ -1514,6 +1514,9 @@ pub enum ClientMsg {
     Spawn(Box<crate::respawn::Spawn>),
     /// (Deathmatch, slice 2) `fighter`: a new extra fighter (`fighters::add`).
     Fighter,
+    /// `town <guard 0|1> <form> <x> <y> <z> <yaw> <look>`: one of the
+    /// Tower town's people made a full body (`fighters::add_town`).
+    Town(crate::fighters::Townsperson),
     /// `fighter-off <body>`: extra fighter `body` taken away whole.
     FighterOff(BodyId),
     /// `corpse <body> <pose>`: dead extra fighter `body` laid down in the
@@ -2181,6 +2184,16 @@ pub fn warmth(rows: &[crate::cold::FrameRow]) -> String {
     out
 }
 
+/// A `town` line's words after the first.
+fn parse_town(words: &[&str]) -> Result<ClientMsg, String> {
+    let n: Vec<i64> = words.iter().map(|w| w.parse()).collect::<Result<_, _>>().map_err(|_| "a town line is `town <guard> <form> <x> <y> <z> <yaw> <look>`".to_string())?;
+    let &[guard @ 0..=1, form @ 0..=1, x, y, z, yaw, look] = n.as_slice() else {
+        return Err("a town line is `town <guard> <form> <x> <y> <z> <yaw> <look>`".into());
+    };
+    let mm = |v: i64| i32::try_from(v).ok().filter(|v| v.abs() <= 10_000_000).ok_or_else(|| format!("{v} is no place in the town"));
+    Ok(ClientMsg::Town(crate::fighters::Townsperson { guard: guard == 1, form: form as u8, at: [mm(x)?, mm(y)?, mm(z)?, mm(yaw)?], look }))
+}
+
 /// A fighter's body id on a line: `1` up to `bodies::MAX_FIGHTERS`
 /// (deathmatch, slice 2: the duel's two and the extra fighters), written
 /// plainly (no sign, no leading zero).
@@ -2294,6 +2307,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["guard", ..] => parse_guard(&words),
         ["spawn", ..] => parse_spawn(line),
         ["fighter"] => Ok(ClientMsg::Fighter),
+        ["town", rest @ ..] => parse_town(rest),
         ["fighter-off", body] => Ok(ClientMsg::FighterOff(fighter(body)?)),
         ["corpse", ..] => parse_corpse(line),
         ["corpses", n] => n.parse::<u32>().ok().filter(|n| *n >= 1 && *n <= crate::fighters::STREW_MAX).map(ClientMsg::Corpses).ok_or_else(|| format!("a corpses line is `corpses <1 to {}>`", crate::fighters::STREW_MAX)),

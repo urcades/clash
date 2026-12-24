@@ -479,7 +479,7 @@ const duelMain = (DM) => {
   });
   // (the hub's townsfolk, town.js) page-local figures that keep the shops,
   // browse in them and walk the square, the quay and the road: never sent,
-  // never struck. Bodies made one every TOWN_EVERY ms from the lineup's slight man and
+  // nor struck, but for those made full bodies (harm.js). Bodies made one every TOWN_EVERY ms from the lineup's slight man and
   // woman with a drawn look (Groom.roll) in plain clothes, posed with the
   // walk the player has (Motion), drawn only within TOWN_DRAW m.
   // (2026-12-18, headless swiftshader: about 180 ms to make one, 0.6 ms a
@@ -522,6 +522,7 @@ const duelMain = (DM) => {
     const dt = town.at === null ? 0 : Math.min(0.1, (now - town.at) / 1000);
     town.at = now;
     town.T.hour = lightState.hour;
+    harmFrame(now);
     Town.step(town.T, dt, player && player.p ? [player.p[0], player.p[2]] : null);
     Inn.ajar(town.T.folk, innDoors, dt);
     taleFrame(dt);
@@ -534,6 +535,7 @@ const duelMain = (DM) => {
       // (the inn's people: behind its walls, so only from near by, and not
       // between the top floor and those below it; gone home, not at all)
       const inside = f.kind === "inn", far = inside && f.x < -16.5 ? INN_DRAW : TOWN_DRAW;
+      if (f.gone || f.role === "guard" || townFull(f)) { m.y = null; continue; } // (harm.js: drawn as the full body it is)
       if (f.away || Math.hypot(f.x - eye[0], f.z - eye[2]) > far || (inside && ((f.y > 7.4 && eye[1] < 6.5) || (f.y < 5 && eye[1] > 8.5)))) { m.y = null; continue; }
       if (f.moved) { f.moved = false; m.y = null; }
       // (on the ground under it, up a step of at most 0.6 m)
@@ -550,6 +552,227 @@ const duelMain = (DM) => {
       for (const id of m.ids) bodies.push({ id, bones: m.bones, rest, hide: NO_HIDE });
     }
     town.ms += (performance.now() - t0 - town.ms) * 0.05;
+  }
+  // (harm.js, Ed 2026-12-24) The town's people made full bodies when they
+  // could be hurt: asked of the server one at a time (`town`), its answer
+  // the next `fighter` line (townClaim); drawn as before until the body has
+  // come. `alarm` is the last violence done to one of them; `called` since
+  // when the guards are out for you, `seenAt` when one last saw you.
+  const harm = { asked: [], askAt: -Infinity, alarm: null, called: null, seenAt: -Infinity, offAt: -Infinity };
+  const HARM_ASK_MS = 300, HARM_LOST_MS = 40000, HARM_MEMORY_MS = 300000, HARM_SEE = 25;
+  const townFull = (f) => { const n = f.full !== undefined && npcs.get(f.full); return !!n && !!n.bones && cuttable.has(f.full); };
+  const townSay = (one) => Readout.push(seenLog, { key: "guards", one }, performance.now(), readoutKnobs);
+  // whether nothing of the place stands between two heads (feet a, c)
+  function clearBetween(a, c, most) {
+    const d = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], len = Math.hypot(...d), b = Place.current();
+    if (len > most) return false;
+    if (!b || len < 0.5) return true;
+    const hit = Place.ray(b, [a[0], a[1] + 1.6, a[2]], d.map((v) => v / len), len);
+    return !hit || hit.t === undefined || hit.t >= len - 0.3;
+  }
+  function townClaim(n) {
+    const ask = harm.asked.shift();
+    if (!ask) { n.kept = true; return; } // (the ` menu's "add a fighter")
+    const f = town && town.T.folk[ask.i];
+    if (!f || f !== ask.f) return; // (the town made anew meanwhile: a stray, taken off)
+    f.full = n.id;
+    n.town = Harm.rec(ask.i, f);
+    n.town.at = performance.now();
+    n.sensesPrime = true;
+  }
+  // the people whole and home again (R, a new life)
+  function townAnew() {
+    Object.assign(harm, { asked: [], alarm: null, called: null });
+    if (town) for (const f of town.T.folk) if (f.gone) { f.gone = false; f.away = false; }
+    townKeep.set("gone", []);
+  }
+  function townGone(f) {
+    f.gone = true; f.away = true; f.busy = false;
+    townKeep.set("gone", town.T.folk.flatMap((o, i) => (o.gone ? [i] : [])));
+  }
+  // (its armour put on as it is made is no wound)
+  const townWound = (n, changes) => performance.now() - n.town.at > 800 && changes.some((c) => c.removed || c.state > 0);
+  // one of them hurt: by you, unless a guard's own blow is in it
+  function townHurt(n, now) {
+    const t = n.town;
+    for (const g of npcs.values()) if (g.town && g.town.guard && g !== n && g.f.cut && g.f.cut.targets && g.f.cut.targets.has(n.id)) { Harm.scare(t, now); return; }
+    const p = n.state.pos, first = !harm.alarm || now - harm.alarm.at > 4000;
+    harm.alarm = { x: p[0], z: p[2], at: now };
+    if (!deaths.has(n.id)) Harm.struck(t, now);
+    // who saw it: the one struck, if it lives; anyone near with a clear view
+    let seen = !deaths.has(n.id);
+    town.T.folk.forEach((f) => {
+      if (f === t.f || f.gone || f.away || f.kind === "inn") return;
+      const y = f.full !== undefined && npcs.has(f.full) ? npcs.get(f.full).state.pos[1] : p[1];
+      if (!clearBetween([f.x, y, f.z], p, HARM_SEE)) return;
+      seen = true;
+      if (f.full !== undefined && npcs.has(f.full) && npcs.get(f.full).town) Harm.scare(npcs.get(f.full).town, now);
+    });
+    if (!seen) return;
+    if (harm.called === null && first) townSay(town.T.folk.some((f) => f.role === "guard" && !f.gone) ? "Someone shouts for the Wardens." : "Someone shouts for the Wardens. Nobody comes.");
+    harm.called = now; harm.seenAt = now;
+  }
+  // the town's streets mapped, once its people are all made
+  function townNav() {
+    if (nav || !TOWER || town.made.length < town.T.folk.length || !serverPlace || Place.current() !== serverPlace) return;
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (const pts of Object.values(town.T.plan.routes)) for (const [x, z] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+    if (x1 > x0) nav = Nav.create(serverPlace, { ...navOpts(), region: [Math.floor(x0) - 14, Math.floor(z0) - 14, Math.ceil(x1) + 14, Math.ceil(z1) + 14] });
+  }
+  // whom your blade fights (`fp.other`): the one of them before you, or the
+  // Pit's opponent, as in a deathmatch the nearest (dmFrame)
+  function harmFoe() {
+    if (fp.swing || fp.order) return;
+    let best = CLONE, near = 4;
+    for (const n of npcs.values()) {
+      if (!n.town || !sets.has(n.id) || !mortals.has(n.id) || deaths.has(n.id)) continue;
+      const dx = n.state.pos[0] - player.p[0], dz = n.state.pos[2] - player.p[2], d = Math.hypot(dx, dz);
+      const off = Math.abs(wrap(Math.atan2(-dx, -dz) - input.yaw)), score = d * (1 + off / 2);
+      if (d < 4 && score < near) { near = score; best = n.id; }
+    }
+    fp.other = best;
+  }
+  function harmFrame(now) {
+    if (!net || !player.p || chooser.open || !serverPlace) return;
+    harmFoe();
+    townNav();
+    const T = town.T;
+    if (!town.gone) { town.gone = true; for (const i of townKeep.get("gone") || []) if (T.folk[i]) { T.folk[i].gone = true; T.folk[i].away = true; } }
+    // bodies the last page left standing in this town: nobody's, taken off
+    for (const n of npcs.values()) {
+      if (n.id === CLONE || n.town || n.kept || deaths.has(n.id)) continue;
+      if (n.strayAt === undefined) n.strayAt = now;
+      if (now - n.strayAt > 3000 && now - harm.offAt > HARM_ASK_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; dropNpc(n.id); return; }
+    }
+    if (harm.asked.length && now - harm.asked[0].at > 10000) harm.asked.shift();
+    // the guards: called off by your death, or when none has seen you a while
+    const dead = deaths.has(PLAYER);
+    let guards = 0;
+    for (const n of npcs.values()) if (n.town && n.town.guard && !deaths.has(n.id)) {
+      guards++;
+      if (!dead && clearBetween(n.state.pos, player.p, n.town.mode === "hunt" ? 60 : HARM_SEE)) {
+        if (harm.called !== null) harm.seenAt = now;
+        else if (harm.alarm && harm.alarm.known && now - harm.alarm.at < HARM_MEMORY_MS) { harm.called = harm.seenAt = now; townSay("A Warden knows your face."); }
+      }
+    }
+    if (harm.alarm && harm.called !== null) harm.alarm.known = true;
+    if (dead) { harm.called = null; harm.alarm = null; }
+    else if (harm.called !== null && now - harm.seenAt > HARM_LOST_MS) { harm.called = null; if (guards) townSay("The Wardens have lost you."); }
+    // each full one: what it does next
+    const alarmAt = harm.alarm ? harm.alarm.at : -Infinity;
+    for (const n of [...npcs.values()]) {
+      const t = n.town;
+      if (!t) continue;
+      if (deaths.has(n.id)) { if (!t.f.gone) townGone(t.f); continue; }
+      const p = n.state.pos;
+      if (t.mode === "calm") { if (harm.called === null || !t.guard) continue; } else { t.f.x = p[0]; t.f.z = p[2]; t.f.yaw = n.state.yaw; t.f.speed = 0; }
+      const next = Harm.after(t, { far: Math.hypot(p[0] - player.p[0], p[2] - player.p[2]), seen: nerveSees(p), called: harm.called !== null, weak: n.f.locked || (bloodOf.get(n.id) ? bloodOf.get(n.id).pm : 1000) < 750, alarmAt, there: !!t.goal && Math.hypot(t.goal[0] - p[0], t.goal[1] - p[2]) < 0.6 }, now);
+      if (next === "gone") { if (now - harm.offAt > HARM_ASK_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; townGone(t.f); dropNpc(n.id); } } else if (next) {
+        Harm.go(t, next, now);
+        n.router = Nav.router();
+        if (next === "hunt") n.sensesPrime = true;
+      }
+    }
+    if (dead) return;
+    // who is to be full now: one more asked for, or one no longer needed let go
+    const held = holds && [0, 1].some((h) => { const x = holds.get(`${PLAYER}:${h}`), row = x && arms && arms.weapons[x.weapon]; return !!row && !row.plate; });
+    const want = Harm.wanted(T.folk, {
+      p: player.p, yaw: input.yaw, armed: held || !!fp.swing || !!playerGuard.up,
+      aim: rangedUp() ? 0.12 : throwWinds.has(PLAYER) ? 0.4 : null,
+    }, harm.alarm, harm.called !== null, now);
+    const full = T.folk.flatMap((f, i) => (f.full !== undefined ? [i] : []));
+    const ask = harm.asked.length ? undefined : want.find((i) => T.folk[i].full === undefined);
+    const spare = full.filter((i) => !T.folk[i].busy && !T.folk[i].talk && !want.includes(i));
+    if (spare.length && now - harm.offAt > HARM_ASK_MS) {
+      const id = T.folk[spare[0]].full;
+      if (net.send(`fighter-off ${id}`)) { harm.offAt = now; dropNpc(id); }
+    } else if (ask !== undefined && now - harm.askAt > HARM_ASK_MS && full.length < Harm.MOST && ask < town.made.length) {
+      const f = T.folk[ask], look = { ...Groom.roll(f.seed, f.form), outfit: f.outfit, kit: f.kit, dye: f.dye, trim: f.trim };
+      const y = Place.groundAt(serverPlace, f.x, f.z, 0.5 + 0.6) ?? 0;
+      if (net.send(["town", f.role === "guard" ? 1 : 0, f.form, Math.round(f.x * 1000), Math.round(y * 1000), Math.round(f.z * 1000), Math.round(f.yaw * 1000), Groom.encode(look)].join(" "))) { harm.askAt = now; harm.asked.push({ i: ask, f, at: now }); }
+    }
+  }
+  // `cb`, one of them, going on with its day: where its figure is
+  function townFollow() {
+    const f = cb.town.f, s = cb.state, y = Place.groundAt(Place.current(), f.x, f.z, s.pos[1] + 0.6);
+    s.pos[0] = f.x; s.pos[1] = y === null ? s.pos[1] : y; s.pos[2] = f.z;
+    s.yaw = f.yaw; s.v = s.speed = f.speed; s.stride = f.stride; s.posture = Clone.STANDING; s.travel = [0, 1];
+    cb.walker.pos = s.pos; cb.walker.vy = 0; cb.walker.air = false;
+    return { pos: s.pos, yaw: s.yaw, speed: f.speed, travel: s.travel };
+  }
+  // The mind of one of them, `cb`, but for a guard on the hunt: no senses,
+  // no guard, no tactics (Ed, 2026-12-24: "they simply either fight directly
+  // or try their best to evade the player"). It goes on with its day, gets
+  // away from you, begs, comes at you with its fists, or walks home. What
+  // the frame's end needs of a mind (cb.t) is set as npcThink's end does.
+  function townThink(now, frameMs) {
+    const t = cb.town, me = cb.state.pos, dx = me[0] - player.p[0], dz = me[2] - player.p[2], far = Math.hypot(dx, dz), l = far || 1;
+    const d = { goal: null, face: undefined, attack: null, take: null, dash: false, dashIn: false, run: false, crouch: false, pace: undefined, mode: t.mode === "calm" || t.mode === "home" ? null : t.mode, flinch: 0 };
+    if (t.mode === "plead") d.face = Math.atan2(dx, dz);
+    else if (t.mode === "home") {
+      if (!t.goal) t.goal = Harm.back(t.f);
+      d.goal = t.goal; d.pace = 1.3;
+    } else if (t.mode === "flee") {
+      // the farthest from you it can get to, looked for again when there or cut off
+      if (!t.goal || (now - t.goalAt > 1500 && (Math.hypot(t.goal[0] - me[0], t.goal[1] - me[2]) < 1 || Math.hypot(t.goal[0] - player.p[0], t.goal[1] - player.p[2]) < 8))) {
+        const s = nav && nav.done ? Nav.spot(nav, me, 45, 1, (p, cost) => Math.hypot(p.x - player.p[0], p.z - player.p[2]) - 0.3 * cost) : null;
+        t.goal = s ? [s.x, s.z] : [me[0] + (dx / l) * 12, me[2] + (dz / l) * 12];
+        t.goalAt = now;
+      }
+      d.goal = t.goal; d.run = true;
+    } else if (t.mode === "fight") {
+      d.face = Math.atan2(dx, dz);
+      d.goal = [player.p[0] + (dx / l) * 0.75, player.p[2] + (dz / l) * 0.75];
+      d.run = far > 4;
+      if (far < 1.2 && now >= t.blowAt && !cb.f.order && !cb.f.swing && !cb.f.crumpled && Down.allows(downOf(cb.id).state, "swing") && rig && playerPose.pos && sets.has(cb.id)) {
+        t.blows += 1; t.blowAt = now + 1100 + 500 * (t.blows % 3);
+        Bout.give(cb.f, { kind: "light", holdUntil: now, hand: t.blows % 2 && cb.f.grasp.right ? "right" : "left" });
+      }
+    }
+    cb.sensed = null;
+    cb.mode = d.mode;
+    Cower.step(cb.cower, d.mode, 0, frameMs);
+    Guard.key(cb.guard, false, now);
+    if (cb.f.swing) holdClock(cb.f.swing, cb.townAt || now - frameMs, now);
+    cb.townAt = now;
+    if (cb.f.locked) {
+      cb.f.order = null;
+      lockSwing(cb.f, now);
+    } else if (rig) {
+      loseSwing(cb.f, now);
+      stepSwing(cb.f, now, Bout.input(cb.f.order, now), (kind) => cloneSwing(kind, now));
+    }
+    if (cb.f.order && cb.f.order.pressed && now >= cb.f.order.holdUntil) cb.f.order = null;
+    const cw = Wind.swung(cb.wind, cb.f.swing, cb.f.swing ? Attack.phase(cb.f.swing, now).stage : "done", cb.swingPaid, now, windKnobs);
+    cb.swingPaid = cw.paid;
+    Wind.step(cb.wind, frameMs, { running: cb.ran, air: false, dashing: false, holding: cw.holding, swinging: cw.swinging, guarding: false, swimming: !!cb.walker.swim, under: false }, now, windKnobs);
+    cb.pose.breath = cb.f.locked ? null : Wind.breath(cb.wind, frameMs, now, windKnobs);
+    cb.aimDrop = 0;
+    Crouch.step(cb.crouch, false, frameMs, crouchKnobs);
+    const cp = cb.pose.posture;
+    cb.dashOrder = undefined;
+    cb.t = { decision: d, aid: 0, cloneStands: cb.state.posture === Clone.STANDING && (!cp || (cp.to === Clone.STANDING && cp.u >= 1)), cloneLegs: Lodged.legs(arrowsBy, cb.id), lodgedK: Lodged.knobs(tuningValues) };
+  }
+  // A guard's decision on the hunt: at a run until near, then its mind's
+  // own fight (`d`).
+  const GUARD_CLOSE = 1.3, GUARD_STAND = 1.7; // m
+  function guardDecision(d) {
+    const me = cb.state.pos, dx = me[0] - player.p[0], dz = me[2] - player.p[2], far = Math.hypot(dx, dz);
+    if (far > 7) return { ...d, goal: [player.p[0], player.p[2]], face: undefined, attack: null, take: null, dash: false, dashIn: false, run: true, crouch: false, pace: undefined, mode: "fight", flinch: 0 };
+    // (turned from you, its mind may have lost you at its shoulder: it turns)
+    const toward = Math.atan2(dx, dz);
+    if (!cb.f.swing && Math.abs(wrap(toward - cb.state.yaw)) > 1) return { ...d, goal: far < GUARD_CLOSE ? [me[0] + dx / (far || 1), me[2] + dz / (far || 1)] : null, face: toward, attack: null, dash: false, dashIn: false, run: false, mode: "fight" };
+    // (inside its spear's point it steps back off you, striking as it may)
+    if (far < GUARD_CLOSE) return { ...d, goal: [player.p[0] + (dx / (far || 1)) * GUARD_STAND, player.p[2] + (dz / (far || 1)) * GUARD_STAND], face: toward, dash: false, dashIn: false, run: false };
+    // (two of them on one spot: the farther goes round to your side)
+    for (const o of npcs.values()) {
+      if (o === cb || !o.town || o.town.mode !== "hunt" || deaths.has(o.id)) continue;
+      const p = o.state.pos, his = Math.hypot(p[0] - player.p[0], p[2] - player.p[2]);
+      if (Math.hypot(p[0] - me[0], p[2] - me[2]) > 1.1 || his > far || (his === far && o.id > cb.id)) continue;
+      const turn = ((p[0] - player.p[0]) * dz - (p[2] - player.p[2]) * dx >= 0 ? 1 : -1) * 1.1, r = Math.max(1.2, far), a = Math.atan2(dz, dx) + turn;
+      return { ...d, goal: [player.p[0] + Math.cos(a) * r, player.p[2] + Math.sin(a) * r], dashIn: false };
+    }
+    return d;
   }
   // (the hub, talk: Ed 2026-12-18) Holding E by one of the townsfolk opens
   // a talk (Talk) in the box along the bottom (TalkBox). While it is open
@@ -1142,10 +1365,12 @@ const duelMain = (DM) => {
   // (cloneRouter); its high ground with a bow and its cover from yours,
   // looked for at most each SPOT_MS (cloneSpot)
   let nav = null;
+  const navOf = () => (TOWER && !(cb && cb.town) ? null : nav);
   const NAV_MS = 3, SPOT_MS = 1000;
   // Only a local AI needs a route graph. In both multiplayer modes every
   // remote body is a puppet on a human page. Keep the JS bot host routing.
-  // No one routes in the 1.3 km tower either.
+  // In the 1.3 km tower only the townsfolk's streets are mapped (townNav),
+  // for those of them who are full bodies: navOf.
   Place.listen((b) => {
     nav = !TOWER && (!DM || HOST) ? Nav.create(b, navOpts()) : null;
     for (const n of npcs.values()) { n.router = Nav.router(); n.spot = { at: -Infinity, spot: null, kind: null, since: null }; }
@@ -1166,7 +1391,7 @@ const duelMain = (DM) => {
     const nk = Nav.knobs(tuningValues);
     if (!nk.on) return null;
     const b = Place.current(), me = cb.state.pos, you = player.p, g = decision.goal;
-    const maxDrop = cloneMaxDrop(decision, nk);
+    const maxDrop = cb.town ? 1 : cloneMaxDrop(decision, nk); // (nobody jumps in the canal)
     // (the bow: the high ground; against your bow: cover, then the next)
     const dist = Math.hypot(you[0] - me[0], you[2] - me[2]);
     const bowMine = !!(arms && holds && Bow.held(holds, arms, cb.id)), bowYours = !!(arms && holds && Bow.held(holds, arms, PLAYER));
@@ -1180,7 +1405,7 @@ const duelMain = (DM) => {
     const level = Math.hypot(g[0] - me[0], g[1] - me[2]) <= Math.hypot(g[0] - you[0], g[1] - you[2]) ? me[1] : you[1];
     let goal = [g[0], Number.isFinite(decision.goalY) ? decision.goalY : Math.hypot(g[0] - you[0], g[1] - you[2]) < 4 ? you[1] : (Place.groundAt(b, g[0], g[1], level, Move.C.STEP) ?? me[1]), g[1]];
     let face;
-    if (kind && nav && nav.done) {
+    if (kind && navOf() && nav.done) {
       const s = cb.spot, at = s.spot && Math.hypot(s.spot.x - me[0], s.spot.z - me[2]) < 0.6 && Math.abs(s.spot.y - me[1]) < 0.4;
       if (at && s.since === null) s.since = now;
       const done = kind === "cover" && at && now - s.since >= nk.coverMs;
@@ -1193,7 +1418,9 @@ const duelMain = (DM) => {
         face = Math.atan2(me[0] - you[0], me[2] - you[2]);
       }
     }
-    const r = Nav.route(cb.router, nav, me, goal, { ...navOpts(), maxDrop, lethalM: Number(tuningValues["fall.lethal_mm"]) / 1e6, danger: hazard ? Hazard.fn(hazard) : null, footing: cloneFooting(WeatherMind.knobs(tuningValues)) }, now); // (weather, slice 8: firmer ground)
+    const r = Nav.route(cb.router, navOf(), me, goal, { ...navOpts(), maxDrop, budget: cb.town && Math.hypot(goal[0] - me[0], goal[2] - me[2]) < 10 ? 1500 : undefined, lethalM: Number(tuningValues["fall.lethal_mm"]) / 1e6, danger: hazard ? Hazard.fn(hazard) : null, footing: cloneFooting(WeatherMind.knobs(tuningValues)) }, now); // (weather, slice 8: firmer ground)
+    // (the town's people, frightened or going home, face where they go)
+    if (cb.town && cb.town.mode !== "hunt" && r.goal && Math.hypot(me[0] - r.goal[0], me[2] - r.goal[1]) > 0.2) face = Math.atan2(me[0] - r.goal[0], me[2] - r.goal[1]);
     // (going its way round, well off you: it faces where it goes)
     if (face === undefined && r.routed && dist > 6) face = Math.atan2(me[0] - r.goal[0], me[2] - r.goal[1]);
     return face === undefined ? r : { ...r, face };
@@ -2617,7 +2844,8 @@ const duelMain = (DM) => {
   // Runs `fn` with `cb` set to npc `n` (and back to what it was after).
   // (deathmatch, slice 4: on the bots' host, a bot driven sees its foe as
   // the clone sees the player: asFoe; `driving` the bot driven now)
-  const drive = (n, fn) => { const was = cb, wasD = driving; cb = n; driving = HOST && !n.puppet ? n.id : null; try { return driving !== null ? asFoe(n, fn) : fn(); } finally { cb = was; driving = wasD; } };
+  // (harm.js: one of the town's people fights, or does not, by its own mode)
+  const drive = (n, fn) => { const was = cb, wasD = driving, wasF = fighting; cb = n; driving = HOST && !n.puppet ? n.id : null; if (n.town) fighting = n.town.mode === "hunt" || n.town.mode === "fight" || (n.town.posing && n.town.mode !== "calm"); try { return driving !== null ? asFoe(n, fn) : fn(); } finally { cb = was; driving = wasD; if (n.town) fighting = wasF; } };
   // (deathmatch, slice 4) On the bots' host, `fn` run for bot `n` with
   // its foe (`n.foe`, Target's) as the player: PLAYER and the player's
   // records (its place, pose, root, angles, bones, body, caps, damage,
@@ -6515,6 +6743,7 @@ const duelMain = (DM) => {
   function dropNpc(id) {
     const n = npcs.get(id);
     if (!n || id === CLONE) return;
+    if (n.town) { n.town.f.full = undefined; n.town.f.busy = false; if (fp.other === id) fp.other = CLONE; } // (harm.js)
     npcs.delete(id);
     mortals.delete(id);
     if (n.state && n.state.pos) lastPlace.set(id, n.state.pos.slice(0, 3)); // (dropped gear lies where it fell: bodyDropAt)
@@ -7226,7 +7455,8 @@ const duelMain = (DM) => {
       }
     },
     fighter(msg) {
-      addNpc(msg.body, { pos: msg.pos, yaw: msg.yaw, pitch: 0, roll: 0, posture: Clone.STANDING });
+      const n = addNpc(msg.body, { pos: msg.pos, yaw: msg.yaw, pitch: 0, roll: 0, posture: Clone.STANDING });
+      if (n) townClaim(n);
     },
     stance(msg) {
       for (const [id, st] of msg.stances) {
@@ -7298,6 +7528,7 @@ const duelMain = (DM) => {
       // the weapons met (just before the strike's own `struck`): the losing
       // swing halts at the other weapon, the knocked or stopped weapon's arm
       // gives, both swings pause (Bout.showClash); heard as loud as a blow
+      if (msg.attacker === PLAYER && npcs.has(msg.defender) && npcs.get(msg.defender).town) townHurt(npcs.get(msg.defender), performance.now()); // (a guard's shield struck is a guard struck)
       const now = performance.now(), out = Bout.showClash(fighters(), msg, now, hitPauseMs, replies.ids[0] || null);
       // (on a guard: the blocker pushed back and, knocked open, opened, from
       // the meeting; parried, the guard tail is empty and the parrier keeps
@@ -7614,6 +7845,7 @@ const duelMain = (DM) => {
       if (how === "swap") swapError = { text: msg.message, until: performance.now() + Rack.SWAP_ERROR_MS };
       if (/^grip:/.test(msg.message)) gripPending = null; // (refused: the grip held stays)
       if (/^(stow|draw):/.test(msg.message)) playerMove = null; // (refused: no move)
+      if (/^town:/.test(msg.message)) { harm.asked.shift(); harm.askAt = performance.now() + 2000; return console.warn("townsperson refused:", msg.message); }
       // (stage 3E: a spawn refused, asked again after another delay)
       if (/^spawn:/.test(msg.message)) {
         Respawn.refused(respawn, performance.now());
@@ -7814,6 +8046,7 @@ const duelMain = (DM) => {
   function applyChanges(body, changes) {
     const set = sets.get(body);
     if (!set) return;
+    if (npcs.has(body) && npcs.get(body).town && townWound(npcs.get(body), changes)) townHurt(npcs.get(body), performance.now());
     if (npcs.has(body) && changes.length) npcs.get(body).hitAt = performance.now(); // (blood, slice 2: a blow ends its wrap)
     // (and the player's, as the server ends it: its ring stops, no wrap-done sent)
     if (body === PLAYER && changes.length && wrapState.since !== null) wrapState.since = null;
@@ -10077,7 +10310,7 @@ const duelMain = (DM) => {
     const word = (n) => (n === 1 ? "right" : "left");
     const nk = Nav.knobs(tuningValues);
     const a = Hazard.args(cb.hazardState, hazard, null, {
-      nav: nav && nav.done ? nav : null, me: cb.state.pos, yaw: cb.state.yaw, you: view.other.pos, youDown: !!view.other.down, reach: (view.self && view.self.reach) || 1,
+      nav: navOf() && nav.done ? nav : null, me: cb.state.pos, yaw: cb.state.yaw, you: view.other.pos, youDown: !!view.other.down, reach: (view.self && view.self.reach) || 1,
       hull: HULL, step: Move.C.STEP, height: Move.C.HEIGHT, aflame: Fire.aflame(fire, cb.id) !== 0,
       heavy: heavy === undefined ? null : { hand: word(heavy) }, edge: edge === undefined ? null : { hand: word(edge) },
       swinging: !!cb.f.swing, fighting, offer: m && onServerPlace() ? (p) => Mech.offer(m, p, now) : null, dt,
@@ -14456,6 +14689,7 @@ const duelMain = (DM) => {
   }
 
   function resetHere() {
+    townAnew();
     Object.assign(respawn, Respawn.create(), { reset: true }); // (no new clone asked for; R's stands at home)
     for (const id of Array.from(npcs.keys())) dropNpc(id); // (deathmatch, slice 2: R takes the extra fighters off, the server's reset too)
     // (bodies, slice 4: both logs begin again; the report closes, the last
@@ -14962,6 +15196,8 @@ const duelMain = (DM) => {
       cb.f.grasp.left = cloneCaps === null || ((cloneCaps >> GRASP_LEFT) & 1) === 1;
       cb.f.locked = Mortal.locks(Mortal.state(cloneCaps));
       cb.f.crumpled = cb.f.locked || Down.limp(downOf(cb.id)); // (slice 2: limp or rolling, Down's, as the player's)
+      // (harm.js: the town's people have no such mind but a guard on the hunt)
+      if (cb.town && cb.town.mode !== "hunt") return townThink(now, frameMs);
       // what its mind decides this frame (once; passive, nothing): where it
       // walks and faces (Clone.step, below), an attack (an order for its
       // fighter, unless one is already given or a swing runs), a weapon on
@@ -15181,7 +15417,7 @@ const duelMain = (DM) => {
       const decision1b = isClone && inRing() && ladder.state === 1 ? { ...decision1, goal: mercyGoal(), face: undefined, crouch: false, pace: undefined, attack: null, take: null, dash: false, run: false, dashIn: false, mode: "yield" }
         : isClone && inRing() && ladder.state === 2 ? { ...decision1, goal: null, attack: null, dash: false, run: false, dashIn: false }
         : isClone && walkInGoal() ? { ...decision1, goal: walkInGoal(), face: undefined, attack: null, take: null, dash: false, dashIn: false } : decision1; // (the Pit: in through its gate)
-      const decision = aid === 1 ? { ...decision1b, goal: null, attack: null, dash: false, run: false, dashIn: false }
+      const decision = cb.town ? guardDecision(decision1b) : aid === 1 ? { ...decision1b, goal: null, attack: null, dash: false, run: false, dashIn: false }
         : aid === 2 ? { ...decision1b, goal: [player.p[0], player.p[2]], pace: undefined, attack: null, dash: false, run: false, dashIn: false } : decision1b;
       cb.sensed = cb.senses.belief ? seen : null;
       // (its feet's state, said a moment on the HUD when it changes: 3E)
@@ -15876,9 +16112,10 @@ const duelMain = (DM) => {
           if (cb.dog) cb.dog.on = !!beastWants;
           if (beastWants && beastWants.bite) (prey ? asPrey(prey, () => dogBite(cb, now)) : dogBite(cb, now)); // (slice 3)
           if (beastWants && beastWants.shake) dogShake(cb, beastWants.shake, now); // (slice 4)
-          const moved = beastStill ? (beastWants ? Clone.step(cb.state, dt, player.p, posture, { goal: beastWants.goal, face: beastWants.face, walk: beastWants.walk, crawl: 0 }) : { yaw: cb.state.yaw, speed: 0, travel: [0, 1] }) : Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
+          const townMove = cb.town && cb.town.mode === "calm" && !cb.f.locked && posture === Clone.STANDING ? townFollow() : null; // (harm.js: on with its day)
+          const moved = townMove ? townMove : beastStill ? (beastWants ? Clone.step(cb.state, dt, player.p, posture, { goal: beastWants.goal, face: beastWants.face, walk: beastWants.walk, crawl: 0 }) : { yaw: cb.state.yaw, speed: 0, travel: [0, 1] }) : Clone.step(cb.state, dt, fighting && cb.sensed ? cb.sensed.other.pos : player.p, posture, fighting ? { goal: stepPlanted(cb.f) ? null : routed ? routed.goal : decision.goal, face: routed && routed.face !== undefined ? routed.face : decision.face, walk, crawl: downKnobs.crawlSpeed, turn: cb.f.swing ? undefined : cam.over_turn * Math.PI / 180 } : { ...cloneKnobs, crawl: downKnobs.crawlSpeed }, undefined, dashOrder);
           setWaterHow(cb.id, cb.wind, cb.f.locked, cb.pose.down, now);
-          placeClone(cloneFrom, dt, routed && routed.jump);
+          if (!townMove) placeClone(cloneFrom, dt, routed && routed.jump);
           // (the arena, slice 2: its landing by the player's rule: landed)
           landed(cb.id, cb.fallState, cb.state.pos, !cb.walker.air, !!cb.guard.push, cloneStands, () => Clone.target(cb.state, cb.angles, cb.root, cb.id).pose);
           sendWet(cb.id, cb.state.pos, cb.wind, cb.f.locked, now);
@@ -16044,7 +16281,7 @@ const duelMain = (DM) => {
           drawHung(bodies, cb.id, cb.bones); // (inventory, slice 1)
         } else for (const r of Object.values(lastHeld.get(cb.id))) if (r) r.at = null; // (not drawn: a dropped one falls from its place)
       };
-      for (const n of npcs.values()) drive(n, npcPose);
+      for (const n of npcs.values()) { if (n.town) n.town.posing = true; drive(n, npcPose); if (n.town) n.town.posing = false; }
       if (HOST) dmPublish(now);
     }
     atFrame(now); // (rules as data, slice 2: the duel's poses, for its falls)

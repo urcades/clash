@@ -629,7 +629,12 @@ pub fn set_look(db: &Db<Arena>, body: BodyId, code: i64) -> Result<(), String> {
     if !(0..LOOK_MAX).contains(&code) {
         return Err(format!("no look {code}"));
     }
-    db.write(|tx| tx.tuning.upsert(key(body, "look"), code)).map_err(|e| e.to_string())
+    db.write(|tx| look_in(tx, body, code)).map_err(|e| e.to_string())
+}
+
+/// [`set_look`]'s write, in a transaction already open (its code checked).
+pub(crate) fn look_in(tx: &mut ArenaWrite<'_>, body: BodyId, code: i64) -> fold3::Result<()> {
+    tx.tuning.upsert(key(body, "look"), code)
 }
 
 /// A look code at or above this is not a chosen look but a draw: the
