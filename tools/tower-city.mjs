@@ -190,6 +190,14 @@ const INN = [
 const inInn = (x, z) => INN.some((v) => x > v.x0 && x < v.x1 && z > v.z0 && z < v.z1);
 for (const v of INN) carve(v, (b) => b.src === "aqstone");
 carve({ x0: -35.6, x1: -33.7, y0: 0, y1: 1.9, z0: 204.55 + TZ, z1: 206.45 + TZ }, (b) => b.src !== "aqstone");
+// (2026-12-24: the inn's cellar, tools/tower-inn.py) the ground under the
+// inn dug out to 3 m: a stair, a front cellar, the crews' night room under
+// the taproom, and the drain they come in by, which stops short of the
+// canal's wall. The setts over it are its ceiling.
+for (const [x0, x1, y1, z0, z1] of [
+  [-32.4, -31.05, 0, 209.2, 212.5], [-32.4, -30.9, -0.35, 212.5, 213.6], [-30.9, -28, -0.35, 208, 213.6],
+  [-30.2, -28.9, -0.35, 207.3, 208], [-33.2, -19, -0.35, 197.6, 207.3], [-24.6, -23, -0.75, 195.1, 197.6], [-23, -17.6, -0.75, 195.1, 196.5],
+]) carve({ x0, x1, y0: -3, y1, z0: z0 + TZ, z1: z1 + TZ });
 // the wicket door in the portal's bronze doors (zf = TZ + PORTAL)
 { const zf = TZ + PORTAL, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
 

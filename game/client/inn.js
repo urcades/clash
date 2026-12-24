@@ -17,7 +17,7 @@
 //     drawn open for whoever is passing it
 //   Inn.sit(angles, pose, u) bends an angle set (Rig's) into a pose
 window.Inn = (() => {
-  const G = 0.15, F1 = 4.35, F2 = 7.85; // the floors (m)
+  const G = 0.15, F1 = 4.35, F2 = 7.85, C = -2.9; // the floors (m), the cellar's
   // The ways through the house: a node's x, floor and z (game metres)
   const N = {
     // outside
@@ -42,6 +42,10 @@ window.Inn = (() => {
     corr2b: [-24.85, F2, 202.05], corr2c: [-26.45, F2, 202.05], corr2d: [-20.35, F2, 202.05], corr2e: [-22.05, F2, 202.05],
     in_wenna: [-31.0, F2, 203.8], in_study: [-33.1, F2, 200.4], in_4: [-29.5, F2, 200.4], in_5: [-24.95, F2, 200.4], in_6: [-26.4, F2, 203.8], in_parlour: [-20.45, F2, 203.9], in_7: [-22.05, F2, 200.4], in_7b: [-20.3, F2, 200.15],
     in_loft: [-33.6, F2, 208.5],
+    // the cellar: the stair under the stair, the casks, the crews' night room, the drain
+    cellarTop: [-31.72, G, 208.7], cellarSill: [-31.72, G, 209.2], cellarFoot: [-31.72, C, 212.45], cellarTurn: [-31.6, C, 213.0], casks: [-29.75, C, 212.5], casksN: [-29.55, C, 208.5],
+    nightIn: [-29.55, C, 206.6], nightW: [-28.5, C, 202.5], coalsN: [-27.2, C, 201.5], coalsE: [-26.7, C, 202.45], hoard: [-31.0, C, 202.4],
+    cardN: [-24.0, C, 200.85], cardE: [-22.75, C, 202.45], cardS: [-24.0, C, 204.2], deskIn: [-20.95, C, 206.2], drainIn: [-23.8, C, 198.6], drainBend: [-23.8, C, 195.8], drain: [-18.4, C, 195.8],
   };
   // [from, to, door passed]
   const WAYS = [
@@ -55,6 +59,8 @@ window.Inn = (() => {
     ["hall1", "foot2"], ["top1", "foot2"], ["foot2", "half2"], ["half2", "half2b"], ["half2b", "flight2"], ["flight2", "top2"], ["top2", "hall2"], ["hall2", "in2"], ["in2", "corr2"],
     ["corr2", "corr2w"], ["corr2w", "corr2s"], ["corr2", "corr2a"], ["corr2", "corr2c"], ["corr2c", "corr2b"], ["corr2b", "corr2e"], ["corr2e", "corr2d"],
     ["corr2w", "in_wenna", "wenna"], ["corr2s", "in_study", "study"], ["corr2a", "in_4", "room-4"], ["corr2b", "in_5", "room-5"], ["corr2c", "in_6", "room-6"], ["corr2e", "in_7", "room-7"], ["in_7", "in_7b"], ["corr2d", "in_parlour", "parlour"], ["top2", "in_loft", "loft"],
+    ["foot", "cellarTop"], ["cellarTop", "kitchenDoor", "kitchen"], ["cellarTop", "cellarSill", "cellar"], ["cellarSill", "cellarFoot"], ["cellarFoot", "cellarTurn"], ["cellarTurn", "casks"], ["casks", "casksN"], ["casksN", "nightIn", "night"],
+    ["nightIn", "nightW"], ["nightW", "hoard"], ["nightW", "coalsN"], ["coalsN", "coalsE"], ["coalsE", "cardN"], ["cardN", "cardE"], ["cardE", "cardS"], ["cardS", "deskIn"], ["cardN", "drainIn"], ["drainIn", "drainBend"], ["drainBend", "drain"],
   ];
   const N_ = -Math.PI, S_ = 0, E_ = -Math.PI / 2, W_ = Math.PI / 2; // facing +z, -z, +x, -x
   // Where someone can be: the node it is reached from, x, floor, z, yaw,
@@ -78,12 +84,14 @@ window.Inn = (() => {
     desk: ["in_study", -35.6, F2, 198.25, S_, "sit"], pace: ["in_study", -33.0, F2, 199.4, E_, "stand"], armchair: ["in_study", -34.3, F2, 199.9, W_, "sit"],
     bed7: ["in_7b", -19.0, F2, 197.8, N_, "lie"], laid1: ["in_7", -21.25, F2, 199.3, W_, "sit"], laid2: ["in_7", -22.7, F2, 198.8, E_, "sit"],
     books: ["in_parlour", -21.9, F2, 205.0, W_, "stand"], wing1: ["in_parlour", -18.7, F2, 206.5, E_, "sit"], wing2: ["in_parlour", -18.8, F2, 203.9, E_, "sit"],
+    goneD: ["drain", -18.4, C, 195.8, W_, "away"], card1: ["cardN", -24.45, C, 201.6, N_, "sit"], card2: ["cardN", -23.55, C, 201.6, N_, "sit"], card3: ["cardS", -24.45, C, 203.3, S_, "sit"], card4: ["cardS", -23.57, C, 203.3, S_, "sit"],
+    tally: ["deskIn", -20.1, C, 206.15, S_, "sit"], coals: ["nightW", -27.5, C, 203.35, S_, "sit"], haul: ["hoard", -31.5, C, 203.2, W_, "stand"], lookout: ["drainIn", -23.3, C, 198.3, S_, "stand"],
     loft1: ["in_loft", -37.1, F2, 212.75, S_, "lie"], loft2: ["in_loft", -35.45, F2, 212.75, S_, "lie"],
   };
   // The people. `name` finds their talk (talk.js); `day` in hours. `turns`:
   // [flag, day], the day kept instead once that flag of the inn's stories
   // is set (tale.js), the first that holds.
-  const AWAY = [[0, "goneN"]];
+  const AWAY = [[0, "goneN"]], DOWN = [[0, "goneD"]];
   const CAST = [
     { name: "keeper-inn", form: 1, outfit: "peasant", dye: "murrey", trim: "linen", day: [[0.5, "bedW"], [6.3, "keep"], [14, "fireN"], [15.7, "keep"], [20.5, "bills"], [20.8, "keep"]] },
     { name: "keeper-inn-barkeep", form: 0, outfit: "peasant", dye: "green", trim: "linen", day: [[3, "loft1"], [10.5, "tap"]] },
@@ -91,7 +99,9 @@ window.Inn = (() => {
     { name: "keeper-inn-porter", form: 0, outfit: "nomad", dye: "black", trim: "russet", day: [[0.6, "keep"], [3, "fireC"], [4, "keep"], [6.1, "goneN"], [22, "bar4"]] },
     { name: "keeper-inn-scholar", form: 0, outfit: "druid", dye: "woad", trim: "linen", day: [[1.5, "bed5"], [9, "long5"], [10, "desk"], [13, "books"], [14.5, "pace"], [16, "desk"], [19, "gal0"], [20.5, "desk"]],
       turns: [["pageWennaDay", [[0, "goneS"]]], ["pageCorvinDay", [[2, "bed5"], [10, "long5"], [14, "desk"], [18.6, "bar3"], [23.4, "desk"]]]] },
-    { name: "keeper-inn-widow", form: 1, outfit: "chiton", dye: "black", trim: "linen", day: [[4, "bed4"], [8, "window"], [11, "wing1"], [16, "look"], [17.5, "window"], [21, "settle"], [23, "wing2"]] },
+    { name: "keeper-inn-widow", form: 1, outfit: "chiton", dye: "black", trim: "linen", day: [[4, "bed4"], [8, "window"], [11, "wing1"], [16, "look"], [17.5, "window"], [21, "settle"], [23, "wing2"]],
+      // (gone up after him; or no more need of the window; or watching a hand from the rail)
+      turns: [["ringTrueDay", [[0, "goneS"]]], ["ringAldisDay", [[4, "bed4"], [8, "booth1"], [11, "wing1"], [16, "gal1"], [18, "long5"], [20.7, "settle"], [23, "wing2"]]], ["ringJossDay", [[4, "bed4"], [8, "window"], [11, "wing1"], [16, "window"], [20.9, "look"], [23, "wing2"]]]] },
     { name: "keeper-inn-sergeant", form: 0, outfit: "peasant", dye: "madder", trim: "black", kit: "light", day: [[0, "goneE"], [12, "bar1"], [13, "goneE"], [18.2, "long3"], [21, "bar1"], [23.5, "goneE"]] },
     { name: "keeper-inn-singer", form: 1, outfit: "chiton", dye: "weld", trim: "madder", day: [[1.5, "bed6"], [12, "gal2"], [14, "goneS"], [18, "bar0"], [19.5, "stage"], [21, "round"], [21.7, "stage"], [23.5, "bar0"]] },
     { name: "keeper-inn-booth", form: 0, outfit: "nomad", dye: "black", trim: "black", day: [[0, "booth2"], [4.5, "goneN"], [21.5, "booth2"]],
@@ -99,7 +109,15 @@ window.Inn = (() => {
     // (the seventh room's: in by the yard once the house is abed, out before the bread)
     { name: "keeper-inn-seventh", form: 1, outfit: "chiton", dye: "woad", trim: "black", day: [[0.2, "laid1"], [2.4, "bed7"], [4.5, "goneN"]],
       turns: [["sevenSoldDay", AWAY], ["sevenNamedDay", [[0, "bed7"], [7.2, "round"], [10, "goneE"], [15, "armchair"], [18, "round"], [20.7, "booth1"], [23.5, "bed7"]]], ["pageCorvinDay", AWAY], ["sevenKeptDay", [[2.4, "bed7"], [4.5, "goneN"], [22, "booth2"]]]] },
-    { name: "keeper-inn-potboy", form: 0, outfit: "peasant", dye: "russet", trim: "linen", day: [[6.4, "warm"], [7.4, "long6"], [8.2, "chop"], [8.9, "settle"], [10.6, "bills"], [11.5, "chop"], [13.5, "long3"], [14.5, "look"], [15.9, "chop"], [17.8, "goneN"]] },
+    { name: "keeper-inn-potboy", form: 0, outfit: "peasant", dye: "russet", trim: "linen", day: [[6.4, "warm"], [7.4, "long6"], [8.2, "chop"], [8.9, "settle"], [10.6, "bills"], [11.5, "chop"], [13.5, "long3"], [14.5, "look"], [15.9, "chop"], [17.8, "goneN"]], turns: [["pellGoneDay", AWAY]] },
+    // the crews, who have the night room under the taproom: in by the drain
+    // once the bar is loud, out before the bread. Paid off, their book-keeper
+    // drinks upstairs with the ring on
+    { name: "keeper-inn-rusk", form: 0, outfit: "nomad", dye: "madder", trim: "black", day: [[3.9, "goneD"], [22.9, "tally"], [1, "card4"], [2.4, "tally"]], turns: [["cellarHaskDay", DOWN], ["ringJossDay", [[0, "goneD"], [20.8, "long6"], [22.8, "goneD"]]]] },
+    { name: "keeper-inn-maren", form: 1, outfit: "nomad", dye: "russet", trim: "linen", day: [[3.6, "goneD"], [23, "coals"]], turns: [["cellarHaskDay", DOWN], ["ringJossDay", DOWN]] },
+    { name: "keeper-inn-teck", form: 0, outfit: "peasant", dye: "black", trim: "weld", day: [[4, "goneD"], [22.7, "lookout"], [0.5, "card3"], [2, "lookout"]], turns: [["cellarHaskDay", DOWN], ["ringJossDay", DOWN]] },
+    { name: "keeper-inn-crew", form: 0, outfit: "nomad", dye: "black", trim: "black", day: [[3.8, "goneD"], [23.1, "haul"], [23.7, "card1"]], turns: [["cellarHaskDay", DOWN], ["ringJossDay", DOWN]] },
+    { name: "keeper-inn-crew", form: 1, outfit: "peasant", dye: "russet", trim: "black", day: [[3.7, "goneD"], [23.2, "card2"], [2.6, "haul"]], turns: [["cellarHaskDay", DOWN], ["ringJossDay", DOWN]] },
     // the day's: carters and quay hands, a clerk, a traveller; the night's:
     // dicers, a climber who cannot sleep, a lamplighter off the rounds
     { day: [[7, "long1"], [8, "gone"], [11.6, "long1"], [13.4, "gone"], [17.2, "long1"], [19.4, "gone"]], dye: "russet" },
@@ -259,8 +277,8 @@ window.Inn = (() => {
     a.lift = (a.lift || 0) * (1 - u) + (high ? -0.12 : -0.4) * u;
     return a;
   }
-  // Whether feet `p` (m) are in the house, its doorsteps with it
-  const inside = (p) => p[1] > -1 && p[1] < 13 && p[0] > -39.2 && p[2] > 195.3 && ((p[0] < -15.6 && p[2] < 208.7) || (p[0] < -26.6 && p[2] < 215.2));
+  // Whether feet `p` (m) are in the house, its doorsteps and cellar with it
+  const inside = (p) => p[1] > -4 && p[1] < 13 && p[0] > -39.2 && p[2] > (p[1] < -1 ? 194.9 : 195.3) && ((p[0] < -15.6 && p[2] < 208.7) || (p[0] < -26.6 && p[2] < 215.2));
 
   return { inside, create, step, spotAt, route, ajar, sit, NODES: N, WAYS, SPOTS, CAST };
 })();

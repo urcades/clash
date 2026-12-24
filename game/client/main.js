@@ -572,10 +572,10 @@ const duelMain = (DM) => {
     for (const m of town.made) {
       const f = town.T.folk[m.i];
       // (the inn's people: behind its walls, so only from near by, and not
-      // between the top floor and those below it; gone home, not at all)
+      // between the top floor and those below it, or the cellar and those over it; gone home, not at all)
       const inside = f.kind === "inn", far = inside && f.x < -16.5 ? INN_DRAW : TOWN_DRAW;
       if (f.gone || f.role === "guard" || townFull(f)) { m.y = null; continue; } // (harm.js: drawn as the full body it is)
-      if (f.away || Math.hypot(f.x - eye[0], f.z - eye[2]) > far || (inside && ((f.y > 7.4 && eye[1] < 6.5) || (f.y < 5 && eye[1] > 8.5)))) { m.y = null; continue; }
+      if (f.away || Math.hypot(f.x - eye[0], f.z - eye[2]) > far || (inside && ((f.y > 7.4 && eye[1] < 6.5) || (f.y < 5 && eye[1] > 8.5) || (f.y < -1 && eye[1] > 1) || (f.y > 1 && eye[1] < -0.6)))) { m.y = null; continue; }
       if (f.moved) { f.moved = false; m.y = null; }
       // (on the ground under it, up a step of at most 0.6 m)
       const g = b ? Place.groundAt(b, f.x, f.z, (m.y === null ? (inside || f.kind === "street" ? f.y : 0.5) : m.y) + 0.6) : null;
@@ -935,9 +935,11 @@ const duelMain = (DM) => {
     if (!m || !TalkBox.typed()) return;
     const k = Number(m[1]) - 1, v = Talk.view(talking.talk, talkFlags);
     if (k >= v.choices.length) return;
-    const held = talkFlags.pageHeld, keys = talkFlags.innKeys, go = Talk.choose(talking.talk, k, talkFlags);
+    const held = talkFlags.pageHeld, keys = talkFlags.innKeys, key = talkFlags.innCellarKey, ring = talkFlags.ringHeld, go = Talk.choose(talking.talk, k, talkFlags);
     if (talkFlags.pageHeld && !held) boardSay("tale", "You fold the page inside your coat.");
     if (talkFlags.innKeys && !keys) boardSay("tale", "A ring of seven keys, each one worn a different way.");
+    if (talkFlags.innCellarKey && !key) boardSay("tale", "One key off the ring. It is newer than the rest.");
+    if (talkFlags.ringHeld && !ring) boardSay("tale", "A man's ring, plain, worn thin on the palm side.");
     if (talking.talk.calm) { Nerve.calm(nerve, talking.talk.calm, Date.now()); talking.talk.calm = 0; nerveBearing(); nerveSave(0, true); } // (nerve: a kind word steadies)
     if (talking.talk.give) { board.dish = { kind: talking.talk.give, left: Board.DISHES[talking.talk.give].bites }; board.bitAt = -Infinity; talking.talk.give = null; } // (the inn: served)
     if (talking.talk.go) { const what = talking.talk.go; talkEnd(); talkGo(what); return; }
@@ -980,6 +982,7 @@ const duelMain = (DM) => {
   function taleFrame(dt) {
     Tale.dawn(talkFlags, tale.hour, lightState.hour);
     tale.hour = lightState.hour;
+    if (player.p) Tale.been(player.p, talkFlags);
     const line = talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Tale.hear(tale.hear, town.T.folk, player.p, !!board.seat, talkFlags, dt);
     const cry = line || talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Street.hear(town.T, player.p, dt); // (street.js)
     TalkBox.heard((line || cry) && (line || cry).name, (line || cry) && (line || cry).text);
@@ -12034,12 +12037,12 @@ const duelMain = (DM) => {
     putOffer = null;
     swapOffer = { text: offer.text, take: true };
     const eHeld = input.held.has("KeyE");
-    // (the inn's stories: the seventh room is locked, and E knocks; what is open can always be shut)
+    // (the inn's stories: the seventh room and the cellar are locked, and E knocks; what is open can always be shut)
     const at = Place.current(), door = town && at.plan.uses[offer.use] && at.plan.uses[offer.use].action === "door" ? at.plan.mechs[at.plan.uses[offer.use].target] : null;
-    if (door && offer.text.endsWith("open the door") && Tale.locked(door.name, talkFlags)) {
+    if (door && offer.text.endsWith("open the door") && Tale.locked(door.name, talkFlags, player.p)) {
       swapOffer = { text: "locked. hold E: knock", take: true };
       if (!Rack.hold(holdE, eHeld, dt, true, `knock:${offer.use}`, null)) return true;
-      const k = Tale.knock(town.T.folk, talkFlags);
+      const k = Tale.knock(town.T.folk, talkFlags, door.name);
       boardSay("tale", k.say);
       if (k.open && net) { tellStanceNow(performance.now()); net.send(`use ${PLAYER} ${offer.use}`); }
       return true;
