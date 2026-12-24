@@ -38,7 +38,7 @@ WAYS = [[(-25, 218), (-24, 300), (-24, 380), (-27, 466)], [(-46, 262), (-47, 330
         [(-62, -192), (-20, -192), (20, -192), (66, -192)], [(-55, -158), (55, -158)], [(-60, -214), (-60, -330), (0, -338), (60, -330), (60, -214), (0, -208), (-60, -214)],
         [(-62, -206), (-104, -206), (-128, -200)], [(-128, -196), (-128, -304)]]
 WIDE = 13          # m: how far off a way they go
-INSIDE = [(-39.5, -15.5, 195, 216), (28, 41, 198, 208), (18, 27, 196, 209), (-27, -17, 208, 216)]   # the inn and the shops are not the street's
+INSIDE = [(-39.5, -15.5, 195, 216), (28, 38.8, 198, 208), (29.2, 38.8, 208, 220.2), (16.4, 31.6, 196.2, 203.3), (23.6, 31.6, 203.2, 208.3), (-27, -17, 208, 216)]   # the inn and the shops are not the street's
 
 
 def boxes(x0, x1, z0, z1, y0, y1):
@@ -168,7 +168,8 @@ def main():
         cell.setdefault(g, []).append(len(nodes))
         nodes.append((round(float(x), 2), round(float(z), 2), round(float(H[i, k]), 2)))
     # (and one every 3 m down the middle of the stairs and the bridge, and
-    # through the wicket in the Tower's bronze doors: the one way in from the town)
+    # five through the great doors' wicket: the only way between the town and
+    # the Tower, so narrow that the random ones can miss it)
     for x, z in [(2.3, z) for z in (96.5, 98.3, 99.1, 99.9, 101.7)] + [(0, z) for z in range(100, 127, 3)] + [(0, -z) for z in range(82, 200, 4)] + [(0, z) for z in range(162, 190, 4)]:
         i, k = at(x, z)
         if free[i, k] and room[i, k] > .4:
@@ -185,6 +186,75 @@ def main():
                 edges.add((min(n, int(m)), max(n, int(m))))
                 got += 1
 
+    # the pieces of the net joined where a body can walk between them: a way
+    # so narrow (the great doors' wicket, an alley) that the points fell to
+    # either side of it is walked cell by cell, and given points of its own
+    def path(a, b):
+        (i, k), end = at(*a[:2]), at(*b[:2])
+        lo = [min(i, end[0]) - 50, min(k, end[1]) - 50]
+        hi = [max(i, end[0]) + 50, max(k, end[1]) + 50]
+        came, q = {(i, k): None}, deque([(i, k)])
+        while q and end not in came:
+            c = q.popleft()
+            for n in ((c[0] + 1, c[1]), (c[0] - 1, c[1]), (c[0], c[1] + 1), (c[0], c[1] - 1)):
+                if n not in came and all(l <= v <= h for l, v, h in zip(lo, n, hi)) and 0 <= n[0] < NX and 0 <= n[1] < NZ and room[n] > .3 and abs(H[n] - H[c]) <= .45:
+                    came[n] = c
+                    q.append(n)
+        if end not in came:
+            return None
+        out, c = [], end
+        while c:
+            out.append((round(X0 + (c[0] + .5) * C, 2), round(Z0 + (c[1] + .5) * C, 2), round(float(H[c]), 2)))
+            c = came[c]
+        return [a] + out[-2:0:-1] + [b]
+
+    def join(least=12, far=22):
+        P = np.array([n[:2] for n in nodes])
+        up = list(range(len(nodes)))
+
+        def top(n):
+            while up[n] != n:
+                n = up[n]
+            return n
+        for a, b in edges:
+            up[top(a)] = top(b)
+        tops = np.array([top(n) for n in range(len(nodes))])
+        sizes = {int(t): int((tops == t).sum()) for t in set(tops)}
+        pairs = []
+        for a in [t for t, n in sizes.items() if n >= least]:
+            mine, rest = np.flatnonzero(tops == a), np.flatnonzero((tops != a) & np.isin(tops, [t for t, n in sizes.items() if n >= least]))
+            for m in mine:
+                d = np.hypot(*(P[rest] - P[m]).T)
+                pairs += [(float(d[j]), int(m), int(rest[j])) for j in np.argsort(d)[:2] if d[j] < far]
+        tried = {}
+        for _, m, n in sorted(pairs):
+            a, b = top(m), top(n)
+            if a == b or tried.get((min(a, b), max(a, b)), 0) >= 12:
+                continue
+            tried[(min(a, b), max(a, b))] = tried.get((min(a, b), max(a, b)), 0) + 1
+            way = path(nodes[m], nodes[n])
+            if not way:
+                continue
+            steps, i = [], 0
+            while i < len(way) - 1:
+                j = next((j for j in range(min(len(way) - 1, i + 60), i, -1) if line(*way[i][:2], *way[j][:2], .3)), None)
+                if j is None:
+                    break
+                steps.append(j)
+                i = j
+            if i < len(way) - 1:
+                continue
+            last = m
+            for j in steps[:-1]:
+                nodes.append(way[j])
+                edges.add((last, len(nodes) - 1))
+                last = len(nodes) - 1
+            edges.add((min(last, n), max(last, n)))
+            up[a] = b
+            print("joined at", nodes[m][:2], nodes[n][:2], file=sys.stderr)
+    join()
+    P = np.array([n[:2] for n in nodes])
+
     # the spots people go to
     spots = []
 
@@ -193,17 +263,17 @@ def main():
         if not (0 <= i < NX and 0 <= k < NZ) or not free[i, k]:
             return None
         d = np.hypot(P[:, 0] - x, P[:, 1] - z)
-        join = []
+        links = []
         for m in np.argsort(d)[:14]:
-            if d[m] > reach or len(join) >= 2:
+            if d[m] > reach or len(links) >= 2:
                 break
             if line(*P[m], x, z, .3):
-                join.append(int(m))
-        if not join:
+                links.append(int(m))
+        if not links:
             return None
         nodes.append((round(x, 2), round(z, 2), round(float(H[i, k]), 2)))
         n = len(nodes) - 1
-        edges.update((m, n) for m in join)
+        edges.update((m, n) for m in links)
         spots.append((kind, n, round(yaw, 2)))
         return n
 
