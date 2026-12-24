@@ -35,6 +35,7 @@ pub mod posture;
 pub mod swing;
 pub mod ragdoll;
 pub mod weather;
+pub mod vantage;
 pub mod view;
 pub mod weapons;
 pub mod wind;

@@ -29,6 +29,8 @@ const ARRIVE_TIGHT: f64 = 0.12;
 const LOOK: usize = 8;
 const EDGE: f64 = 0.75;
 const DIRECT: f64 = 12.0;
+/// m up or down from it a goal walked straight to lies at most.
+const DIRECT_UP: f64 = 2.0;
 const SAFE_PAD: f64 = 0.2;
 /// (2026-12-21, Shellshock's wheel) m looked ahead, and the steps between,
 /// for a deadly drop on a straight walk with no way found (Nav's EDGE_LOOK)
@@ -89,11 +91,13 @@ fn yaw_to(a: [f64; 3], c: [f64; 2]) -> f64 {
     (a[0] - c[0]).jatan2(a[2] - c[1])
 }
 
-/// cb.spot's kind: the high ground with a bow, cover from the foe's.
+/// cb.spot's kind: the high ground with a bow, cover from the foe's; with
+/// a gun, a window or crenel of the keep (`vantage`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SpotKind {
     High,
     Cover,
+    Vantage,
 }
 /// Motion.root(s, a): where a body at `pos` facing `yaw` is drawn, its
 /// hips kept over its place under the tilt (pitch, roll).
@@ -201,10 +205,12 @@ pub struct Spot {
     pub spot: Option<[f64; 3]>,
     pub kind: Option<SpotKind>,
     pub since: Option<f64>,
+    /// (vantage) no more of the keep until then: it had nobody to shoot at
+    pub off: f64,
 }
 impl Default for Spot {
     fn default() -> Spot {
-        Spot { at: f64::NEG_INFINITY, spot: None, kind: None, since: None }
+        Spot { at: f64::NEG_INFINITY, spot: None, kind: None, since: None, off: f64::NEG_INFINITY }
     }
 }
 const SPOT_MS: f64 = 1000.0;
@@ -419,11 +425,13 @@ impl World {
             Some(SpotKind::High)
         } else if bow_yours && !bow_mine && dist > 6.0 {
             Some(SpotKind::Cover)
+        } else if self.wants_vantage(i, you, now) {
+            Some(SpotKind::Vantage)
         } else {
             None
         };
         if kind != self.npcs[i].spot.kind {
-            self.npcs[i].spot = Spot { at: f64::NEG_INFINITY, spot: None, kind, since: None };
+            self.npcs[i].spot = Spot { kind, off: self.npcs[i].spot.off, ..Spot::default() };
         }
         if decision.get("straight").truthy() {
             return Some(Routed { goal: Some(g), jump: false, routed: false, face: None });
@@ -443,7 +451,27 @@ impl World {
         };
         let mut goal = [g[0], goal_y, g[1]];
         let mut face = None;
-        if let Some(kind) = kind.filter(|_| self.nav.as_ref().is_some_and(|n| n.done)) {
+        if kind == Some(SpotKind::Vantage) {
+            let nest = self.nest_for(i, you, now);
+            let s = &mut self.npcs[i].spot;
+            if s.spot != nest {
+                (s.spot, s.since) = (nest, None);
+            }
+            if now - s.at >= super::vantage::LOOK_MS {
+                s.at = now;
+            }
+            if let Some(p) = nest {
+                goal = p;
+            }
+            if self.idle_in_nest(i, you, now) {
+                self.npcs[i].spot.off = now + super::vantage::OFF_MS;
+            }
+            if self.at_nest(i).is_some() {
+                let s = &mut self.npcs[i].spot;
+                s.since = s.since.or(Some(now));
+                face = Some(yaw_to(me, [you[0], you[2]]));
+            }
+        } else if let Some(kind) = kind.filter(|_| self.nav.as_ref().is_some_and(|n| n.done)) {
             let cover_ms = self.tuned("clone.cover_ms").map_or(1500.0, |v| v / 1000.0);
             let high_m = self.tuned("clone.high_mm").map_or(1.5, |v| v / 1000.0 / 1000.0);
             let s = &mut self.npcs[i].spot;
@@ -463,6 +491,8 @@ impl World {
                 face = Some(yaw_to(me, [you[0], you[2]]));
             }
         }
+        // (the keep's floors: up and down its stairs, one at a time)
+        let goal = self.place.as_ref().and_then(|b| b.marks.leg(me, goal)).unwrap_or(goal);
         let mut r = self.route(i, me, goal, max_drop, now);
         if face.is_none() && r.routed && dist > 6.0 {
             if let Some(rg) = r.goal {
@@ -495,6 +525,7 @@ impl World {
             let d = js::hypot(n[0] - you[0], n[2] - you[2]);
             let g = *score;
             *score = match kind {
+                SpotKind::Vantage => return false,
                 SpotKind::High => {
                     let up = n[1] - you[1];
                     if up < high_m || d < near || d > far {
@@ -515,7 +546,7 @@ impl World {
         // The comparison above excluded NaNs.
         out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
         out.into_iter().map(|(node, _)| navm.node_xyz(node)).find(|n| match kind {
-            SpotKind::High => b.segment([n[0], n[1] + 1.5, n[2]], [you[0], you[1] + 1.4, you[2]]).is_none(),
+            SpotKind::High | SpotKind::Vantage => b.segment([n[0], n[1] + 1.5, n[2]], [you[0], you[1] + 1.4, you[2]]).is_none(),
             SpotKind::Cover => {
                 let eye = [you[0], you[1] + 1.6, you[2]];
                 [1.3, 1.65].iter().all(|h| b.segment(eye, [n[0], n[1] + h, n[2]]).is_some())
@@ -583,7 +614,8 @@ impl World {
                 nav::clear(&b.core, a, c, step, height, hull, None, if foot_on { Some(&mut w1 as &mut dyn FnMut(f64, f64, f64) -> f64) } else { None })
             };
             (|| {
-                if far < DIRECT && clear(pos, goal, nav::LINE_HULL) {
+                // (a goal on another storey is not walked at, over or under it)
+                if far < DIRECT && !((goal[1] - pos[1]).abs() > DIRECT_UP) && clear(pos, goal, nav::LINE_HULL) {
                     r.way = None;
                     r.direct = true;
                     return direct;
@@ -719,7 +751,7 @@ impl World {
         let ck = self.knobs.crouch;
         let leg_pm = self.tuning.get("lodged.leg_pm").copied().filter(|v| v.is_finite()).unwrap_or(600.0);
         let n = &self.npcs[i];
-        let runs = fighting && decision.get("run").truthy() && !super::wind::gasping(&n.wind, now) && run_k > walk_k && !(woozy > 0.0) && !(legs > 0);
+        let runs = fighting && (decision.get("run").truthy() || self.bound_for_nest(i)) && !super::wind::gasping(&n.wind, now) && run_k > walk_k && !(woozy > 0.0) && !(legs > 0);
         let pace = decision.get("pace");
         let walk00 = if runs {
             walk_k + (run_k - walk_k) * super::wind::strength(&n.wind, now, &wk)
