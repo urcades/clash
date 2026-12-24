@@ -1,0 +1,235 @@
+clash-creature 1
+name giant-crab
+title The Old Crab
+about A crab the size of a cart, older than the wall it lives under. Its shell turns a blade. What is inside does not.
+blood blue
+
+# --- what it is made of: name, job, kg/m3, shear yield and fail, impact
+# --- yield and fail, absorb (a man's bone is 115 130 40 80 200, his flesh
+# --- 35 60 30 70 250)
+material shell holds 2100 150 175 75 125 180 #6b3a30
+material plate holds 1700 90 110 40 80 200 #c9a583
+material film pads 1050 25 45 20 60 300 #a57a70
+material meat moves 1060 28 50 25 60 250 #e3c6bb
+material curd digests 1040 12 26 16 45 200 #b7a24a
+material nerve signals 1040 30 30 45 40 50 #f3ecc4
+material brain thinks 1040 15 30 20 60 150 #c77fa0
+material lymph digests 1030 12 26 16 45 200 #6f8791
+material gill breathes 1030 12 25 25 50 350 #b4574f
+material craw digests 1050 20 40 22 60 200 #c98a5a
+material heart pumps 1060 30 55 30 70 250 #3b6fb0
+material eye sees 1020 25 45 20 60 100 #0d0b12
+material horn holds 1900 130 150 60 100 150 #2b2020
+
+layers carapace shell 62 meat 34 lymph
+layers belly plate 24 meat 34 lymph
+layers limb shell 26 meat
+layers claw shell 44 meat
+layers joint film 22 meat
+layers tip horn
+layers stalk plate 22 meat
+blend 24
+
+# --- the body: a low dome, wider than it is long, its rim drawn out
+part body trunk - 0 830 0 carapace
+ball body 0 876 0 742 267 528
+ball body 0 981 -35 580 267 418
+ball body 0 818 104 650 151 487
+# the shoulders of the shell, three swellings each side of a sunk middle
+ball~ body 290 1120 104 220 128 197
+ball~ body 383 1074 -220 220 128 186
+ball body 0 1143 -267 197 104 174
+# the rim's teeth, front and side
+limb~ body 267 865 499 60 302 888 621 6
+limb~ body 406 865 452 63 476 894 580 6
+limb~ body 534 871 371 65 644 905 487 6
+limb~ body 644 876 255 67 789 917 336 6
+limb~ body 708 882 104 67 876 934 139 6
+limb~ body 708 882 -70 63 853 934 -99 6
+# the brow, between the eyes
+limb body 0 911 499 70 0 900 626 12
+# knobs, worn down on the back
+ball~ body 244 1253 70 51 46 51
+ball~ body 394 1213 151 46 42 46
+ball~ body 487 1155 12 49 46 49
+ball~ body 348 1219 -197 51 44 51
+ball~ body 499 1132 -244 46 42 46
+ball~ body 139 1248 -244 44 39 44
+ball body 0 1253 -139 53 44 53
+ball~ body 557 1062 151 42 39 42
+# the soft-plated underside, and the tail tucked under it
+patch belly body ball 0 610 0 603 139 487
+limb body 0 633 -383 139 0 610 -70 104 0 621 139 46
+# a split in the shell, grown over soft: the way in
+carve body limb -110 1265 -383 16 -46 1242 -220 30 -116 1248 -35 28 -70 1253 128 12
+patch joint body limb -110 1219 -383 46 -46 1201 -220 70 -116 1207 -35 70 -70 1219 128 42
+
+# --- the mouth: plates that work sideways
+part~ mouth~ jaw body 70 772 499 stalk
+limb~ mouth~ 110 795 464 46 81 749 580 53 46 656 603 39 39 575 568 21
+swing mouth~ y -4 25
+
+# --- eyes on stalks, and three small ones along the rim each side
+part~ stalk~ head body 174 934 487 stalk
+limb~ stalk~ 174 911 464 51 203 1039 580 39 220 1166 632 39
+ball~ stalk~ 225 1201 645 63 67 63
+organ~ eye~ eye stalk~ ball 227 1218 676 50 52 44
+swing stalk~ x -30 20
+swing stalk~ z -20 20
+ball~ body 342 936 506 46 42 46
+organ~ small-eye~-1 eye body ball 348 944 534 27 25 27
+ball~ body 464 944 436 46 42 46
+organ~ small-eye~-2 eye body ball 470 952 464 27 25 27
+ball~ body 582 951 332 46 42 46
+organ~ small-eye~-3 eye body ball 588 959 360 27 25 27
+# feelers
+limb~ stalk~ 151 911 499 30 133 1004 650 23 157 1178 812 20 232 1340 916 17
+
+# --- eight legs, arched high
+leg~ leg~-a body limb 470 790 290 84 850 1200 500 72 1200 760 690 50 1330 -10 800 12
+leg~ leg~-b body limb 540 780 110 88 980 1270 180 76 1400 800 260 52 1560 -10 310 12
+leg~ leg~-c body limb 540 780 -90 88 970 1240 -170 76 1380 770 -290 52 1540 -10 -370 12
+leg~ leg~-d body limb 460 780 -260 80 800 1150 -510 68 1110 700 -740 48 1220 -10 -880 12
+patch~ tip leg~-*-3 ball 1330 0 800 170 260 170
+patch~ tip leg~-*-3 ball 1560 0 310 170 260 170
+patch~ tip leg~-*-3 ball 1540 0 -370 170 260 170
+patch~ tip leg~-*-3 ball 1220 0 -880 170 260 170
+swing leg*-1 y -14 14
+swing leg*-2 bend -30 12
+swing leg*-3 bend -30 12
+# spines along the thighs
+limb~ leg~-a-1 640 1040 400 30 610 1130 390 5
+limb~ leg~-b-1 760 1100 140 32 720 1200 130 5
+limb~ leg~-c-1 750 1080 -130 32 710 1180 -125 5
+limb~ leg~-d-1 620 1010 -380 30 590 1100 -360 5
+
+# --- the right claw crushes: short, thick, blunt-toothed
+arm crusher body limb -430 780 330 100 -800 960 690 104 -720 830 1000 112
+part crusher-palm claw crusher-2 -720 830 1000 claw
+ball crusher-palm -560 850 1190 250 185 150 turn 0 28 0
+limb crusher-palm -400 780 1270 118 -200 730 1380 84 -60 790 1440 26
+ball crusher-palm -250 830 1370 46 40 44
+ball crusher-palm -150 820 1410 36 34 36
+ball crusher-palm -640 1020 1150 40 34 40
+ball crusher-palm -540 1030 1190 40 34 40
+part crusher-thumb claw crusher-palm -400 950 1260 claw
+limb crusher-thumb -430 950 1240 105 -260 1030 1350 88 -110 990 1430 58 -40 890 1460 16
+ball crusher-thumb -200 930 1390 44 40 44
+swing crusher-1 y -20 12
+swing crusher-2 y -10 25
+swing crusher-palm x -20 20
+swing crusher-thumb x -28 0
+
+# --- the left claw cuts: long and narrow
+arm cutter body limb 430 780 330 86 790 990 700 84 700 900 1040 88
+part cutter-palm claw cutter-2 700 900 1040 claw
+ball cutter-palm 640 930 1220 130 135 230 turn 0 -18 0
+limb cutter-palm 590 880 1380 88 500 850 1560 56 430 900 1700 12
+part cutter-thumb claw cutter-palm 590 1000 1360 claw
+limb cutter-thumb 600 1000 1350 80 500 1070 1540 54 415 990 1710 12
+swing cutter-1 y -12 20
+swing cutter-2 y -25 10
+swing cutter-palm x -20 20
+swing cutter-thumb x -28 0
+
+gap joint 78 leg*-2
+gap joint 60 leg*-3
+gap joint 110 crusher-2,cutter-2,crusher-palm,cutter-palm
+rough body 7 110
+rough crusher*,cutter*,leg* 4 80
+
+# --- inside
+# (a small brain between the eyes, the liver filling both sides, gills in
+# blades under the shell's edge, the heart high at the back)
+organ~ liver curd body ball 200 900 130 120 66 100
+organ~ liver curd body ball 330 890 30 120 70 84
+organ~ liver curd body ball 250 860 -110 110 60 90
+organ~ liver curd body ball 430 870 110 80 46 60
+organ~ liver curd body ball 150 840 -230 80 50 80
+organ~ gill~ gill body limb 330 985 90 30 500 950 170 13
+organ~ gill~ gill body limb 350 1000 0 34 560 945 40 13
+organ~ gill~ gill body limb 350 1010 -95 34 560 945 -95 13
+organ~ gill~ gill body limb 320 1010 -190 32 500 945 -225 13
+organ~ gill~ gill body limb 270 1010 -275 28 400 940 -330 13
+organ stomach craw body ball 0 960 190 120 68 96
+organ stomach craw body ball 40 930 70 66 50 84
+organ stomach craw body limb 0 900 290 30 0 810 420 22
+organ bowel curd body limb 30 915 0 30 60 890 -110 26 -40 860 -220 28 20 820 -330 26 0 760 -430 22
+organ heart heart body ball 0 1030 -150 92 48 62
+organ~ heart heart body ball 66 1022 -110 46 34 40
+organ~ heart heart body ball 46 1018 -205 44 32 46
+organ heart heart body limb 0 1035 -110 24 0 1040 60 16
+organ~ brain brain body ball 32 860 330 38 34 50
+organ brain brain body ball 0 840 290 34 30 34
+wire nerve 24 brain *
+
+dies 1 brain heart
+
+# --- how it goes: sideways, four feet down while four move
+walk 900 950 190 620 sideways
+step leg-l-a-3,leg-l-c-3,leg-r-b-3,leg-r-d-3 0
+step leg-l-b-3,leg-l-d-3,leg-r-a-3,leg-r-c-3 500
+
+attack crush 1900 Crush with the right claw
+at 380 body 0 30 -170 turn -4 8 0
+at 380 reach crusher-palm -820 1040 820 turn -14 -12 0
+at 380 turn crusher-thumb x -34
+at 640 body 0 -40 430 turn 5 -6 0
+at 640 reach crusher-palm -400 760 1500 turn 8 6 0
+at 640 turn crusher-thumb x -40
+at 740 turn crusher-thumb x 6
+at 740 hit 0 700 1900 420
+at 1000 body 0 60 300 turn -3 -4 0
+at 1000 reach crusher-palm -430 980 1330 turn -14 8 0
+at 1000 turn crusher-thumb x 6
+attack scissor 1700 Slash with the left claw
+at 360 body 0 0 -60 turn 0 16 0
+at 360 reach cutter-palm 1010 1000 740 turn -6 55 0
+at 360 turn cutter-thumb x -40
+at 620 body 0 -20 300 turn 0 -14 0
+at 620 reach cutter-palm 330 880 1240 turn 4 -18 0
+at 620 turn cutter-thumb x -30
+at 700 turn cutter-thumb x 6
+at 700 hit 40 900 1850 420
+at 820 body 0 -10 260 turn 0 -20 0
+at 820 reach cutter-palm 140 900 1090 turn 4 -52 0
+attack slam 2600 Rear up and drop
+at 800 body 0 400 -160 turn -27 0 0
+at 800 foot leg~-a-3 90 800 -40
+at 800 foot leg~-b-3 40 260 40
+at 800 reach crusher-palm -900 1500 700 turn -45 -25 0
+at 800 reach cutter-palm 900 1550 740 turn -45 25 0
+at 800 turn crusher-thumb,cutter-thumb x -34
+at 1050 body 0 420 -170 turn -29 0 0
+at 1050 foot leg~-a-3 120 860 0
+at 1050 foot leg~-b-3 40 280 40
+at 1050 reach crusher-palm -900 1540 680 turn -48 -25 0
+at 1050 reach cutter-palm 900 1590 720 turn -48 25 0
+at 1290 body 0 -300 330 turn 7 0 0
+at 1290 foot leg~-a-3 60 0 160
+at 1290 foot leg~-b-3 0 0 60
+at 1290 reach crusher-palm -900 520 1130 turn 8 -18 0
+at 1290 reach cutter-palm 880 560 1160 turn 8 18 0
+at 1290 hit 0 0 950 1000
+at 1600 body 0 -270 300 turn 6 0 0
+at 1600 foot leg~-a-3 60 0 160
+at 1600 foot leg~-b-3 0 0 60
+
+# --- colour: dark back, pale below, sea growth where it has lain still
+paint #84503c * blots 330 190
+paint #4a2a28 * blots 200 120
+paint #cda98a body ball 0 563 0 812 151 696
+paint #d8b48f crusher-palm,crusher-thumb,cutter-palm,cutter-thumb ball 0 830 1500 330 330 300
+paint #d8b48f cutter-palm,cutter-thumb ball 450 940 1620 200 200 170
+paint #666a4a body up 930
+paint #85856a body blots 90 60
+paint #d9d2bd body ball 383 1248 -186 70 70 70
+paint #d9d2bd body ball -487 1178 70 70 70 70
+paint #d9d2bd body ball -348 1259 -232 53 53 53
+paint #2b2020 leg*-3 blots 150 60
+
+expect joined
+expect wired
+expect stands
+expect under 130000
+expect cover brain over 24

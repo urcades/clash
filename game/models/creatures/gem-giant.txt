@@ -1,0 +1,265 @@
+clash-creature 1
+name gem-giant
+title The Three-Gem Giant
+about A giant's bones, held up by three gems. The brow gem moves the head and jaw, the breast gem the arms, the hip gem the legs. Break one and that much of it falls quiet.
+blood none
+
+material bone holds 1900 135 155 60 105 180 #b9ae92
+material marrow holds 1500 80 100 35 70 220 #7c6248
+material stone holds 2500 170 200 80 110 60 #77766c
+material bronze holds 8700 145 160 70 120 150 #6f6a45
+material vein signals 1900 60 80 45 80 60 #37d0c0
+material red-gem thinks 3500 120 135 45 70 40 #ff3b2e
+material gold-gem thinks 3500 120 135 45 70 40 #ffb02e
+material blue-gem thinks 3500 120 135 45 70 40 #35b6ff
+material dark sees 1000 25 45 20 60 100 #131010
+
+layers bone bone 34 marrow
+layers stone stone
+layers bronze bronze
+blend 18
+scale 1.22
+
+# --- the pelvis: two wings and a bowl, the hip gem held in it
+part pelvis trunk - 0 1760 -20 bone
+limb pelvis 0 1890 -130 80 0 1740 -140 74 0 1610 -90 40
+limb~ pelvis 30 1830 -130 70 190 1920 -90 74 300 1900 20 62 300 1810 110 44
+limb~ pelvis 60 1760 -130 66 200 1780 -70 84 225 1700 -10 88
+limb~ pelvis 210 1680 20 60 130 1600 90 44 0 1610 130 44
+limb~ pelvis 210 1660 -50 52 150 1530 -60 46 90 1530 30 38 60 1590 110 38
+# (fingers of bone round the gem)
+limb~ pelvis 40 1700 -120 34 105 1720 -10 30 90 1740 70 22
+limb pelvis 0 1650 100 30 0 1690 90 24
+organ hip-gem blue-gem pelvis gem 0 1770 10 92 112 92 turn 12 20 8
+
+# --- the backbone, knuckle by knuckle
+part spine back pelvis 0 1890 -130 bone
+limb spine 0 1880 -130 58 0 2060 -100 56 0 2230 -130 58
+ball spine 0 1960 -115 88 34 84
+ball spine 0 2060 -102 88 34 84
+ball spine 0 2160 -118 90 34 86
+limb spine 0 1960 -180 26 0 1940 -260 16
+limb spine 0 2060 -170 26 0 2040 -250 16
+limb spine 0 2160 -180 26 0 2140 -265 16
+swing spine x -12 18
+swing spine y -20 20
+
+part chest back spine 0 2230 -130 bone
+limb chest 0 2230 -130 60 0 2480 -190 62 0 2720 -170 62 0 2880 -100 60
+ball chest 0 2290 -145 92 34 86
+ball chest 0 2390 -168 92 34 86
+ball chest 0 2490 -188 92 34 86
+ball chest 0 2590 -184 92 34 86
+ball chest 0 2690 -174 92 34 86
+ball chest 0 2790 -145 92 34 86
+limb chest 0 2300 -210 28 0 2260 -310 16
+limb chest 0 2410 -230 28 0 2370 -335 16
+limb chest 0 2520 -250 28 0 2480 -355 16
+limb chest 0 2630 -245 28 0 2595 -350 16
+limb chest 0 2740 -225 28 0 2720 -330 16
+# ribs: the lowest two float; one on the right is long broken
+limb~ chest 40 2290 -150 32 230 2270 -200 30 340 2190 -60 28 330 2130 70 22
+limb~ chest 40 2390 -170 34 260 2380 -220 32 390 2290 -50 30 370 2210 130 26
+limb~ chest 40 2490 -190 34 280 2490 -230 34 420 2390 -40 32 370 2290 170 30 190 2310 260 28
+limb chest 40 2590 -185 34 280 2600 -220 34 425 2500 -30 32 370 2400 180 30 70 2430 270 30
+limb chest -40 2590 -185 34 -280 2600 -220 34 -425 2500 -30 30 -410 2450 90 20
+limb~ chest 40 2690 -175 34 250 2700 -200 34 385 2610 -20 32 320 2520 180 30 60 2540 265 30
+limb~ chest 40 2790 -145 34 210 2800 -150 34 300 2720 0 32 230 2640 170 30 50 2650 240 30
+# the breastbone, and the collar
+limb chest 0 2720 225 44 0 2560 270 48 0 2400 275 44 0 2290 250 28
+limb~ chest 30 2720 220 40 230 2820 130 38 430 2840 0 50
+limb~ chest 60 2830 -120 44 300 2850 -160 50 440 2840 -40 60
+# shoulder blades
+ball~ chest 270 2670 -235 150 190 34 turn 0 18 12
+# the breast gem, in a cage of its own
+limb chest 0 2500 -170 40 0 2490 -50 36
+limb~ chest 20 2490 -90 30 110 2480 0 26 100 2490 90 20
+limb chest 0 2560 260 34 0 2520 150 26
+limb chest 0 2420 -160 30 0 2390 -20 28 0 2400 70 20
+organ breast-gem red-gem chest gem 0 2490 40 122 150 112 turn 0 30 -9
+swing chest x -10 14
+swing chest y -20 20
+
+# --- neck and skull
+part neck neck chest 0 2880 -100 bone
+limb neck 0 2870 -100 56 0 3080 -20 54
+ball neck 0 2930 -78 78 30 76
+ball neck 0 3010 -46 78 30 76
+swing neck x -14 18
+swing neck y -25 25
+part skull head neck 0 3080 -20 bone
+ball skull 0 3270 -20 172 170 205
+ball skull 0 3210 90 140 130 120
+limb~ skull 40 3300 165 44 130 3285 135 46
+limb~ skull 85 3140 150 46 130 3190 80 44
+limb skull 0 3130 170 58 0 3080 185 46
+limb~ skull 40 3080 170 34 75 3070 120 34
+carve~ skull ball 72 3222 188 48 42 90
+carve skull ball 0 3150 235 24 36 40
+carve skull ball 0 3270 -40 100 95 120
+organ~ socket~ dark skull ball 72 3222 100 40 34 14
+# (seated on the brow, with bone behind it)
+limb skull 0 3355 60 60 0 3340 130 66
+organ brow-gem gold-gem skull gem 0 3345 165 60 80 52 turn 0 0 4
+# a crown of horn, one side snapped off
+limb skull 110 3370 20 56 230 3450 10 46 310 3580 40 32 320 3700 90 12
+limb skull -110 3370 20 56 -220 3440 0 46 -270 3500 10 34
+limb~ skull 90 3390 -80 44 150 3500 -140 30 160 3580 -210 12
+swing skull x -14 18
+swing skull y -40 40
+part jaw jaw skull 0 3140 30 bone
+limb~ jaw 125 3150 50 34 120 3020 70 38 60 2985 190 36 0 2980 205 36
+ball~ jaw 25 3022 205 16 24 14
+ball~ jaw 66 3024 182 16 24 14
+swing jaw x 0 14
+
+# --- arms as long as a man is tall
+arm~ arm~ chest bone 470 2800 -30 74 600 2240 -90 64 640 1720 110 54
+ball~ arm~-1 470 2790 -30 98 92 92
+ball~ arm~-1 600 2260 -90 84 66 74
+limb~ arm~-2 560 2230 -80 50 590 1960 40 38 600 1740 120 42
+ball~ arm~-2 620 1730 110 70 50 62
+swing arm~-1 x -60 35
+swing arm~-1 z 0 45
+swing arm~-2 x -60 5
+part~ hand~ claw arm~-2 635 1700 120 bone
+ball~ hand~ 640 1620 150 52 90 88
+limb~ hand~ 620 1640 220 32 560 1560 300 28 525 1480 310 14
+part~ fingers~ claw hand~ 655 1565 145 bone
+limb~ fingers~ 650 1580 232 32 655 1470 280 29
+limb~ fingers~ 655 1565 175 33 665 1435 205 29
+limb~ fingers~ 655 1565 115 33 665 1440 120 29
+limb~ fingers~ 650 1580 62 31 658 1475 45 27
+part~ fingertips~ claw fingers~ 662 1450 160 bone
+limb~ fingertips~ 655 1470 280 29 640 1370 270 25 625 1300 220 15
+limb~ fingertips~ 665 1435 205 29 650 1330 190 25 630 1255 145 15
+limb~ fingertips~ 665 1440 120 29 650 1340 100 25 630 1270 60 15
+limb~ fingertips~ 658 1475 45 27 645 1395 25 23 630 1340 -10 15
+swing hand~ x -30 30
+swing hand~ z -15 25
+
+# --- legs like gateposts
+leg~ leg~ pelvis bone 225 1700 -10 92 250 960 60 82 245 190 -20 68
+ball~ leg~-1 225 1690 -10 100 92 96
+limb~ leg~-1 235 1600 0 62 330 1580 -30 60
+ball~ leg~-1 250 968 58 112 96 100
+ball~ leg~-2 250 862 58 100 70 88
+limb~ leg~-2 320 880 20 38 325 520 -20 32 300 170 -20 42
+ball~ leg~-1 252 965 145 58 66 38
+ball~ leg~-2 255 170 -20 92 66 82
+swing leg~-1 x -45 25
+swing leg~-2 x 0 50
+part~ foot~ foot leg~-2 250 110 -20 bone
+limb~ foot~ 250 90 -30 78 250 50 -150 54
+limb~ foot~ 250 100 0 76 260 56 170 60
+limb~ foot~ 200 60 130 40 185 34 290 36 185 30 370 22
+limb~ foot~ 240 60 150 40 240 36 320 34 240 30 400 20
+limb~ foot~ 285 60 150 38 300 34 310 32 305 28 380 18
+limb~ foot~ 320 55 120 36 350 32 260 30 360 28 320 16
+swing foot~ x -20 25
+
+# --- what was hung on it: a stone pauldron grown into the bone, a bronze
+# --- cuff, bronze pins through a cracked thigh
+ball arm-l-1 520 2850 -30 190 120 190 turn 0 0 -28
+patch stone arm-l-1 ball 540 2900 -30 230 120 240 turn 0 0 -28
+ball arm-r-2 -622 1960 25 92 130 92
+patch bronze arm-r-2 ball -622 1960 25 150 128 150
+ball leg-r-1 -240 1330 25 98 90 98
+patch bronze leg-r-1 ball -240 1330 25 150 26 150
+patch bronze leg-r-1 ball -240 1395 20 150 14 150
+patch bronze leg-r-1 ball -240 1270 32 150 14 150
+rough * 5 120
+
+# --- how it goes: a long slow stride, a cleaver carried in the right hand
+walk 900 2200 210 620
+step foot-l 0
+step foot-r 500
+holds old-cleaver hand-r -566 1572 145 turn 90 0 0
+stance
+at 0 turn fingers-r z 55
+at 0 turn fingertips-r z 95
+at 0 turn fingers-l z -18
+at 0 turn fingertips-l z -26
+at 0 reach hand-r -660 1930 330 turn -32 -6 0
+
+attack smash 3000 Bring the cleaver down
+at 800 body 0 -40 -130 turn -8 0 0
+at 800 turn spine,chest x -9
+at 800 reach hand-r -430 3330 -120 turn -185 0 0
+at 800 turn arm-l-1 x -50
+at 1050 body 0 -30 -140 turn -9 0 0
+at 1050 turn spine,chest x -10
+at 1050 reach hand-r -420 3360 -150 turn -195 0 0
+at 1050 foot foot-l 0 0 0
+at 1190 foot foot-l 0 170 330
+at 1330 foot foot-l 0 0 560
+at 1200 reach hand-r -380 3050 700 turn -110 0 0
+at 1340 body 0 -260 330 turn 14 0 0
+at 1340 turn spine,chest x 14
+at 1340 turn skull x -20
+at 1340 reach hand-r -300 1400 1050 turn 38 0 0
+at 1340 turn arm-l-1 x 40
+at 1340 hit -290 0 2350 700
+at 1800 body 0 -260 330 turn 14 0 0
+at 1800 turn spine,chest x 13
+at 1800 turn skull x -20
+at 1800 reach hand-r -300 1400 1050 turn 38 0 0
+at 2200 foot foot-l 0 0 560
+at 2450 foot foot-l 0 150 280
+at 2700 foot foot-l 0 0 0
+attack sweep 2700 Sweep it across
+at 750 body -60 -90 -40 turn 0 -22 0
+at 750 turn spine,chest y -14
+at 750 reach hand-r -1080 2150 -150 turn 8 -135 90
+at 950 body -60 -100 -40 turn 0 -24 0
+at 950 turn spine,chest y -15
+at 950 reach hand-r -1090 2130 -190 turn 8 -142 90
+at 1200 body 40 -190 120 turn 6 8 0
+at 1200 turn spine,chest y 4
+at 1200 turn spine,chest x 6
+at 1200 reach hand-r -330 1700 960 turn 20 -8 90
+at 1200 hit -200 1000 2250 600
+at 1420 body 80 -170 100 turn 5 26 0
+at 1420 turn spine,chest y 14
+at 1420 reach hand-r 420 1950 800 turn 4 85 90
+at 1650 body 70 -140 70 turn 3 28 0
+at 1650 turn spine,chest y 15
+at 1650 reach hand-r 480 2100 720 turn -4 105 90
+at 2050 reach hand-r -300 2000 760 turn -25 30 40
+attack stomp 2300 Stomp
+at 700 body -170 -30 -60 turn -5 0 3
+at 700 turn spine,chest x -4
+at 700 foot foot-l -60 760 420
+at 900 body -175 -30 -70 turn -6 0 3
+at 900 foot foot-l -60 800 440
+at 1100 body 60 -190 200 turn 9 0 -2
+at 1100 turn spine,chest x 8
+at 1100 foot foot-l -40 0 640
+at 1100 hit 185 0 760 620
+at 1500 body 60 -170 190 turn 8 0 -2
+at 1500 foot foot-l -40 0 640
+at 1850 foot foot-l -20 150 320
+at 2100 foot foot-l 0 0 0
+
+wire vein 18 brow-gem neck,skull,jaw
+wire vein 18 breast-gem chest,spine,arm*,hand*,finger*
+wire vein 18 hip-gem pelvis,leg*,foot*
+dies 3 brow-gem breast-gem hip-gem
+
+paint #a69a7d * blots 420 260
+paint #c9bfa3 * blots 200 170
+paint #75684f * blots 110 110
+paint #6a6b4c * up 870
+paint #74784f arm-l-1 up 500
+paint #666a50 foot*,leg*-2 blots 420 90
+paint #8b8a7e arm-l-1 ball 540 2900 -30 230 60 240 turn 0 0 -28
+paint #74784f arm-l-1 blots 330 60
+paint #3f7f6a arm-r-2 ball -622 1960 25 150 128 150
+paint #75683d arm-r-2 ball -622 1950 25 150 80 150
+
+expect joined
+expect wired
+expect stands
+expect height 4200 4700
+expect under 100000
+expect cover breast-gem under 20

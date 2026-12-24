@@ -310,7 +310,8 @@ window.Outfit = (() => {
     const sandals = (rgb) => { paintIf((v) => (v.part === 13 || v.part === 15) && (v.y <= -46 || (v.y + v.x) % 3 === 0), () => rgb); layer([12, 14], (x, y) => y <= -40 && y >= -42 && (y & 1) === 0, () => rgb); };
     const trousers = (rgb) => paintIf((v) => [3, 12, 14].includes(v.part) && v.y <= 0, (v) => vary(rgb, v.x, v.y, v.z, 0.05, 51));
     const boots = (rgb, top) => layer([12, 13, 14, 15], (x, y) => y <= top, (x, y, z) => vary(rgb, x, y, z, 0.05, 52));
-    const LINEN = [222, 214, 190], RED_WOOL = [150, 40, 36], SAND = [206, 182, 140], INDIGO = [44, 52, 96];
+    const LINEN = [222, 214, 190], RED_WOOL = [150, 40, 36], SANDY = [206, 182, 140], BLUE = [44, 52, 96];
+    const CLOTH = look.kit === "dyed" ? mix(DYES[look.dye] || LINEN, [150, 132, 104], 0.24) : null; // (worn a good while)
     // (round 6) a strap: an unbroken band laid on the body's surface
     // through `points` (each snapped to the nearest cell touching the body),
     // each leg the shortest walk between them over cells touching the body,
@@ -703,9 +704,10 @@ window.Outfit = (() => {
       case "peasant": {
         // an undyed tunic to the knee, sleeves rolled to the elbow, a rope
         // belt, trousers wrapped to the knee, a broad straw hat
+        const TUNIC = CLOTH || mix(LINEN, [150, 120, 80], 0.3), HEM = CLOTH || LINEN;
         begin("tunic", "cloth", "under");
-        robe(25, -20, (x, y, z) => (y === -20 ? mix(LINEN, [0, 0, 0], 0.25) : vary(mix(LINEN, [150, 120, 80], 0.3), x, y, z, 0.06, 67)));
-        sleeves(7, (x, y, z) => (y <= 8 ? mix(LINEN, [0, 0, 0], 0.15) : vary(mix(LINEN, [150, 120, 80], 0.3), x, y, z, 0.06, 67)));
+        robe(25, -20, (x, y, z) => (y === -20 ? mix(HEM, [0, 0, 0], 0.25) : vary(TUNIC, x, y, z, 0.06, 67)));
+        sleeves(7, (x, y, z) => (y <= 8 ? mix(HEM, [0, 0, 0], 0.15) : vary(TUNIC, x, y, z, 0.06, 67)));
         begin("rope belt", "cloth", "over");
         outerBelt(3, 3, [170, 140, 90], null);
         for (const k of strap([[2, 2, 12], [2, -6, 12]], 1)) put(k, [170, 140, 90]); // the rope's end
@@ -715,6 +717,7 @@ window.Outfit = (() => {
         layer([12, 14], (x, y) => y >= -41 && y <= -24, (x, y, z) => ((y + Math.round(Math.atan2(z, x) * 2)) % 3 === 0 ? mix(LINEN, [0, 0, 0], 0.3) : LINEN));
         begin("shoes", "leather", "skin");
         paintIf((v) => v.part === 13 || v.part === 15, () => DARK_LEATHER);
+        if (CLOTH && look.trim !== "linen" && look.trim !== "weld") break; // (bare-headed)
         begin("straw hat", "straw", "over", (x, y, z, rgb) => (rgb === RED_WOOL ? "cloth" : null));
         // the hat: a crown over the head, a wide brim
         res.head = true;
@@ -747,6 +750,7 @@ window.Outfit = (() => {
         // a long sand-coloured robe with wide sleeves, an indigo sash with
         // hanging ends, a mantle over the shoulders, a head wrap and veil
         // open only at the eyes
+        const SAND = CLOTH || SANDY, INDIGO = CLOTH ? DYES[look.trim] : BLUE;
         begin("robe", "cloth", "under");
         robe(25, -44, (x, y, z) => (y === -44 ? mix(SAND, [0, 0, 0], 0.3) : vary(SAND, x, y, z, 0.05, 71)));
         sleeves(-1, (x, y, z) => vary(SAND, x, y, z, 0.05, 71));
@@ -764,7 +768,7 @@ window.Outfit = (() => {
         // a hooded robe to the floor, a rope belt with a hanging end, a
         // gold torc at the throat
         begin("hooded robe", "cloth", "under");
-        const grey = [104, 112, 92];
+        const grey = CLOTH || [104, 112, 92];
         robe(25, -45, (x, y, z) => (y === -45 ? mix(grey, [0, 0, 0], 0.3) : vary(grey, x, y, z, 0.05, 74)));
         sleeves(-2, (x, y, z) => vary(grey, x, y, z, 0.05, 74));
         layer([5, 9], (x, y) => y <= 1, (x, y, z) => vary(grey, x, y, z, 0.05, 74), 2);
@@ -1287,7 +1291,7 @@ window.Outfit = (() => {
     // grenades, a canteen and a light. On a powered suit they clamp to the
     // plates (sealant foam for the bandage). Masses are each thing's own
     // (a loaded magazine, a pistol), not its voxels' sheet weight.
-    if (look.kit && look.kit !== "none") {
+    if (look.kit && look.kit !== "none" && look.kit !== "dyed") {
       const powered = kind.startsWith("powered");
       const full = look.kit === "full";
       const POUCH = res.vestRgb ? res.vestRgb : res.items.has("chest rig") ? [150, 128, 92] : kind === "tactical-urban" ? [36, 38, 40] : kind === "tactical-arctic" ? [210, 212, 214] : kind === "tactical-jungle" ? [70, 74, 50] : [74, 78, 62];
