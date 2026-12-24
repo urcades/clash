@@ -349,7 +349,7 @@ pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
         })
     };
     let mut keep: HashMap<VoxelKey, VoxelRow> = HashMap::new();
-    let mut counts: Vec<BTreeMap<Tissue, u32>> = vec![BTreeMap::new(); 16];
+    let mut counts: Vec<BTreeMap<Tissue, u32>> = vec![BTreeMap::new(); new_fills.len()];
     let fresh = |t: Tissue, scar: bool| VoxelRow {
         tissue: t,
         state: VoxelState::Intact,
@@ -440,12 +440,11 @@ pub fn reform(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<bool> {
         tx.wounds.remove(&(body, seq))?;
     }
     // signal: a regrown nerve conducts again
-    let origins: [[i32; 3]; 16] =
-        std::array::from_fn(|ix| crate::voxels::cell_of(crate::anatomy::body_pivot(ix as PartIx)));
+    let origins = crate::anatomy::origins();
     let placed: Vec<(VoxelKey, VoxelRow, [i32; 3])> = keep
         .iter()
         .map(|(k, row)| {
-            let o = origins[k.part as usize];
+            let o = origins[usize::from(k.part)].expect("a shape's parts are parts");
             (k.clone(), row.clone(), [o[0] + i32::from(k.x), o[1] + i32::from(k.y), o[2] + i32::from(k.z)])
         })
         .collect();

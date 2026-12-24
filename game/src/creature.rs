@@ -47,6 +47,9 @@ pub const AUTOMATON: u8 = 4;
 pub const DOG: u8 = 5;
 /// Beasts, slice 5: a deer, the dog's way (`dog.rs`).
 pub const DEER: u8 = 6;
+/// Creature lab, slice 2: the giant crab, a body of its own plan (`plan.rs`,
+/// from `game/models/creatures/giant-crab.txt`).
+pub const CRAB: u8 = 7;
 
 /// What `spawn.pin` asks for: 0 the mix; 1 a man; 2 a woman; 3 an orc;
 /// 4 (slice 2) an undead; 5 (slice 3) a skeleton; 6 (slice 4) an
@@ -62,7 +65,7 @@ pub const PIN_AUTOMATON: i64 = 6;
 pub const PIN_DOG: i64 = 7;
 
 /// One kind's row (design 3.3).
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct KindRow {
     pub kind: u8,
     /// Its name in words ("orc"), for the logs and the report.
@@ -521,7 +524,7 @@ pub const ROWS: [KindRow; 7] = [
 
 /// Kind `kind`'s row: the human's for a kind with none (yet).
 pub fn row(kind: u8) -> &'static KindRow {
-    ROWS.iter().find(|r| r.kind == kind).unwrap_or(&ROWS[0])
+    ROWS.iter().find(|r| r.kind == kind).or_else(|| crate::plan::of_kind(kind).map(|p| &p.row)).unwrap_or(&ROWS[0])
 }
 
 /// Body `body`'s kind as `r` holds it (its `profiles` row; none: human).
@@ -617,7 +620,7 @@ pub fn rewrite_vitals(tx: &mut ArenaWrite<'_>, body: BodyId, kind: u8) -> fold3:
 /// The kinds a `kind` line may set on a standing body (a test aid, the `
 /// menu): every kind with a row.
 pub fn settable(kind: u8) -> bool {
-    ROWS.iter().any(|r| r.kind == kind)
+    row(kind).kind == kind
 }
 
 /// Make standing body `body` (1 or 2) kind `kind` (a test aid: the `

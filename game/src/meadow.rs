@@ -14,6 +14,8 @@ use crate::schema::{Arena, BodyId};
 /// (Slice 5) The pack: the dogs the meadow keeps, body 2 and the extra
 /// fighters' ids after it (`fighters::add`, round the clone's mark).
 pub const PACK: BodyId = 4;
+/// (Creature lab, slice 2) The giant crab's id, after the deer's.
+pub const CRAB: BodyId = CLONE + PACK + 1;
 
 /// In the meadow, body 2 made a dog (`creature::set_kind`, which makes it
 /// anew of the dog's fill, bare) holding nothing: the sword and shield a
@@ -29,7 +31,7 @@ pub fn ready(db: &Db<Arena>) -> fold3::Result<()> {
     }
     beast(db, CLONE)?;
     // (the pack stays at four dogs, ids 3 to 6, now fighters go to 16)
-    for body in CLONE + 1..=6 {
+    for body in CLONE + 1..=CRAB {
         if !db.read(|r| r.bodies.contains(&body))? {
             let (made, _) = crate::fighters::add(db, u64::from(body) * 7919).map_err(|e| fold3::Error::reject(std::io::Error::other(e)))?;
             beast(db, made)?;
@@ -39,9 +41,11 @@ pub fn ready(db: &Db<Arena>) -> fold3::Result<()> {
 }
 
 /// The kind body `body` is in the meadow: a dog of the pack, or (slice 5:
-/// the last fighter's id, past the pack) a deer.
+/// the id past the pack) a deer, and past it the giant crab.
 pub fn kind_at(body: BodyId) -> u8 {
-    if body >= CLONE + PACK && crate::place::is_meadow() {
+    if body == CRAB && crate::place::is_meadow() {
+        crate::creature::CRAB
+    } else if body >= CLONE + PACK && crate::place::is_meadow() {
         crate::creature::DEER
     } else {
         crate::creature::DOG
