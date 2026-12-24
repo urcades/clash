@@ -1299,19 +1299,21 @@ window.Paint = (() => {
   // `b` a body voxel raised, `a` a field wall's cell, (slice 3) `f` a
   // block's face cell, `w b` / `w f` one washed down (a body voxel with its
   // world place, mm).
+  // (a creature's part as the wire counts it: Plans)
+  const far = (body, part) => (window.Plans ? window.Plans.far(body, part) : part);
   function line(batch) {
     const wash = batch.wash || [];
     const m = batch.body.length + batch.arena.length + wash.length;
     if (!m) return null;
     const words = ["paint", m];
-    for (const e of batch.body) words.push("b", e.body, e.part, e.x, e.y, e.z, e.s);
+    for (const e of batch.body) words.push("b", e.body, far(e.body, e.part), e.x, e.y, e.z, e.s);
     for (const e of batch.arena) {
       if (e.kind === "face") words.push("f", e.block, e.face, e.u, e.v, e.s);
       else words.push("a", e.surface, e.u, e.v, e.s);
     }
     for (const e of wash) {
       if (e.kind === "face") words.push("w", "f", e.block, e.face, e.u, e.v, e.s);
-      else words.push("w", "b", e.body, e.part, e.x, e.y, e.z, e.s, e.at[0], e.at[1], e.at[2]);
+      else words.push("w", "b", e.body, far(e.body, e.part), e.x, e.y, e.z, e.s, e.at[0], e.at[1], e.at[2]);
     }
     return words.join(" ");
   }

@@ -1419,7 +1419,7 @@ pub fn seed(db: &Db<Arena>) -> fold3::Result<()> {
             }
         }
         // (creatures, slice 1b: each kind's own matter, where it differs)
-        for row in &crate::creature::ROWS {
+        for row in crate::creature::ROWS.iter().chain(crate::plan::plans().map(|p| &p.row)) {
             for (tissue, m) in row.materials {
                 if !tx.read().kind_materials.contains(&(row.kind, *tissue))? {
                     tx.kind_materials.upsert((row.kind, *tissue), m.clone())?;

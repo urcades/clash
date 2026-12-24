@@ -30,6 +30,8 @@ const FILES: [&str; 119] = [
     include_str!("../client/hud.js"),
     include_str!("../client/voxels.js"),
     include_str!("../client/creature.js"),
+    include_str!("../client/creature-motion.js"), // (before plans.js, which asks it for its creatures' poses)
+    include_str!("../client/plans.js"),
     include_str!("../client/groom.js"),
     include_str!("../client/outfit.js"),
     include_str!("../client/pry.js"),
