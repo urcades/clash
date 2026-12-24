@@ -745,7 +745,9 @@ window.Cut = (() => {
     for (let k = 0; k < 3; k++) words.push(int(pos[k] * 1000, "position"));
     words.push(int(wrapYaw(yaw) * 1000, "yaw"), int((angles.lift || 0) * 1000, "lift"),
       int(wrapYaw(pitch || 0) * 1000, "pitch"), int(wrapYaw(roll || 0) * 1000, "roll"));
-    for (const [key, count] of JOINT_ORDER) {
+    const own = angles.plan; // (a creature from a file: its kind, then its parts' turns, Plans)
+    if (own) words.push(own.kind);
+    for (const [key, count] of own ? own.rig.parts.map((p) => [p.id, 3]) : JOINT_ORDER) {
       const v = angles[key];
       for (let d = 0; d < count; d++) words.push(v && d < v.length ? int(v[d] * 100, `${key} angle`) : 0);
     }
@@ -767,16 +769,16 @@ window.Cut = (() => {
     for (const t of targets) {
       words.push(int(t.body, "target"));
       if (t.pose) {
-        words.push("A", ...poseWords(t.pose));
+        words.push(t.pose.angles.plan ? "C" : "A", ...poseWords(t.pose));
       } else {
         const at = t.at, q = at.slice(3, 7), len = Math.hypot(...q);
         if (!(len > 0)) throw new Error(`strike: body ${t.body}: the quaternion is zero`);
         // (bodies, slice 1: a ragdoll piece by its folded pose now, F)
         const folded = t.folded && t.folded.length >= 42;
-        words.push(folded ? "F" : "R");
+        words.push(folded ? (t.folded.length > 42 ? "G" : "F") : "R");
         for (let k = 0; k < 3; k++) words.push(int(at[k] * 1000, "position"));
         for (let k = 0; k < 4; k++) words.push(int((q[k] / len) * 10000, "quaternion"));
-        if (folded) for (let k = 0; k < 42; k++) words.push(int(t.folded[k], "pose"));
+        if (folded) for (let k = 0; k < t.folded.length; k++) words.push(int(t.folded[k], "pose"));
       }
     }
     const tail = [];

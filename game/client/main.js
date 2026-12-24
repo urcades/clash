@@ -608,7 +608,7 @@ const duelMain = (DM) => {
   // come. `alarm` is the last violence done to one of them; `called` since
   // when the guards are out for you, `seenAt` when one last saw you.
   const harm = { asked: [], askAt: -Infinity, alarm: null, called: null, seenAt: -Infinity, offAt: -Infinity };
-  const HARM_ASK_MS = 300, HARM_LOST_MS = 40000, HARM_MEMORY_MS = 300000, HARM_SEE = 25;
+  const HARM_ASK_MS = 170, HARM_OFF_MS = 90, HARM_ASKS = 3, HARM_LOST_MS = 40000, HARM_MEMORY_MS = 300000, HARM_SEE = 25;
   const townFull = (f) => { const n = f.full !== undefined && npcs.get(f.full); return !!n && !!n.bones && cuttable.has(f.full) && !asDrawn(n); };
   // (street.js: one of the street's stays drawn as it was, with what it carries, until something happens to it)
   const asDrawn = (n) => !!n.town && n.town.f.kind === "street" && !n.town.guard && n.town.mode === "calm" && !n.town.hurt;
@@ -634,7 +634,7 @@ const duelMain = (DM) => {
   // the people whole and home again (R, a new life)
   function townAnew() {
     Object.assign(harm, { asked: [], alarm: null, called: null });
-    if (town) for (const f of town.T.folk) if (f.gone) { f.gone = false; f.away = false; }
+    if (town) for (const f of town.T.folk) if (f.gone) { f.gone = false; f.away = false; if (f.post) { [f.x, f.z] = f.post; } }
     townKeep.set("gone", []);
   }
   function townGone(f) {
@@ -693,7 +693,12 @@ const duelMain = (DM) => {
     for (const n of npcs.values()) {
       if (n.id === CLONE || n.town || n.kept || deaths.has(n.id)) continue;
       if (n.strayAt === undefined) n.strayAt = now;
-      if (now - n.strayAt > 3000 && now - harm.offAt > HARM_ASK_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; dropNpc(n.id); return; }
+      if (now - n.strayAt > 3000 && now - harm.offAt > HARM_OFF_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; dropNpc(n.id); return; }
+    }
+    // and any the server still has that this page let go (a line refused):
+    // they would take up its sixteen places, and nobody new could be made
+    if (!harm.asked.length && now - harm.offAt > 3000) for (const id of bodyKinds.keys()) {
+      if (id > CLONE && id <= MAX_FIGHTERS && !npcs.has(id) && !deaths.has(id) && net.send(`fighter-off ${id}`)) { harm.offAt = now; break; }
     }
     if (harm.asked.length && now - harm.asked[0].at > 10000) harm.asked.shift();
     // the guards: called off by your death, or when none has seen you a while
@@ -718,7 +723,7 @@ const duelMain = (DM) => {
       const p = n.state.pos;
       if (t.mode === "calm") { if (harm.called === null || !t.guard) continue; } else { t.f.x = p[0]; t.f.z = p[2]; t.f.yaw = n.state.yaw; t.f.speed = 0; if (t.f.kind === "street") t.f.y = p[1]; }
       const next = Harm.after(t, { far: Math.hypot(p[0] - player.p[0], p[2] - player.p[2]), seen: nerveSees(p), called: harm.called !== null, weak: n.f.locked || (bloodOf.get(n.id) ? bloodOf.get(n.id).pm : 1000) < 750, alarmAt, there: !!t.goal && Math.hypot(t.goal[0] - p[0], t.goal[1] - p[2]) < 0.6 }, now);
-      if (next === "gone") { if (now - harm.offAt > HARM_ASK_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; townGone(t.f); dropNpc(n.id); } } else if (next) {
+      if (next === "gone") { if (now - harm.offAt > HARM_OFF_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; townGone(t.f); dropNpc(n.id); } } else if (next) {
         Harm.go(t, next, now);
         n.router = Nav.router();
         if (next === "hunt") n.sensesPrime = true;
@@ -731,15 +736,17 @@ const duelMain = (DM) => {
       p: player.p, yaw: input.yaw, armed: held || !!fp.swing || !!playerGuard.up,
       aim: rangedUp() ? 0.12 : throwWinds.has(PLAYER) ? 0.4 : null,
     }, harm.alarm, harm.called !== null, now);
-    const full = T.folk.flatMap((f, i) => (f.full !== undefined ? [i] : []));
-    const ask = harm.asked.length ? undefined : want.find((i) => T.folk[i].full === undefined);
+    // (the dead are neither: they lie where they fell, laid down by corpsesFrame)
+    const full = T.folk.flatMap((f, i) => (f.full !== undefined && !deaths.has(f.full) ? [i] : []));
+    const ask = harm.asked.length >= HARM_ASKS ? undefined : want.find((i) => T.folk[i].full === undefined && !harm.asked.some((a) => a.i === i));
     const spare = full.filter((i) => !T.folk[i].busy && !T.folk[i].talk && !want.includes(i));
-    if (spare.length && now - harm.offAt > HARM_ASK_MS) {
+    if (spare.length && now - harm.offAt > HARM_OFF_MS) {
       const id = T.folk[spare[0]].full;
       if (net.send(`fighter-off ${id}`)) { harm.offAt = now; dropNpc(id); }
-    } else if (ask !== undefined && now - harm.askAt > HARM_ASK_MS && full.length < Harm.MOST && ask < town.made.length) {
+    }
+    if (ask !== undefined && now - harm.askAt > HARM_ASK_MS && npcs.size - 1 + harm.asked.length < Harm.ROOM && ask < town.made.length) {
       const f = T.folk[ask], look = { ...Groom.roll(f.seed, f.form), outfit: f.outfit, kit: f.kit, dye: f.dye, trim: f.trim };
-      const y = Place.groundAt(serverPlace, f.x, f.z, (f.kind === "street" ? f.y : 0.5) + 0.6) ?? 0;
+      const y = Place.groundAt(serverPlace, f.x, f.z, (f.kind === "street" ? f.y : (town.made[ask] && town.made[ask].y) ?? 0.5) + 0.6) ?? 0;
       if (net.send(["town", f.role === "guard" ? 1 : 0, f.form, Math.round(f.x * 1000), Math.round(y * 1000), Math.round(f.z * 1000), Math.round(f.yaw * 1000), Groom.encode(look)].join(" "))) { harm.askAt = now; harm.asked.push({ i: ask, f, at: now }); }
     }
   }
@@ -1229,6 +1236,10 @@ const duelMain = (DM) => {
     townKeptAt = now;
     townKeep.set("hour", lightState.hour);
     Title.keepHour(lightState.hour); // (and for the start screen, and the next new game)
+    if (grid) {
+      const w = Grid.windOf(grid), rains = Grid.rainOf(grid), snows = Grid.snowOf(grid);
+      Title.keepWeather({ kind: rains ? 1 : snows ? 2 : runWeather ? runWeather.kind : 3, rain: rains, snow: snows, fog: towerFog.base, wind: w.pm, gust: w.gust, dir: w.dir, lie: Math.min(1, Grid.fallenOf(grid) / 3000) });
+    }
     townKeep.set("flags", Object.fromEntries(Object.entries(talkFlags).filter(([k]) => !k.startsWith("mind"))));
   }
   const roadOut = { noteAt: -Infinity, going: false };
@@ -4375,6 +4386,7 @@ const duelMain = (DM) => {
       const rec = pieces.pieces.get(a.body);
       if (rec && rec.out && sets.has(a.body)) bones = rec.out;
     }
+    if (planOf(a.body)) bodySkin = planOf(a.body).skin;
     if (!bones || !skin) return null;
     let bone = a.part;
     if (bodySkin) for (const sp of bodySkin.splits) if (a.part === sp.part && a.cell[1] < sp.below && (sp.above === undefined || a.cell[1] > sp.above)) bone = sp.bone;
@@ -5727,7 +5739,23 @@ const duelMain = (DM) => {
     for (const set of sets.values()) set.dirty = true;
   }
 
+  // (creature lab, slice 2) What body `id` hangs on: a man's rig, or its own
+  // for a creature made from a file (Plans), whose set waits for its file.
+  const rigOf = (id) => { const set = sets.get(id), p = set && set.plan; return p ? p : { rig, skin, rest, origins }; };
+  const planOf = (id) => { const set = sets.get(id); return (set && set.plan) || null; };
+  // Set `set` of body `id` made one of `plan`'s (null: a man's).
+  function planned(id, set, plan) {
+    if (id !== undefined) Plans.note(id, plan);
+    if (!plan || set.plan === plan) return;
+    set.plan = plan;
+    if (plan.ready) return;
+    Plans.fetch(plan, voxelMm || 20, () => {
+      for (const [, s] of sets) if (s.plan === plan) { for (const v of s.voxels.values()) if (!v.rgb) { const c = Plans.colour(plan, v); if (c) v.rgb = c; } s.dirty = true; }
+    });
+  }
+
   function dropSet(id) {
+    Plans.note(id, null);
     Hits.forgetBody(predictBook, id); // (instant hits, slice 3)
     if (shells.has(id)) { shells.delete(id); drawn.delete(SHELL + id); Render.dropBody(renderer, SHELL + id); }
     Paint.dropBody(paint, SHELL + id); // (blood on armour: its shell's paint)
@@ -5745,6 +5773,16 @@ const duelMain = (DM) => {
     Paint.dropBody(paint, id);
     Render.dropBody(renderer, id);
     Bout.forgetEarly(waiting, id); // (changes kept for its record: it will not come)
+  }
+  // Body `id`, a man's until now, made a creature with parts of its own (the
+  // meadow's, as it is set out): what it was goes.
+  function remadeAs(id, plan) {
+    const set = Voxels.create();
+    set.madeAt = performance.now();
+    planned(id, set, plan);
+    set.dirty = true;
+    sets.set(id, set);
+    cuttable.delete(id);
   }
   // Frees the sets of loose bodies that are not (or no longer) pieces.
   function sweepSets(now) {
@@ -6593,10 +6631,12 @@ const duelMain = (DM) => {
     // fog, ebbing: towerFog; and the hours run, a day in Tower.FOG.dayMin
     // minutes; the ` menu's weather and hour still change it)
     if (TOWER && net && !towerFog.started) {
-      const F = Tower.FOG;
+      const F = Tower.FOG, W = Title.weather(); // (the weather last here, the start screen's; his fog where none is kept)
       towerFog.started = true;
-      net.send(`weather set 3 ${towerFog.base} ${F.wind}`);
-      net.send(`gale ${F.wind} ${F.toward} ${F.gust}`);
+      towerFog.base = W.fog;
+      net.send(`weather set ${W.kind} ${[0, W.rain, W.snow, W.fog, W.wind][W.kind] || 0} ${W.wind}`);
+      net.send(`gale ${W.wind} ${W.dir} ${W.gust}`);
+      if (W.kind !== 3) net.send(`fog ${W.fog}`);
       const hour = Number.isFinite(townKeep.get("hour")) ? townKeep.get("hour") : Title.hour(); // (back from elsewhere: the hour you left at; a new game: the start screen's, F.opens in a browser that never saw it)
       lightState.hour = lightState.target = hour; net.send(hourLine(hour));
       lightState.rate = 24 / (F.dayMin * 60); lightState.run = true;
@@ -6758,7 +6798,7 @@ const duelMain = (DM) => {
       if (hit < 0) continue;
       // (the sound pass, slice 4) a body crushed under it
       noiseAt("crush", [p[0], p[1] + 0.5, p[2]], undefined, 0, 1, { blocks: f.ids.size, drop: f.from, material: matterSound(hit, "floor"), creature: speakerOfBody(id).creature });
-      const pose = rig ? poseOf() : null;
+      const pose = rig && !planOf(id) ? poseOf() : null; // (nothing crushes a creature of its own parts yet)
       if (net && pose) {
         try { net.send(["crush", id, hit, ...Cut.poseWords({ ...pose, pos: p.slice() })].join(" ")); } catch (e) { console.warn("crush:", e.message); }
       }
@@ -6951,7 +6991,7 @@ const duelMain = (DM) => {
     const send = (id, pose) => { try { net.send(`at ${id} ${Cut.poseWords(pose).join(" ")}`); } catch (e) { logOnce("at", e); } };
     if (playerAngles && sets.has(PLAYER)) send(PLAYER, Clone.target(playerPose, playerAngles, playerRoot, PLAYER).pose);
     for (const n of npcs.values()) {
-      if (n.puppet || !n.angles || !sets.has(n.id) || !n.state.known || staleClone(n.id)) continue;
+      if (n.puppet || !n.angles || !sets.has(n.id) || !n.state.known || staleClone(n.id) || planOf(n.id)) continue; // (a creature's falls are not counted yet)
       send(n.id, Clone.target(n.state, n.angles, n.root, n.id).pose);
     }
   }
@@ -7063,7 +7103,8 @@ const duelMain = (DM) => {
       }
       if (msg.body > CLONE && msg.body <= MAX_FIGHTERS) addNpc(msg.body, null); // (deathmatch, slice 2: an extra fighter on a connect)
       const set = Voxels.create();
-      for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, null, v.mark);
+      planned(msg.body, set, msg.plan);
+      for (const v of msg.voxels) Voxels.put(set, v.part, v.x, v.y, v.z, v.tissue, v.state, msg.plan ? Plans.colour(msg.plan, v) : null, v.mark);
       set.dirty = true; // an empty snapshot still replaces what was drawn
       set.madeAt = performance.now();
       sets.set(msg.body, set);
@@ -7080,8 +7121,9 @@ const duelMain = (DM) => {
         // a piece's voxels arrive as changes, perhaps before its `pieces` line
         const set = Voxels.create();
         set.madeAt = performance.now();
+        planned(msg.body, set, msg.plan);
         sets.set(msg.body, set);
-      }
+      } else if (msg.plan && !planOf(msg.body) && msg.changes.some((c) => !c.removed)) remadeAs(msg.body, msg.plan);
       if (Bout.waitsForRecord(running(), msg.body, pieces.pieces.has(msg.body), waiting)) {
         // a piece whose record has not come: which cut it waits for depends
         // on the body it came from (the `pieces` handler routes them)
@@ -8130,7 +8172,7 @@ const duelMain = (DM) => {
         Voxels.remove(set, c.part, c.x, c.y, c.z);
         Paint.removed(paint, body, c.part, c.x, c.y, c.z);
       } else {
-        Voxels.put(set, c.part, c.x, c.y, c.z, c.tissue, c.state, null, c.mark);
+        Voxels.put(set, c.part, c.x, c.y, c.z, c.tissue, c.state, set.plan ? Plans.colour(set.plan, c) : null, c.mark);
         Paint.added(paint, body, c.part, c.x, c.y, c.z, Pieces.FIRST_LOOSE);
       }
     }
@@ -9192,7 +9234,7 @@ const duelMain = (DM) => {
     if (c.body === undefined || npcs.has(c.body)) { const n = npcs.get(c.body === undefined ? CLONE : c.body); return n.bones ? Cut.voxelAt(c, n.bones, n.rec.skin || skin, metres) : null; }
     if (c.body === PLAYER) return playerBones ? Cut.voxelAt(c, playerBones, playerRec.skin || skin, metres) : null;
     const rec = pieces.pieces.get(c.body);
-    return rec && rec.out ? Cut.voxelAt(c, rec.out, skin, metres) : null;
+    return rec && rec.out ? Cut.voxelAt(c, rec.out, rigOf(c.body).skin, metres) : null;
   }
 
   // Where a dropped sword the browser has never placed falls from (1 m above
@@ -9288,6 +9330,7 @@ const duelMain = (DM) => {
     // nowhere; through a hole in it, or a gap, it does; cloth, leather and
     // the like soak and let it through)
     if (bones && underArmour(w)) return null;
+    if (planOf(w.body)) bodySkin = planOf(w.body).skin;
     return bones && skin ? Blood.placeWound(w, bones, bodySkin, metres, sim) : null;
   }
   // Whether wound `w` (its part, cell and outward `out`, × 1000) lies under
@@ -11188,6 +11231,119 @@ const duelMain = (DM) => {
     }
     return out;
   }
+  // (creature lab, slice 2) A creature with parts of its own (Plans): it
+  // ambles about where it first stood, sideways, turning as it goes; stops
+  // and faces who comes near; walks lamer with every leg it loses, and lies
+  // where it is with too few. Dead, it goes limp as any body does.
+  const PLAN = { roam: 7, near: 5.5, turn: 0.55, face: 1.1, rest: [2500, 6000], blend: 0.35, sink: 1.2 };
+  function planFrame(cb, bodies, now, dt) {
+    const plan = planOf(cb.id), entry = cuttable.get(cb.id);
+    if (!plan.ready || !entry || !entry.rigid) return;
+    const me = cb.state.pos, rig = plan.rig;
+    let c = cb.crab;
+    if (!c || c.plan !== plan) {
+      const make = () => { const a = Rig.zero(rig); a.plan = plan; return a; };
+      c = cb.crab = { plan, home: me.slice(), goal: null, until: 0, t: 0, move: "stand", went: 0, rate: 0, pace: 0, sink: 0, fall: 0, legs: plan.feet.length, legsOf: null, o: { angles: make(), off: [0, 0, 0] }, from: null, since: 0, root: { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0 }, limp: null };
+      cb.angles = make();
+      cb.bones = null;
+      cb.root = c.root;
+    }
+    // the legs it has left: each last part still whole enough to stand on
+    if (c.legsOf !== entry) {
+      const n = new Map();
+      for (const v of entry.voxels) n.set(v.part, (n.get(v.part) || 0) + 1);
+      c.full ||= new Map(n);
+      const on = plan.feet.map((p) => (n.get(p) || 0) > 0.4 * (c.full.get(p) || 1));
+      c.legs = on.filter(Boolean).length;
+      const side = (s) => plan.motion.feet.some((f, i) => on[i] && f.side === s);
+      c.stands = c.legs >= 3 && side(1) && side(-1);
+      c.legsOf = entry;
+    }
+    const dead = deaths.has(cb.id) || !!(cb.rec.caps && !((cb.rec.caps.caps >> 4) & 1));
+    if (dead) planLimp(cb, c, entry, now, dt);
+    else {
+      c.limp = null;
+      // where it means to go
+      const d = [player.p[0] - me[0], player.p[2] - me[2]], far = Math.hypot(d[0], d[1]), watch = far < PLAN.near && !deaths.has(PLAYER);
+      const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+      let want = 0, rate = 0;
+      if (!c.stands) c.goal = null;
+      else if (watch) rate = PLAN.face * Math.max(-1, Math.min(1, 1.6 * wrap(Math.atan2(-d[0], -d[1]) - cb.state.yaw)));
+      else {
+        if (!c.goal && now > c.until) { const a = Math.random() * 2 * Math.PI, r = PLAN.roam * Math.sqrt(Math.random()); c.goal = [c.home[0] + Math.cos(a) * r, c.home[2] + Math.sin(a) * r]; c.until = now + 20000; }
+        if (c.goal) {
+          const g = [c.goal[0] - me[0], c.goal[1] - me[2]], off = Math.hypot(g[0], g[1]);
+          // (sideways: its left goes first)
+          const yaw = plan.motion.walk.side ? Math.atan2(g[1], -g[0]) : Math.atan2(-g[0], -g[1]), turn = wrap(yaw - cb.state.yaw);
+          if (off < 0.5 || now > c.until) { c.goal = null; c.until = now + PLAN.rest[0] + Math.random() * (PLAN.rest[1] - PLAN.rest[0]); }
+          else { want = Math.abs(turn) < 1.2 ? 1 : 0.35; rate = PLAN.turn * Math.max(-1, Math.min(1, 1.5 * turn)); }
+        }
+      }
+      if (watch && Math.abs(rate) > 0.12) want = 0.01; // (it steps round to face you)
+      const lame = 0.35 + 0.65 * c.legs / plan.feet.length;
+      c.pace += Math.max(-1.5 * dt, Math.min(1.5 * dt, want * lame - c.pace));
+      c.rate += Math.max(-2 * dt, Math.min(2 * dt, rate * lame - c.rate));
+      const steps = c.pace > 0.02 || Math.abs(c.rate) > 0.05, walk = plan.motion.walk, move = steps && c.stands ? "walk" : "stand";
+      if (move !== c.move) { c.from = Object.fromEntries(rig.parts.map((p) => [p.id, Float64Array.from(c.o.angles[p.id])])); c.fromOff = c.o.off.slice(); c.since = 0; c.move = move; if (move === "walk") c.t = 0; }
+      c.since += dt;
+      // it steps as fast as it goes, or as it turns
+      const stepping = move === "walk" ? Math.max(c.pace, Math.min(0.8, Math.abs(c.rate) * 0.9)) : 1;
+      c.t += dt * stepping;
+      const v = c.pace * walk.v, y = cb.state.yaw, dir = walk.side ? [-Math.cos(y), Math.sin(y)] : [-Math.sin(y), -Math.cos(y)];
+      const before = me.slice();
+      cb.state.yaw = wrap(y + c.rate * dt);
+      me[0] += dir[0] * v * dt; me[2] += dir[1] * v * dt;
+      placeClone(before, dt, false);
+      cb.state.v = v;
+      // down on its belly when it cannot stand
+      const low = c.stands ? 0.10 * (1 - c.legs / plan.feet.length) : plan.floor - 0.01;
+      c.fall = c.sink < low ? c.fall + 9.8 * dt * 0.6 : 0;
+      c.sink = c.sink < low ? Math.min(low, c.sink + c.fall * dt) : Math.max(low, c.sink - 0.3 * dt);
+      const curve = move === "walk" && Math.abs(c.rate) > 0.02 ? -walk.v * stepping / c.rate : 0;
+      Plans.angles(plan, c.move, c.t, c.o, { far: curve, sink: c.sink });
+      const k = c.from ? Math.min(1, c.since / PLAN.blend) : 1, e = k * k * (3 - 2 * k);
+      if (k >= 1) c.from = null;
+      for (const p of rig.parts) { const a = cb.angles[p.id], b = c.o.angles[p.id], f = c.from && c.from[p.id]; for (let i = 0; i < 3; i++) a[i] = f ? f[i] + (b[i] - f[i]) * e : b[i]; }
+      const at = c.o.off.map((b, i) => (c.from ? c.fromOff[i] + (b - c.fromOff[i]) * e : b)), Y = cb.state.yaw + Math.PI;
+      // (a blow jolts it)
+      const hit = Number.isFinite(cb.hitAt) ? Math.max(0, 1 - (now - cb.hitAt) / 260) : 0;
+      cb.angles.lift = at[1] - 0.035 * Math.sin(Math.PI * hit) * (c.stands ? 1 : 0);
+      c.root.pos[0] = me[0] + Math.cos(Y) * at[0] + Math.sin(Y) * at[2];
+      c.root.pos[1] = me[1];
+      c.root.pos[2] = me[2] - Math.sin(Y) * at[0] + Math.cos(Y) * at[2];
+      c.root.yaw = cb.state.yaw; c.root.pitch = c.root.roll = 0;
+      const told = Clone.report(cb.state, now);
+      if (told && net && net.send(told)) Clone.sent(cb.state, told, now);
+    }
+    cb.pose.pos = me;
+    cb.pose.yaw = cb.state.yaw;
+    cb.bones = Rig.matrices(rig, c.root, Rig.clamp(rig, cb.angles), cb.bones || new Float32Array(16 * rig.bones.length));
+    cb.head = cb.head || [0, 0, 0];
+    for (let i = 0; i < 3; i++) cb.head[i] = cb.bones[12 + i];
+    cb.f.angles = cb.angles;
+    cb.f.bones = cb.bones;
+    placeBody(entry, cb.bones);
+    if (entry.placed) cb.top = entry.top - me[1];
+    bodies.push({ id: cb.id, bones: cb.bones, rest: plan.rest, hide: NO_HIDE });
+  }
+  // Creature `cb` limp: its ragdoll, from where it was last drawn.
+  function planLimp(cb, c, entry, now, dt) {
+    const metres = (voxelMm || 25) / 1000, rig = c.plan.rig;
+    if (!cb.bones) cb.bones = Rig.matrices(rig, Object.assign(c.root, { pos: cb.state.pos.slice(), yaw: cb.state.yaw }), cb.angles);
+    if (!c.limp || c.limp.rigid !== entry.rigid) {
+      const from = c.limp ? Ragdoll.bones(c.limp.rd, cb.bones, new Float32Array(cb.bones.length)) : cb.bones, rd = Ragdoll.make(rig, entry.rigid, metres / 2, from, { density: densityOf.get(cb.id), voxelM: metres });
+      if (!rd) return;
+      if (c.limp) Ragdoll.wake(rd); else Ragdoll.start(rd, [0, 0, 0, 0, 0, 0]);
+      c.limp = { rd, rigid: entry.rigid };
+    }
+    Ragdoll.step(c.limp.rd, dt, { gravity: Move.C.sv_gravity, place: Place.current(), water: ragWater }, ragKnobs);
+    const P = Pieces.pose(rig, Ragdoll.pose(c.limp.rd, null));
+    for (const p of rig.parts) cb.angles[p.id].set(P.angles[p.id]);
+    cb.angles.lift = 0;
+    Object.assign(c.root, { pos: P.root.pos, yaw: P.root.yaw, pitch: P.root.pitch, roll: P.root.roll });
+    cb.state.pos[0] = P.root.pos[0]; cb.state.pos[2] = P.root.pos[2];
+  }
+
   // (beasts, slice 5) The meadow's beasts kept: one dead and laid down (or
   // never made), a new one asked for (`fighter`: the server makes it the
   // kind its id is, meadow::kind_at) each `KEEP_MS`.
@@ -11220,7 +11376,7 @@ const duelMain = (DM) => {
     const kind = kindOf(b.id), me = b.state.pos, from = b.head || me;
     let best = null;
     const consider = (id, bones, target) => {
-      if (!bones || kindOf(id) === kind) return;
+      if (!bones || kindOf(id) === kind || planOf(id)) return;
       const entry = id === PLAYER ? playerBody : cuttable.get(id);
       const count = entry && entry.voxels ? entry.voxels.length : 0;
       if (!count) return;
@@ -11589,6 +11745,7 @@ const duelMain = (DM) => {
     const gpm = Number.isFinite(tuningValues["gear.burden_pm"]) ? tuningValues["gear.burden_pm"] : 250;
     return (body + held + worn + (gpm > 0 ? (gearBurden(id) * 1000) / gpm : 0)) / 1000;
   };
+  const PLAN_R = 0.95; // m: a creature's trunk, as others walk into it (its legs do not stop them)
   function solidBodies(dt) {
     const knob = (k, d) => (Number.isFinite(tuningValues[k]) ? tuningValues[k] : d);
     const radius = knob("body.radius_mm", 250) / 1000, ease = knob("body.ease_mm_s", 1500) / 1000;
@@ -11597,7 +11754,7 @@ const duelMain = (DM) => {
     const legsOf = (rec) => { const c = rec && rec.caps ? rec.caps.caps : null; return c === null || c === undefined ? 2 : ((c >> 2) & 1) + ((c >> 3) & 1); };
     const solid = (id, p, h, rec, moves) => ({
       id, p, h, moves, was: partWas.get(id) || null,
-      r: Move.bodyRadius((bodyFigures.get(id) || {}).weight, radius),
+      r: planOf(id) ? PLAN_R : Move.bodyRadius((bodyFigures.get(id) || {}).weight, radius),
       heft: () => Move.heft({ kg: massKg(id), legs: legsOf(rec), muscle: muscleOf(id), footing: footingAt(p).grip }),
       fits: (q) => !place || !Place.hits(place, [q[0], q[1] + lift, q[2]], h - lift, hullOf(id)),
     });
@@ -12169,7 +12326,7 @@ const duelMain = (DM) => {
     const yaw = input.yaw, pitch = Input.over(input) ? 0 : input.pitch;
     const aim = [-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch)];
     const chest = [player.p[0], player.p[1] + 1.35 - playerLow, player.p[2]];
-    const alive = (id) => !deaths.has(id) && id !== PLAYER;
+    const alive = (id) => !deaths.has(id) && id !== PLAYER && !planOf(id); // (a creature's own parts have no holds on them yet)
     const t = Grapple.pick(Overhead.parts(placedBodies(fp)), PLAYER, chest, aim, Input.over(input) ? hover : null, alive);
     grabSeen = { chest, aim, t };
     return t;
@@ -12600,7 +12757,7 @@ const duelMain = (DM) => {
       for (const e of layer) SoundEvents.noteChange(t, e.voxel, { ...e.voxel, removed: true });
       const { tissue } = SoundEvents.tissueOf(t), p = met.voxel.part;
       if (met.kind === "armour" && !armourOver(met.body, met.voxel)) tissue.armor = 1; // (a body's own shell)
-      const name = Number.isInteger(p) && rig.parts[p] ? rig.parts[p].id : null;
+      const parts = (rigOf(met.body).rig || rig).parts, name = Number.isInteger(p) && parts[p] ? parts[p].id : null;
       const set = sets.get(met.body);
       let before = null;
       if (set && Number.isInteger(p)) for (const [q, cen] of SoundEvents.census(set.voxels, [p])) if (q === p) before = SoundEvents.partState(cen, SoundEvents.peakOf(partPeaks.get(`${met.body}:${p}`) || null, cen)).state;
@@ -12977,7 +13134,7 @@ const duelMain = (DM) => {
   // The blow of strike `b`, heard from its facts; the struck body cries.
   function hearBlow(b, now) {
     const m = b.msg, { tissue, part, piecePart } = SoundEvents.tissueOf(b.tally), mo = SoundEvents.momentumOf(m);
-    const name = (p) => (rig && Number.isInteger(p) && rig.parts[p] ? rig.parts[p].id : null);
+    const own = rigOf(b.body).rig, name = (p) => (own && Number.isInteger(p) && own.parts[p] ? own.parts[p].id : null);
     const was = part !== null && b.body !== null ? b.before.get(`${b.body}:${part}`) : null;
     const total = b.body !== null ? b.total.get(b.body) || 0 : 0;
     const desc = SoundEvents.describe("blow", b.at, 0, now, {
@@ -13562,7 +13719,7 @@ const duelMain = (DM) => {
     if (set) for (const v of set.voxels.values()) per.set(v.part, (per.get(v.part) || 0) + 1);
     let main = null, most = 0;
     for (const [p, k] of per) if (k > most) [main, most] = [p, k];
-    const part = rig && Number.isInteger(main) && rig.parts[main] ? rig.parts[main].id : null;
+    const own = rigOf(l.id).rig, part = own && Number.isInteger(main) && own.parts[main] ? own.parts[main].id : null;
     return { pieceKind: l.kind, weight: SoundEvents.fleshGrams(n, voxelMm), part, on: l.kind === Pieces.BODY && onBody(l.at, l.id) ? "body" : undefined }; // (the sound pass, slice 4: a body on a body)
   }
   // The facts of an item handled (`weapon`, its row name) for a swap's sound.
@@ -15718,6 +15875,8 @@ const duelMain = (DM) => {
       for (const set of sets.values()) if (set.dirty) { looks = 0; break; }
       for (const [id, set] of sets) {
         if (!set.dirty && !(set.look && looks > 0)) continue;
+        if (set.plan && !set.plan.ready) continue; // (its file is on its way)
+        const { rig, skin, rest, origins } = rigOf(id);
         if (!set.dirty) { looks--; lookAid.lookBuilds++; }
         set.look = false;
         const builtAt = performance.now();
@@ -16118,7 +16277,8 @@ const duelMain = (DM) => {
       const npcPose = () => {
         if (!cb.t && !cb.puppet) return;
         const { decision, aid, cloneStands, cloneLegs, lodgedK } = cb.t || {};
-        if (sets.has(cb.id)) {
+        if (planOf(cb.id)) planFrame(cb, bodies, now, dt); // (creature lab, slice 2: a body of its own parts)
+        else if (sets.has(cb.id)) {
           const clonePair = Weapons.pair(holds, cb.id) && !wears(cb.id); // (two items, 3D-1)
           // (deathmatch, slice 3: a puppet as its page posed it, a moment ago)
           if (cb.puppet) { if (!puppetSet(cb, now)) return; } else {
@@ -16410,6 +16570,8 @@ const duelMain = (DM) => {
           continue;
         }
         if (!sets.has(piece.id)) continue; // a piece waits for its own voxels
+        const { rig, rest } = rigOf(piece.id);
+        if (!rig) continue; // (a creature's, its file on its way)
         const v = cuttable.get(piece.id);
         if (v && piece.shapeOf !== v.rigid) {
           // cut from a body's hanging limb: it starts where that hung, not
@@ -16456,7 +16618,7 @@ const duelMain = (DM) => {
         }
         bodies.push({ id: piece.id, bones, rest, hide: NO_HIDE, still: frozen, bound: frozen ? v : null });
         // (fix-ups) a corpse lying in the snow prints its own shape, as a body down does
-        if (!kept && piece.kind === Pieces.BODY && bones.length >= 16 * rig.parts.length) snowBody(piece.id, bones, true);
+        if (!kept && !rig.plan && piece.kind === Pieces.BODY && bones.length >= 16 * rig.parts.length) snowBody(piece.id, bones, true);
         piece.still = frozen;
       }
       smearFrame(Math.min(0.1, frameMs / 1000), posed, listed);

@@ -122,7 +122,7 @@
 // the floor's grid lines and the walls' top, foot and corners.
 window.Render = (() => {
   const DEFAULT_VOXEL = 0.025; // metres per voxel until the server says otherwise
-  const BONES = 26; // the rig's 18 and Rig.BREAK_BONES
+  const BONES = 40; // the most a body has: a creature's parts (Plans), or the rig's 18 and Rig.BREAK_BONES
   const BONE_TEXELS = 5, BONE_TEX_W = 2000; // (deathmatch, slice 6b) a batched bone's texels (its matrix, its rest), and the bones' texture's width (a bone never across a row)
   const STILL_REACH = 0.1; // m: (deathmatch, slice 6) kept round a frozen corpse's bounds before it is out of the view
   const GROW = 1.06; // a highlight cube's size, in voxels
@@ -4948,5 +4948,7 @@ void main() {
   // the shader sources (the tests read them)
   const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
 
-  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, fit, lodChunks, shadowPass, flameShadowPass, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, replaceChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, RIBBON_FLOATS };
+  // (the start screen's rain and snow are these)
+  const FALLING = { RAIN: { most: RAIN_MOST, box: RAIN_BOX, tall: RAIN_TALL, fall: RAIN_FALL }, FLAKES: { most: FLAKES_MOST, box: FLAKE_BOX, tall: FLAKE_TALL, fall: FLAKE_FALL } };
+  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, fit, lodChunks, shadowPass, flameShadowPass, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, replaceChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, FALLING, RIBBON_FLOATS };
 })();
