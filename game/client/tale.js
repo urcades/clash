@@ -74,7 +74,6 @@ window.Tale = (() => {
     if (flags.sevenKept) flags.sevenKeptDay = true;
     if (flags.pageWenna) flags.pageWennaDay = true;
     if (flags.pageCorvin) flags.pageCorvinDay = true;
-    for (const k of Object.keys(DAWNS)) if (flags[k]) flags[DAWNS[k]] = true;
     // (the crews go up at first light, and take whoever they were left to take)
     if (flags.pellRota && !flags.pellSpared && !flags.cellarHask && !flags.ringJoss && !flags.cellarHaskDay) flags.pellGoneDay = true;
     flags.pellRota = false;
@@ -92,7 +91,7 @@ window.Tale = (() => {
   const WENNA = ["keeper-inn", "Wenna"], JOSS = ["keeper-inn-barkeep", "Joss"], ODO = ["keeper-inn-porter", "Odo"], MARTA = ["keeper-inn-cook", "Marta"], LINNET = ["keeper-inn-singer", "Linnet"], HASK = ["keeper-inn-sergeant", "Hask"];
   const RUSK = ["keeper-inn-rusk", "Rusk"], MAREN = ["keeper-inn-maren", "Maren"], TECK = ["keeper-inn-teck", "Teck"], ALDIS = ["keeper-inn-widow", "Aldis"], PELL = ["keeper-inn-potboy", "Pell"];
   const CARD1 = ["card1", "A man with cards"], CARD2 = ["card2", "The woman beside him"];
-  const DICE1 = ["dice1", "A dicer"], DICE2 = ["dice2", "Another"], CARTER = ["long4", "A carter"];
+  const DICE1 = ["dice1", "Itzal"], DICE2 = ["dice2", "Zuri"], CARTER = ["long4", "A carter"];
   const HEARD = [
     { id: "wardens", who: [WENNA, JOSS], if: "cellarHaskDay", lines: [[0, "Forty crates. Up my stair, through my kitchen."], [1, "I was going to tell you."], [0, "You were going to buy my house, Joss, with a room full of dead men's boots under it."], [1, "... I was going to tell you."]] },
     { id: "cupful", who: [HASK, CARTER], if: "cellarHaskDay", lines: [[1, "They'll make you a captain."], [0, "They've made me a statement. Nine pages."], [1, "And the ones down there?"], [0, "Gone up the drain like water. It was a drain."]] },
@@ -122,6 +121,20 @@ window.Tale = (() => {
     { id: "verse", who: [LINNET, JOSS], lines: [[1, "How long is it now, the song?"], [0, "Sixty-one verses. I get through it by half past eleven if nobody cries."], [1, "Somebody always cries."], [0, "It's generally the sergeant."]] },
     { id: "ninth", who: [DICE1, DICE2], lines: [[1, "Would you go up? For money?"], [0, "How much money?"], [1, "All of it."], [0, "And who'd I spend it on up there? Throw."]] },
   ];
+  // (of you, and of the weather)
+  const ITZAL = ["keeper-inn-itzal", "Itzal"], ZURI = ["keeper-inn-zuri", "Zuri"], DROVER = ["keeper-inn-drover", "The drover"];
+  HEARD.unshift(
+    { id: "you-warden", who: [HASK, CARTER], if: "knows-inn-killedwarden", lines: [[1, "I'm sorry about your man."], [0, "He'd a list. Bread, lamp oil, a present for the little one. It was in his glove."], [1, "Do they know who?"], [0, "They're in this room, as like as not. Eat your supper."]] },
+    { id: "you-killed", who: [WENNA, JOSS], if: "knows-inn-killed", lines: [[1, "Do we serve them?"], [0, "We serve everybody."], [1, "Wenna."], [0, "... Give it them in the tin cup."]] },
+    { id: "you-roll", who: [ITZAL, ZURI], if: "knows-inn-rolltold", lines: [[1, "My sister's girl is on that roll."], [0, "I know."], [1, "She's got a doll's bed. They've put her down as a grown woman with a doll's bed."], [0, "Your throw, Zuri. Or not. We can sit."]] },
+    { id: "you-hurt", who: [ITZAL, ZURI], if: "knows-inn-hurt", lines: [[1, "That's them. The one with the fists."], [0, "They look smaller."], [1, "They always look smaller sitting down."]] },
+    { id: "you-smith", who: [HASK, CARTER], if: "knows-inn-blade", lines: [[1, "I'd have one of hers. The smith's girl's."], [0, "He'd have your hand off for asking."], [1, "He told me himself it was good."], [0, "He told me it was adequate. He was crying."]] },
+    { id: "you-strip", who: [WENNA, JOSS], if: "knows-inn-strip", lines: [[1, "Isaura was in. Stood a round."], [0, "Isaura's never stood a round in her life."], [1, "She wanted to know what people have. She'd not known what to ask for."]] },
+    { id: "you-out", who: [ITZAL, ZURI], if: "cold-inn", lines: [[0, "Shift your purse."], [1, "It's not them I'm worried about, it's you."], [0, "Shift it anyway."]] },
+    { id: "you-in", who: [WENNA, JOSS], if: "warm-inn", lines: [[0, "If they ask for the bill, it's paid."], [1, "Who paid it?"], [0, "It's my inn. I'm telling you it's paid."]] },
+    { id: "wet", who: [DROVER, CARTER], if: "skyWet", lines: [[0, "It's coming up the drains, now. As well as down."], [1, "It does that."], [0, "It was warm. The water. Coming up."], [1, "It does that."]] },
+    { id: "snow", who: [WENNA, JOSS], if: "skySnow", lines: [[1, "It's not lying on the stair."], [0, "It never lies on the stair."], [1, "I'm only saying. It's lying everywhere else."]] },
+  );
   const NEAR = 3.2, SAT = 4.6, REST = 14; // m standing, m seated; s between one exchange and the next
   const create = () => ({ now: null, k: 0, left: 0, rest: 4 });
   const long = (text) => 1.5 + text.length * 0.052; // s a line stays

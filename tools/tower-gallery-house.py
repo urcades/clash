@@ -473,7 +473,7 @@ pegs(At(-165.5, C0, -217.2, "e"), 1.2, ["cloak", "bag"])
 jug(-160.5, C0, -217.1)
 box("oak", -164.9, C0, -217.0, -164.86, C0 + 1.35, -216.96)  # his broom
 box("straw", -165.02, C0, -217.12, -164.74, C0 + 0.3, -216.84)
-light(-161.2, C0 + 1.75, -223.4, 1)
+light(-161.2, C0 + 1.75, -223.4, 450)
 candle(-164.0, C0 + 0.78, -224.6, False)
 candle(-158.0, C0 + 0.78, -224.9, False)
 for k in range(5):                                        # offerings on the bench: marigolds, a cup, maize
@@ -1113,7 +1113,8 @@ book(-162.5, ty, -225.55, True)
 box("wax", -161.95, ty, -225.85, -161.7, ty + 0.006, -225.5)          # the letter, its seal, the purse it came with
 box("wine", -161.84, ty + 0.006, -225.6, -161.8, ty + 0.014, -225.56)
 rod("leather", -161.75, ty, -225.32, ty + 0.1, 0.06)
-candle(-163.15, ty, -225.7, True)
+candle(-163.15, ty, -225.7, False, h=0.1)
+light(-163.15, ty + 0.3, -225.7, 420)
 gun(flat(-163.2, ty, -225.35), "revolver", 0.1, 0.05, stock="wax")
 armchair(-162.45, F1, -224.5, "s", "wine")
 chair(-162.4, F1, -226.6, "n")
@@ -1184,7 +1185,7 @@ for k in range(9):                                                         # oni
     box("linen", x - 0.003, UP - 0.75, -228.87, x + 0.003, UP - 0.2, -228.864)
 barrel(-144.95, F1, -229.1)
 barrel(-145.7, F1, -229.15, 0.28, 0.75)
-lantern(-147.9, UP - 0.2, -223.6, F1 + 2.0, True, 1)
+lantern(-147.9, UP - 0.2, -223.6, F1 + 2.0)
 
 # ==== the gallery over the corridor ===================================
 for k in range(27):                                                        # beams wall to wall, an odd one a ship's
@@ -1351,7 +1352,8 @@ chest(-163.3, F2, -215.8, "s", 0.8)
 table(-162.2, F2, -222.6, 1.4, 0.7, "x")
 stool(-162.2, F2, -221.9)
 stool(-162.2, F2, -223.3)
-candle(-161.8, F2 + 0.77, -222.5, True)
+candle(-161.8, F2 + 0.77, -222.5, False, h=0.1)
+light(-161.8, F2 + 1.2, -222.5, 400)
 pegs(At(PX - 0.1, F2, -225.5, "w"), 2.2, ["cloak", "bag", "hat", "cloak"])
 pegs(At(XA, F2, -222.5, "e"), 2.0, ["cloak", "cloak", "bag"])
 for k in range(5):                                                          # rain, where the roof lets it: pans

@@ -639,4 +639,41 @@
     ],
     dawns: { duelDud: DONE[0], duelTold: DONE[1], duelBall: DONE[2], bootsGiven: "bootsGivenDay" },
   });
+
+  // ---- what the town makes of it (regard.js). What was settled in the
+  // house is known in the house and talked of at the bar; who kept quiet
+  // about the pin, and who told, is known only to whoever hears it from you
+  if (window.Regard) {
+    window.Regard.add({
+      circles: { gallery: { name: "the gallery" } },
+      links: [["gallery", "crews", 5], ["crews", "gallery", 6], ["gallery", "street", 7], ["street", "gallery", 9], ["gallery", "inn", 8], ["inn", "gallery", 12]],
+      people: { "keeper-gallery*": "gallery", "keeper-gallery-widow": "street", "keeper-gallery-crowd": "street", "keeper-gallery-gent": null },
+      deeds: {
+        courtball: { flag: DONE[2], from: ["gallery"], minds: { gallery: 3, street: 1.5, inn: 1, crews: 0.5 } },
+        dudquiet: { flag: DONE[0], from: [], quiet: true, minds: { gallery: 1 }, out: { gallery: -4, street: -1.5, inn: -1, crews: -1 } },
+        dudtold: { flag: DONE[1], from: [], quiet: true, minds: { gallery: 1 }, out: { gallery: -2, street: -1, inn: -0.5 } },
+        boots: { flag: "bootsGivenDay", from: ["gallery"], minds: { gallery: 1, street: 1 } },
+      },
+      news: {
+        courtball: {
+          gallery: "You're the one who asked for the ball. I've not had a night like it, and I've had all the other kind.", street: "Is it true about the coats? A man went by in his shirt this morning, singing. He said it was your idea.",
+          inn: "There were two dozen in here last night with no coats on, and every one of them happy. I'm told I've you to thank for the draught.", crews: "You did a night at the gallery with nobody carried out. Vesk's still adding it up.",
+        },
+        "dudquiet!": { gallery: "It wasn't a bad batch, then. Oyan's gun. You knew that, and you sat up there with the rest of us.", street: "That nice man with the hens. They say somebody knew his gun was wrong and never said.", inn: "I heard about the pin. I'd have liked to hear about it from you, and sooner.", crews: "A filed pin's a filed pin. You don't watch it and say nothing. We've rules, down here. About two." },
+        "dudtold!": { gallery: "So it was you went to Vesk. It was the right thing. I'd not say it to his sister.", street: "That boy who couldn't see. It was you had the other one's gun put right, wasn't it?", inn: "They say you did the honest thing at the gallery, and that it cost a lad. I don't know what I'd have done. I've been wiping this same cup and thinking." },
+        boots: { gallery: "She went down the middle of the road in those boots. We all stood in the door and watched her. You did that.", street: "There's a woman on this street in a dead man's boots, holding her head up. They say you fetched them for her." },
+        raid: { gallery: "The Wardens had the inn's cellar out on the street. I hear you showed them the stair. There's no cellar here. Nobody's to tell you there is." },
+        hurt: { gallery: "You hit {who}, in the street, for nothing. Here you'd have had to put your name on the slate first." },
+        killed: { gallery: "{who} is dead. That wasn't on any slate." },
+      },
+      said: {
+        courtball: "That you emptied the gallery of coats. There's a man over there who's bought his own back twice.", boots: "That a widow's got her husband's boots, and that it was you who asked for them.",
+        dudquiet: "That there was a filed pin at the gallery, and that you knew.", dudtold: "That you had a gun put right, at the gallery, and that it went off.",
+      },
+      mine: { courtball: "I had two men settle it with a ball, at the gallery.", dudquiet: "A man's gun clicked at the gallery. I knew it would.", dudtold: "I told Vesk a gun had been filed. It wasn't filed the next night.", boots: "I fetched a woman her husband's boots." },
+    });
+    const D = window.Regard.DEEDS;
+    for (const [id, v] of [["hurt", -0.5], ["killed", -2], ["killedwarden", 1], ["raid", -1.5]]) D[id].minds = { ...D[id].minds, gallery: v };
+    window.Regard.SHUTS.gallery = "You're not on the slate, and you're not on the stand. Mind the step going down.";
+  }
 })();
