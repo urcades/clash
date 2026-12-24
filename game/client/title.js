@@ -449,7 +449,10 @@ void main() {
         const v = put(T.flake);
         gl.uniform4f(v.uSnow, snow, FLAKES.box, FLAKES.tall, FLAKES.fall);
         gl.uniform1f(v.uTime, t % 10000);
-        gl.uniform3fv(v.uFlakeLit, lit(1.3, 0.6)); // (whiter than Render's 0.8, 0.45: against this paler sky those are grey)
+        // (whiter than Render's 0.8, 0.45, and never darker than the low sky
+        // behind: against the glow of dusk those are grey, like ash)
+        const glow = L.horizon[0] * 0.3 + L.horizon[1] * 0.59 + L.horizon[2] * 0.11;
+        gl.uniform3fv(v.uFlakeLit, lit(1.3, 0.6).map((c, k) => Math.max(c, L.horizon[k] * 0.3 + glow * 1.25 + 0.05)));
         gl.enable(gl.CULL_FACE);
         gl.bindVertexArray(T.cube);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, Math.round(snow * FLAKES.most));
