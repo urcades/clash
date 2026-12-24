@@ -58,7 +58,7 @@ window.Inn = (() => {
     long1: ["aisleE", -22.8, G, 199.07, S_, "sit"], long2: ["aisleW", -24.4, G, 199.07, S_, "sit"], long3: ["aisleE", -23.2, G, 201.03, N_, "sit"], long4: ["aisleW", -24.7, G, 201.03, N_, "sit"],
     long5: ["barW", -24.4, G, 202.47, S_, "sit"], long6: ["barE", -22.9, G, 202.47, S_, "sit"],
     round: ["door", -20.3, G, 201.95, N_, "sit"], bills: ["aisleW", -26.62, G, 199.85, N_, "stand"], stage: ["door", -19.6, G + 0.28, 198.8, N_ + 0.5, "stand"],
-    window: ["west", -28.6, G, 198.65, S_, "sit"], dice1: ["west", -29.8, G, 200.4, W_, "sit"], dice2: ["middle", -31.4, G, 200.4, E_, "sit"],
+    window: ["west", -28.6, G, 198.65, S_, "sit"], dice1: ["west", -29.8, G, 200.4, W_, "sit"], dice2: ["middle", -31.4, G, 200.4, E_, "sit"], dice3: ["west", -30.6, G, 199.62, N_, "sit"], // (the third stool's the player's: dice.js)
     fireN: ["fire", -31.1, G, 206.55, S_, "sit"], settle: ["fire", -31.2, G, 203.75, N_, "sit"], warm: ["fire", -31.6, G, 205.2, W_, "stand"], fireC: ["fire", -28.95, G, 205.2, W_, "sit"],
     booth0: ["boothS", -36.3, G, 198.5, S_, "sit"], booth1: ["booths", -36.3, G, 200.82, S_, "sit"], booth2: ["booths", -36.3, G, 201.75, N_, "sit"],
     cook: ["kitchen", -35.1, G, 209.7, S_, "stand"], chop: ["kitchen", -34.6, G, 211.75, S_, "stand"],
@@ -76,7 +76,7 @@ window.Inn = (() => {
   // The people. `name` finds their talk (talk.js); `day` in hours. `turns`:
   // [flag, day], the day kept instead once that flag of the inn's stories
   // is set (tale.js), the first that holds.
-  const AWAY = [[0, "goneN"]], DOWN = [[0, "goneD"]];
+  const AWAY = [[0, "goneN"]], DOWN = [[0, "goneD"]], OUT = [[0, "goneE"]];
   const CAST = [
     { name: "keeper-inn", form: 1, outfit: "peasant", dye: "murrey", trim: "linen", day: [[0.5, "bedW"], [6.3, "keep"], [14, "fireN"], [15.7, "keep"], [20.5, "bills"], [20.8, "keep"]] },
     { name: "keeper-inn-barkeep", form: 0, outfit: "peasant", dye: "green", trim: "linen", day: [[3, "loft1"], [10.5, "tap"]] },
@@ -107,14 +107,22 @@ window.Inn = (() => {
     // dicers, a climber who cannot sleep, a lamplighter off the rounds
     { day: [[7, "long1"], [8, "gone"], [11.6, "long1"], [13.4, "gone"], [17.2, "long1"], [19.4, "gone"]], dye: "russet" },
     { day: [[7.1, "long2"], [8.1, "gone"], [11.8, "long2"], [13.5, "gone"]], dye: "weld" },
-    { day: [[11.7, "long4"], [13.2, "goneE"], [17.6, "long4"], [22, "goneE"]] },
+    { day: [[11.7, "long4"], [13.2, "goneE"], [17.6, "long4"], [22, "goneE"]], turns: [["skyIn", [[11.7, "long4"], [22, "goneE"]]]] },
     { day: [[9, "fireC"], [11, "goneS"], [16, "bar3"], [18, "goneS"]], outfit: "chiton" },
     { day: [[8.5, "goneS"], [15.5, "settle"], [18.5, "long6"], [20.5, "bed1"]], outfit: "nomad" },
     { day: [[6.5, "goneS"], [18.8, "long2"], [21.5, "bunkB"]] },
-    { day: [[3.5, "goneE"], [13.8, "dice1"], [17, "goneE"], [20.2, "dice1"]], dye: "black" },
-    { day: [[3.6, "gone"], [14, "dice2"], [16.9, "gone"], [20.4, "dice2"]], outfit: "nomad" },
+    { name: "keeper-inn-itzal", form: 0, outfit: "nomad", day: [[3.5, "goneE"], [13.8, "dice1"], [17, "goneE"], [20.2, "dice1"]], dye: "black" },
+    { name: "keeper-inn-zuri", form: 1, day: [[3.6, "gone"], [14, "dice2"], [16.9, "gone"], [20.4, "dice2"]], outfit: "peasant", dye: "weld", trim: "madder" },
     { day: [[5.5, "bunkA"], [13, "gone"], [22.5, "booth0"], [2, "warm"]] },
     { day: [[5, "bar2"], [6.3, "goneS"], [19.8, "bar2"], [20.6, "goneS"], [23, "bar2"], [0.2, "goneS"]], outfit: "druid" },
+    // in out of the weather (main.js skyFrame), and off again when it clears
+    { name: "keeper-inn-drover", form: 0, outfit: "nomad", dye: "russet", trim: "black", day: OUT, turns: [["skyIn", [[0, "goneE"], [7.9, "warm"], [23.6, "goneE"]]]] },
+    { name: "keeper-inn-pilgrim", form: 1, outfit: "druid", dye: "linen", trim: "linen", day: OUT, turns: [["skyIn", [[0, "goneS"], [8.2, "booth0"], [21.8, "goneS"]]]] },
+    { name: "keeper-inn-pilgrim", form: 0, outfit: "druid", dye: "linen", trim: "woad", day: OUT, turns: [["skySnow", [[0, "goneS"], [16.2, "fireN"], [23.5, "goneS"]]], ["skyWet", [[0, "goneS"], [11.4, "booth1"], [20.4, "goneS"]]]] },
+    { day: OUT, dye: "black", turns: [["skyIn", [[0, "gone"], [8.4, "long1"], [11.4, "gone"], [13.9, "long1"], [16.9, "gone"], [19.9, "long1"], [23.4, "gone"]]]] },
+    { day: OUT, dye: "woad", turns: [["skyIn", [[0, "goneS"], [8.7, "long2"], [11.7, "goneS"], [14, "long2"], [18.6, "goneS"]]]] },
+    { day: OUT, outfit: "nomad", dye: "madder", turns: [["skyIn", [[0, "goneE"], [13.5, "bar1"], [20.6, "goneE"]]]] },
+    { day: OUT, outfit: "chiton", dye: "woad", turns: [["skySnow", [[0, "gone"], [8.1, "bar4"], [21.4, "gone"]]]] },
   ];
 
   // Whether feet `p` (m) are in the house, its doorsteps and cellar with it

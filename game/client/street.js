@@ -29,7 +29,7 @@
 //     sees(x, y, z, around) → whether the player could see someone stand there (around: turning on the spot)
 //   Street.pose(angles, f, t, i): bends the angles (Rig's) into f.pose and to what it carries
 //   Street.prop(look, seed) → what a look carries, [{ part, x, y, z, rgb }] in the body's own cells from the hips
-//   Street.hear(T, player, dt) → { name, text } a cry or a word overheard near the player, or null
+//   Street.hear(T, player, dt, flags) → { name, text } a cry or a word overheard near the player, or null
 //   Street.back(f) → [x, z] where its day goes on
 window.Street = (() => {
     const NEAR = 16, IN = 46, FAR = 88, GONE = 104; // m: nobody sets out nearer than NEAR, nor in the open nearer than IN, nor past FAR; past GONE they are let go
@@ -406,7 +406,7 @@ window.Street = (() => {
 
   // ---- what is heard in the street (street-talk.js has the words)
   const long = (text) => 1.4 + text.length * 0.05;
-  function hear(T, player, dt) {
+  function hear(T, player, dt, flags = null) {
     const H = T.street && T.street.hear, W = window.StreetTalk;
     if (!H || !W || !player) return null;
     const near = (f, r) => !f.away && !f.busy && !f.gone && !f.talk && Math.abs((f.y || 0) - player[1]) < 1.6 && Math.hypot(f.x - player[0], f.z - player[2]) < r;
@@ -424,6 +424,14 @@ window.Street = (() => {
     for (let i = 0; i < PAIRS.length; i++) {
       const who = T.folk.filter((f) => f.pair === i);
       if (who.length < 2 || !who.every((f) => near(f, 6))) continue;
+      // (what they have heard of you comes before their own, regard.js)
+      const word = flags && (W.WORD_OF || []).find(([k]) => flags[k] && !flags[`heard-st-${k}`]);
+      if (word) {
+        flags[`heard-st-${word[0]}`] = true;
+        const lines = word[1].map(([w, t]) => [w, t.replace(/\{who\}/g, flags[word[0]] === true ? "someone" : flags[word[0]])]);
+        H.now = { who, names: ["A neighbour", "Another"], lines }; H.k = 0; H.left = long(lines[0][1]);
+        return { name: H.now.names[lines[0][0]], text: lines[0][1] };
+      }
       const c = H.said.get(`p${i}`) || 0;
       if (c >= PAIRS[i].words.length) continue; // (each is said once)
       const lines = W.WORDS[PAIRS[i].words[c]];
