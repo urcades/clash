@@ -733,7 +733,7 @@ window.Outfit = (() => {
         // chest; a mantle wound across from the left shoulder; sandals
         begin("chiton", "cloth", "under");
         const border = (y) => y <= -44 && y >= -45;
-        robe(25, -45, (x, y, z) => (border(y) ? (((x + z) & 1) ? DYES[look.trim] : mix(DYES[look.trim], [0, 0, 0], 0.4)) : vary(mix(LINEN, [255, 255, 255], 0.2), x, y, z, 0.03, 69)));
+        robe(25, -45, (x, y, z) => (border(y) ? (((x + z) & 1) ? DYES[look.trim] : mix(DYES[look.trim], [0, 0, 0], 0.4)) : vary(CLOTH || mix(LINEN, [255, 255, 255], 0.2), x, y, z, 0.03, 69)));
         sleeves(19, (x, y, z) => vary(mix(LINEN, [255, 255, 255], 0.2), x, y, z, 0.03, 69));
         begin("brooches", "bronze", "over");
         for (const sx of [-1, 1]) layer([2], (x, y, z) => y === 26 && Math.abs(x) >= 5 && Math.abs(x) <= 6 && Math.sign(x) === sx && z >= -1 && z <= 1, () => GOLD, 2); // the pins
@@ -741,7 +741,7 @@ window.Outfit = (() => {
         outerBelt(12, 12, DYES[look.trim], null);
         begin("himation", "cloth", "over");
         // the himation: a broad band from the left shoulder across the body to the right hip, front and back
-        for (const k of strap([[7, 26, 0], [3, 18, 9], [-4, 6, 8], [-8, -4, 4], [-9, -12, 0], [-8, -4, -5], [-2, 6, -7], [5, 16, -6], [7, 26, 0]], 3)) { const [x, y, z] = unkey(k); setCell(k, vary(DYES[look.dye], x, y, z, 0.05, 70)); }
+        for (const k of strap([[7, 26, 0], [3, 18, 9], [-4, 6, 8], [-8, -4, 4], [-9, -12, 0], [-8, -4, -5], [-2, 6, -7], [5, 16, -6], [7, 26, 0]], 3)) { const [x, y, z] = unkey(k); setCell(k, vary(CLOTH ? mix(CLOTH, [0, 0, 0], 0.4) : DYES[look.dye], x, y, z, 0.05, 70)); }
         begin("sandals", "leather");
         sandals(LEATHER);
         break;

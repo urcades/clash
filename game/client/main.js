@@ -5610,7 +5610,7 @@ const duelMain = (DM) => {
     const helmet = wornCells.filter((c) => c.part === 0).map((c) => [c.x, c.y, c.z]).concat(dress.head);
     const fit = Groom.fit(g.tpl, set, Groom.rebase(origins), helmet, (g.palette || Voxels.COLORS)[0]);
     const paint = dress.paint.size ? new Map([...fit.paint, ...dress.paint]) : fit.paint;
-    const out = { palette: g.palette, paint, hair: fit.hair, sig: fit.sig, outfit: dress.set, outfitSig: dress.sig };
+    const out = { palette: g.palette, paint, hair: fit.hair, sig: fit.sig, outfit: dress.set, outfitSig: `${dress.sig}:${g.sig.split(":", 1)[0]}` }; // (the look with it: the same cut in another dye is drawn anew)
     groomed.set(id, out);
     return out;
   }
