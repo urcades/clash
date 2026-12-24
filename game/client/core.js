@@ -79,8 +79,14 @@ window.Core = (() => {
   }
 
   // ---- the map (Nav's) ----
+  // (o.region [x0, z0, x1, z1], m: a map of that part of the place only; the
+  // core takes a map's bounds from the place's field as it is made)
   function navNew(b, o) {
-    const h = X.nav_new(place(b), o.hull, o.height, o.step, o.jump);
+    const p = place(b), f = b.field, r = o.region, g = b.ground, c = b.cols;
+    const frame = (x0, z0, x1, z1) => X.place_frame(p, x0, f[1], z0, x1, f[4], z1, g.x0, g.z0, g.cell, c.x0, c.z0);
+    if (r) frame(r[0], r[1], r[2], r[3]);
+    const h = X.nav_new(p, o.hull, o.height, o.step, o.jump);
+    if (r) frame(f[0], f[2], f[3], f[5]);
     return h;
   }
   const navFree = (h) => X.nav_free(h);
