@@ -74,6 +74,7 @@ window.Tale = (() => {
     if (flags.sevenKept) flags.sevenKeptDay = true;
     if (flags.pageWenna) flags.pageWennaDay = true;
     if (flags.pageCorvin) flags.pageCorvinDay = true;
+    for (const k of Object.keys(DAWNS)) if (flags[k]) flags[DAWNS[k]] = true;
     // (the crews go up at first light, and take whoever they were left to take)
     if (flags.pellRota && !flags.pellSpared && !flags.cellarHask && !flags.ringJoss && !flags.cellarHaskDay) flags.pellGoneDay = true;
     flags.pellRota = false;

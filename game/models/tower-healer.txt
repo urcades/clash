@@ -16228,9 +16228,9 @@ anchor healer-birth 7200 4350 155900 0
 anchor wick-healer-41 11500 6530 154600 0
 anchor candle-healer-23 11500 6350 154600 0
 anchor wick-healer-42 15000 9830 160400 0
-anchor candle-healer-24 15000 9650 160400 0
+anchor candle-healer-24 15000 9650 160400 1000
 anchor wick-healer-43 17400 9830 160400 0
-anchor candle-healer-25 17400 9650 160400 0
+anchor candle-healer-25 17400 9650 160400 1000
 anchor healer-loft 15400 7850 163600 3142
 anchor wick-healer-44 8650 8760 164850 0
 anchor candle-healer-26 8650 8840 164850 0

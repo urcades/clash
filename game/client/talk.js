@@ -27,34 +27,7 @@
 window.Talk = (() => {
   const BYE = { say: "Farewell.", end: true };
   const S = {
-    "keeper-smith": {
-      name: "Brannoc, the smith",
-      start: "hi",
-      nodes: {
-        hi: { say: "Mind the sparks. You want an edge put on something, or you want to look at what's on the wall?", choices: [
-          { say: "What's for sale?", to: "sale" },
-          { say: "Just the blade. Spare me the stories.", to: "sale", if: "mindHollow" },
-          { say: "What do you make here?", to: "make" },
-          { say: "Who buys swords in a town this quiet?", to: "who" },
-          BYE ] },
-        sale: { say: "Everything on the walls. Short blades and shields over the trough, the long ones behind me, the odd stuff by the door. Take what suits you. Leave what you came in with on its peg, I'll find it a home.", choices: [
-          { say: "What do I owe you?", to: "owe" },
-          BYE ] },
-        owe: { say: "Ask me again when there's coin in this town worth the name. Go on.", choices: [ BYE ] },
-        make: { say: "Blades, mostly. Mended more than made, these days. The old forges in the Tower's foot ran hotter than anything I've got, and nobody alive remembers how they were fed.", choices: [
-          { say: "The Tower has forges?", to: "forges" },
-          { say: "Back to the wall, then.", to: "hi" },
-          BYE ] },
-        forges: { say: "Had. Up past the first deck. My grandfather's master went up for the iron they left. Came back with a cart of it, and never went up again. Never said why, either.", choices: [
-          { say: "I might go and look.", to: "look" },
-          BYE ] },
-        look: { say: "Then you'll want something better than what you're carrying. Come back when you've coin. Or don't. Folk who go up mostly don't.", choices: [ BYE ] },
-        who: { say: "Climbers. Gate wardens. The odd fool who thinks the Court still pays a bounty on what comes down the stair. It doesn't. It hasn't for a long time.", choices: [
-          { say: "The Court?", to: "court" },
-          BYE ] },
-        court: { say: "Up there. Was, anyway. Ask the steward in the Hall if you want the long version. I've iron to quench.", choices: [ BYE ] },
-      },
-    },
+    // ("keeper-smith" and his house: smithy.js)
     "keeper-outfitter": {
       name: "Isaura, the outfitter",
       start: "hi",
@@ -1015,6 +988,8 @@ window.Talk = (() => {
 
   function scriptFor(f) {
     if (!f) return null;
+    const there = f.house && !f.way && f.house.says[f.spot] && f.house.says[f.spot][f.name]; // (house.js: what they say only there)
+    if (there && S[there]) return there;
     if (f.kind === "keeper" || (f.kind === "inn" && f.name)) return S[f.name] ? f.name : WALK[0];
     if (f.kind === "street") return window.StreetTalk.scriptFor(f);
     if (f.role === "guard") return "guard";

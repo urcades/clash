@@ -1101,7 +1101,7 @@ stool(17.2, F2, 161.75, 0.45)
 for x, z, m in ((12.9, 158.0, "leaf"), (13.4, 158.05, "wine"), (18.4, 158.0, "ochre"), (19.9, 163.6, "leaf"), (19.4, 163.9, "green"), (14.3, 164.9, "ochre")):
     basket(x, F2, z, m, 0.23, 0.3)
 for x in (15.0, 17.4):
-    lantern(x, C2 - 0.14, 160.4, F2 + 2.0)
+    lantern(x, C2 - 0.14, 160.4, F2 + 2.0, noon=1)
 anchor("healer-loft", 15.4, F2, 163.6, YAW["n"])
 # Maelis's room: a narrow bed, the desk under the window, letters, a mirror turned to the wall
 bed(11.3, F2, UF - 0.02, "s", 0.95, "wine", True)
