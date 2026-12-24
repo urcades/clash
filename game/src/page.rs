@@ -418,6 +418,28 @@ pub fn lab_js() -> Response {
     Response::file("text/javascript; charset=utf-8", lab_script().into_bytes())
 }
 
+/// The creature lab page's own files, in order.
+const CREATURES_FILES: [&str; 2] = [include_str!("../client/creature-motion.js"), include_str!("../client/creatures.js")];
+
+fn creatures_script() -> String {
+    CREATURES_FILES.join("\n")
+}
+
+/// The creature lab's page: `GET /creatures`.
+pub fn creatures_page() -> Response {
+    let v = fnv(creatures_script().as_bytes());
+    Response::html(format!(
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Creature lab</title>\n\
+         <meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\"></head>\n\
+         <body><script src=\"/creatures.js?v={v:016x}\"></script></body></html>\n"
+    ))
+}
+
+/// `GET /creatures.js`.
+pub fn creatures_js() -> Response {
+    Response::file("text/javascript; charset=utf-8", creatures_script().into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::without_comment_lines as strip;
