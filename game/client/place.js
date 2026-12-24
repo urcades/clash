@@ -57,6 +57,12 @@ window.Place = (() => {
   const COL = 1000; // mm: the index's columns
   const DIRS = { px: [0, 1], nx: [0, -1], pz: [2, 1], nz: [2, -1] };
   const CLASSES = ["earth", "stone", "timber"];
+  // (dotted see-through, Ed 2026-12-24) the materials light comes through
+  // and how much of it each hides (0..1), by name: drawn near by as dots with
+  // what is behind between them (render.js), so what is behind is drawn
+  // (under 0: that much, all of it one pattern, no seams between its blocks)
+  const THIN = [[/^(leaf|leaf-pale)$/, 0.55], [/^ivy$/, 0.65], [/^weed$/, 0.6], [/^(limb-)?wax$/, 0.7], [/^water$/, -0.75]];
+  const thinOf = (name) => (THIN.find(([re]) => re.test(name)) || [0, 1])[1];
   const PATTERNS = ["grass", "earth", "flag", "cobble", "ashlar", "rock", "grain", "ice", "iron", "rope", "cloth", "coal", "water",
     // (the root city, slice 1) the diorama's masonry, drawn across the world
     // rather than per block: megalith courses, brick, roof tiles, and bands
@@ -1055,7 +1061,8 @@ window.Place = (() => {
       for (let e = first[p.n] + 1; e; e = next[e - 1]) ids[end++] = Math.floor((e - 1) / 6);
       p.to = end;
     }
-    b.hide = { planes, ids, seen: new Int32Array(b.count), stamp: 0 };
+    const thin = b.plan.materials.map((m) => thinOf(m.name) !== 1); // (dotted see-through)
+    b.hide = { planes, ids, thin, seen: new Int32Array(b.count), stamp: 0 };
     return b.hide;
   }
   function hideCells(B, ids, p, k) {
@@ -1083,7 +1090,7 @@ window.Place = (() => {
   // face whole, else those that cover some of it kept as pieces
   const hideAt = { id: 0, s: 0, np: 0, area: 0, u0: 0, u1: 0, v0: 0, v1: 0, ua: 0, va: 0 };
   function hideTake(b, list, from = 0, to = list.length) {
-    const H = b.hide, B = b.orig || b.blocks, seen = H.seen, level = b.level, drop = b.drop, off = b.off, A = hideAt;
+    const H = b.hide, B = b.orig || b.blocks, thin = H.thin, mat = B[7 * hideAt.id + 6], seen = H.seen, level = b.level, drop = b.drop, off = b.off, A = hideAt;
     const { id, s, u0, u1, v0, v1, ua, va } = A;
     for (let i = from; i < to; i++) {
       const n = list[i];
@@ -1091,6 +1098,7 @@ window.Place = (() => {
       seen[n] = s;
       if (level[n] >= GONE || drop[n] || off[n]) continue;
       const m = 7 * n;
+      if (thin[B[m + 6]] && B[m + 6] !== mat) continue; // (dotted see-through: what is behind it shows; its own kind beside it doesn't)
       const a0 = Math.max(u0, B[m + ua]), a1 = Math.min(u1, B[m + 3 + ua]), c0 = Math.max(v0, B[m + va]), c1 = Math.min(v1, B[m + 3 + va]);
       if (a1 <= a0 || c1 <= c0) continue;
       if (a0 === u0 && a1 === u1 && c0 === v0 && c1 === v1) return true;
@@ -1462,7 +1470,7 @@ window.Place = (() => {
   }
 
   return {
-    Q, COL, CLASSES, PATTERNS, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
+    Q, COL, CLASSES, PATTERNS, thinOf, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
     hash, noise, tile, parse, boxesOf, build, later, flat, current, use, listen, mesh, CHUNK,
     near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, climbAt, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
     apply, stirrings, follow, chunkKey, chunkMm, touching, redraw, pack, takeChunks, quadIndices,
