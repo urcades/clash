@@ -463,12 +463,17 @@ pub(crate) fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Optio
 
 /// The armour stand (6d): every piece on a stand that has no voxels
 /// stored, by item, with what it is made as (its body, suit, piece and
-/// that body's shape).
+/// that body's shape). Only the two stands there are, of [`bodies::PLAYER`]
+/// and [`bodies::CLONE`]: a match's other fighters have pieces hung to be
+/// dressed from, on no stand a page draws or `don_from` takes from (56 a
+/// fighter, about 290 KB each, sent to every page joining until
+/// 2026-12-23).
 pub(crate) fn stand_pieces_in(r: &ArenaRead<'_>, memo: &mut crate::feeds::ItemsMemo) -> fold3::Result<FreshSent> {
     let mut now = FreshSent::new();
     for row in r.items.range(crate::armour::STAND_FIRST..) {
         let (item, i) = row?;
         if let Place::Stand { body, suit, piece } = i.at
+            && body <= bodies::CLONE
             && r.item_voxels.range((item, 0)..=(item, u16::MAX)).next().is_none()
         {
             let shape = memo.stand_build(r, body)?.shape_key();
@@ -1406,6 +1411,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                 out.text(&wire::lineup_names());
                 // (the new-game screens: and the starting kits' names)
                 out.text(&crate::kits::names());
+                // (the bodies first: the town's people are made of them)
+                for (i, (_, b)) in wire::lineup_builds().iter().enumerate() {
+                    out.send(&Frame::Binary(wire::lineup(i as u32, &crate::voxels::fills_for(b))));
+                }
                 // (slice 3: and how each kit looks on the bodies offered,
                 // the slight ones)
                 for (i, (name, b)) in wire::lineup_builds().iter().enumerate() {
@@ -1415,9 +1424,6 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                     for k in 0..crate::kits::KITS.len() as u8 {
                         out.send(&Frame::Binary(wire::kit_look(i as u32, k, &crate::kits::look(b, k))));
                     }
-                }
-                for (i, (_, b)) in wire::lineup_builds().iter().enumerate() {
-                    out.send(&Frame::Binary(wire::lineup(i as u32, &crate::voxels::fills_for(b))));
                 }
                 Ok(())
             }

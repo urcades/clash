@@ -14,10 +14,10 @@
 //            1–5 or Enter, or click one);
 //   "start": the chosen body in its kit, and a Start button (Enter).
 //
-// (deathmatch, slice 3) the title's second button, Deathmatch (D), goes
-// through the same body and kit screens (`s.dm` set); its Start step has a
-// name line (typed once, kept by main.js; a short random name if left
-// empty) and its Start opens the match's page (main.js) instead.
+// (deathmatch, slice 3) A match, entered from the Tower's inn (toMatch), goes
+// through the same kit screens (`s.dm` set); its Start step has a name line
+// (typed once, kept by main.js; a short random name if left empty) and its
+// Start opens the match's page (main.js) instead.
 //
 // Back (top left) or Esc goes to the step before; the small Title link to
 // the first. Nothing is sent to the server until Start: main.js then sends
@@ -168,14 +168,13 @@ window.Chooser = (() => {
       // the Tower town, `/?tower=1&new=1`, choosing your body, look and kit there
       if (enter && !s.tower && !s.range && !s.meadow && typeof location !== "undefined" && location.pathname === "/") { location.href = "/?tower=1&new=1"; return null; }
       if (enter) { s.dm = false; s.guns = false; fitKit(s); next(s); }
-      if (code === "KeyD") { s.dm = true; s.guns = false; fitKit(s); next(s); } // (deathmatch, slice 3)
-      if (code === "KeyS") { s.dm = true; s.guns = true; fitKit(s); next(s); try { Promise.resolve(window.Net?.prefetchPlan?.(window.CLASH_PLANS?.guns)).catch(() => {}); } catch { /* (a hint) */ } } // (shellshock: the guns-only match)
       // (the gun range: its own page, `/?range=1`; from there, back to the
       // title. Ed 2026-12-20: its duels are the Shooting Gallery's now, the
       // crews' night gun yard in the Tower town, found there, not on the title)
       if (code === "KeyG" && s.range && typeof location !== "undefined") location.href = "/";
-      // (beasts, slice 1: the meadow, its own page, `/?meadow=1`; from there, back to the ring)
-      if (code === "KeyM" && typeof location !== "undefined") location.href = s.meadow ? "/" : "/?meadow=1";
+      // (the matches and the meadow are found in the Tower's world too, since
+      // 2026-12-23: the Usher in the inn, the road out of the North Gate)
+      if (code === "KeyM" && s.meadow && typeof location !== "undefined") location.href = "/";
       // (the tower greybox: its own page, `/?tower=1`; from there, back to the ring)
       return null;
     }
@@ -373,25 +372,16 @@ window.Chooser = (() => {
     armourBox.append(armourTitle, armourStep("‹", -1), armourVal, armourStep("›", 1));
     const action = document.createElement("button");
     action.style.cssText = BUTTON + "margin-top:18px;";
-    // (deathmatch, slice 3) the title's second button, and the match's
-    // name line on its Start step
-    const dmButton = document.createElement("button");
-    dmButton.textContent = "Deathmatch";
-    dmButton.style.cssText = BUTTON + "margin-top:10px;";
-    // (shellshock) the title's third button: the guns-only match
-    const gunsButton = document.createElement("button");
-    gunsButton.textContent = "Shellshock";
-    gunsButton.title = "guns only, everyone in power armour";
-    gunsButton.style.cssText = BUTTON + "margin-top:10px;";
-    // (the gun range) the title's fourth button: the range, or back to the ring from it
+    // (the gun range) the title's button there: the range, or back to the ring from it
     const rangeButton = document.createElement("button");
     rangeButton.style.cssText = BUTTON + "margin-top:10px;";
-    // (beasts, slice 1) the title's fifth button: the meadow, or back to the ring from it
+    // (beasts, slice 1) the title's button there: back to the ring
     const meadowButton = document.createElement("button");
     meadowButton.style.cssText = BUTTON + "margin-top:10px;";
-    // (the tower greybox) the title's sixth button: the tower, or back to the ring from it
+    // (the tower greybox) a title button: the tower, or back to the ring from it
     const towerButton = document.createElement("button");
     towerButton.style.cssText = BUTTON + "margin-top:10px;";
+    // (deathmatch, slice 3) the match's name line on its Start step
     const nameLine = document.createElement("input");
     nameLine.type = "text";
     nameLine.maxLength = 16;
@@ -426,9 +416,9 @@ window.Chooser = (() => {
     randomButton.textContent = "Random";
     randomButton.style.cssText = BUTTON + "margin-top:10px;padding:4px 16px;font-size:13px;";
     randomButton.addEventListener("click", (e) => { e.stopPropagation(); rollLook(s); uiSound("click"); draw(s); });
-    root.append(backButton, titleLink, heading, row, label, armourBox, lookBox, randomButton, nameLine, action, dmButton, gunsButton, rangeButton, meadowButton, towerButton, hint);
+    root.append(backButton, titleLink, heading, row, label, armourBox, lookBox, randomButton, nameLine, action, rangeButton, meadowButton, towerButton, hint);
     document.body.appendChild(root);
-    s.dom = { root, backButton, titleLink, heading, row, label, armourBox, armourVal, action, dmButton, gunsButton, rangeButton, meadowButton, towerButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
+    s.dom = { root, backButton, titleLink, heading, row, label, armourBox, armourVal, action, rangeButton, meadowButton, towerButton, nameLine, hint, lookBox, lookRows, randomButton, cols: [], step: null };
     s.onStart = onStart;
     s.onCancel = onCancel;
     const moved = (was) => uiSound(was !== `${s.step}:${s.sel}:${s.kit}` ? "click" : "refuse");
@@ -443,8 +433,6 @@ window.Chooser = (() => {
     backButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(back(s), was); });
     titleLink.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); const was = state(); s.step = "title"; s.drawn = false; go(null, was); });
     action.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "Enter"), was); });
-    dmButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyD"), was); });
-    gunsButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyS"), was); });
     rangeButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyG"), was); });
     meadowButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyM"), was); });
     towerButton.addEventListener("click", (e) => { e.stopPropagation(); const was = state(); go(key(s, "KeyT"), was); });
@@ -540,7 +528,7 @@ window.Chooser = (() => {
 
   const HEADINGS = { title: "CLASH", body: "Select Body", look: "Choose a Look", kit: "Select Starting Class", start: "Start" };
   const HINTS = {
-    title: "Enter: new game · D: deathmatch · S: shellshock (guns only) · M: the meadow",
+    title: "Enter: new game",
     body: "← → to look · 1 2 or Enter to choose · or click one · Esc: back",
     look: "↑ ↓ a row · ← → change it · R: random · Enter: choose · Esc: back",
     kit: "← → to look · a number or Enter to choose · or click one · Esc: back",
@@ -587,22 +575,18 @@ window.Chooser = (() => {
     d.armourBox.style.display = s.step === "kit" && armoured(s) ? "flex" : "none";
     d.armourVal.textContent = armourName(s);
     d.action.textContent = title ? "New Game" : s.step === "start" ? (s.dm ? (s.guns ? "Join Shellshock" : "Join the Deathmatch") : "Start") : "Choose";
-    d.dmButton.style.display = title ? "" : "none";
-    d.gunsButton.style.display = title ? "" : "none";
-    d.rangeButton.style.display = title ? "" : "none";
     d.rangeButton.textContent = s.range ? "Back to the Title" : "Gun Range";
     d.rangeButton.title = s.range ? "the melee ring" : "the long lane: gunfights from cover, the loop of the ring";
     d.rangeButton.style.display = title && s.range ? "" : "none"; // (the Shooting Gallery is found in the town)
-    d.meadowButton.style.display = title && !s.range && !s.tower ? "" : "none";
+    d.meadowButton.style.display = title && s.meadow ? "" : "none";
     d.towerButton.style.display = "none"; // (the Tower is New Game now)
     d.towerButton.textContent = "The Tower";
     d.towerButton.title = "the town and the tower's floors, to walk; a bout waits in the Pit";
-    d.meadowButton.textContent = s.meadow ? "Back to the Ring" : "The Meadow";
-    d.meadowButton.title = s.meadow ? "the melee ring" : "an open field to walk among the creatures";
+    d.meadowButton.textContent = "Back to the Title";
     d.nameLine.style.display = s.step === "start" && s.dm ? "" : "none";
     if (d.nameLine.value !== s.name && document.activeElement !== d.nameLine) d.nameLine.value = s.name;
     d.action.style.display = s.step === "body" && !ready(s) ? "none" : "";
-    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the title" : s.meadow && title ? "Enter: walk into the meadow · M: back to the title · D: deathmatch · S: shellshock" : s.tower && title ? "Enter: walk into the town · L flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
+    d.hint.textContent = s.step === "body" && !ready(s) ? "bringing the bodies…" : s.range && title ? "Enter: a new run on the range · G: back to the title" : s.meadow && title ? "Enter: walk into the meadow · M: back to the title" : s.tower && title ? "Enter: walk into the town · L flies, PageUp/PageDown jump a floor" : s.step === "kit" && armoured(s) ? HINTS.armour : HINTS[s.step];
     if (s.range && title) d.heading.textContent = "THE RANGE";
     if (s.meadow && title) d.heading.textContent = "THE MEADOW";
     if (s.tower && title) d.heading.textContent = "THE TOWER";
