@@ -412,8 +412,11 @@ export const fistText = (f) => `passes ${f.near.toFixed(3)} m from the spot, tra
 // at least `headTop` m up (the head's top standing) and behind the
 // shoulders, ends below `hip` m (the legs' pivots) in front of them, every
 // step of it within `side`° of the body's forward-vertical plane.
+// A two-handed thrust is drawn back beside the hip, where the left arm does
+// not reach round the chest: its left hand follows the grip open, within
+// `thrust.near` m, and holds it from `thrust.holds` of the active stage on.
 export const TWO_LIMITS = {
-  gap: 0.03, limit: 1e-6, tip: 1.25, waist: 1.3, waistMost: 1.25, thrust: { line: 0.04, tip: 0.75, waist: 0.5 },
+  gap: 0.03, limit: 1e-6, tip: 1.25, waist: 1.3, waistMost: 1.25, thrust: { line: 0.04, tip: 0.7, waist: 0.4, holds: 1, near: 0.45 },
   headTop: 1.82, hip: 0.91, side: 15, instants: 24,
   edge: 25, edgeShare: 0.9, edgeMost: 45, centre: 0.1, centreBand: { y: [1.3, 1.7], z: [0.8, 1.0] },
   // the pitches a swing can be aimed with (first person: the camera's,
@@ -471,23 +474,30 @@ export function twoSwing(env, id, kind, variant, pitch = 0, grip = 2) {
   return env.Attack.wield(env.Attack.start(def, kind, variant, 1000, { pitch }), env.rows[id], { grip });
 }
 const anglesOf = (env) => { const a = {}; for (const k in env.rig.joints) a[k] = Float64Array.from(env.base[k]); return a; };
-// The pose at `t` (the left hand on the grip when the swing is two-handed)
+// The pose at `t` (the left hand on the grip when the swing is two-handed,
+// unless `left` is false: what only asks after the weapon)
 // and its bone matrices, body frame.
-export function twoPose(env, id, swing, t) {
+export function twoPose(env, id, swing, t, left = true) {
   const a = env.Attack.apply(env.rig, anglesOf(env), swing, t, env.rows[id]);
-  const hold = swing.style === "blade2" ? env.Attack.offHand(env.rig, a, env.rows[id]) : null;
+  const hold = left && swing.style === "blade2" ? env.Attack.offHand(env.rig, a, env.rows[id]) : null;
   return { a, hold, bones: env.Rig.matrices(env.rig, TWO_BODY, a) };
+}
+// How far (m) the left palm may be off its spot at `t` of a two-handed swing.
+export function twoGapMost(swing, t) {
+  const taken = swing.t0 + swing.windup + TWO_LIMITS.thrust.holds * swing.active;
+  return TWO_THRUSTS.has(swing.variant) && t < taken ? TWO_LIMITS.thrust.near : TWO_LIMITS.gap;
 }
 // The worst left palm's gap and joint excess over the instants: `gap` as
 // posed (Attack.offHandGap: a hand that cannot reach lets go, so far off),
 // `solved` as Attack.offHand solved it (how near it came: what a search
-// follows).
+// follows); `loose` how far past what twoGapMost allows.
 export function twoHold(env, id, swing, n = TWO_LIMITS.instants) {
-  const total = swing.windup + swing.active + swing.recover, out = { gap: 0, gapAt: 0, solved: 0, limit: 0, limitAt: 0 };
+  const total = swing.windup + swing.active + swing.recover, out = { gap: 0, gapAt: 0, solved: 0, limit: 0, limitAt: 0, loose: 0 };
   for (let i = 0; i < n; i++) {
     const t = swing.t0 + (total * i) / (n - 1), { a, hold, bones } = twoPose(env, id, swing, t);
     const gap = env.Attack.offHandGap(env.rig, bones, env.rows[id]);
     if (hold) out.solved = Math.max(out.solved, hold.gap);
+    out.loose = Math.max(out.loose, gap - twoGapMost(swing, t));
     if (gap > out.gap) { out.gap = gap; out.gapAt = i / (n - 1); }
     for (const j of TWO_ARMS) env.rig.joints[j].dofs.forEach((d, k) => {
       const x = Math.max(0, d.lo - a[j][k], a[j][k] - d.hi);
@@ -505,7 +515,7 @@ export function twoStage(env, id, swing, n = 40) {
   const L = (row.grip_mm || 0) / 1000;
   for (let i = 0; i <= n; i++) {
     const t = swing.t0 + swing.windup + Math.min(swing.active * i / n, swing.active - 1e-3);
-    const { a, bones } = twoPose(env, id, swing, t), b = env.Attack.blade(env.rig, bones, row), m = env.Attack.swordMatrix(env.rig, bones, row, 0.02);
+    const { a, bones } = twoPose(env, id, swing, t, false), b = env.Attack.blade(env.rig, bones, row), m = env.Attack.swordMatrix(env.rig, bones, row, 0.02);
     const d = sub(b.tip, b.base), l = Math.hypot(...d), y = d.map((v) => v / l);
     out.push({ base: b.base, tip: b.tip, y, edge: [m[0], m[1], m[2]], grip: b.base.map((v, k) => v - y[k] * L), shoulder: [bones[16 * ix + 12], bones[16 * ix + 13], bones[16 * ix + 14]], twist: a.torso[0] });
   }
@@ -522,7 +532,7 @@ export function twoArc(st) {
 // first and last instants: `env` and the swing to pose them).
 export function cleaveFigures(env, id, swing, st) {
   const sh = ["upper-left-arm", "upper-right-arm"].map((p) => env.rig.parts.findIndex((q) => q.id === p));
-  const depth = (t) => { const { bones } = twoPose(env, id, swing, t); return (bones[16 * sh[0] + 14] + bones[16 * sh[1] + 14]) / 2; };
+  const depth = (t) => { const { bones } = twoPose(env, id, swing, t, false); return (bones[16 * sh[0] + 14] + bones[16 * sh[1] + 14]) / 2; };
   let side = 0;
   for (let i = 1; i < st.length; i++) { const d = sub(st[i].tip, st[i - 1].tip), l = Math.hypot(...d); if (l > 1e-9) side = Math.max(side, Math.abs(d[0]) / l); }
   const first = st[0].tip, last = st[st.length - 1].tip;

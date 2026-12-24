@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Movement bench</title>
+<meta name="claude:search" content="A 3D test bench for the voxel fighter's movement: pick any stroke, step, crawl, fall or rise, scrub through it frame by frame, and see where the body or its weapon passes through itself, beside the same movement before the changes. Animation viewer, clipping checker.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:dark;--ground:#1b1c1f;--panel:#232529;--line:#3b3e44;--text:#e9e7e1;--dim:#a9a69d;--mark:#ff4d2e}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--ground);color:var(--text);font:15px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif;display:grid;grid-template:minmax(0,1fr) auto/17rem minmax(0,1fr);overflow:hidden}
+#list{grid-row:1/3;border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+#find{margin:12px;height:40px;padding:0 10px;font:inherit;color:inherit;background:var(--ground);border:1px solid var(--line);border-radius:4px}
+#clips{overflow:auto;flex:1;padding:0 0 16px}
+#clips h2{font-size:15px;font-weight:600;margin:14px 12px 2px;color:var(--dim)}
+#clips button{display:block;width:100%;text-align:left;border:0;background:none;color:inherit;font:inherit;padding:5px 12px;cursor:pointer}
+#clips button:hover{background:#2e3137}
+#clips button[aria-current=true]{background:#e9e7e1;color:#1b1c1f}
+#stage{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:2px;min-height:0}
+.pane{position:relative;overflow:hidden;background:#8b98a8;min-height:0}
+.pane[hidden]{display:none}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+.tag{position:absolute;left:12px;top:12px;background:#1b1c1fdd;border-radius:4px;padding:6px 10px;pointer-events:none;max-width:calc(100% - 24px)}
+.tag b{display:block;font-weight:600}
+.tag span{color:#ffb3a3;font-variant-numeric:tabular-nums}
+.tag span.ok{color:#bfe3b4}
+#bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:10px 14px;border-top:1px solid var(--line)}
+#bar button,#bar select{height:40px;font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:0 12px;cursor:pointer}
+#bar button:hover,#bar select:hover{border-color:var(--dim)}
+#play{width:5.2rem}
+#at{flex:1 1 12rem;accent-color:var(--text);height:40px;margin:0}
+#clock{font-variant-numeric:tabular-nums;color:var(--dim);width:4.2rem;text-align:right}
+label.tick{display:flex;gap:7px;align-items:center;height:40px;white-space:nowrap}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--mark)}
+:focus-visible{outline:2px solid #ffd166;outline-offset:1px}
+@media(max-width:760px){body{grid-template:9.5rem minmax(0,1fr) auto/minmax(0,1fr)}#list{grid-row:auto;border-right:0;border-bottom:1px solid var(--line)}#find{margin:8px}#stage{min-height:0}}
+</style>
+</head>
+<body>
+<nav id="list" aria-label="Movements"><input id="find" type="search" placeholder="Find a movement" aria-label="Find a movement"><div id="clips"></div></nav>
+<main id="stage">
+  <div class="pane" id="pane-before" hidden><canvas></canvas><div class="tag"><b>Before</b><span></span></div></div>
+  <div class="pane" id="pane-now"><canvas></canvas><div class="tag"><b>Now</b><span>Loading</span></div></div>
+</main>
+<div id="bar">
+  <button id="play">Pause</button>
+  <button id="back" aria-label="One frame back">−1</button><button id="on" aria-label="One frame on">+1</button>
+  <input id="at" type="range" min="0" max="100" step="1" value="0" aria-label="Frame">
+  <span id="clock"></span>
+  <select id="speed" aria-label="Speed"><option value="1">Full speed</option><option value="0.5">Half speed</option><option value="0.2" selected>Fifth speed</option></select>
+  <select id="wear" aria-label="Wearing"><option value="">Bare body</option><option value="light-plate">Light plate</option><option value="heavy-plate">Heavy plate</option></select>
+  <button id="worst">Go to worst frame</button>
+  <label class="tick" for="mark"><input type="checkbox" id="mark" checked>Mark what passes through</label>
+  <label class="tick" for="both" id="bothl"><input type="checkbox" id="both" checked>Show before</label>
+</div>
+<script>/*DATA*/</script>
+<script>/*CODE*/</script>
+</body>
+</html>

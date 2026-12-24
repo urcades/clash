@@ -299,9 +299,9 @@ test("skin_describes_bones_radii_and_knee_splits_in_voxels", () => {
   assert.equal(s.parent[ix("hips")], -1);
   assert.equal(s.parent[ix("left-foot")], shin("left"));
   assert.equal(s.parent[shin("left")], ix("left-leg"));
-  assert.equal(s.radius[ix("torso")], 100 / MM);
-  assert.equal(s.radius[ix("left-leg")], 80 / MM);
-  assert.equal(s.radius[shin("right")], 60 / MM);
+  assert.equal(s.radius[ix("torso")], 60 / MM);
+  assert.equal(s.radius[ix("left-leg")], 20 / MM);
+  assert.equal(s.radius[shin("right")], 40 / MM);
   assert.equal(s.radius[ix("left-fingers")], 20 / MM);
   assert.deepEqual(s.splits.map((sp) => [sp.part, sp.bone]), [[ix("left-leg"), 16], [ix("right-leg"), 17]]);
   for (const sp of s.splits) assert.equal(sp.below, (rig.bones[sp.bone].knee[1] * 1000) / MM);

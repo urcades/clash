@@ -16,16 +16,16 @@ struct Type {
 }
 
 const TYPES: [Type; 10] = [
-    Type { name: "waist", blend: 100.0, dofs: &[("twist", 1, 1, -35.0, 35.0), ("bend", 0, 1, -15.0, 30.0), ("side", 2, 1, -15.0, 15.0)] },
-    Type { name: "neck", blend: 40.0, dofs: &[("yaw", 1, 1, -25.0, 25.0), ("pitch", 0, -1, -15.0, 20.0), ("roll", 2, 1, -10.0, 10.0)] },
-    Type { name: "head", blend: 40.0, dofs: &[("yaw", 1, 1, -45.0, 45.0), ("pitch", 0, -1, -30.0, 30.0), ("roll", 2, 1, -10.0, 10.0)] },
-    Type { name: "shoulder", blend: 60.0, dofs: &[("flex", 0, -1, -60.0, 170.0), ("abd", 2, 0, -30.0, 150.0), ("twist", 1, 0, -60.0, 60.0)] },
-    Type { name: "elbow", blend: 50.0, dofs: &[("bend", 0, -1, 0.0, 145.0)] },
-    Type { name: "wrist", blend: 30.0, dofs: &[("flex", 0, -1, -50.0, 50.0), ("dev", 2, 0, -20.0, 20.0)] },
+    Type { name: "waist", blend: 60.0, dofs: &[("twist", 1, 1, -35.0, 35.0), ("bend", 0, 1, -15.0, 30.0), ("side", 2, 1, -15.0, 15.0)] },
+    Type { name: "neck", blend: 20.0, dofs: &[("yaw", 1, 1, -25.0, 25.0), ("pitch", 0, -1, -15.0, 20.0), ("roll", 2, 1, -10.0, 10.0)] },
+    Type { name: "head", blend: 20.0, dofs: &[("yaw", 1, 1, -45.0, 45.0), ("pitch", 0, -1, -30.0, 30.0), ("roll", 2, 1, -10.0, 10.0)] },
+    Type { name: "shoulder", blend: 0.0, dofs: &[("flex", 0, -1, -60.0, 170.0), ("abd", 2, 0, -30.0, 150.0), ("twist", 1, 0, -60.0, 60.0)] },
+    Type { name: "elbow", blend: 40.0, dofs: &[("bend", 0, -1, 0.0, 145.0)] },
+    Type { name: "wrist", blend: 20.0, dofs: &[("flex", 0, -1, -50.0, 50.0), ("dev", 2, 0, -20.0, 20.0)] },
     Type { name: "knuckles", blend: 20.0, dofs: &[("curl", 0, -1, 0.0, 90.0)] },
-    Type { name: "hip", blend: 80.0, dofs: &[("flex", 0, -1, -20.0, 110.0), ("abd", 2, 0, -10.0, 45.0), ("twist", 1, 0, -30.0, 30.0)] },
-    Type { name: "knee", blend: 60.0, dofs: &[("bend", 0, 1, 0.0, 140.0)] },
-    Type { name: "ankle", blend: 40.0, dofs: &[("pitch", 0, -1, -35.0, 25.0), ("roll", 2, 0, -10.0, 10.0)] },
+    Type { name: "hip", blend: 20.0, dofs: &[("flex", 0, -1, -20.0, 110.0), ("abd", 2, 0, -10.0, 45.0), ("twist", 1, 0, -30.0, 30.0)] },
+    Type { name: "knee", blend: 40.0, dofs: &[("bend", 0, 1, 0.0, 140.0)] },
+    Type { name: "ankle", blend: 20.0, dofs: &[("pitch", 0, -1, -35.0, 25.0), ("roll", 2, 0, -10.0, 10.0)] },
 ];
 
 /// The joint joining each part to its rig parent, by part id.

@@ -175,6 +175,43 @@ window.Ragdoll = (() => {
   }
   const clampDof = (d, x) => (x < d.lo ? d.lo : x > d.hi ? d.hi : x);
 
+  // ---- a body kept out of itself ----
+  // What each bone is to the body's other bones: a rod with round ends in
+  // the bone's own frame (metres; from, to, the radius at each), by the
+  // right side's bones (the left's mirrored); the trunk's two side by side.
+  // A little within the flesh, so that resting limbs touch. (The Rust copy:
+  // crates/bots/src/page/ragdoll.rs RODS.)
+  const RODS = {
+    head: [[0, 0.03, 0.02, 0, 0.12, 0.02, 0.075, 0.08]],
+    torso: [[-0.055, 0.02, 0.01, -0.06, 0.3, 0.01, 0.085, 0.095], [0.055, 0.02, 0.01, 0.06, 0.3, 0.01, 0.085, 0.095]],
+    hips: [[-0.05, 0.02, 0, 0.05, 0.02, 0, 0.095, 0.095]],
+    "right-leg": [[0, -0.06, -0.01, 0, -0.38, 0, 0.075, 0.055]], "right-shin": [[0, -0.46, -0.015, 0, -0.78, -0.02, 0.055, 0.035]], "right-foot": [[0, 0, 0, 0, -0.03, 0.12, 0.035, 0.03]],
+    "upper-right-arm": [[-0.015, -0.09, -0.01, -0.035, -0.25, -0.01, 0.05, 0.045]], "lower-right-arm": [[-0.005, -0.03, 0.01, -0.03, -0.23, 0.01, 0.035, 0.035]],
+    "right-hand": [[0, -0.02, 0, -0.02, -0.08, 0, 0.03, 0.03]], "right-fingers": [[0, -0.01, 0, 0, -0.05, 0, 0.025, 0.02]],
+  };
+  // A rod's push parts two bones by at most this in one go (metres), so
+  // that a pose begun with an arm in the chest eases out, not flies.
+  const PART_MOST = 0.003;
+  const limbOf = (id) => (/(left|right)-(arm|hand|fingers)/.test(id) || /(upper|lower)-(left|right)-arm/.test(id) ? `${/left/.test(id) ? "left" : "right"} arm` : /(left|right)-(leg|shin|foot)/.test(id) ? `${/left/.test(id) ? "left" : "right"} leg` : "trunk");
+  // the rods of the bodies' own bones (a welded bone's go with nothing) and
+  // the pairs that may meet: not along one limb, nor a thigh and the hips
+  function rodsOf(rig, bodies) {
+    const rods = [], pairs = [];
+    bodies.forEach((B, b) => {
+      const id = rig.bones[B.lead].id, left = id.includes("left"), list = RODS[left ? id.replace("left", "right") : id] || [], limb = limbOf(id);
+      for (const r of list) {
+        const m = left ? -1 : 1, c = B.c0;
+        rods.push({ b, id, limb, a: Float64Array.of(m * r[0] - c[0], r[1] - c[1], r[2] - c[2]), d: Float64Array.of(m * (r[3] - r[0]), r[4] - r[1], r[5] - r[2]), ra: r[6], rb: r[7], p: new Float64Array(3), u: new Float64Array(3) });
+      }
+    });
+    for (let i = 0; i < rods.length; i++) for (let j = i + 1; j < rods.length; j++) {
+      const A = rods[i], C = rods[j], ids = [A.id, C.id];
+      if (A.limb === C.limb || (ids.includes("hips") && ids.some((x) => /-leg$/.test(x)))) continue;
+      pairs.push([A, C]);
+    }
+    return { rods, pairs, near: [] };
+  }
+
   // the 14 directions of a cube's faces and corners, each with its corner's signs
   const DIRS = [];
   for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
@@ -299,6 +336,7 @@ window.Ragdoll = (() => {
       top: -Infinity, lastLand: -Infinity, pending: null, mass: 0, frozen: o.frozen || null, touch: 0, touchAt: [null, null, null, null, null, null],
     };
     rd.mass = bodies.reduce((s, B) => s + B.m, 0);
+    rd.self = rodsOf(rig, bodies);
     rd.top = centre(rd)[1];
     return rd;
   }
@@ -485,6 +523,47 @@ window.Ragdoll = (() => {
     apply(B, r2, -ux * lt, -uy * lt, -uz * lt, 1);
   }
 
+  // a rod's end and run in the world, as its body stands
+  function rodAt(rd, k) {
+    const B = rd.bodies[k.b];
+    rotTo(B.q, k.a[0], k.a[1], k.a[2], k.p);
+    rotTo(B.q, k.d[0], k.d[1], k.d[2], k.u);
+    k.p[0] += B.x[0]; k.p[1] += B.x[1]; k.p[2] += B.x[2];
+  }
+  // the pairs near enough to meet this substep
+  function nearRods(rd) {
+    const { rods, pairs, near } = rd.self;
+    for (const k of rods) rodAt(rd, k);
+    near.length = 0;
+    for (const pr of pairs) {
+      const A = pr[0], C = pr[1];
+      const dx = A.p[0] + A.u[0] / 2 - C.p[0] - C.u[0] / 2, dy = A.p[1] + A.u[1] / 2 - C.p[1] - C.u[1] / 2, dz = A.p[2] + A.u[2] / 2 - C.p[2] - C.u[2] / 2;
+      const la = Math.sqrt(A.u[0] * A.u[0] + A.u[1] * A.u[1] + A.u[2] * A.u[2]), lc = Math.sqrt(C.u[0] * C.u[0] + C.u[1] * C.u[1] + C.u[2] * C.u[2]);
+      const r = (la + lc) / 2 + Math.max(A.ra, A.rb) + Math.max(C.ra, C.rb) + 0.02;
+      if (dx * dx + dy * dy + dz * dz < r * r) near.push(pr);
+    }
+  }
+  const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
+  // two rods that overlap parted where they are nearest
+  function part(rd, A, C) {
+    rodAt(rd, A); rodAt(rd, C);
+    const u = A.u, v = C.u, wx = A.p[0] - C.p[0], wy = A.p[1] - C.p[1], wz = A.p[2] - C.p[2];
+    const a = u[0] * u[0] + u[1] * u[1] + u[2] * u[2], b = u[0] * v[0] + u[1] * v[1] + u[2] * v[2], c = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    const d = u[0] * wx + u[1] * wy + u[2] * wz, e = v[0] * wx + v[1] * wy + v[2] * wz, D = a * c - b * b;
+    let s = D > 1e-9 ? clamp01((b * e - c * d) / D) : 0.5;
+    const t = clamp01((b * s + e) / c);
+    s = clamp01((b * t - d) / a);
+    let nx = wx + s * u[0] - t * v[0], ny = wy + s * u[1] - t * v[1], nz = wz + s * u[2] - t * v[2];
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz), depth = A.ra + (A.rb - A.ra) * s + C.ra + (C.rb - C.ra) * t - l;
+    if (depth <= 0 || l < 1e-6) return;
+    nx /= l; ny /= l; nz /= l;
+    const P = rd.bodies[A.b], Q = rd.bodies[C.b], r = S.r, r2 = S.r2;
+    for (let k = 0; k < 3; k++) { r[k] = A.p[k] + s * u[k] - P.x[k]; r2[k] = C.p[k] + t * v[k] - Q.x[k]; }
+    const lam = Math.min(depth, PART_MOST) / (weight(P, r, nx, ny, nz) + weight(Q, r2, nx, ny, nz));
+    apply(P, r, nx * lam, ny * lam, nz * lam, 1);
+    apply(Q, r2, nx * lam, ny * lam, nz * lam, -1);
+  }
+
   // ---- the step ----
   const WALLS = [[-1, 0], [1, 0], [0, -1], [0, 1]];
   const PEN = new Float64Array(4);
@@ -559,9 +638,12 @@ window.Ragdoll = (() => {
         }
       }
       if (nc) out.touched = true;
+      nearRods(rd);
+      const near = rd.self.near;
       for (let it = 0; it < iters; it++) {
         for (const j of rd.joints) pivot(rd, j);
         for (const j of rd.joints) limit(rd, j);
+        for (let i = 0; i < near.length; i++) part(rd, near[i][0], near[i][1]);
         for (let ci = 0; ci < nc; ci++) contact(rd, pool[ci]);
       }
       for (const j of rd.joints) pivot(rd, j); // (the last word: joined)

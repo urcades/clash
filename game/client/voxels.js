@@ -209,12 +209,14 @@ window.Voxels = (() => {
   // `bone` that part's voxels whose cell y is below `below` (and above
   // `above`, when given: a break's run of rows, Rig.breakSkin; `where`, when
   // given, a test the voxel must pass too: a beast's jaw, Rig.jawSkin). With origins, a voxel
-  // of bone P within the radius of a joint to bone Q (parent or child) blends
-  // toward Q: k is the voxel's breadth-first distance in voxels to the
-  // nearest voxel of Q, walking through P's voxels; s = k − 0.5 is its
-  // distance from the cut, and w = clamp(0.5 − s / 2R, 0, 0.5), so both
-  // sides meet at 0.5 on the cut and stop blending at R. The strongest
-  // joint wins. Caps blend the same way. Clears `dirty`.
+  // of bone P within the radius of a joint to bone Q (parent or child) is in
+  // the joint's band: k, its breadth-first distance in voxels to the nearest
+  // voxel of Q, walking through P's voxels, is at most the radius. The band
+  // goes half-way with Q (w 0.5, from both sides the same half-way turn), so
+  // it moves as one solid block between two others: each keeps its own grid,
+  // no cube is stretched. A radius of 0: no band, the two parts meet at a
+  // hard cut. The first joint to reach a voxel has it. Caps go the same way.
+  // Clears `dirty`.
   // `wear` (optional): { parts (a Set of part indices), rgb, mix }: the skin
   // of those parts mixed toward `rgb` by `mix` first (gloves on the hands).
   // `look` (optional, Voxels.look's): the body's shading (see BONE).
@@ -988,10 +990,10 @@ window.Voxels = (() => {
     }
     const depth = new Uint8Array(n), stamp = new Int32Array(n), queue = new Int32Array(n);
     let round = 0;
-    // Spreads from bone `from` into the voxels of bone `into`, up to the last
-    // depth with a positive weight, keeping each voxel's strongest blend.
+    // Spreads from bone `from` into the voxels of bone `into`, as deep as the
+    // band goes, leaving alone a voxel another joint's band has.
     const spread = (from, into, R) => {
-      const kmax = Math.ceil(R + 0.5) - 1;
+      const kmax = Math.round(R);
       if (kmax < 1) return;
       round++;
       let head = 0, tail = 0;
@@ -1003,8 +1005,7 @@ window.Voxels = (() => {
       }
       while (head < tail) {
         const i = queue[head++], k = depth[i];
-        const wk = 0.5 - (k - 0.5) / (2 * R);
-        if (wk > w[i]) { w[i] = wk; bone2[i] = from; }
+        if (!w[i]) { w[i] = 0.5; bone2[i] = from; }
         if (k >= kmax) continue;
         for (const d of faces) {
           const g = grid[cell[i] + d] - 1;

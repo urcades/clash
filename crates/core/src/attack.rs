@@ -1776,6 +1776,14 @@ fn has_arm(arm: &[Option<usize>; 4]) -> bool {
 impl Cache {
     /// `apply(rig, angles, swing, t, weapon, hand, grip, paired)`.
     pub fn apply(&mut self, rig: &Rig, a: &mut Angles, s: Option<&Swing>, t: f64, w: Option<&Row>, left: bool, grip: Option<f64>, paired: bool) {
+        self.posed_arm(rig, a, s, t, w, left, grip, paired);
+        if !s.is_some_and(is_ground) {
+            clear(rig, a, w, s.map(Swing::st), s.map_or(1.0, |s| firmness(s, t)));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn posed_arm(&mut self, rig: &Rig, a: &mut Angles, s: Option<&Swing>, t: f64, w: Option<&Row>, left: bool, grip: Option<f64>, paired: bool) {
         if self.torso_j.is_none() || !has_arm(&self.arm[1]) {
             return;
         }
@@ -1867,6 +1875,37 @@ impl Cache {
         a.v[wr][0] = lerp(from[4], a.v[wr][0], wt);
         a.v[wr][1] = lerp(from[5], a.v[wr][1], wt);
     }
+}
+
+/// How hard a two-handed swing keeps its line against the body's push at
+/// `t`: its strokes are keyed clear of the body, so it firms as the swing
+/// winds up and eases as the arm comes back to its carry; between, a cut's
+/// grip gives a little and a thrust's not at all (the server pierces only
+/// along the blade, and the second hand could not follow a grip pushed
+/// aside).
+const FIRM: f64 = 10000.0;
+const FIRM_CUT: f64 = 60.0;
+const FIRM_OUT: f64 = 160.0;
+fn firmness(s: &Swing, t: f64) -> f64 {
+    let to = active_end(s) + js::max(0.0, s.recover - FIRM_OUT);
+    let u = if t < to { (t - s.t0) / s.windup } else { 1.0 - (t - to) / FIRM_OUT };
+    let u = clamp(u, 0.0, 1.0);
+    let v = u * u * (3.0 - 2.0 * u);
+    let most = if matches!(s.variant.as_str(), "stab" | "lunge") { FIRM } else { FIRM_CUT };
+    1.0 + (most - 1.0) * v * v * v
+}
+
+/// How far a handle reaches behind the palm, metres.
+const HANDLE: f64 = 0.12;
+/// `clear(rig, angles, weapon, kind, firm)`: the right arm with `w` in both
+/// hands moved out of the body it was posed in (crate::clear); the other
+/// styles are left as posed.
+fn clear(rig: &Rig, a: &mut Angles, w: Option<&Row>, kind: Option<Style>, firm: f64) {
+    if w.map(|w| style(Some(w), None)).or(kind) != Some(Style::Blade2) {
+        return;
+    }
+    let held = w.map_or_else(Default::default, |w| crate::clear::Held { back: HANDLE, ahead: base_ahead(w) / 1000.0 + w.len / 1000.0, firm });
+    crate::clear::arm(rig, a, false, crate::clear::Held { firm, ..held }, false);
 }
 
 fn mirrors(s: Option<&Swing>, w: Option<&Row>, grip: Option<f64>) -> bool {
@@ -2440,7 +2479,10 @@ impl Cache {
         for i in 0..n {
             let u = if n == 1 { from_u } else { from_u + ((1.0 - from_u) * i as f64) / (n - 1) as f64 };
             let mut a = base.clone();
-            self.apply(rig, &mut a, Some(&at), active_start(&at) + u * at.active, None, false, None, false);
+            self.posed_arm(rig, &mut a, Some(&at), active_start(&at) + u * at.active, None, false, None, false);
+            if !is_ground(&at) {
+                clear(rig, &mut a, Some(w), Some(at.st()), firmness(&at, active_start(&at) + u * at.active));
+            }
             rig.clamp(&mut a);
             rig.matrices(root, &a, &mut bones);
             out.push(if is_stomp(&at) { self.heel(&bones, w, at.left, self.sole.unwrap_or(0.09)) } else { self.blade(&bones, w, at.left) });
@@ -2972,6 +3014,7 @@ impl Cache {
             let q = self.guard_arm(tw, family, level, side, false, &zero);
             Self::blend_joints(rig, a, &right_arm, &q, wt, 0);
         }
+        clear(rig, a, w, None, FIRM_CUT);
     }
 
     /// Attack.guards(rig, angles, list, aim, weight).
