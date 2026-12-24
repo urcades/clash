@@ -462,7 +462,7 @@ pub fn remains_piece(row: &ItemRow) -> Option<BodyId> {
 pub fn remains_name(r: &ArenaRead<'_>, piece: BodyId) -> fold3::Result<String> {
     use crate::schema::VoxelKey;
     use crate::schema::Tissue;
-    let mut n = [0usize; 16];
+    let mut n = [0usize; crate::plan::PART_IDS];
     // (Ed 2026-12-21, "some gibs/organs ... don't show up explicitly in
     // inventory": a piece that is mostly one organ, or bone, is called that,
     // not the part it was cut from)
@@ -498,6 +498,10 @@ pub fn remains_name(r: &ArenaRead<'_>, piece: BodyId) -> fold3::Result<String> {
             Some((_, c)) => *c += 1,
             None => organs.push((organ, 1)),
         }
+    }
+    // (a creature's piece is called by the part it holds most of)
+    if let Some((part, _)) = n.iter().enumerate().skip(crate::plan::MAN_PARTS).filter(|(_, c)| **c > 0).max_by_key(|(_, c)| **c) {
+        return Ok(crate::anatomy::name_of(part as crate::schema::PartIx).into());
     }
     // (a part still in its skin, a head, an arm, keeps the part's name)
     let in_organs: usize = organs.iter().map(|(_, c)| c).sum();

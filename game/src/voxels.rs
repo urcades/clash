@@ -141,16 +141,19 @@ pub fn fills() -> &'static [Fill; 16] {
 /// and fat), in `PARTS` order: the default body's own [`fills`] for the
 /// default shape, else generated once per shape and kept (a body is
 /// re-made at every respawn; a shape is a few figures).
-pub fn fills_for(build: &crate::build::Build) -> std::sync::Arc<[Fill; 16]> {
+pub fn fills_for(build: &crate::build::Build) -> std::sync::Arc<[Fill]> {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
-    static MADE: OnceLock<Mutex<HashMap<[i32; 5], Arc<[Fill; 16]>>>> = OnceLock::new();
+    static MADE: OnceLock<Mutex<HashMap<[i32; 5], Arc<[Fill]>>>> = OnceLock::new();
     let key = build.shape_key();
     let made = MADE.get_or_init(Default::default);
     if let Some(f) = made.lock().expect("the shapes' lock").get(&key) {
         return f.clone();
     }
-    let f = if build.is_default_shape() {
+    let f: Arc<[Fill]> = if let Some(plan) = crate::plan::of_kind(key[0] as u8) {
+        // (a creature made from a file: its parts by their own numbers)
+        plan.fills.clone().into()
+    } else if build.is_default_shape() {
         Arc::new(fills().clone())
     } else if key[0] == i32::from(crate::creature::SKELETON) {
         // (creatures, slice 3: the skeleton's own step)
@@ -1889,7 +1892,7 @@ mod builds {
     use crate::build::{self, Build, NAMED};
 
     /// An FNV-1a digest of every voxel (part, x, y, z, tissue) of `fills`.
-    fn digest(fills: &[Fill; 16]) -> (u64, usize) {
+    fn digest(fills: &[Fill]) -> (u64, usize) {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let mut n = 0usize;
         for (ix, f) in fills.iter().enumerate() {
@@ -2259,7 +2262,7 @@ mod skeletons {
     }
 
     /// Every voxel by body-space cell.
-    fn placed(fills: &[Fill; 16]) -> BTreeMap<Cell, (PartIx, Tissue)> {
+    fn placed(fills: &[Fill]) -> BTreeMap<Cell, (PartIx, Tissue)> {
         let mut out = BTreeMap::new();
         for (ix, f) in fills.iter().enumerate() {
             let o = cell_of(body_pivot(ix as PartIx));

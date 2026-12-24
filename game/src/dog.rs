@@ -22,6 +22,7 @@
 //! nerve to the brain by the shortest line through flesh.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::OnceLock;
 
 use crate::anatomy::{
     body_pivot, HEAD, HIPS, LEFT_FINGERS, LEFT_FOOT, LEFT_HAND, LEFT_LEG, LOWER_LEFT_ARM,
@@ -73,7 +74,7 @@ pub fn stance() -> Pose {
     }
     let head = rig::first_dof("head").expect("the head is a joint");
     angles[head + 1] = HEAD_PITCH_CDEG;
-    Pose { pos_mm: [0, 0, 0], yaw_mrad: 0, lift_mm: 0, pitch_mrad: PITCH_MRAD, roll_mrad: 0, angles_cdeg: angles }
+    Pose { pos_mm: [0, 0, 0], yaw_mrad: 0, lift_mm: 0, pitch_mrad: PITCH_MRAD, angles_cdeg: angles, ..Pose::rest([0; 3], 0) }
 }
 
 type P = [f64; 3];
@@ -501,6 +502,91 @@ fn skin_bridges(rest: &mut BTreeMap<Cell, (PartIx, Cell, Tissue)>) {
     }
 }
 
+/// Where a beast's parts hold to one another: pairs of its cells (part and
+/// place in it), of two parts next in the rig, that touch as it stands.
+///
+/// The structural walk (`sever::split`) goes by the rest grid, where a man's
+/// parts lie against one another; a beast's are sculpted in its stance, so
+/// there its limbs lie apart, joined by `join_flesh`'s lines one cell wide,
+/// which hold nothing: any cut anywhere dropped the hind legs.
+/// `sever::split_for` puts back what these still hold. What is loose in an
+/// untouched beast even so (a deer's ear) holds by what it touches at rest,
+/// each such pair counted as many times as a hold needs.
+pub fn welds(kind: u8) -> &'static [(Spot, Spot)] {
+    static WELDS: [OnceLock<Vec<(Spot, Spot)>>; 2] = [const { OnceLock::new() }; 2];
+    match kind {
+        crate::creature::DOG => WELDS[0].get_or_init(|| find_welds(kind)),
+        crate::creature::DEER => WELDS[1].get_or_init(|| find_welds(kind)),
+        _ => &[],
+    }
+}
+
+/// A cell of a body: its part, and its place in that part.
+pub type Spot = (PartIx, (i16, i16, i16));
+
+/// How many of a beast's welds must be left for one lump to hold another.
+pub const WELD_MIN: usize = 3;
+
+fn find_welds(kind: u8) -> Vec<(Spot, Spot)> {
+    use crate::sever;
+    let fills = crate::voxels::fills_for(&crate::build::Build { kind, ..crate::build::DEFAULT });
+    let m = rig::matrices(&stance());
+    let v = f64::from(VOXEL_MM);
+    let mut posed: HashMap<Cell, Vec<(Spot, P)>> = HashMap::new();
+    let mut cells = Vec::new();
+    for (ix, fill) in fills.iter().enumerate().take(16) {
+        let part = ix as PartIx;
+        let o = cell_of(body_pivot(part));
+        for &((x, y, z), t) in fill {
+            let at = [f64::from(x) * v, f64::from(y) * v, f64::from(z) * v];
+            let w = apply(&m[rig::bone_of(part, y)], at);
+            if inner(t) {
+                posed.entry(w.map(|c| (c / v).floor() as i32)).or_default().push(((part, (x, y, z)), w));
+            }
+            cells.push(sever::Cell {
+                key: crate::schema::VoxelKey { body: 1, part, x, y, z },
+                row: crate::schema::VoxelRow { tissue: t, state: crate::schema::VoxelState::Intact, mark: 0 },
+                at: [o[0] + i32::from(x), o[1] + i32::from(y), o[2] + i32::from(z)],
+            });
+        }
+    }
+    // (a leg is one part on two bones: its thigh and its shin)
+    let next = |a: &Spot, b: &Spot| {
+        crate::anatomy::parent_of(a.0) == Some(b.0) || crate::anatomy::parent_of(b.0) == Some(a.0) || (a.0 == b.0 && rig::bone_of(a.0, a.1.1) != rig::bone_of(b.0, b.1.1))
+    };
+    let mut out = Vec::new();
+    for (c, here) in &posed {
+        for d in (0..27).map(|i| [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1]) {
+            for (b, q) in posed.get(&step(*c, d)).into_iter().flatten() {
+                for (a, p) in here {
+                    if a < b && next(a, b) && len(sub(*p, *q)) < 1.5 * v {
+                        out.push((*a, *b));
+                    }
+                }
+            }
+        }
+    }
+    // what an untouched one would still drop
+    let spot = |i: usize| -> Spot { (cells[i].key.part, (cells[i].key.x, cells[i].key.y, cells[i].key.z)) };
+    let place: HashMap<Cell, usize> = cells.iter().enumerate().map(|(i, c)| (c.at, i)).collect();
+    for skin in [false, true] {
+        let mut s = sever::split_with(&cells, sever::Anchor::Part(HIPS), 3, 6, &|_| skin);
+        sever::weld(&cells, &mut s, &out);
+        for g in s.free.iter().chain(std::iter::once(&s.crumbs)) {
+            let loose: BTreeSet<usize> = g.iter().copied().collect();
+            for &i in g {
+                for d in FACES {
+                    if let Some(&n) = place.get(&step(cells[i].at, d)).filter(|n| !loose.contains(n)) {
+                        out.extend([(spot(i), spot(n)); WELD_MIN]);
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// The eyes where a man's are in the head's frame (`voxels::eye_cells`,
 /// which the sight and the eyes' state read), each facing out: nothing in
 /// front of it.
@@ -698,16 +784,16 @@ mod tests {
     /// part that holds nerve.
     #[test]
     fn the_dog_is_whole_and_wired() {
-        whole_and_wired(&fill());
+        whole_and_wired(&fill(), crate::creature::DOG);
     }
 
     /// (Slice 5) The deer, sculpted the dog's way, the same.
     #[test]
     fn the_deer_is_whole_and_wired() {
-        whole_and_wired(&fill_of(crate::creature::DEER));
+        whole_and_wired(&fill_of(crate::creature::DEER), crate::creature::DEER);
     }
 
-    fn whole_and_wired(f: &[Fill; 16]) {
+    fn whole_and_wired(f: &[Fill; 16], kind: u8) {
         let n: usize = f.iter().map(Vec::len).sum();
         let count = |t: Tissue| f.iter().flatten().filter(|(_, x)| *x == t).count();
         eprintln!("dog voxels {n}: per part {:?}", f.iter().map(Vec::len).collect::<Vec<_>>());
@@ -726,6 +812,12 @@ mod tests {
         }
         let signal = crate::strike::signal_through(&cells, Tissue::Nerve);
         assert!(signal.iter().all(|&s| s), "{signal:?}");
+        // (and the structural walk keeps it whole)
+        let cells: Vec<crate::sever::Cell> = cells.into_iter().map(|(key, row, at)| crate::sever::Cell { key, row, at }).collect();
+        let mut s = crate::sever::split_with(&cells, crate::sever::Anchor::Part(HIPS), 3, 6, &|_| true);
+        crate::sever::weld(&cells, &mut s, welds(kind));
+        let loose = s.free.iter().map(Vec::len).sum::<usize>() + s.crumbs.len();
+        assert_eq!(loose, 0, "loose lumps {:?}, crumbs {}", s.free.iter().map(Vec::len).collect::<Vec<_>>(), s.crumbs.len());
     }
 }
 

@@ -57,6 +57,7 @@ pub mod outfits;
 pub mod pain;
 pub mod ladder;
 pub mod place;
+pub mod plan;
 pub mod push;
 pub mod paint;
 pub mod parry;

@@ -151,16 +151,20 @@ window.Pieces = (() => {
   // one from before root tilt: no pitch or roll, the angles from the sixth
   // int (40 ints).
   const TILTED = 7 + 35;
+  // (a creature from a file, `rig.plan`: its root, its kind, then its
+  // parts' three turns each, in the plan's order)
+  const jointsOf = (rig) => (rig.plan ? { at: 8, order: rig.parts.map((p) => [p.id, 3]) } : { at: 7, order: window.Cut.JOINT_ORDER });
+  const intsOf = (rig) => (rig.plan ? 8 + 3 * rig.parts.length : 42);
   function pose(rig, frozen) {
-    const a = window.Rig.zero(rig);
+    const a = window.Rig.zero(rig), own = jointsOf(rig);
     const tilted = frozen.length >= TILTED;
     const root = {
       pos: [frozen[0] / 1000, frozen[1] / 1000, frozen[2] / 1000], yaw: frozen[3] / 1000,
       pitch: tilted ? frozen[5] / 1000 : 0, roll: tilted ? frozen[6] / 1000 : 0,
     };
     a.lift = frozen[4] / 1000;
-    let at = tilted ? 7 : 5;
-    for (const [key, count] of window.Cut.JOINT_ORDER) {
+    let at = tilted ? own.at : 5;
+    for (const [key, count] of own.order) {
       const v = a[key];
       for (let d = 0; d < count; d++, at++) if (v && d < v.length) v[d] = (frozen[at] || 0) / 100;
     }
@@ -520,7 +524,7 @@ window.Pieces = (() => {
       rd.lastLand = env.now;
       const low = R.lowest(rd), top = low + Math.max(0, rd.top - c[1]);
       const pa = R.pieceAt(rd, piece.frozen || []);
-      state.falls.push(fallLine(piece.id, top, pa.frozen, pa.at));
+      if (!piece.rag.rig.plan) state.falls.push(fallLine(piece.id, top, pa.frozen, pa.at)); // (a creature's shell takes no harm by its own fall)
       rd.top = c[1];
     }
     if (piece.kind === BODY && !rd.asleep && lyingStill(rd, c, dt)) R.sleep(rd);
@@ -540,7 +544,7 @@ window.Pieces = (() => {
     rd.quiet = 0;
     rd.top = R.centre(rd)[1];
     if (piece.sim) { piece.sim.asleep = true; piece.sim.c = R.centre(rd); }
-    state.queue.push({ id: piece.id, n: piece.shape.n, line: restLine(piece) + " 42 " + pa.frozen.map((v) => Math.round(v) || 0).join(" ") });
+    state.queue.push({ id: piece.id, n: piece.shape.n, line: restLine(piece) + ` ${pa.frozen.length} ` + pa.frozen.map((v) => Math.round(v) || 0).join(" ") });
   }
   // Keep the awake budget even when several bodies arrive in one frame.
   // A fall waiting for a slot must never report its standing pose as a rest.
@@ -811,6 +815,6 @@ window.Pieces = (() => {
 
   return {
     create, sync, disconnected, release, reset, unlisted, FIRST_LOOSE, list, transform, pose, bones, frozenBones,
-    setShape, step, nudge, restLine, reports, setAt, placeItems, dropRecord, ITEM, BODY, setBody, blow, target, settled,
+    setShape, step, nudge, restLine, reports, setAt, placeItems, dropRecord, ITEM, BODY, setBody, blow, target, settled, jointsOf, intsOf,
   };
 })();

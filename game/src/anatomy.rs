@@ -81,16 +81,62 @@ const BODY_PIVOTS: [[i32; 3]; 16] = [
     mirrored(on_grid(sculpt::ANKLE)),
 ];
 
-/// A part's pivot in the body frame, rest pose: on the voxel grid.
-pub const fn body_pivot(ix: PartIx) -> [i32; 3] {
+/// A man's part's pivot in the body frame, rest pose: on the voxel grid.
+const fn man_pivot(ix: PartIx) -> [i32; 3] {
     BODY_PIVOTS[ix as usize]
 }
 
+/// A part's pivot in the body frame, rest pose: on the voxel grid (a
+/// creature's part's too: `plan.rs`).
+pub fn body_pivot(ix: PartIx) -> [i32; 3] {
+    match BODY_PIVOTS.get(usize::from(ix)) {
+        Some(at) => *at,
+        None => {
+            let c = origins()[usize::from(ix)].expect("a part that is one").map(|v| v * VOXEL_MM);
+            [c[0], c[1] + GRID_Y0, c[2]]
+        }
+    }
+}
+
+/// Every part's joint in the body's grid at rest, by its number, a man's
+/// and every creature's; none for a number no part has.
+pub fn origins() -> &'static [Option<[i32; 3]>; crate::plan::PART_IDS] {
+    static ALL: std::sync::OnceLock<[Option<[i32; 3]>; crate::plan::PART_IDS]> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| std::array::from_fn(|ix| match BODY_PIVOTS.get(ix) {
+        Some(at) => Some(voxels::cell_of(*at)),
+        None => crate::plan::of_part(ix as PartIx).and_then(|p| p.part(ix as PartIx)).map(|p| p.cell),
+    }))
+}
+
+/// What a part hangs from (a man's or a creature's).
+pub fn parent_of(ix: PartIx) -> Option<PartIx> {
+    match PARTS.get(usize::from(ix)) {
+        Some(p) => p.rig_parent,
+        None => crate::plan::of_part(ix)?.part(ix)?.parent,
+    }
+}
+
+/// Whether a part has a nerve of its own (a man's or a creature's).
+pub fn nerved(ix: PartIx) -> bool {
+    match PARTS.get(usize::from(ix)) {
+        Some(p) => p.nerve,
+        None => crate::plan::of_part(ix).and_then(|p| p.part(ix)).is_none_or(|p| p.nerve),
+    }
+}
+
+/// A part's name; "?" for a number no part has.
+pub fn name_of(ix: PartIx) -> &'static str {
+    match PARTS.get(usize::from(ix)) {
+        Some(p) => p.id,
+        None => crate::plan::of_part(ix).and_then(|p| p.part(ix)).map_or("?", |p| p.name.as_str()),
+    }
+}
+
 const fn part(id: &'static str, ix: PartIx, rig_parent: Option<PartIx>, nerve: bool) -> Part {
-    let at = body_pivot(ix);
+    let at = man_pivot(ix);
     let pivot = match rig_parent {
         Some(p) => {
-            let up = body_pivot(p);
+            let up = man_pivot(p);
             [at[0] - up[0], at[1] - up[1], at[2] - up[2]]
         }
         None => at,
@@ -189,7 +235,7 @@ pub fn body() -> Body {
 }
 
 /// [`body`] from fills already computed, one per part in `PARTS` order.
-pub fn body_of(fills: &[voxels::Fill; 16]) -> Body {
+pub fn body_of(fills: &[voxels::Fill]) -> Body {
     let empty = || Vessel {
         accepts: Some(accepts()),
         contains: vec![],

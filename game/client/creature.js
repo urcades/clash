@@ -62,7 +62,7 @@
 //     Creature.a(kind, form) → the same with its article ("You face an
 //     orc.", the death screen's killer)
 window.Creature = (() => {
-  const HUMAN = 0, ORC = 1, UNDEAD = 2, SKELETON = 3, AUTOMATON = 4, DOG = 5, DEER = 6;
+  const HUMAN = 0, ORC = 1, UNDEAD = 2, SKELETON = 3, AUTOMATON = 4, DOG = 5, DEER = 6, CRAB = 7;
   // tissue slots (the server's Tissue order, Voxels.COLORS')
   const SKIN = 0, MUSCLE = 2, BONE = 3, NERVE = 4, BRAIN = 5, HEART = 6, LUNG = 7, GUT = 8, EYE_LEFT = 10, EYE_RIGHT = 11, ARTERY = 12;
   // a living body's flags
@@ -117,8 +117,13 @@ window.Creature = (() => {
     // has no bite (`bites` unset), held in the same stance
     [DEER]: { kind: DEER, name: "deer", a: "a deer", hide: true, skin: [158, 116, 72], eyes: [30, 22, 16], scar: [186, 150, 112], ...LIVING, bandages: false, dresses: false, beast: true,
       words: { [SKIN]: "coat" } },
+    // (creature lab, slice 2) the giant crab: a body of its own parts
+    // (`plan`: Plans), coloured by its file, its blood blue; its words are
+    // its materials', by the tissue each keeps the rules of (plan.rs `slots`)
+    [CRAB]: { kind: CRAB, name: "giant crab", a: "a giant crab", hide: true, skin: [107, 58, 48], eyes: null, scar: null, ...LIVING, sore: false, bandages: false, dresses: false, breathes: false, plan: true, blood: [40, 84, 150],
+      words: { 1: "film", [MUSCLE]: "meat", [BONE]: "shell", [HEART]: "heart", [LUNG]: "gill", [GUT]: "curd", 13: "craw", 15: "lymph", 17: "belly plate" } },
   };
-  const KINDS = [[HUMAN, "man"], [ORC, "orc"], [UNDEAD, "undead"], [SKELETON, "skeleton"], [AUTOMATON, "automaton"], [DOG, "dog"], [DEER, "deer"]];
+  const KINDS = [[HUMAN, "man"], [ORC, "orc"], [UNDEAD, "undead"], [SKELETON, "skeleton"], [AUTOMATON, "automaton"], [DOG, "dog"], [DEER, "deer"], [CRAB, "giant crab"]];
   // (beasts, slice 1) The dog's stance: the server's `dog::STANCE`, the
   // same numbers (degrees here, centidegrees there), the root tipped face
   // down a quarter turn (`pitch`, rad) and lifted onto its paws (`lift`,
@@ -243,5 +248,5 @@ window.Creature = (() => {
   const who = (kind, form = 0) => (form === 1 ? (row(kind).kind === UNDEAD ? "undead woman" : "woman") : row(kind).name);
   const a = (kind, form = 0) => { const w = who(kind, form); return `${/^[aeiou]/.test(w) ? "an" : "a"} ${w}`; };
   const word = (kind, slot) => (row(kind).words && row(kind).words[slot]) || null;
-  return { HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON, DOG, DEER, KINDS, stance, hold, row, palette, scar, oozeOf, glow, slowOf, mind, word, who, a };
+  return { HUMAN, ORC, UNDEAD, SKELETON, AUTOMATON, DOG, DEER, CRAB, KINDS, stance, hold, row, palette, scar, oozeOf, glow, slowOf, mind, word, who, a };
 })();

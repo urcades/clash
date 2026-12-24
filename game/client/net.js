@@ -50,6 +50,8 @@
 // adds an epoch and sparse item keys. A kind 9 patch names its baseline
 // and new epoch, then the changed keys in ascending order.
 window.Net = (() => {
+  // a part as the page counts it (a creature's own parts: Plans)
+  const near = (part) => (window.Plans ? window.Plans.near(part) : part);
   const HEADER = 9, VOXEL = 7, REMOVED = 255, ITEM_VOXEL = 15;
   const WEAPON_ID = /^[\w-]+$/; // a weapon id, or `-`
 
@@ -67,7 +69,7 @@ window.Net = (() => {
       const w = ints(rest.slice(cut + 3));
       if (!w || w.length < 1 || w[0] < 0 || w.length !== 1 + 2 * w[0]) return null;
       out.reached = [];
-      for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: w[2 + 2 * i] });
+      for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: near(w[2 + 2 * i]) });
     }
     return out;
   }
@@ -194,7 +196,7 @@ window.Net = (() => {
         const w = ints(body.slice(cut + 3));
         if (!w || w.length < 1 || w[0] < 0 || w.length !== 1 + 2 * w[0]) return null;
         out.reached = [];
-        for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: w[2 + 2 * i] });
+        for (let i = 0; i < w[0]; i++) out.reached.push({ body: w[1 + 2 * i], part: near(w[2 + 2 * i]) });
       }
       return out;
     }
@@ -414,7 +416,7 @@ window.Net = (() => {
           }
           else if (n[0] === 1 && n.length === 3) arrows.set(n[1], { kind: "flying", by: n[2] });
           else if (n[0] === 2 && n.length === 9) arrows.set(n[1], { kind: "stuck", at: n.slice(2) });
-          else if (n[0] === 3 && n.length === 10) arrows.set(n[1], { kind: "lodged", body: n[2], part: n[3], cell: n.slice(4, 7), dir: n.slice(7) });
+          else if (n[0] === 3 && n.length === 10) arrows.set(n[1], { kind: "lodged", body: n[2], part: near(n[3]), cell: n.slice(4, 7), dir: n.slice(7) });
           else if (n[0] === 4 && n.length === 9) arrows.set(n[1], { kind: "shield", item: n[2], at: n.slice(3, 6), dir: n.slice(6) });
           else if (n[0] === 5 && n.length === 4) arrows.set(n[1], { kind: "carried", body: n[2], slot: n[3] });
         } else if (inStand) {
@@ -482,7 +484,7 @@ window.Net = (() => {
         if (!n || (n[2] !== 0 && n[2] !== 1)) continue;
         const d = { attacker: n[1], weapon: w[2], attack: w[3], variant: w[4], cause: w[5], contact: w[6], eye: n[2] === 1 };
         const more = w.length === 10 ? ints(`${w[8]} ${w[9]}`) : null;
-        if (more) Object.assign(d, { part: more[0] === 255 ? null : more[0], inner: more[1] === 1 });
+        if (more) Object.assign(d, { part: more[0] === 255 ? null : near(more[0]), inner: more[1] === 1 });
         // (bodies, slice 4: how a suffocation came: drowned, smoke, lungs, cord)
         if (w.length === 11) d.how = w[10];
         deaths.set(n[0], d);
@@ -521,11 +523,11 @@ window.Net = (() => {
         if (w[0] === "d" && w.length === 10) {
           const n = ints([w[1], w[4], w[7], w[8], w[9]].join(" "));
           if (!n) continue;
-          deaths.set(n[0], { cause: w[2], how: w[3] === "-" ? null : w[3], attacker: n[1], weapon: w[5], contact: w[6], eye: n[2] === 1, part: n[3] === 255 ? null : n[3], inner: n[4] === 1 });
+          deaths.set(n[0], { cause: w[2], how: w[3] === "-" ? null : w[3], attacker: n[1], weapon: w[5], contact: w[6], eye: n[2] === 1, part: n[3] === 255 ? null : near(n[3]), inner: n[4] === 1 });
         } else if (w[0] === "h" && w.length === 15) {
           const n = ints([w[1], w[2], w[3], w[4], ...w.slice(9)].join(" "));
           if (!n || n.some((v) => v < 0)) continue;
-          harms.push({ body: n[0], seq: n[1], agoMs: n[2], by: n[3], weapon: w[5], attack: w[6], variant: w[7], cause: w[8], part: n[4], what: n[5], reached: n[6], broke: n[7], severed: n[8], stopped: n[9] });
+          harms.push({ body: n[0], seq: n[1], agoMs: n[2], by: n[3], weapon: w[5], attack: w[6], variant: w[7], cause: w[8], part: near(n[4]), what: n[5], reached: n[6], broke: n[7], severed: n[8], stopped: n[9] });
         }
       }
       return { type: "report", deaths, harms };
@@ -871,7 +873,7 @@ window.Net = (() => {
         if (n && n.length === 2 && kind === "wounds~") gone.push(`${n[0]}:${n[1]}`);
         if (!n || n.length < 13) continue; // later fields, if any, are not known here
         const [body, seq, part, cx, cy, cz, ox, oy, oz, size, cls, severed, atMs] = n;
-        const w = { body, seq, part, cell: [cx, cy, cz], out: [ox, oy, oz], size, cls, severed: severed !== 0, atMs };
+        const w = { body, seq, part: near(part), cell: [cx, cy, cz], out: [ox, oy, oz], size, cls, severed: severed !== 0, atMs };
         // (blood, slice 1: its drain, µl/s, and whether it opened an
         // artery, is inner and opened the heart)
         if (n.length >= 17) Object.assign(w, { drain: n[13], artery: n[14] !== 0, inner: n[15] !== 0, core: n[16] !== 0 });
@@ -903,7 +905,7 @@ window.Net = (() => {
       const tag = view.getUint8(at);
       if (tag === 0 && at + 10 <= view.byteLength) {
         entries.push({
-          kind: "body", body: view.getUint32(at + 1, true), part: view.getUint8(at + 5),
+          kind: "body", body: view.getUint32(at + 1, true), part: near(view.getUint8(at + 5)),
           x: view.getInt8(at + 6), y: view.getInt8(at + 7), z: view.getInt8(at + 8), s: view.getUint8(at + 9),
         });
         at += 10;
@@ -1014,10 +1016,11 @@ window.Net = (() => {
     const size = HEADER + VOXEL * count, stride = columns ? count : 1;
     if (columns ? data.byteLength !== size : data.byteLength < size) return null;
     const voxels = new Array(count), changes = kind === 2 || kind === 130;
+    const plan = count && window.Plans ? window.Plans.of(view.getUint8(HEADER)) : null; // (a creature with parts of its own)
     for (let i = 0; i < count; i++) {
       const at = HEADER + (columns ? i : VOXEL * i), state = view.getUint8(at + 5 * stride);
       const v = {
-        part: view.getUint8(at), x: view.getInt8(at + stride), y: view.getInt8(at + 2 * stride), z: view.getInt8(at + 3 * stride),
+        part: near(view.getUint8(at)), x: view.getInt8(at + stride), y: view.getInt8(at + 2 * stride), z: view.getInt8(at + 3 * stride),
         tissue: view.getUint8(at + 4 * stride), state, mark: view.getUint8(at + 6 * stride),
       };
       if (changes) v.removed = state === REMOVED;
@@ -1026,7 +1029,7 @@ window.Net = (() => {
     // (kind 4, stats and builds 2: a named body to choose, its place in
     // the lineup where a snapshot has its body id)
     if (kind === 4) return { type: "lineupBody", index: body, voxels };
-    return changes ? { type: "changes", body, changes: voxels } : { type: "snapshot", body, voxels };
+    return changes ? { type: "changes", body, changes: voxels, plan } : { type: "snapshot", body, voxels, plan };
   }
 
   // One message, or null for a frame this client does not know.

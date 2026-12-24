@@ -328,7 +328,7 @@ window.Ragdoll = (() => {
       joints.push({
         c: bodies.indexOf(B), p: bodies.indexOf(P), bone: b, key, dofs, rc, rp: d, W: Float64Array.from(wd ? wd.q : [0, 0, 0, 1]),
         n: dofs.length, axes: Int8Array.from(axes), par: (axes[1] - axes[0] + 3) % 3 === 1 ? 1 : -1,
-        sign: Float64Array.from(dofs.map((x) => x.sign)), lo: Float64Array.from(dofs.map((x) => x.lo)), hi: Float64Array.from(dofs.map((x) => x.hi)),
+        sign: Float64Array.from(dofs.map((x) => x.sign)), lo: Float64Array.from(dofs.map((x) => (x.give ? -x.give : x.lo))), hi: Float64Array.from(dofs.map((x) => x.give || x.hi)),
       });
     }
     const rd = {
@@ -780,8 +780,8 @@ window.Ragdoll = (() => {
   // each joint's angles read back, clamped, as pose ints into `ints`
   // (42 ints; the joints not in it keep theirs)
   function jointInts(rd, ints) {
-    const rig = rd.rig, order = window.Cut.JOINT_ORDER;
-    let at = 7;
+    const rig = rd.rig;
+    let { at, order } = window.Pieces.jointsOf(rig);
     const first = {};
     for (const [key, cnt] of order) { first[key] = at; at += cnt; }
     for (const j of rd.joints) {
@@ -790,14 +790,13 @@ window.Ragdoll = (() => {
       const rel = qmul(qconj(qmul(P.q, j.W)), C.q), a = anglesOf(j.dofs, rel);
       a.forEach((x, n) => { ints[first[j.key] + n] = Math.round(clampDof(j.dofs[n], x) * 100) || 0; });
     }
-    void rig;
     return ints;
   }
   // A whole body's 42 pose ints: its root (by the hips bone: Ry(yaw + π)
   // Rx(pitch) Rz(roll), lift 0) and its joints.
   function pose(rd, ref) {
-    const ints = ref && ref.length >= 42 ? ref.slice(0, 42) : new Array(42).fill(0);
-    if (ints.length < 42) ints.length = 42;
+    const all = window.Pieces.intsOf(rd.rig), ints = ref && ref.length >= all ? ref.slice(0, all) : new Array(all).fill(0);
+    if (rd.rig.plan) ints[7] = rd.rig.plan.kind;
     const M = boneMatrix(rd, rd.root), piv = rd.rig.parts[rd.rig.bones[rd.root].part].pivot;
     const q = quatOfM(M, 0), R = mat3(q);
     const e = euler(R, 1, 0, 2); // yaw + π, pitch, roll

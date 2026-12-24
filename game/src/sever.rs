@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use crate::anatomy::PARTS;
+use crate::anatomy::parent_of;
 use crate::schema::{PartIx, Tissue, VoxelKey, VoxelRow, VoxelState};
 use crate::voxels;
 
@@ -13,15 +13,14 @@ use crate::voxels;
 // slice of a single counter array, so each hit can count surviving voxels
 // without a tree lookup per voxel. A hole in the spawn range has count 0.
 struct SpawnRows {
-    parts: [(i16, std::ops::Range<usize>); 16],
+    parts: Vec<(i16, std::ops::Range<usize>)>,
     counts: Vec<usize>,
 }
 
 impl SpawnRows {
-    fn new(fills: &[voxels::Fill; 16]) -> Self {
+    fn new(fills: &[voxels::Fill]) -> Self {
         let mut counts = Vec::new();
-        let parts = std::array::from_fn(|i| {
-            let fill = &fills[i];
+        let parts = fills.iter().map(|fill| {
             let lo = fill.iter().map(|&((_, y, _), _)| y).min().unwrap_or(0);
             let start = counts.len();
             for &((_, y, _), _) in fill {
@@ -32,7 +31,7 @@ impl SpawnRows {
                 counts[index] += 1;
             }
             (lo, start..counts.len())
-        });
+        }).collect();
         Self { parts, counts }
     }
 
@@ -101,12 +100,67 @@ pub(crate) fn split_for(
         &custom
     };
     let have = rows.count(cells);
-    split_with(cells, anchor, bridge_min, crumb_max, &|c| {
+    let mut out = split_with(cells, anchor, bridge_min, crumb_max, &|c| {
         let Some((lo, range)) = rows.parts.get(usize::from(c.key.part)) else { return false };
         let offset = (i32::from(c.key.y) - i32::from(*lo)) as usize;
         // This cell is counted, so a matching in-range row is nonempty.
         offset < range.len() && have[range.start + offset] == rows.counts[range.start + offset]
-    })
+    });
+    weld(cells, &mut out, crate::dog::welds(build.kind));
+    out
+}
+
+/// (Creature lab, slice 2) The lumps of `s` that a beast's `welds`
+/// (`dog::welds`) hold to one another put together again: those with at
+/// least `dog::WELD_MIN` pairs left between them, both cells still able to
+/// hold (there and intact, or crushed flesh).
+pub fn weld(cells: &[Cell], s: &mut Split, welds: &[(crate::dog::Spot, crate::dog::Spot)]) {
+    if welds.is_empty() || s.free.is_empty() {
+        return;
+    }
+    // the lump each cell is in: 0 the kept, then the free ones
+    let mut lump = crate::fxhash::FxMap::default();
+    for (g, list) in std::iter::once(&s.kept).chain(&s.free).enumerate() {
+        for &i in list {
+            let c = &cells[i];
+            let holds = match c.row.state {
+                VoxelState::Intact => true,
+                VoxelState::Crushed | VoxelState::Charred => matches!(c.row.tissue, Tissue::Muscle | Tissue::Artery | Tissue::Tendon | Tissue::Sense),
+            };
+            if holds {
+                lump.insert((c.key.part, (c.key.x, c.key.y, c.key.z)), g);
+            }
+        }
+    }
+    let mut count = std::collections::BTreeMap::new();
+    for (a, b) in welds {
+        if let (Some(&a), Some(&b)) = (lump.get(a), lump.get(b)) {
+            if a != b {
+                *count.entry((a.min(b), a.max(b))).or_insert(0usize) += 1;
+            }
+        }
+    }
+    let mut into: Vec<usize> = (0..=s.free.len()).collect();
+    for ((a, b), n) in count {
+        if n >= crate::dog::WELD_MIN {
+            let (a, b) = (into[a], into[b]);
+            let (lo, hi) = (a.min(b), a.max(b));
+            for g in into.iter_mut().filter(|g| **g == hi) {
+                *g = lo;
+            }
+        }
+    }
+    let mut lumps: Vec<Vec<usize>> = std::iter::once(std::mem::take(&mut s.kept)).chain(std::mem::take(&mut s.free)).collect();
+    for g in 1..lumps.len() {
+        if into[g] != g {
+            let more = std::mem::take(&mut lumps[g]);
+            lumps[into[g]].extend(more);
+        }
+    }
+    let mut lumps = lumps.into_iter();
+    s.kept = lumps.next().unwrap_or_default();
+    s.kept.sort_unstable();
+    s.free = lumps.filter(|g| !g.is_empty()).map(|mut g| { g.sort_unstable(); g }).collect();
 }
 
 /// Each part's two rows nearest its proximal end: the end of its spawn
@@ -115,8 +169,11 @@ pub(crate) fn split_for(
 fn joint_rows(part: PartIx) -> [i16; 2] {
     static ROWS: OnceLock<Vec<[i16; 2]>> = OnceLock::new();
     ROWS.get_or_init(|| {
+        let plans = (voxels::fills().len()..crate::plan::PART_IDS).map(|i| crate::plan::of_part(i as PartIx).map_or(&[][..], |p| &p.fills[i]));
         voxels::fills()
             .iter()
+            .map(|f| &f[..])
+            .chain(plans)
             .map(|fill| {
                 let lo = fill.iter().map(|&((_, y, _), _)| y).min().unwrap_or(0);
                 let hi = fill.iter().map(|&((_, y, _), _)| y).max().unwrap_or(0);
@@ -142,9 +199,9 @@ fn may_hold(a: &Cell, b: &Cell) -> bool {
     if a.key.part == b.key.part || !(skin_like(a) || skin_like(b)) {
         return true;
     }
-    let child = if PARTS.get(b.key.part as usize).and_then(|p| p.rig_parent) == Some(a.key.part) {
+    let child = if parent_of(b.key.part) == Some(a.key.part) {
         b
-    } else if PARTS.get(a.key.part as usize).and_then(|p| p.rig_parent) == Some(b.key.part) {
+    } else if parent_of(a.key.part) == Some(b.key.part) {
         a
     } else {
         return false;
