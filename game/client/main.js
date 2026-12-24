@@ -6742,6 +6742,7 @@ const duelMain = (DM) => {
   function usePlace(b, meshes = Place.mesh(b)) {
     Place.use(b);
     Render.setPlace(renderer, meshes, b.plan.materials, b.field, b.plan.wear && { ...b.plan.wear, dry: b.plan.dry, groundCount: b.groundCount }, lodOf(b));
+    Render.setPanes(renderer, Panes.of(b)); // (a town's windows: the rooms behind them)
     skyMap = Sky.map(b);
     Render.setSkyMap(renderer, skyMap);
     placeBuilt = b;
