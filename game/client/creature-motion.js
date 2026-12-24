@@ -117,11 +117,13 @@
     for (const m of b.moves) if (m !== first) moves[m.name] = { ...m, curves: { ...stance, ...read(m, stance) }, hits: m.sets.filter((s) => s[1] === "hit").map((s) => ({ ms: s[0], at: mul(s[2], 0.001), wide: s[3] / 1000 })) };
 
     // --- where the ground takes a foot: the walk's path, seen from the
-    // creature. It goes round a point `far` metres off (a sideways walker
-    // before it, another to its left), or straight on
-    const path = (tau, far) => {
-      if (!far) return { q: I3, p: (s) => add(s, walk.side ? [-walk.v * tau, 0, 0] : [0, 0, walk.v * tau]) };
-      const c = walk.side ? [0, 0, far] : [far, 0, 0], q = round(Y, walk.v / far * tau);
+    // creature: it goes `x`, `z` metres a second and turns `turn` radians a
+    // second. Left to itself a sideways walker goes to its right and another
+    // ahead, straight on or round a point `far` metres off
+    const usual = (far) => walk && ({ x: walk.side ? -walk.v : 0, z: walk.side ? 0 : walk.v, turn: far ? walk.v / far : 0 });
+    const path = (tau, way) => {
+      if (Math.abs(way.turn) < 1e-4) return { q: I3, p: (s) => add(s, [way.x * tau, 0, way.z * tau]) };
+      const c = [way.z / way.turn, 0, -way.x / way.turn], q = round(Y, way.turn * tau);
       return { q, p: (s) => add(c, app(q, sub(s, c))) };
     };
     const missed = [];
@@ -158,8 +160,9 @@
 
     // --- a pose. `move`: "still", "stand", "walk" or an attack's name; `t`
     // seconds into it; `far`: how far off the point it walks round is;
-    // `sink`: how far its trunk hangs below its stance (metres)
-    this.pose = (move, t, far = 0, sink = 0) => {
+    // `sink`: how far its trunk hangs below its stance (metres); `way`: how it
+    // goes ({ x, z, turn }), if not as it does left to itself
+    this.pose = (move, t, far = 0, sink = 0, way = usual(far)) => {
       missed.length = 0;
       const M = new Array(P.length);
       if (move === "still") return P.map(() => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
@@ -172,7 +175,7 @@
         const o = { d: [0, 0, 0], q: I3, pitch: 0, up: 0 };
         if (go) {
           const u0 = f0 - f.phase, k = Math.floor(u0), u = u0 - k, D = walk.down, mid = (n) => walk.T * (n + D / 2 + f.phase);
-          const w = u < D ? 0 : (u - D) / (1 - D), tau = lerp(mid(k), mid(k + 1), ease(w)) - t, r = path(tau, far);
+          const w = u < D ? 0 : (u - D) / (1 - D), tau = lerp(mid(k), mid(k + 1), ease(w)) - t, r = path(tau, way);
           o.up = w ? Math.pow(Math.sin(Math.PI * Math.pow(w, 0.85)), 1.3) * walk.lift : 0;
           o.d = sub(r.p(f.s), f.s); o.d[1] = o.up; o.q = r.q;
           // (heel first, off the toe)
@@ -249,7 +252,7 @@
     };
     /** What the last pose could not reach: [part, metres short]. */
     this.missed = missed;
-    this.moves = moves; this.feet = feet; this.walk = walk; this.path = path; this.at = at; this.joints = J;
+    this.moves = moves; this.feet = feet; this.walk = walk; this.path = (tau, far) => path(tau, usual(far)); this.at = at; this.joints = J;
     /** The thing it holds, in the pose given: a matrix over its own metres. */
     this.held = (pose, item) => {
       const h = b.holds; if (!h) return null;

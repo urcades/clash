@@ -2,6 +2,7 @@
 //! its line and says what was wanted.
 
 use super::*;
+use crate::schema::Contact;
 
 /// Where a line's places are measured from: the world, or a stamped kit.
 #[derive(Clone, Copy)]
@@ -540,13 +541,13 @@ fn read(c: &mut Creature, w: &mut Words, line: &str) -> Result<(), String> {
             let t = w.turn()?;
             c.holds = Some((item, part, at, w.frame.inner([0.0; 3], t, 1.0).axes));
         }
-        "stance" => c.moves.push(Move { name: "stance".into(), title: "Stance".into(), ms: 0.0, sets: Vec::new() }),
+        "stance" => c.moves.push(Move { name: "stance".into(), title: "Stance".into(), ms: 0.0, sets: Vec::new(), blow: None }),
         "attack" => {
             let name = w.next("its name")?.to_string();
             let ms = w.size("how long it takes, ms")?;
             let title = w.of[w.at..].join(" ");
             w.at = w.of.len();
-            c.moves.push(Move { title: if title.is_empty() { name.clone() } else { title }, name, ms, sets: Vec::new() });
+            c.moves.push(Move { title: if title.is_empty() { name.clone() } else { title }, name, ms, sets: Vec::new(), blow: None });
         }
         // at <ms> body|reach|turn|foot|hit ...: of the attack above it
         "at" => {
@@ -595,6 +596,28 @@ fn read(c: &mut Creature, w: &mut Words, line: &str) -> Result<(), String> {
                 x => return Err(format!("\"{x}\" is nothing a move sets: body, reach, turn, foot, hit")),
             }
             c.moves.last_mut().expect("checked above").sets.extend(sets.into_iter().map(|s| (ms, s)));
+        }
+        // blow <from ms> <to ms> <part> <edge|point|blunt> <force> <half mm> <x y z> <x y z>
+        "blow" => {
+            let long = c.moves.last().filter(|m| m.ms > 0.0).ok_or("a \"blow\" follows an attack")?.ms;
+            let (from, to) = (w.num("from when, ms")?, w.num("to when, ms")?);
+            if !(0.0 <= from && from < to && to <= long) {
+                return Err(format!("a blow falls from one moment to a later one, within the {long:.0} ms of its attack"));
+            }
+            let part = c.part(w.next("the part that strikes")?)?;
+            let contact = match w.next("edge, point or blunt")? {
+                "edge" => Contact::Edged,
+                "point" => Contact::Piercing,
+                "blunt" => Contact::Blunt,
+                x => return Err(format!("edge, point or blunt, not \"{x}\"")),
+            };
+            let force = w.size("how hard")?;
+            let half = w.size("half its thickness, mm")? * w.frame.scale;
+            let ends = [w.place("one end")?, w.place("the other end")?];
+            if len(sub(ends[1], ends[0])) < 40.0 {
+                return Err("what strikes is at least 40 mm long".into());
+            }
+            c.moves.last_mut().expect("checked above").blow = Some(Blow { from, to, part, contact, force, half, ends });
         }
         "expect" => {
             let e = match w.next("what is expected")? {

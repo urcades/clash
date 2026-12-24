@@ -16,8 +16,8 @@ ends "sound" when there is nothing to mend.
 **Where this stands.** A creature made here can be sculpted, checked, moved
 and looked at (slice 1), and have a body in the game (slice 2): as many parts
 as its file gives it, each a part the damage code strikes, cuts and drops, with
-its own organs and nerves. It cannot fight back yet, and dies as anything does,
-by its brain, its heart or its blood. The giant crab stands in the meadow
+its own organs and nerves, and fight back with what its file says strikes
+(slice 3). It dies as anything does, by its brain, its heart or its blood. The giant crab stands in the meadow
 (`/?meadow=1`). The code is `game/src/creature_lab.rs` (the file) and
 `game/src/plan.rs` (its body in the game); the page's are
 `game/client/creatures.js` and `game/client/plans.js`. The game's own creatures
@@ -125,7 +125,20 @@ Whatever a line leaves out starts and ends in the stance:
 | `at <ms> reach <part> <x y z> [turn <x y z>]` | the joint of a limb's last part (a hand, a claw's palm, a head) is at that place, and the part is turned so from how it was sculpted |
 | `at <ms> turn <parts> <x, y, z or bend> <degrees>` | a joint is turned, on top of the rest |
 | `at <ms> foot <feet> <x y z>` | a foot is so far from where it stands: up, for a step or a stomp |
-| `at <ms> hit <x y z> <mm across>` | the blow lands there. The page puts a person on that spot |
+| `at <ms> hit <x y z> <mm across>` | the blow lands there. The page puts a person on that spot, and in the game it tries the attack on someone about that far off |
+
+An attack that hurts has one more line under it:
+
+    blow <from ms> <to ms> <part> <edge, point or blunt> <force> <half its thickness, mm> <x y z> <x y z>
+
+Between those moments that part strikes, along the line between the two
+places (as sculpted; a point is the second). Force is in the game's own
+units of a blow: a heavy sword stroke is 500, a mace's 785, the colossal
+sword's 2200. The part must still be on, whole enough and reached by a
+nerve; what is cracked away of it takes as much from the blow. An attack
+with no `blow` strikes nothing: the first of them is how the creature warns
+you off when you come too near. Leave it 400 ms or more before a blow falls,
+so it can be seen coming.
 
 Turns are in degrees: roll (`z`) first, then pitch (`x`, up is less than
 0), then heading (`y`, to its left is more than 0). Breathing, a swaying

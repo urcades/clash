@@ -11202,11 +11202,102 @@ const duelMain = (DM) => {
     }
     return out;
   }
-  // (creature lab, slice 2) A creature with parts of its own (Plans): it
-  // ambles about where it first stood, sideways, turning as it goes; stops
-  // and faces who comes near; walks lamer with every leg it loses, and lies
-  // where it is with too few. Dead, it goes limp as any body does.
-  const PLAN = { roam: 7, near: 5.5, turn: 0.55, face: 1.1, rest: [2500, 6000], blend: 0.35, sink: 1.2 };
+  // (creature lab, slices 2 and 3) A creature with parts of its own (Plans):
+  // it ambles about where it first stood, sideways, turning as it goes;
+  // stops and faces who comes near; walks lamer with every leg it loses, and
+  // lies where it is with too few. Dead, it goes limp as any body does.
+  // Come within `keep` m it warns you off with a move of its file that
+  // strikes nothing; stay `patience` ms, or hurt it, and it comes for you for
+  // `mad` ms, however far off you are, and attacks with what it still
+  // has as you come in reach of it (`hit` in its file), `pause` ms between.
+  const PLAN = { roam: 7, near: 5.5, turn: 0.55, face: 1.1, rest: [2500, 6000], blend: 0.35, sink: 1.2, gain: 2.5, round: 1.3,
+    keep: 3.6, patience: 2400, mad: 25000, run: 1.7, spin: 1.7, aim: 0.45, close: 5, square: 0.32, pause: [450, 1200] };
+  // What creature `cb` wants now: { go (the way, world [x, z], or null), pace
+  // (of its walk), rate (rad/s), act (the move it plays, or null) }.
+  function planMind(cb, c, now, wrap) {
+    const plan = c.plan, me = cb.state.pos, moves = Object.values(plan.motion.moves), walk = plan.motion.walk;
+    const clip = (v, m) => Math.max(-m, Math.min(m, v)), live = !deaths.has(PLAYER), name = Creature.row(kindOf(cb.id)).name;
+    const d = [player.p[0] - me[0], player.p[2] - me[2]], far = Math.hypot(d[0], d[1]), toYou = wrap(Math.atan2(-d[0], -d[1]) - cb.state.yaw);
+    // (a sideways walker goes either side first: the nearer turn)
+    const along = (g) => { const a = wrap(Math.atan2(-g[0], -g[1]) - cb.state.yaw); return walk.side ? (Math.abs(wrap(a - Math.PI / 2)) < Math.abs(wrap(a + Math.PI / 2)) ? wrap(a - Math.PI / 2) : wrap(a + Math.PI / 2)) : a; };
+    const say = (key, one) => Readout.push(seenLog, { key, one }, now, readoutKnobs);
+    const anger = () => { if (now > c.madUntil) say("creature mad", `The ${name} comes for you!`); c.madUntil = now + PLAN.mad; c.goal = null; };
+    if (cb.hitAt !== c.hitSeen) { c.hitSeen = cb.hitAt; if (live) anger(); }
+    if (!live) c.madUntil = 0;
+    if (c.act) {
+      const t = now - c.act.at, b = c.act.move.blow;
+      if (t < c.act.move.ms) return { go: null, pace: 0, rate: c.act.move.blow && t > b.from ? 0 : clip(2 * toYou, PLAN.aim), act: c.act.move.name };
+      c.rest = now + (b ? PLAN.pause[0] + Math.random() * (PLAN.pause[1] - PLAN.pause[0]) : 0);
+      c.act = null;
+    }
+    const start = (move) => { c.act = { move, at: now, seen: 0, sent: false }; c.last = move.name; return { go: null, pace: 0, rate: 0, act: move.name }; };
+    if (now < c.madUntil) {
+      const can = moves.filter((m) => m.blow && (m.blow.part === 0 ? c.stands : c.whole(m.blow.part))).map((m) => ({ m, lo: m.hits[0].at[2] - m.hits[0].wide * 1.3, hi: m.hits[0].at[2] + m.hits[0].wide * 0.35 }));
+      if (can.length) {
+        const inReach = can.filter((k) => far > k.lo && far < k.hi);
+        if (inReach.length && Math.abs(toYou) < PLAN.square && now > c.rest) {
+          const fresh = inReach.filter((k) => k.m.name !== c.last), from = fresh.length ? fresh : inReach;
+          return start(from[Math.floor(Math.random() * from.length)].m);
+        }
+        const hi = Math.max(...can.map((k) => k.hi)), stand = hi - 0.2;
+        const back = far < 1.15 && !inReach.length;
+        const go = far > stand ? d : back ? [-d[0], -d[1]] : null;
+        return { go, pace: far > stand + 0.6 ? PLAN.run : 0.8, rate: clip(2.5 * (far > PLAN.close ? along(d) : toYou), PLAN.spin), act: null };
+      }
+      // (nothing left to strike with: it goes from you)
+      const away = [-d[0], -d[1]];
+      return { go: away, pace: PLAN.run, rate: clip(1.5 * along(away), PLAN.face), act: null };
+    }
+    if (live && far < PLAN.near) {
+      c.goal = null;
+      if (far < PLAN.keep) {
+        const show = moves.find((m) => !m.blow);
+        if (!c.warned) {
+          c.warned = now;
+          say("creature warns", `The ${name} warns you off.`);
+          if (show) return start(show);
+        } else if (now - c.warned > PLAN.patience + (show ? show.ms : 0)) { c.warned = 0; anger(); }
+      }
+      return { go: null, pace: 0, rate: clip(1.6 * toYou, PLAN.face), act: null };
+    }
+    c.warned = 0;
+    if (!c.goal && now > c.until && c.stands) { const a = Math.random() * 2 * Math.PI, r = PLAN.roam * Math.sqrt(Math.random()); c.goal = [c.home[0] + Math.cos(a) * r, c.home[2] + Math.sin(a) * r]; c.until = now + 20000; }
+    if (c.goal) {
+      const g = [c.goal[0] - me[0], c.goal[1] - me[2]];
+      if (Math.hypot(g[0], g[1]) > 0.5 && now < c.until) return { go: g, pace: 1, rate: clip(1.5 * along(g), PLAN.turn), act: null };
+      c.goal = null;
+      c.until = now + PLAN.rest[0] + Math.random() * (PLAN.rest[1] - PLAN.rest[0]);
+    }
+    return { go: null, pace: 0, rate: 0, act: null };
+  }
+  // The blow of the attack creature `cb` plays: where what strikes went since
+  // the last frame, and once it comes on you the whole of its way, from a
+  // little before to its end, sent as the server's `maul-<attack>`
+  // (crate::maul: how hard, and with what edge, is its file's).
+  const MAUL_SAMPLES = 17, MAUL_BEFORE = 130;
+  function planBlow(cb, c, now) {
+    const b = c.act.move.blow, name = c.act.move.name;
+    if (!b || c.act.sent || !net || deaths.has(PLAYER) || !playerBody || !playerBody.placed) return;
+    const t = Math.min(b.to, now - c.act.at), was = Math.max(b.from, c.act.seen);
+    if (t <= b.from) return;
+    if (!(b.part === 0 ? c.stands : c.whole(b.part))) { c.act.sent = true; return; } // (cut off as it swung)
+    if (!c.act.seen) noiseAt("swing", cb.head ? cb.head.slice() : cb.state.pos.slice(), undefined, cb.id, 1);
+    c.act.seen = t;
+    const at = (ms) => Plans.blow(c.plan, name, ms / 1000, cb.state.pos, cb.state.yaw, c.sink), reach = b.half / 1000 + 0.03;
+    let met = null;
+    for (let k = 1, n = Math.max(1, Math.ceil((t - was) / 8)); k <= n && met === null; k++) { const ms = was + ((t - was) * k) / n, s = at(ms); if (Cut.near(s.base, s.tip, playerBody.rigid.world, reach)) met = ms; }
+    if (met === null) { if (t >= b.to) c.act.sent = true; return; }
+    c.act.sent = true;
+    const from = Math.max(0, met - MAUL_BEFORE), samples = Array.from({ length: MAUL_SAMPLES }, (_, i) => at(from + ((b.to - from) * i) / (MAUL_SAMPLES - 1)));
+    let line;
+    try {
+      line = Respawn.tail(Cut.request(cb.id, "fist", "heavy", `maul-${name}`, 0, 0, b.to - from, samples, [playerTarget()], undefined, { attacker: windClaim(cb.id, now), bodies: [[PLAYER, windClaim(PLAYER, now)]] }, null), enemy);
+    } catch (e) {
+      logOnce("creature's blow", e);
+      return;
+    }
+    if (net.send(line)) Cut.sent(replies, Bout.testTag());
+  }
   function planFrame(cb, bodies, now, dt) {
     const plan = planOf(cb.id), entry = cuttable.get(cb.id);
     if (!plan.ready || !entry || !entry.rigid) return;
@@ -11214,7 +11305,7 @@ const duelMain = (DM) => {
     let c = cb.crab;
     if (!c || c.plan !== plan) {
       const make = () => { const a = Rig.zero(rig); a.plan = plan; return a; };
-      c = cb.crab = { plan, home: me.slice(), goal: null, until: 0, t: 0, move: "stand", went: 0, rate: 0, pace: 0, sink: 0, fall: 0, legs: plan.feet.length, legsOf: null, o: { angles: make(), off: [0, 0, 0] }, from: null, since: 0, root: { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0 }, limp: null };
+      c = cb.crab = { plan, home: me.slice(), goal: null, until: 0, t: 0, move: "stand", rate: 0, vx: 0, vz: 0, madUntil: 0, warned: 0, hitSeen: cb.hitAt, act: null, rest: 0, last: null, sink: 0, fall: 0, legs: plan.feet.length, legsOf: null, o: { angles: make(), off: [0, 0, 0] }, from: null, since: 0, root: { pos: [0, 0, 0], yaw: 0, pitch: 0, roll: 0 }, limp: null };
       cb.angles = make();
       cb.bones = null;
       cb.root = c.root;
@@ -11226,6 +11317,8 @@ const duelMain = (DM) => {
       c.full ||= new Map(n);
       const on = plan.feet.map((p) => (n.get(p) || 0) > 0.4 * (c.full.get(p) || 1));
       c.legs = on.filter(Boolean).length;
+      // (and what else of it is whole enough to strike with)
+      c.whole = (part) => { for (let p = part; p !== null; p = rig.parts[p].parent) if (!((n.get(p) || 0) > 0.4 * (c.full.get(p) || 1))) return false; return true; };
       const side = (s) => plan.motion.feet.some((f, i) => on[i] && f.side === s);
       c.stands = c.legs >= 3 && side(1) && side(-1);
       c.legsOf = entry;
@@ -11234,48 +11327,43 @@ const duelMain = (DM) => {
     if (dead) planLimp(cb, c, entry, now, dt);
     else {
       c.limp = null;
-      // where it means to go
-      const d = [player.p[0] - me[0], player.p[2] - me[2]], far = Math.hypot(d[0], d[1]), watch = far < PLAN.near && !deaths.has(PLAYER);
-      const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-      let want = 0, rate = 0;
-      if (!c.stands) c.goal = null;
-      else if (watch) rate = PLAN.face * Math.max(-1, Math.min(1, 1.6 * wrap(Math.atan2(-d[0], -d[1]) - cb.state.yaw)));
-      else {
-        if (!c.goal && now > c.until) { const a = Math.random() * 2 * Math.PI, r = PLAN.roam * Math.sqrt(Math.random()); c.goal = [c.home[0] + Math.cos(a) * r, c.home[2] + Math.sin(a) * r]; c.until = now + 20000; }
-        if (c.goal) {
-          const g = [c.goal[0] - me[0], c.goal[1] - me[2]], off = Math.hypot(g[0], g[1]);
-          // (sideways: its left goes first)
-          const yaw = plan.motion.walk.side ? Math.atan2(g[1], -g[0]) : Math.atan2(-g[0], -g[1]), turn = wrap(yaw - cb.state.yaw);
-          if (off < 0.5 || now > c.until) { c.goal = null; c.until = now + PLAN.rest[0] + Math.random() * (PLAN.rest[1] - PLAN.rest[0]); }
-          else { want = Math.abs(turn) < 1.2 ? 1 : 0.35; rate = PLAN.turn * Math.max(-1, Math.min(1, 1.5 * turn)); }
-        }
+      // where it means to go, how it turns, and what it does with its claws
+      const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), clip = (v, m) => Math.max(-m, Math.min(m, v)), walk = plan.motion.walk;
+      const m = planMind(cb, c, now, wrap), lame = 0.35 + 0.65 * c.legs / plan.feet.length;
+      const Y0 = cb.state.yaw + Math.PI, cy = Math.cos(Y0), sy = Math.sin(Y0);
+      // (its own way: x to its left, z ahead; quickest sideways)
+      let gx = 0, gz = 0;
+      if (m.go && c.stands) {
+        const x = cy * m.go[0] - sy * m.go[1], z = sy * m.go[0] + cy * m.go[1], l = Math.hypot(x, z) || 1, side = Math.abs(walk.side ? x : z) / l;
+        const v = walk.v * m.pace * lame * (0.65 + 0.35 * side);
+        gx = (x / l) * v; gz = (z / l) * v;
       }
-      if (watch && Math.abs(rate) > 0.12) want = 0.01; // (it steps round to face you)
-      const lame = 0.35 + 0.65 * c.legs / plan.feet.length;
-      c.pace += Math.max(-1.5 * dt, Math.min(1.5 * dt, want * lame - c.pace));
-      c.rate += Math.max(-2 * dt, Math.min(2 * dt, rate * lame - c.rate));
-      const steps = c.pace > 0.02 || Math.abs(c.rate) > 0.05, walk = plan.motion.walk, move = steps && c.stands ? "walk" : "stand";
-      if (move !== c.move) { c.from = Object.fromEntries(rig.parts.map((p) => [p.id, Float64Array.from(c.o.angles[p.id])])); c.fromOff = c.o.off.slice(); c.since = 0; c.move = move; if (move === "walk") c.t = 0; }
+      const gain = PLAN.gain * dt, ax = gx - c.vx, az = gz - c.vz, al = Math.hypot(ax, az), ak = al > gain ? gain / al : 1;
+      c.vx += ax * ak; c.vz += az * ak;
+      c.rate += clip((c.stands ? m.rate * lame : 0) - c.rate, 5 * dt);
+      const speed = Math.hypot(c.vx, c.vz), steps = speed > 0.03 || Math.abs(c.rate) > 0.05, move = m.act || (steps && c.stands ? "walk" : "stand");
+      if (move !== c.move) { c.from = Object.fromEntries(rig.parts.map((p) => [p.id, Float64Array.from(c.shown ? c.shown[p.id] : c.o.angles[p.id])])); c.fromOff = (c.shownOff || c.o.off).slice(); c.since = 0; c.move = move; if (move === "walk") c.t = 0; }
       c.since += dt;
-      // it steps as fast as it goes, or as it turns
-      const stepping = move === "walk" ? Math.max(c.pace, Math.min(0.8, Math.abs(c.rate) * 0.9)) : 1;
-      c.t += dt * stepping;
-      const v = c.pace * walk.v, y = cb.state.yaw, dir = walk.side ? [-Math.cos(y), Math.sin(y)] : [-Math.sin(y), -Math.cos(y)];
+      // it steps as fast as it goes, or as its feet go round as it turns
+      const stepping = move === "walk" ? Math.max(0.3, speed / walk.v, Math.abs(c.rate) * PLAN.round / walk.v) : 1;
+      c.t = m.act ? (now - c.act.at) / 1000 : c.t + dt * stepping;
       const before = me.slice();
-      cb.state.yaw = wrap(y + c.rate * dt);
-      me[0] += dir[0] * v * dt; me[2] += dir[1] * v * dt;
+      me[0] += (cy * c.vx + sy * c.vz) * dt; me[2] += (-sy * c.vx + cy * c.vz) * dt;
+      cb.state.yaw = wrap(cb.state.yaw + c.rate * dt);
       placeClone(before, dt, false);
-      cb.state.v = v;
+      cb.state.v = speed;
       // down on its belly when it cannot stand
       const low = c.stands ? 0.10 * (1 - c.legs / plan.feet.length) : plan.floor - 0.01;
       c.fall = c.sink < low ? c.fall + 9.8 * dt * 0.6 : 0;
       c.sink = c.sink < low ? Math.min(low, c.sink + c.fall * dt) : Math.max(low, c.sink - 0.3 * dt);
-      const curve = move === "walk" && Math.abs(c.rate) > 0.02 ? -walk.v * stepping / c.rate : 0;
-      Plans.angles(plan, c.move, c.t, c.o, { far: curve, sink: c.sink });
+      const way = move === "walk" ? { x: c.vx / stepping, z: c.vz / stepping, turn: c.rate / stepping } : undefined;
+      Plans.angles(plan, c.move, c.t, c.o, { way, sink: c.sink });
       const k = c.from ? Math.min(1, c.since / PLAN.blend) : 1, e = k * k * (3 - 2 * k);
       if (k >= 1) c.from = null;
       for (const p of rig.parts) { const a = cb.angles[p.id], b = c.o.angles[p.id], f = c.from && c.from[p.id]; for (let i = 0; i < 3; i++) a[i] = f ? f[i] + (b[i] - f[i]) * e : b[i]; }
       const at = c.o.off.map((b, i) => (c.from ? c.fromOff[i] + (b - c.fromOff[i]) * e : b)), Y = cb.state.yaw + Math.PI;
+      c.shown = cb.angles; c.shownOff = at;
+      if (c.act) planBlow(cb, c, now);
       // (a blow jolts it)
       const hit = Number.isFinite(cb.hitAt) ? Math.max(0, 1 - (now - cb.hitAt) / 260) : 0;
       cb.angles.lift = at[1] - 0.035 * Math.sin(Math.PI * hit) * (c.stands ? 1 : 0);
