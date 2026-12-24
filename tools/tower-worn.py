@@ -94,7 +94,7 @@ def light(kind, x, y, z, yaw=0):
 SOFT = {"water", "leaf"}
 SHOWN = {"glass", "lit", "timber", "iron", "lamp", "cloth", "gold", "statue", "bronze", "dark", "copper"}
 names, rows, anchors = [], [], {}
-for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn"):
+for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer"):
     for line in open(os.path.join(MODELS, f + ".txt")):
         if line.startswith("box "):
             w = line.split()
@@ -691,7 +691,7 @@ LANES = [  # the townsfolk's walks and the ways through, metres
     (-46, 189.6, 46, 193.4), (-3.6, 120, 3.6, 200),
     (-5, -80, 5, 99), (-5, -210, 5, -98),
 ]
-ROOMS = [(-38.8, 196.2, -16.4, 214.9), (-27.6, 208.6, -16.4, 216), (17, 196.6, 27, 202.6), (32, 199.8, 38.4, 207.4), (5.6, 152.6, 11.6, 163), (-15.6, 229.6, 15.6, 246.2)]
+ROOMS = [(-38.8, 196.2, -16.4, 214.9), (-27.6, 208.6, -16.4, 216), (17, 196.6, 27, 202.6), (31.6, 199.6, 38.6, 208.3), (29.4, 208.2, 38.6, 220), (5.6, 152.6, 11.6, 163), (-15.6, 229.6, 15.6, 246.2)]
 for r in ROOMS:  # indoors, and a stride before each door
     LANES.append((r[0] - 0.2, r[1] - 0.2, r[2] + 0.2, r[3] + 0.2))
 off_lanes = lambda x, z, r=0.0: not any(a - r < x < c + r and b - r < z < d + r for a, b, c, d in LANES)
@@ -1063,26 +1063,17 @@ tell("the Shooting Gallery's street")
 
 # ---------------------------------------------------------------- out
 DRY = [(-38.4, 0.1, 196.3, -16.4, 14, 207.9), (-38.4, 0.1, 207.6, -27.4, 14, 214.4), (-27.0, 0.1, 208.9, -17.1, 4.4, 215.9),
-       (17.3, 0.1, 197.0, 26.7, 4.4, 202.4), (32.3, 0.1, 200.5, 37.9, 5.4, 207.5), (5.8, 0.1, 153.0, 11.2, 4.4, 162.4), (-15.4, 0.1, 230.4, 15.4, 16, 246.0)]
+       (17.3, 0.1, 197.0, 26.7, 4.4, 202.4), (31.7, -3.4, 196.3, 38.5, 11.2, 208.3), (29.5, -3.4, 208.2, 38.5, 9.5, 219.9), (5.8, 0.1, 153.0, 11.2, 4.4, 162.4), (-15.4, 0.1, 230.4, 15.4, 16, 246.0)]
 print("""# The town worn and lived in (Ed, 2026-12-23), written by tools/tower-worn.py
 # over what tower-city.mjs and the others laid: carvings, faces, frescoes,
 # doors and windows, statues, ivy and weeds. Don't edit by hand: run it again.
+# (hollow, oldstone and the frescoes' colours are in tower-smithy.txt, the first plan that uses them)
 material ivy      timber grass   50 70 38    20 500
 material weed     earth  grass   88 104 50   20 500
-material hollow   stone  ice     62 55 45    4  2700
-material oldstone stone  ice     206 196 172 5  2900
 material limb-wax stone  ice     226 214 180 4  900
-material fresco-red   stone rock 142 62 46   10 1800
-material fresco-blue  stone rock 62 92 104   10 1800
-material fresco-ochre stone rock 186 142 72  10 1800
 matter ivy 40 120 60 100 4 3000
 matter weed 40 120 60 100 4 3000
-matter hollow 3000 300 3000 1000 3 0
-matter oldstone 3000 300 3000 1000 3 0
 matter limb-wax 400 150 300 300 4 0
-matter fresco-red 3000 300 3000 1000 3 0
-matter fresco-blue 3000 300 3000 1000 3 0
-matter fresco-ochre 3000 300 3000 1000 3 0
 soft ivy
 soft weed""")
 for d in DRY:  # indoors: no rain, no moss

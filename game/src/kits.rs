@@ -37,7 +37,7 @@ pub struct Kit {
 
 /// The kits, in the screens' order: the duel's and the deathmatch's five,
 /// then (Shellshock) the guns-only mode's, everyone in power armour.
-pub const KITS: [Kit; 21] = [
+pub const KITS: [Kit; 23] = [
     // a cloth fauld only, and a mace
     Kit { name: "naked", armour: [N, N, N, C, N, N, N, N, N, N, N, N, N, N, N, N], right: Some(("mace", 1)), left: None, pack: false },
     // padded cloth, every piece it makes; a broadsword and a buckler; a pack
@@ -75,6 +75,9 @@ pub const KITS: [Kit; 21] = [
     Kit { name: "bombardier", armour: [P; PIECES], right: Some((crate::gun::GRENADE_LAUNCHER, 2)), left: None, pack: false },
     // (slice 4) the flamethrower, in both hands
     Kit { name: "torcher", armour: [P; PIECES], right: Some((crate::gun::FLAMETHROWER, 2)), left: None, pack: false },
+    // (two guns at once, 2026-12-24) a revolver in each hand; an SMG in each
+    Kit { name: "outlaw", armour: [P; PIECES], right: Some((crate::gun::REVOLVER, 1)), left: Some(crate::gun::REVOLVER), pack: false },
+    Kit { name: "twins", armour: [P; PIECES], right: Some((crate::gun::SMG, 1)), left: Some(crate::gun::SMG), pack: false },
 ];
 
 /// (Shellshock) Whether kit `k` is the guns-only mode's (it holds a gun).
@@ -86,7 +89,7 @@ pub fn guns(k: &Kit) -> bool {
 /// ([`crate::gun::OUT_OF_PLAY`]) is kept in the table, so the indices
 /// stay, but no screen offers it, no bot draws it and `kit` refuses it.
 pub fn in_play(k: &Kit) -> bool {
-    !k.right.is_some_and(|(w, _)| crate::gun::out_of_play(w))
+    !k.right.is_some_and(|(w, _)| crate::gun::out_of_play(w)) && !k.left.is_some_and(crate::gun::out_of_play)
 }
 
 /// (Shellshock) The kits a mode offers, by index: the guns-only mode's

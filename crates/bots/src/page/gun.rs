@@ -40,16 +40,60 @@ pub struct GunHeld {
     pub hand: i64,
     pub row: Val,
 }
-pub fn held(holds: &HoldMap, arms: Option<&Arms>, body: i64) -> Option<GunHeld> {
-    let arms = arms?;
+/// Gun.both: the guns a body holds, the right hand's first (two: a
+/// one-handed gun in each hand).
+pub fn both(holds: &HoldMap, arms: Option<&Arms>, body: i64) -> Vec<GunHeld> {
+    let mut out: Vec<GunHeld> = Vec::new();
+    let Some(arms) = arms else { return out };
     for hand in [1, 0] {
         let Some(h) = holds.get(&(body, hand)) else { continue };
         let Some(w) = h.weapon.as_deref() else { continue };
-        if let Some(row) = arms.gun(w) {
-            return Some(GunHeld { item: h.item, weapon: w.to_string(), hand, row: row.clone() });
+        if let Some(row) = arms.gun(w)
+            && out.first().is_none_or(|g| g.item != h.item)
+        {
+            out.push(GunHeld { item: h.item, weapon: w.to_string(), hand, row: row.clone() });
         }
     }
-    None
+    out
+}
+pub fn held(holds: &HoldMap, arms: Option<&Arms>, body: i64) -> Option<GunHeld> {
+    both(holds, arms, body).into_iter().next()
+}
+
+/// Gun.twoNew: which of two guns a bot fired last, is reloading and last
+/// reloaded, and whether it goes on to the other's reload.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Two {
+    pub last: Option<i64>,
+    pub loading: Option<i64>,
+    pub done: Option<i64>,
+    pub refill: bool,
+}
+/// Gun.pick: which of its guns (`n`: each one's item, its loaded rounds and
+/// its spare ones) a bot uses now, its place among them.
+pub fn pick(two: &mut Two, n: &[(i64, usize, usize)]) -> usize {
+    if n.len() < 2 {
+        return 0;
+    }
+    if let Some(k) = n.iter().position(|g| Some(g.0) == two.loading) {
+        return k;
+    }
+    if two.refill {
+        if let Some(k) = n.iter().position(|g| g.1 == 0 && g.2 > 0 && Some(g.0) != two.done) {
+            return k;
+        }
+        two.refill = false;
+    }
+    n.iter().position(|g| g.1 > 0 && Some(g.0) != two.last).or_else(|| n.iter().position(|g| g.1 > 0)).or_else(|| n.iter().position(|g| g.2 > 0)).unwrap_or(0)
+}
+/// Gun.picked: its reload line's step (0 begun, 1 done, 2 stopped).
+pub fn picked(two: &mut Two, step: u8, item: i64) {
+    two.loading = (step == 0).then_some(item);
+    match step {
+        0 => two.refill = true,
+        1 => two.done = Some(item),
+        _ => two.refill = false,
+    }
 }
 /// gunHands: how many hands hold it.
 pub fn hands(holds: &HoldMap, body: i64, g: &GunHeld) -> u8 {

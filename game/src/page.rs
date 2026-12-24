@@ -4,7 +4,7 @@
 use kit::http::{Response, fnv};
 use std::sync::LazyLock;
 
-const FILES: [&str; 119] = [
+const FILES: [&str; 125] = [
     // (Rust core, slice 1: first, so the place's queries find it)
     include_str!("../client/core.js"),
     include_str!("../client/place.js"),
@@ -70,6 +70,7 @@ const FILES: [&str; 119] = [
     include_str!("../client/vista.js"),
     include_str!("../client/tower.js"),
     include_str!("../client/board.js"),
+    include_str!("../client/house.js"),
     include_str!("../client/inn.js"), // (before town.js, which steps its people)
     include_str!("../client/harm.js"),
     include_str!("../client/street-map.js"),
@@ -78,6 +79,9 @@ const FILES: [&str; 119] = [
     include_str!("../client/talk.js"),
     include_str!("../client/street-talk.js"),
     include_str!("../client/tale.js"),
+    include_str!("../client/smithy.js"), // (the shops: after house, talk and tale, which they add to)
+    include_str!("../client/outfitter.js"),
+    include_str!("../client/healer.js"),
     include_str!("../client/nerve.js"),
     include_str!("../client/lod.js"),
     include_str!("../client/render.js"),
@@ -93,7 +97,9 @@ const FILES: [&str; 119] = [
     include_str!("../client/belt.js"),
     include_str!("../client/bow.js"),
     include_str!("../client/throw.js"),
+    include_str!("../client/grips.js"),
     include_str!("../client/gun.js"),
+    include_str!("../client/handling.js"),
     include_str!("../client/lodged.js"),
     include_str!("../client/pain.js"),
     include_str!("../client/organs.js"),

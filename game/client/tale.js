@@ -5,24 +5,32 @@
 // is kept in the talk's flags. Pure: no page, no clock but what is given.
 //
 //   Tale.thing(folk, eye, dir, feet) → the thing looked at within reach, { key, name, d } or null
-//   Tale.locked(door, flags) → whether that door (a mechanism's name) is locked to the player
-//   Tale.knock(folk, flags) → { say, open } a knock on the seventh room's door; sets its flags
+//   Tale.locked(door, flags, feet) → whether that door (a mechanism's name) is locked to the player there
+//   Tale.knock(folk, flags, door) → { say, open } a knock on a locked door; sets its flags
+//   Tale.been(feet, flags) marks the night room seen once the player stands in it
 //   Tale.dawn(flags, was, hour) settles the day before when 6:00 has gone by since `was`
 //   Tale.create() → H; Tale.hear(H, folk, feet, seated, flags, dt) → { name, text } the line overheard now, or null
 window.Tale = (() => {
-  const F2 = 7.85, DAWN = 6;
-  // where it is, how it is offered; not while somebody is at one of `busy` (Inn.SPOTS)
+  const F2 = 7.85, C = -2.9, DAWN = 6;
+  const CREW = ["tally", "card1", "card2", "card3", "card4", "coals", "haul", "lookout"]; // the night room's places (Inn.SPOTS)
+  // where it is, how it is offered; not while somebody is at one of `busy` (Inn.SPOTS), or only while somebody is at one of `by`
   const THINGS = [
     { key: "thing-ledger", at: [-23.1, 1.22, 205.1], name: "read the guest book" },
     { key: "thing-old-book", at: [-35.6, F2 + 0.78, 197.45], name: "read the old guest book", busy: ["desk"] },
     { key: "thing-table", at: [-22.0, F2 + 0.78, 198.8], name: "look at the table", busy: ["laid1"] },
     { key: "thing-cradle", at: [-17.8, F2 + 0.45, 200.2], name: "look in the cradle" },
+    { key: "thing-crate", at: [-32.0, C + 0.55, 201.6], name: "look in the crate", busy: CREW },
+    { key: "thing-crate-watched", at: [-32.0, C + 0.55, 201.6], name: "look in the crate", by: CREW },
+    { key: "thing-tally", at: [-20.1, C + 0.95, 205.4], name: "read the reckoning", busy: ["tally"] },
+    { key: "thing-boots", at: [-24.7, C + 0.35, 207.0], name: "look at the boots" },
+    { key: "thing-drain", at: [-17.8, C + 1.1, 195.8], name: "look through the grating" },
   ];
   const REACH = 1.75, CONE = Math.cos(0.33);
   function thing(folk, eye, dir, feet) {
     let best = null;
+    const at = (spots) => folk.some((f) => f.kind === "inn" && !f.way && spots.includes(f.spot));
     for (const t of THINGS) {
-      if (Math.abs(t.at[1] - feet[1] - 0.7) > 0.8 || (t.busy && folk.some((f) => f.kind === "inn" && !f.way && t.busy.includes(f.spot)))) continue;
+      if (Math.abs(t.at[1] - feet[1] - 0.7) > 0.8 || (t.busy && at(t.busy)) || (t.by && !at(t.by))) continue;
       const d = t.at.map((v, i) => v - eye[i]), flat = Math.hypot(d[0], d[2]), len = Math.hypot(...d);
       if (flat > REACH || (d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2]) / len < CONE) continue;
       if (!best || flat < best.d) best = { key: t.key, name: t.name, d: flat };
@@ -32,9 +40,21 @@ window.Tale = (() => {
 
   // the seventh room: locked, but with Odo's keys, to one let in, and once
   // there is nobody left in it to hide
-  const SEVENTH = "door-inn-room-7";
-  const locked = (door, flags) => door === SEVENTH && !["innKeys", "sevenLet", "sevenSoldDay", "sevenNamedDay", "pageCorvinDay"].some((k) => flags[k]);
-  function knock(folk, flags) {
+  // The cellar's: with Odo's key, and once whoever had it to themselves
+  // has let you in on it or gone. Neither keeps anybody in.
+  const SEVENTH = "door-inn-room-7", CELLAR = "door-inn-cellar";
+  const locked = (door, flags, feet = null) => (door === SEVENTH ? !(feet && feet[2] < 201.2) && !["innKeys", "sevenLet", "sevenSoldDay", "sevenNamedDay", "pageCorvinDay"].some((k) => flags[k])
+    : door === CELLAR ? !(feet && feet[2] > 209.13) && !["innCellarKey", "cellarQuiet", "cellarHaskDay", "ringJoss"].some((k) => flags[k]) : false);
+  function been(feet, flags) {
+    if (feet[1] < -2 && feet[0] > -33.2 && feet[0] < -19 && feet[2] > 197.6 && feet[2] < 207.3) flags.cellarSeen = true;
+  }
+  function knock(folk, flags, door = SEVENTH) {
+    if (door === CELLAR) {
+      flags.innCellar = true;
+      return folk.some((o) => o.kind === "inn" && !o.way && CREW.includes(o.spot))
+        ? { say: "You knock. A long way down, a laugh stops in the middle.", open: false }
+        : { say: "You knock. It sounds like a stair, and a good deal of it.", open: false };
+    }
     const f = folk.find((o) => o.name === "keeper-inn-seventh");
     if (!f || f.away || f.way || (f.spot !== "laid1" && f.spot !== "bed7")) return { say: "You knock. Nobody. It doesn't sound like a cupboard.", open: false };
     flags.innSeventh = true;
@@ -54,8 +74,13 @@ window.Tale = (() => {
     if (flags.sevenKept) flags.sevenKeptDay = true;
     if (flags.pageWenna) flags.pageWennaDay = true;
     if (flags.pageCorvin) flags.pageCorvinDay = true;
-    flags.innKeysBack = !!flags.innKeys;
-    flags.innKeys = flags.innPlate = flags.sevenLet = false;
+    for (const k of Object.keys(DAWNS)) if (flags[k]) flags[DAWNS[k]] = true;
+    // (the crews go up at first light, and take whoever they were left to take)
+    if (flags.pellRota && !flags.pellSpared && !flags.cellarHask && !flags.ringJoss && !flags.cellarHaskDay) flags.pellGoneDay = true;
+    flags.pellRota = false;
+    for (const k of ["cellarQuiet", "cellarHask", "ringStolen", "ringJoss", "ringAldis", "ringTrue"]) if (flags[k]) flags[`${k}Day`] = true;
+    flags.innKeysBack = !!(flags.innKeys || flags.innCellarKey);
+    flags.innKeys = flags.innCellarKey = flags.innPlate = flags.sevenLet = false;
     return true;
   }
 
@@ -64,8 +89,23 @@ window.Tale = (() => {
   // Heard once each, in this order; `if`, `unless` as a talk's choice's,
   // `set` when the last line is heard.
   const WENNA = ["keeper-inn", "Wenna"], JOSS = ["keeper-inn-barkeep", "Joss"], ODO = ["keeper-inn-porter", "Odo"], MARTA = ["keeper-inn-cook", "Marta"], LINNET = ["keeper-inn-singer", "Linnet"], HASK = ["keeper-inn-sergeant", "Hask"];
+  const RUSK = ["keeper-inn-rusk", "Rusk"], MAREN = ["keeper-inn-maren", "Maren"], TECK = ["keeper-inn-teck", "Teck"], ALDIS = ["keeper-inn-widow", "Aldis"], PELL = ["keeper-inn-potboy", "Pell"];
+  const CARD1 = ["card1", "A man with cards"], CARD2 = ["card2", "The woman beside him"];
   const DICE1 = ["dice1", "A dicer"], DICE2 = ["dice2", "Another"], CARTER = ["long4", "A carter"];
   const HEARD = [
+    { id: "wardens", who: [WENNA, JOSS], if: "cellarHaskDay", lines: [[0, "Forty crates. Up my stair, through my kitchen."], [1, "I was going to tell you."], [0, "You were going to buy my house, Joss, with a room full of dead men's boots under it."], [1, "... I was going to tell you."]] },
+    { id: "cupful", who: [HASK, CARTER], if: "cellarHaskDay", lines: [[1, "They'll make you a captain."], [0, "They've made me a statement. Nine pages."], [1, "And the ones down there?"], [0, "Gone up the drain like water. It was a drain."]] },
+    { id: "wetfeet", who: [CARD1, CARD2], if: "cellarQuietDay", lines: [[0, "That's the one from upstairs. Don't cover your cards, they won't look."], [1, "I'm not covering. I'm folding."], [0, "On that hand?"], [1, "It's a stranger's luck. I'd rather lose to you."]] },
+    { id: "shortcrate", who: [RUSK, TECK], if: "ringStolenDay", lines: [[1, "It was there when I counted."], [0, "And then it wasn't. So it goes on the page."], [1, "Whose page?"], [0, "Whose cellar is it?"]] },
+    { id: "onepot", who: [WENNA, MARTA], if: "pellGoneDay", lines: [[1, "He's left the pots soaking. He never soaks them."], [0, "He'll be back by supper."], [1, "He's taken the whole rope, Wenna. He only had half."], [0, "... By supper."]] },
+    { id: "twoloaves", who: [WENNA, MARTA], if: "ringTrueDay", lines: [[1, "That's two loaves you've got there."], [0, "I can count."], [1, "She'll never look on the ninth step. Nobody told her."], [0, "I told her."]] },
+    { id: "thetab", who: [WENNA, JOSS], if: "ringAldisDay", unless: "ringTrueDay", lines: [[1, "She came round my side of the bar and asked for the cloth."], [0, "And you gave it her."], [1, "She only did the numbers. She left his name for me to do."], [0, "Have you?"], [1, "It's a good board. It's not in anybody's way."]] },
+    { id: "freeman", who: [WENNA, JOSS], if: "ringJossDay", lines: [[1, "I've cleared something. A debt. I'll be a better barman for it."], [0, "You've been whistling."], [1, "Have I?"], [0, "She was in the room, Joss."]] },
+    { id: "ringfinger", who: [RUSK, CARTER], if: "ringJossDay", lines: [[1, "That's a wedding ring."], [0, "It's a ring."], [1, "It doesn't fit you."], [0, "It'll stretch, or I'll shrink."]] },
+    { id: "rota", who: [RUSK, TECK], unless: ["cellarHaskDay", "ringJossDay", "pellGoneDay", "pellSpared"], set: "innPell", lines: [[1, "He's quick, the pot-boy. He's been past the second landing on his own and come back."], [0, "How heavy?"], [1, "Nothing. Wet, he's nothing."], [0, "Then he goes first. Say it's an honour."]] },
+    { id: "boots", who: [CARD1, CARD2], lines: [[1, "Those are good boots, third from the end."], [0, "They're good boots. They're a nine."], [1, "I'm a nine."], [0, "Then you want to be careful, don't you."]] },
+    { id: "singing", who: [CARD1, CARD2], lines: [[0, "You can hear her through the boards. Verse forty."], [1, "Which one's that?"], [0, "Fellow with the ring. She always does it quiet."], [1, "Not quiet enough. Your card."]] },
+    { id: "third", who: [MAREN, CARD1], lines: [[1, "Come and play, Maren."], [0, "I can't hold a hand of cards."], [1, "You can hold half of one."], [0, "That's what I get dealt, thanks."]] },
     { id: "carriage", who: [HASK, CARTER], if: "sevenSoldDay", lines: [[1, "They blocked the lane, that carriage. Four horses. For the yard door!"], [0, "Papers were in order."], [1, "She'd no shoes on."], [0, "I said they were in order."]] },
     { id: "stripped", who: [WENNA, ODO], if: "sevenSoldDay", lines: [[1, "Shall I take the second plate off the shelf?"], [0, "Leave it."], [1, "Only it's one over, now. When I count."], [0, "Then count it, Odo."]] },
     { id: "breakfast", who: [WENNA, JOSS], if: "sevenNamedDay", lines: [[1, "She's asked what it costs. A window seat."], [0, "What did you tell her?"], [1, "I said I'd ask."], [0, "Tell her thirty-one years. Tell her it's paid."]] },
@@ -119,5 +159,10 @@ window.Tale = (() => {
     const [w, text] = H.now.lines[H.k];
     return { name: H.now.who[w][1], text };
   }
-  return { THINGS, HEARD, SEVENTH, thing, locked, knock, dawn, create, hear };
+  // (the shops, each in its own file) more things to look at, and more to
+  // overhear, as THINGS and HEARD are; what one house's `turns` need settled
+  // at dawn: { flag: the flag its morning sets }
+  const DAWNS = {};
+  function add({ things = [], heard = [], dawns = {} }) { THINGS.push(...things); HEARD.push(...heard); Object.assign(DAWNS, dawns); }
+  return { add, THINGS, HEARD, SEVENTH, CELLAR, thing, locked, knock, been, dawn, create, hear };
 })();

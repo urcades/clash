@@ -102,7 +102,7 @@ window.Town = (() => {
   }
 
   function create(anchors, seed, hour = 12, flags = null) {
-    const P = plan(anchors), inn = window.Inn ? window.Inn.create(anchors, hour, flags) : [];
+    const P = plan(anchors), inn = window.House ? window.House.create(anchors, hour, flags) : [];
     if (!P) return null;
     const R = rng(seed || 1), folk = [];
     const add = (f) => folk.push({
@@ -112,7 +112,7 @@ window.Town = (() => {
       dye: DYES[Math.floor(R() * DYES.length)], trim: DYES[Math.floor(R() * DYES.length)],
       pace: PACE[0] + R() * (PACE[1] - PACE[0]), ...f,
     });
-    // (the inn's own people, inn.js, are not keepers standing still)
+    // (the inn's and the shops' own people, house.js, are not keepers standing still)
     for (const k of P.keepers) if (!inn.some((f) => f.name === k.name)) add({ kind: "keeper", name: k.name, x: k.x, z: k.z, yaw: k.yaw, base: k.yaw, ...(KEEPER_LOOKS[k.name] || {}) });
     // a browser per shop, two in the biggest (the Hall)
     const shops = P.shops.slice().sort((a, b) => b.length - a.length);
@@ -207,7 +207,7 @@ window.Town = (() => {
         else { face(f, want, dt); f.look *= Math.max(0, 1 - dt * 3); }
         continue;
       }
-      if (f.kind === "inn") { window.Inn.step(f, dt, T.hour, blocked(T, f, player, false), T.taken, T.flags); continue; }
+      if (f.kind === "inn") { window.House.step(f, dt, T.hour, blocked(T, f, player, false), T.taken, T.flags); continue; }
       if (f.kind === "street") { window.Street.step(T, f, dt, player, WALK); continue; }
       f.wait -= dt;
       if (f.kind === "keeper") {

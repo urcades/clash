@@ -632,8 +632,8 @@ mod tests {
         assert_eq!(rounds(gun).len(), mag, "the rifle's spares went to the rig");
         let shot: Vec<_> = rounds(gun).into_iter().take(3).map(|(_, id)| id).collect();
         db.write(|tx| { for id in &shot { tx.items.remove(id)?; } Ok(()) }).unwrap();
-        crate::gun::reload_start(&db, crate::bodies::PLAYER, 100_000).unwrap();
-        crate::gun::reload_done(&db, crate::bodies::PLAYER, 200_000).unwrap();
+        crate::gun::reload_start(&db, crate::bodies::PLAYER, None, 100_000).unwrap();
+        crate::gun::reload_done(&db, crate::bodies::PLAYER, None, 200_000).unwrap();
         assert_eq!(rounds(gun).len(), mag, "a full magazine in");
         let left: Vec<usize> = rig(crate::bodies::PLAYER).iter().map(|(_, id, _)| rounds(*id).len()).collect();
         assert_eq!(left.iter().filter(|&&n| n == mag - 3).count(), 1, "the old one back in its pouch: {left:?}");
