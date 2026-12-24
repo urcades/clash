@@ -213,6 +213,17 @@ const HOUSES = [
       { x0: 14.7, x1: 31.4, y0: 0.17, y1: 18, z0: 194.6, z1: 196.2 },
     ],
   },
+  // the buyer's (tools/tower-buyer.py): its house and the narrow one beside
+  // it, the stalls and awnings on the square before them, the yard behind
+  {
+    service: "The buyer",
+    clear: [
+      { x0: -27.5, x1: -16.5, y0: 0, y1: 60, z0: 207.8, z1: 222.05 },
+      { x0: -16.5, x1: -14.6, y0: 0.17, y1: 60, z0: 207.8, z1: 222.05 },
+      { x0: -27.5, x1: -14.6, y0: 4.6, y1: 60, z0: 222.05, z1: 223 },
+      { x0: -33.7, x1: -27.5, y0: 0.17, y1: 60, z0: 214.8, z1: 222.05 },
+    ],
+  },
 ];
 const ownHouse = (name) => HOUSES.some((h) => h.service === name);
 const inHouse = (x, z) => HOUSES.some((h) => h.clear.some((v) => x > v.x0 && x < v.x1 && z - TZ > v.z0 && z - TZ < v.z1));
