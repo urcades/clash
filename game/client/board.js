@@ -55,7 +55,7 @@ window.Board = (() => {
       if (s[5] !== "sit" && s[5] !== "stool" && s[5] !== "lie") continue;
       if (Math.abs(s[2] - p[1]) > 0.7 || taken.has(key)) continue;
       const d = Math.hypot(s[1] - p[0], s[3] - p[2]);
-      if (d <= reach + (s[5] === "lie" ? 0.6 : 0) && (!best || d < best.d)) best = { key, d, x: s[1], y: s[2], z: s[3], yaw: s[4], pose: s[5] };
+      if (d <= reach + (s[5] === "lie" ? 0.6 : 0) && (!best || d < best.d)) best = { key, d, x: s[1], y: s[2], z: s[3], yaw: s[4], pose: s[5], rise: s[6] };
     }
     return best;
   }

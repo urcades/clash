@@ -54,6 +54,7 @@ window.Tale = (() => {
     if (flags.sevenKept) flags.sevenKeptDay = true;
     if (flags.pageWenna) flags.pageWennaDay = true;
     if (flags.pageCorvin) flags.pageCorvinDay = true;
+    for (const k of Object.keys(DAWNS)) if (flags[k]) flags[DAWNS[k]] = true;
     flags.innKeysBack = !!flags.innKeys;
     flags.innKeys = flags.innPlate = flags.sevenLet = false;
     return true;
@@ -119,5 +120,10 @@ window.Tale = (() => {
     const [w, text] = H.now.lines[H.k];
     return { name: H.now.who[w][1], text };
   }
-  return { THINGS, HEARD, SEVENTH, thing, locked, knock, dawn, create, hear };
+  // (the shops, each in its own file) more things to look at, and more to
+  // overhear, as THINGS and HEARD are; what one house's `turns` need settled
+  // at dawn: { flag: the flag its morning sets }
+  const DAWNS = {};
+  function add({ things = [], heard = [], dawns = {} }) { THINGS.push(...things); HEARD.push(...heard); Object.assign(DAWNS, dawns); }
+  return { add, THINGS, HEARD, SEVENTH, thing, locked, knock, dawn, create, hear };
 })();

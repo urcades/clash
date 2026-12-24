@@ -94,7 +94,7 @@ def light(kind, x, y, z, yaw=0):
 SOFT = {"water", "leaf"}
 SHOWN = {"glass", "lit", "timber", "iron", "lamp", "cloth", "gold", "statue", "bronze", "dark", "copper"}
 names, rows, anchors = [], [], {}
-for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn"):
+for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer"):
     for line in open(os.path.join(MODELS, f + ".txt")):
         if line.startswith("box "):
             w = line.split()
