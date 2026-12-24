@@ -194,6 +194,11 @@ carve({ x0: -35.6, x1: -33.7, y0: 0, y1: 1.9, z0: 204.55 + TZ, z1: 206.45 + TZ }
 // name in the diorama and the volumes cleared for it (game metres); what the
 // diorama put in its room (keeper, browser, lamps) goes with it
 const HOUSES = [
+  { service: "The healer", clear: [ // tools/tower-healer.py: its house and the next, behind the gate house's wall and up to the brick one's
+    { x0: 5, x1: 21, y0: 0, y1: 60, z0: 152.1, z1: 166.1 },
+    { x0: 5, x1: 21, y0: 0.17, y1: 60, z0: 166.1, z1: 167.8 }, // (its front, sign and balcony over the quay)
+    { x0: 5, x1: 21, y0: 4.6, y1: 60, z0: 151.3, z1: 152.1 },
+  ] },
   // the house over the quay, and its forge hall on the open ground behind (tools/tower-smithy.py);
   // the last: the hall's cellar, dug through the setts
   { service: "The smith", clear: [{ x0: 31.6, x1: 38.6, y0: 0, y1: 60, z0: 196.2, z1: 208.25 }, { x0: 29.4, x1: 38.6, y0: 0, y1: 60, z0: 208.2, z1: 220 }, { x0: 31.4, x1: 38.62, y0: 0.17, y1: 60, z0: 195, z1: 196.2 }, { x0: 29.6, x1: 38.0, y0: -3.4, y1: 0, z0: 210.3, z1: 219.6 }] },

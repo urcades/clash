@@ -872,6 +872,8 @@ const duelMain = (DM) => {
     talkFlags.mindShaken = Nerve.state(nerve, now) !== "level";
     talkFlags.mindHollow = t.hollow; talkFlags.mindCruel = t.cruel; talkFlags.mindHungry = t.cruel && t.hollow;
     talkFlags.mindRuthless = t.ruthless; talkFlags.mindKind = t.kind;
+    talkFlags.bodyDown = !Down.allows(downOf(PLAYER).state, "stand");
+    talkFlags.bodyHurt = (bloodOf.get(PLAYER) || { pm: 1000 }).pm < 985 || woundList().some((w) => w.body === PLAYER && w.drain > 0); // (what the healer sews)
     return Nerve.bearing(nerve, now);
   }
   const NERVE_EYE = 1.6, NERVE_CONE = Math.cos(55 * DEG);
@@ -934,6 +936,7 @@ const duelMain = (DM) => {
   function talkGo(what) {
     const [kind, which] = what.split(" ");
     if (kind === "match") openMatchKits(which === "guns");
+    if (kind === "carried") carriedToBed();
   }
   // (the outfitter's glass) part of the player's look changed: kept by this
   // browser as the new-game screen's is, and told to the server
@@ -1008,7 +1011,8 @@ const duelMain = (DM) => {
       swapTarget = null; putOffer = null; swapOffer = null;
       return true;
     }
-    if (!town || fp.locked || !Down.allows(downOf(PLAYER).state, "stand")) return false;
+    const helpless = !Down.allows(downOf(PLAYER).state, "stand");
+    if (!town || fp.locked || (helpless && !(House.at(player.p) && House.at(player.p).id === "healer"))) return false; // (at the healer's they'll talk to you on the floor)
     const near = Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE, player.p[1]);
     if (!near || (rackTarget && rackTarget.d <= near.d)) return false;
     const key = Talk.scriptFor(near.f), talk = key && Talk.start(key, nerveBearing(), talkFlags); // (nerve: the folk read your face)
@@ -1053,7 +1057,7 @@ const duelMain = (DM) => {
   // to stay a night") Bed and board (Board): a dish ordered in a talk is
   // carried in the left hand and eaten a bite at a time with E, better
   // sitting; E takes a free seat (a house's SPOTS, the townsfolk's own), moving
-  // gets up; with a bed taken for the night (talkFlags.innBed, innBunk) E
+  // gets up; with a bed taken for the night (talkFlags.innBed, innBunk, healerCot) E
   // lies down in it and the night goes by. The server is told of a
   // finished dish and a night slept (`board`).
   const board = Board.create(), BOARD_REACH = 1.15, MORNING = 6.6;
@@ -1069,6 +1073,18 @@ const duelMain = (DM) => {
     board.seat = null; board.nightAt = null; board.woken = false;
     if (nightShade) nightShade.style.opacity = "0";
     if (town) town.T.taken = null;
+  }
+  // (the healer's: come in on your elbows, you are picked up and put in her
+  // cot, and it is morning) You get up beside it.
+  function carriedToBed() {
+    const H = House.all.find((h) => h.id === "healer"), k = H.beds.healerCot, s = H.SPOTS[k];
+    board.from = [s[1] - 0.85, s[2], s[3] - 0.95];
+    board.seat = { key: k, x: s[1], y: s[2], z: s[3], yaw: s[4], pose: s[5], rise: s[6] };
+    board.dish = null; board.u = 1; board.nightAt = performance.now(); board.woken = false;
+    talkFlags.healerCot = true;
+    player.p = [s[1], s[2], s[3]]; player.prev = player.p.slice(); player.v = [0, 0, 0];
+    town.T.taken = { house: H, spot: k };
+    input.yaw = s[4]; input.pitch = 0.9;
   }
   // the seat's hold on the player, each frame after its move: kept there, until it moves off
   function seatFrame(now, frameMs) {
@@ -1086,15 +1102,15 @@ const duelMain = (DM) => {
     nightShade.style.opacity = n.black.toFixed(3);
     if (n.woken && !board.woken) {
       board.woken = true;
-      const what = talkFlags.innBed ? "bed" : "bunk";
+      const what = talkFlags.healerCot && House.at(player.p) && House.at(player.p).id === "healer" ? "cot" : talkFlags.innBed ? "bed" : "bunk";
       lightState.hour = lightState.target = MORNING;
       Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
       if (net) net.send(hourLine(MORNING));
       dollQueue.push({ line: `board ${PLAYER} ${what}`, at: now });
-      Nerve.calm(nerve, what === "bed" ? 0.9 : 0.6, Date.now()); nerveBearing(); nerveSave(0, true);
+      Nerve.calm(nerve, what === "bunk" ? 0.6 : 0.9, Date.now()); nerveBearing(); nerveSave(0, true);
       board.merry = 0;
-      talkFlags.innBed = talkFlags.innBunk = talkFlags.innRoom = false;
-      boardSay("board", what === "bed" ? "Morning. Someone has been in and lit the candle. You feel mended." : "Morning. Somebody did snore. You feel better for it anyway.");
+      if (what === "cot") talkFlags.healerCot = false; else talkFlags.innBed = talkFlags.innBunk = talkFlags.innRoom = false;
+      boardSay("board", what === "cot" ? "Morning. Somebody is turning a page. Everything that was open is shut, and it itches." : what === "bed" ? "Morning. Someone has been in and lit the candle. You feel mended." : "Morning. Somebody did snore. You feel better for it anyway.");
     }
     if (n.over) getUp();
   }
@@ -1133,7 +1149,7 @@ const duelMain = (DM) => {
     if (got !== "last") return true;
     board.dish = null;
     dollQueue.push({ line: `board ${PLAYER} ${kind}`, at: now });
-    if (kind === "ale") { Board.drank(board, now); Nerve.calm(nerve, 0.35, Date.now()); } else Nerve.calm(nerve, board.seat ? 0.25 : 0.1, Date.now());
+    if (kind === "ale") { Board.drank(board, now); Nerve.calm(nerve, 0.35, Date.now()); } else if (kind === "tea") Nerve.calm(nerve, 0.4, Date.now()); else Nerve.calm(nerve, board.seat ? 0.25 : 0.1, Date.now());
     nerveSave(0, true);
     boardSay("board", d.says);
     return true;
@@ -1184,16 +1200,21 @@ const duelMain = (DM) => {
     return mine.some((r) => r.weapon === PARCEL_ITEM) || [0, 1].some((h) => { const x = holds && holds.get(`${PLAYER}:${h}`); return !!x && x.weapon === PARCEL_ITEM; });
   };
   let parcelSent = -Infinity;
-  function parcelFrame(dt, rackTarget) {
-    if (!town || fp.locked || talking) return false;
+  // The parcel in reach where it lies: { id, d, at }, or null.
+  function parcelNear() {
     let best = null;
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.item !== PARCEL_ITEM || piece.placed === false) continue;
       const at = piece.sim ? piece.sim.c : piece.at;
       if (!at) continue;
       const d = Math.hypot(at[0] - player.p[0], at[2] - player.p[2]);
-      if (d <= Talk.PARCEL.reach && Math.abs(at[1] - player.p[1]) <= 1.2 && (!best || d < best.d)) best = { id: piece.id, d };
+      if (d <= Talk.PARCEL.reach && Math.abs(at[1] - player.p[1]) <= 1.2 && (!best || d < best.d)) best = { id: piece.id, d, at };
     }
+    return best;
+  }
+  function parcelFrame(dt, rackTarget) {
+    if (!town || fp.locked || talking) return false;
+    const best = parcelNear();
     if (!best || (rackTarget && rackTarget.d <= best.d)) return false;
     swapTarget = null; putOffer = null;
     if (!talkFlags.parcelAsked) { swapOffer = { text: "a parcel in sackcloth, tied with red twine: not yours", take: false }; return true; }
@@ -12396,6 +12417,10 @@ const duelMain = (DM) => {
     if (fp.locked || !Down.allows(downOf(PLAYER).state, "stand") || !Rack.allowed(input.panel, !!fp.swing, !!net && net.connected())) return false;
     const offer = mechOffer();
     if (!offer || (rackTarget && rackTarget.d <= offer.d)) return false;
+    // (the errand's parcel lies by the healer's front door: whichever of the two you face more)
+    const parcel = town && talkFlags.parcelAsked && offer.at ? parcelNear() : null;
+    const turned = (x, z) => Math.abs(wrap(Math.atan2(player.p[0] - x, player.p[2] - z) - bodyYaw()));
+    if (parcel && turned(parcel.at[0], parcel.at[2]) < turned(offer.at[0], offer.at[1])) return false;
     // (one of the townsfolk faced, and the door not: a word with them, not the door)
     if (town && offer.at && Math.abs(wrap(Math.atan2(player.p[0] - offer.at[0], player.p[2] - offer.at[1]) - bodyYaw())) > 0.5
       && Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, 0.5, player.p[1])) return false;
