@@ -279,7 +279,7 @@ pub fn death_line(dead: &str, killer: Option<&str>, death: &Death, last: Option<
 /// first blow to its death, and each blow's part in order (`^` after a part
 /// whose blow freed it). Kill times are read from these lines.
 fn anatomy_line(id: BodyId, death: &Death, harms: &[Harm], life_ms: u64) -> String {
-    let name = |p: crate::schema::PartIx| crate::anatomy::PARTS.get(usize::from(p)).map_or("-", |p| p.id);
+    let name = |p: crate::schema::PartIx| crate::anatomy::name_of(p);
     let cause = match death.cause {
         Cause::Head => "head",
         Cause::Brain => "brain",

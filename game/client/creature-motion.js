@@ -157,8 +157,9 @@
     };
 
     // --- a pose. `move`: "still", "stand", "walk" or an attack's name; `t`
-    // seconds into it; `far`: how far off the point it walks round is
-    this.pose = (move, t, far = 0) => {
+    // seconds into it; `far`: how far off the point it walks round is;
+    // `sink`: how far its trunk hangs below its stance (metres)
+    this.pose = (move, t, far = 0, sink = 0) => {
       missed.length = 0;
       const M = new Array(P.length);
       if (move === "still") return P.map(() => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
@@ -192,7 +193,7 @@
       const [bx, by0, bz, rx, ry, rz] = got("body") || [0, 0, 0, 0, 0, 0];
       const bob = go ? (two ? Math.cos(TAU * 2 * (f0 - walk.down / 2 - feet[0].phase)) * 0.016 * legLong : Math.cos(TAU * 2 * f0) * 0.012 * legLong) : 0;
       const reach = go ? walk.v * walk.T * walk.down / 2 : 0, low = go ? (two ? legLong * 1.01 - Math.sqrt(Math.max(0.01, legLong ** 2 - reach ** 2)) * 1.0 + 0.02 * legLong : 0.07 * legLong) : 0;
-      const sway = two ? 0.32 : 0.16, off = [bx + shift[0] * sway, by0 + bob - low + breath * 0.004 * legLong * (act ? 0 : 1), bz + (go && !two ? shift[2] * 0.12 : 0)];
+      const sway = two ? 0.32 : 0.16, off = [bx + shift[0] * sway, by0 + bob - low - sink + breath * 0.004 * legLong * (act ? 0 : 1), bz + (go && !two ? shift[2] * 0.12 : 0)];
       const yaw = go && two ? lead * 5.5 : go ? Math.sin(TAU * f0) * (walk.side ? 1.2 : 2.6) : 0;
       const T0 = euler([rx + (go && two ? 2.5 : 0) + (go && !two ? Math.sin(TAU * 2 * f0 + 1) * 1.1 : 0), ry + yaw, rz + (go ? (two ? -shift[0] / legLong * 9 : Math.sin(TAU * f0 + 0.8) * 1.7) : 0)]);
       M[0] = about(T0, J[0], add(J[0], off));

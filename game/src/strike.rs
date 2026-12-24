@@ -13,7 +13,10 @@ mod fragment_armour;
 mod fragment_debris;
 mod fragment_rules;
 
-use crate::anatomy::{HEAD, PARTS, TORSO, body_pivot};
+#[cfg(test)]
+use crate::anatomy::body_pivot;
+use crate::anatomy::{HEAD, TORSO, nerved, parent_of};
+use crate::plan::{MAN_PARTS, PART_IDS};
 use crate::clash::{self, Clash, State, WeaponState};
 use crate::pose::{self, Placed, Pose};
 use crate::schema::{
@@ -22,7 +25,9 @@ use crate::schema::{
     VoxelState, Weapon, Wound, Zone, eye_of,
 };
 use crate::sever::{self, Anchor};
-use crate::voxels::{VOXEL_MM, cell_of};
+use crate::voxels::VOXEL_MM;
+#[cfg(test)]
+use crate::voxels::cell_of;
 use crate::{bodies, breaks, caps, guard, paint, parry, rig, tuning, wield, wounds};
 
 /// The six face neighbours of a cell, as steps.
@@ -41,7 +46,7 @@ pub fn body_cells(
     r: &ArenaRead<'_>,
     body: BodyId,
 ) -> fold3::Result<Vec<(VoxelKey, VoxelRow, [i32; 3])>> {
-    let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
+    let origins = crate::anatomy::origins();
     let lo = VoxelKey {
         body,
         part: 0,
@@ -51,16 +56,17 @@ pub fn body_cells(
     };
     let hi = VoxelKey {
         body,
-        part: (PARTS.len() - 1) as PartIx,
+        part: PartIx::MAX,
         x: i16::MAX,
         y: i16::MAX,
         z: i16::MAX,
     };
     r.voxels
         .range(lo..=hi)
+        .filter(|row| row.as_ref().map_or(true, |(key, _)| origins[usize::from(key.part)].is_some()))
         .map(|row| {
             let (key, row) = row?;
-            let o = origins[key.part as usize];
+            let o = origins[usize::from(key.part)].expect("filtered");
             let cell = [
                 o[0] + i32::from(key.x),
                 o[1] + i32::from(key.y),
@@ -84,7 +90,7 @@ fn find_voxel<'a>(bodies: &'a [PlacedBody], key: &VoxelKey) -> Option<&'a Placed
 // pose::place_with already read the exact body_cells range from this
 // transaction. Use rest cells for connectivity even when the pose is bent.
 fn surviving_cells(placed: &[Placed], effects: &FxMap<&VoxelKey, Effect>) -> Vec<sever::Cell> {
-    let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
+    let origins = crate::anatomy::origins();
     let mut cells = Vec::with_capacity(placed.len());
     // Most fragments affect only a few of the thousands of cells. Put
     // those effects in placement order instead of hashing every voxel.
@@ -108,7 +114,7 @@ fn surviving_cells(placed: &[Placed], effects: &FxMap<&VoxelKey, Effect>) -> Vec
             },
             None => p.row.clone(),
         };
-        let o = origins[usize::from(p.key.part)];
+        let o = origins[usize::from(p.key.part)].expect("a placed voxel's part is one");
         let at = [o[0] + i32::from(p.key.x), o[1] + i32::from(p.key.y), o[2] + i32::from(p.key.z)];
         cells.push(sever::Cell { key: p.key.clone(), row, at });
     }
@@ -131,7 +137,7 @@ fn surviving_positions(placed: &[Placed], cells: &[sever::Cell]) -> Vec<[f32; 3]
 // both projections and preserve the original order at overlapping joints.
 #[derive(Default)]
 struct KeptTissue {
-    per_part: [usize; 16],
+    per_part: PerPart,
     lungs: [i64; 2],
     signal: Vec<(VoxelKey, VoxelRow, [i32; 3])>,
     skeletal: Vec<(VoxelKey, VoxelRow)>,
@@ -139,7 +145,7 @@ struct KeptTissue {
 
 impl KeptTissue {
     fn collect(cells: &[sever::Cell], kept: &[usize], through: Option<Tissue>) -> Self {
-        let mut out = Self::default();
+        let mut out = Self { per_part: vec![0; PART_IDS], ..Self::default() };
         for &i in kept {
             let c = &cells[i];
             let n = &mut out.per_part[usize::from(c.key.part)];
@@ -162,6 +168,13 @@ impl KeptTissue {
     }
 }
 
+/// A count for every part a body can have, by its number.
+type PerPart = Vec<usize>;
+
+/// Which parts have signal, by number: a man's 16, or (a body with a part
+/// past them) every number there is.
+pub type Signal = Vec<bool>;
+
 /// Which parts still have signal, in `PARTS` order.
 ///
 /// The signal floods from every intact Brain voxel through face-adjacent
@@ -169,7 +182,7 @@ impl KeptTissue {
 /// nerve (`Part::nerve`) has signal when one of its Nerve voxels was
 /// reached; a part without nerve takes its rig parent's signal. A part
 /// with no voxel in `cells` has none.
-pub fn signal_of(cells: &[(VoxelKey, VoxelRow, [i32; 3])]) -> [bool; 16] {
+pub fn signal_of(cells: &[(VoxelKey, VoxelRow, [i32; 3])]) -> Signal {
     signal_through(cells, Tissue::Nerve)
 }
 
@@ -179,7 +192,7 @@ pub fn signal_of(cells: &[(VoxelKey, VoxelRow, [i32; 3])]) -> [bool; 16] {
 /// its `through` voxels was reached; for Nerve a part without nerve
 /// (`Part::nerve`) takes its rig parent's, as before; for Bone every part
 /// holds bone at spawn (`voxels::skeleton`), so each answers for itself.
-pub fn signal_through(cells: &[(VoxelKey, VoxelRow, [i32; 3])], through: Tissue) -> [bool; 16] {
+pub fn signal_through(cells: &[(VoxelKey, VoxelRow, [i32; 3])], through: Tissue) -> Signal {
     let conducts = |v: &VoxelRow| {
         v.state == VoxelState::Intact && (v.tissue == through || v.tissue == Tissue::Brain)
     };
@@ -218,7 +231,7 @@ pub fn signal_through(cells: &[(VoxelKey, VoxelRow, [i32; 3])], through: Tissue)
         }
     }
 
-    let mut own = [false; 16];
+    let mut own = [false; PART_IDS];
     for (i, (k, v, _)) in cells.iter().enumerate() {
         if reached[i] && v.tissue == through {
             if let Some(s) = own.get_mut(k.part as usize) {
@@ -226,29 +239,34 @@ pub fn signal_through(cells: &[(VoxelKey, VoxelRow, [i32; 3])], through: Tissue)
             }
         }
     }
-    let mut present = [false; 16];
+    let mut present = [false; PART_IDS];
     for (k, _, _) in cells {
         if let Some(p) = present.get_mut(k.part as usize) {
             *p = true;
         }
     }
-    std::array::from_fn(|ix| {
-        let mut p = ix;
-        while through == Tissue::Nerve && !PARTS[p].nerve {
-            p = PARTS[p].rig_parent.expect("the rig root holds nerve") as usize;
+    let all = if present[MAN_PARTS..].contains(&true) { PART_IDS } else { MAN_PARTS };
+    (0..all).map(|ix| {
+        if !present[ix] {
+            return false;
         }
-        present[ix] && own[p]
-    })
+        let mut p = ix;
+        while through == Tissue::Nerve && !nerved(p as PartIx) {
+            p = parent_of(p as PartIx).expect("the rig root holds nerve") as usize;
+        }
+        own[p]
+    }).collect()
 }
 
-/// Store a body's signal, one row per part.
+/// Store a body's signal, one row for each part its kind has (none where
+/// `signal` does not reach that far).
 pub fn write_signal(
     tx: &mut ArenaWrite<'_>,
     body: BodyId,
-    signal: [bool; 16],
+    signal: Signal,
 ) -> fold3::Result<()> {
-    for (ix, s) in signal.into_iter().enumerate() {
-        tx.signal.upsert((body, ix as PartIx), s)?;
+    for part in crate::plan::parts_of(crate::creature::row_in(tx, body)?.kind) {
+        tx.signal.upsert((body, part), signal.get(usize::from(part)).copied().unwrap_or(false))?;
     }
     Ok(())
 }
@@ -3441,6 +3459,14 @@ fn apply_inner(
             if piece.as_ref().is_some_and(|p| p.kind == Kind::Item) {
                 return refuse(format!("body {} is an item and cannot be struck", t.body));
             }
+            // (a creature made from a file is posed by its own joints, and a
+            // man's body by a man's: `plan.rs`)
+            let own = crate::plan::own(crate::creature::of(&r, t.body)?);
+            if let Placement::Posed(pose) | Placement::Folded(_, pose) = &t.at
+                && pose.plan != own
+            {
+                return refuse(format!("body {} is not of kind {}", t.body, pose.plan));
+            }
             match (&t.at, piece) {
                 (Placement::Posed(pose), None) => {
                     if !r.bodies.contains(&t.body)? {
@@ -3460,7 +3486,7 @@ fn apply_inner(
                         Origin {
                             frozen: pose.ints(),
                             at: STILL,
-                            anchor: Anchor::Part(TORSO),
+                            anchor: Anchor::Part(crate::plan::of_kind(own).map_or(TORSO, |p| p.first)),
                         },
                     ));
                 }
@@ -4587,7 +4613,7 @@ fn apply_inner(
         knock_off(tx, &torn, &heavy, now_ms)?;
         let mut pieces = Vec::new();
         // per struck body, how many voxels of each part it keeps
-        let mut kept_parts: HashMap<BodyId, [usize; 16]> = HashMap::new();
+        let mut kept_parts: HashMap<BodyId, PerPart> = HashMap::new();
         // per struck body, the most head voxels any one piece made from it
         // in this strike holds
         let mut head_off: HashMap<BodyId, usize> = HashMap::new();
@@ -7839,7 +7865,7 @@ impl Freed<'_> {
             let id = bodies::new_body(tx)?;
             // (a piece keeps the figures of what it was cut from)
             crate::build::write(tx, id, &figures)?;
-            let mut count = [0u32; 16];
+            let mut count = [0u32; PART_IDS];
             let mut keys = Vec::with_capacity(group.len());
             for &i in group {
                 let c = &cells[i];
@@ -8062,11 +8088,11 @@ impl Cut<'_> {
         // and opens contact wounds below. It needs no new drains between
         // each pair of detached pieces.
         if faces && !split.free.is_empty() {
-            let origins: [[i32; 3]; 16] = std::array::from_fn(|ix| cell_of(body_pivot(ix as PartIx)));
+            let origins = crate::anatomy::origins();
             let emptied: HashSet<[i32; 3]> = opened
                 .iter()
                 .filter_map(|(k, _, _)| {
-                    let o = origins.get(k.part as usize)?;
+                    let o = origins[usize::from(k.part)]?;
                     Some([
                         o[0] + i32::from(k.x),
                         o[1] + i32::from(k.y),
@@ -8399,7 +8425,7 @@ fn release(
     tx: &mut ArenaWrite<'_>,
     req: &Request,
     made: &[(BodyId, Vec<VoxelKey>)],
-    kept: &HashMap<BodyId, [usize; 16]>,
+    kept: &HashMap<BodyId, PerPart>,
     now_ms: u64,
 ) -> fold3::Result<Vec<BodyId>> {
     use crate::anatomy::{LEFT_HAND, RIGHT_HAND};
@@ -9410,7 +9436,7 @@ mod tests {
         assert!(signal_rows(&db, CLONE).is_empty());
 
         // a respawn restores lost signal
-        db.write(|tx| write_signal(tx, PLAYER, [false; 16]))
+        db.write(|tx| write_signal(tx, PLAYER, vec![false; 16]))
             .unwrap();
         assert_eq!(signal_rows(&db, PLAYER), vec![false; 16]);
         bodies::spawn(&db, PLAYER, "player").unwrap();

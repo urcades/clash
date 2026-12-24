@@ -9,7 +9,6 @@
 //! It reads what the strike already worked out; it decides nothing.
 
 
-use crate::anatomy::PARTS;
 use crate::schema::{ArenaRead, Attack, BodyId, Tissue, VoxelKey, VoxelRow, Weapon};
 use crate::strike::{ArmourHit, Effect, Knobs, Outcome, Request, Worn};
 
@@ -107,7 +106,7 @@ fn tissue_name(t: Tissue) -> String {
 }
 
 fn part_name(part: u8) -> &'static str {
-    PARTS.get(usize::from(part)).map_or("?", |p| p.id)
+    crate::anatomy::name_of(part)
 }
 
 /// Counts in the order first seen, `skin 3, muscle 12`.
