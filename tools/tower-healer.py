@@ -742,7 +742,7 @@ for x in (9.2, 10.6):
         box("iron", x - 0.014, y + 0.06, cz - 0.004, x + 0.014, y + 0.1, cz + 0.004)
         y += 0.1
 for x, z in ((8.0, 160.6), (12.2, 159.4), (9.9, 157.0)):
-    lantern(x, C0 - 0.02, z, 2.75, x != 9.9)
+    lantern(x, C0 - 0.02, z, 2.75, x == 12.2)
 # those who wait: benches, a chair, a low table, the numbers on their nails
 bench(7.15, G, 161.45, 2.3)
 bench(6.05, G, 161.3, 0.9, "z")
