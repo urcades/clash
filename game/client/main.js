@@ -601,7 +601,7 @@ const duelMain = (DM) => {
   // come. `alarm` is the last violence done to one of them; `called` since
   // when the guards are out for you, `seenAt` when one last saw you.
   const harm = { asked: [], askAt: -Infinity, alarm: null, called: null, seenAt: -Infinity, offAt: -Infinity };
-  const HARM_ASK_MS = 300, HARM_LOST_MS = 40000, HARM_MEMORY_MS = 300000, HARM_SEE = 25;
+  const HARM_ASK_MS = 170, HARM_OFF_MS = 90, HARM_ASKS = 3, HARM_LOST_MS = 40000, HARM_MEMORY_MS = 300000, HARM_SEE = 25;
   const townFull = (f) => { const n = f.full !== undefined && npcs.get(f.full); return !!n && !!n.bones && cuttable.has(f.full) && !asDrawn(n); };
   // (street.js: one of the street's stays drawn as it was, with what it carries, until something happens to it)
   const asDrawn = (n) => !!n.town && n.town.f.kind === "street" && !n.town.guard && n.town.mode === "calm" && !n.town.hurt;
@@ -627,7 +627,7 @@ const duelMain = (DM) => {
   // the people whole and home again (R, a new life)
   function townAnew() {
     Object.assign(harm, { asked: [], alarm: null, called: null });
-    if (town) for (const f of town.T.folk) if (f.gone) { f.gone = false; f.away = false; }
+    if (town) for (const f of town.T.folk) if (f.gone) { f.gone = false; f.away = false; if (f.post) { [f.x, f.z] = f.post; } }
     townKeep.set("gone", []);
   }
   function townGone(f) {
@@ -686,7 +686,12 @@ const duelMain = (DM) => {
     for (const n of npcs.values()) {
       if (n.id === CLONE || n.town || n.kept || deaths.has(n.id)) continue;
       if (n.strayAt === undefined) n.strayAt = now;
-      if (now - n.strayAt > 3000 && now - harm.offAt > HARM_ASK_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; dropNpc(n.id); return; }
+      if (now - n.strayAt > 3000 && now - harm.offAt > HARM_OFF_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; dropNpc(n.id); return; }
+    }
+    // and any the server still has that this page let go (a line refused):
+    // they would take up its sixteen places, and nobody new could be made
+    if (!harm.asked.length && now - harm.offAt > 3000) for (const id of bodyKinds.keys()) {
+      if (id > CLONE && id <= MAX_FIGHTERS && !npcs.has(id) && !deaths.has(id) && net.send(`fighter-off ${id}`)) { harm.offAt = now; break; }
     }
     if (harm.asked.length && now - harm.asked[0].at > 10000) harm.asked.shift();
     // the guards: called off by your death, or when none has seen you a while
@@ -711,7 +716,7 @@ const duelMain = (DM) => {
       const p = n.state.pos;
       if (t.mode === "calm") { if (harm.called === null || !t.guard) continue; } else { t.f.x = p[0]; t.f.z = p[2]; t.f.yaw = n.state.yaw; t.f.speed = 0; if (t.f.kind === "street") t.f.y = p[1]; }
       const next = Harm.after(t, { far: Math.hypot(p[0] - player.p[0], p[2] - player.p[2]), seen: nerveSees(p), called: harm.called !== null, weak: n.f.locked || (bloodOf.get(n.id) ? bloodOf.get(n.id).pm : 1000) < 750, alarmAt, there: !!t.goal && Math.hypot(t.goal[0] - p[0], t.goal[1] - p[2]) < 0.6 }, now);
-      if (next === "gone") { if (now - harm.offAt > HARM_ASK_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; townGone(t.f); dropNpc(n.id); } } else if (next) {
+      if (next === "gone") { if (now - harm.offAt > HARM_OFF_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; townGone(t.f); dropNpc(n.id); } } else if (next) {
         Harm.go(t, next, now);
         n.router = Nav.router();
         if (next === "hunt") n.sensesPrime = true;
@@ -724,15 +729,17 @@ const duelMain = (DM) => {
       p: player.p, yaw: input.yaw, armed: held || !!fp.swing || !!playerGuard.up,
       aim: rangedUp() ? 0.12 : throwWinds.has(PLAYER) ? 0.4 : null,
     }, harm.alarm, harm.called !== null, now);
-    const full = T.folk.flatMap((f, i) => (f.full !== undefined ? [i] : []));
-    const ask = harm.asked.length ? undefined : want.find((i) => T.folk[i].full === undefined);
+    // (the dead are neither: they lie where they fell, laid down by corpsesFrame)
+    const full = T.folk.flatMap((f, i) => (f.full !== undefined && !deaths.has(f.full) ? [i] : []));
+    const ask = harm.asked.length >= HARM_ASKS ? undefined : want.find((i) => T.folk[i].full === undefined && !harm.asked.some((a) => a.i === i));
     const spare = full.filter((i) => !T.folk[i].busy && !T.folk[i].talk && !want.includes(i));
-    if (spare.length && now - harm.offAt > HARM_ASK_MS) {
+    if (spare.length && now - harm.offAt > HARM_OFF_MS) {
       const id = T.folk[spare[0]].full;
       if (net.send(`fighter-off ${id}`)) { harm.offAt = now; dropNpc(id); }
-    } else if (ask !== undefined && now - harm.askAt > HARM_ASK_MS && full.length < Harm.MOST && ask < town.made.length) {
+    }
+    if (ask !== undefined && now - harm.askAt > HARM_ASK_MS && npcs.size - 1 + harm.asked.length < Harm.ROOM && ask < town.made.length) {
       const f = T.folk[ask], look = { ...Groom.roll(f.seed, f.form), outfit: f.outfit, kit: f.kit, dye: f.dye, trim: f.trim };
-      const y = Place.groundAt(serverPlace, f.x, f.z, (f.kind === "street" ? f.y : 0.5) + 0.6) ?? 0;
+      const y = Place.groundAt(serverPlace, f.x, f.z, (f.kind === "street" ? f.y : (town.made[ask] && town.made[ask].y) ?? 0.5) + 0.6) ?? 0;
       if (net.send(["town", f.role === "guard" ? 1 : 0, f.form, Math.round(f.x * 1000), Math.round(y * 1000), Math.round(f.z * 1000), Math.round(f.yaw * 1000), Groom.encode(look)].join(" "))) { harm.askAt = now; harm.asked.push({ i: ask, f, at: now }); }
     }
   }
