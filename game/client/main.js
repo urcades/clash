@@ -647,6 +647,7 @@ const duelMain = (DM) => {
     Object.assign(harm, { asked: [], alarm: null, called: null });
     if (town) for (const f of town.T.folk) if (f.gone) { f.gone = false; f.away = false; if (f.post) { [f.x, f.z] = f.post; } }
     townKeep.set("gone", []);
+    Regard.anew(regard);
   }
   function townGone(f) {
     f.gone = true; f.away = true; f.busy = false;
@@ -655,6 +656,19 @@ const duelMain = (DM) => {
   // (its armour put on as it is made is no wound)
   const townWound = (n, changes) => performance.now() - n.town.at > 800 && changes.some((c) => c.removed || c.state > 0);
   // one of them hurt: by you, unless a guard's own blow is in it
+  // (regard.js: what the town has seen you do, and what it makes of it)
+  // `n`, one of the townsfolk, struck or killed by you: once each, a death
+  // in place of the blow that led to it. `seen`: whether anybody saw.
+  function townDeed(n, dead, seen, guard) {
+    const t = n.town, was = t.deed;
+    if (!town || (was && (was.dead || !dead))) return;
+    const f = t.f, key = Talk.scriptFor(f), s = key && Talk.SCRIPTS[key], name = f.role === "guard" ? "a Warden" : s ? s.name.split(",")[0].replace(/^(A|An|The|Someone) /, (w) => w.toLowerCase()) : "someone";
+    if (was) regard.deeds = regard.deeds.filter((d) => d !== was.deed); // (the blow is the death's now)
+    const from = [];
+    if (seen || (was && was.seen)) from.push(f.role === "guard" && !dead ? "wardens" : "street");
+    if (guard || (was && was.guard)) from.push("wardens");
+    t.deed = { dead, seen: seen || !!(was && was.seen), guard: guard || !!(was && was.guard), deed: Regard.did(regard, dead ? (f.role === "guard" ? "killedwarden" : "killed") : "hurt", { from, who: name }) };
+  }
   function townHurt(n, now) {
     const t = n.town;
     for (const g of npcs.values()) if (g.town && g.town.guard && g !== n && g.f.cut && g.f.cut.targets && g.f.cut.targets.has(n.id)) { Harm.scare(t, now); return; }
@@ -662,14 +676,16 @@ const duelMain = (DM) => {
     harm.alarm = { x: p[0], z: p[2], at: now };
     if (!deaths.has(n.id)) Harm.struck(t, now);
     // who saw it: the one struck, if it lives; anyone near with a clear view
-    let seen = !deaths.has(n.id);
+    let seen = !deaths.has(n.id), guard = seen && t.f.role === "guard";
     town.T.folk.forEach((f) => {
       if (f === t.f || f.gone || f.away || f.kind === "inn") return;
       const y = f.full !== undefined && npcs.has(f.full) ? npcs.get(f.full).state.pos[1] : p[1];
       if (!clearBetween([f.x, y, f.z], p, HARM_SEE)) return;
       seen = true;
+      if (f.role === "guard") guard = true;
       if (f.full !== undefined && npcs.has(f.full) && npcs.get(f.full).town) Harm.scare(npcs.get(f.full).town, now);
     });
+    townDeed(n, deaths.has(n.id), seen, guard);
     if (!seen) return;
     if (harm.called === null && first) townSay(town.T.folk.some((f) => f.role === "guard" && !f.gone) ? "Someone shouts for the Wardens." : "Someone shouts for the Wardens. Nobody comes.");
     harm.called = now; harm.seenAt = now;
@@ -909,6 +925,7 @@ const duelMain = (DM) => {
     if (row && row.attacker === PLAYER) {
       const p = nervePos(id), n = npcs.get(id);
       const m = p ? Math.hypot(p[0] - player.p[0], p[1] - player.p[1], p[2] - player.p[2]) : 10;
+      if (n && n.town) townDeed(n, true, false, false); // (seen or not when it was struck: townHurt)
       Nerve.kill(nerve, m, !!n && (n.mode === "plead" || n.mode === "cower"), now);
     } else nerveSight(id, "death", 0.22);
     nerveSave(now, true);
@@ -971,6 +988,7 @@ const duelMain = (DM) => {
     if (!talking) return;
     if (talking.f) Town.hold(talking.f, null);
     talking = null;
+    Dice.leave();
     TalkBox.hide();
   }
   function talkKey(e) {
@@ -996,6 +1014,7 @@ const duelMain = (DM) => {
     if (talking.talk.go) { const what = talking.talk.go; talkEnd(); talkGo(what); return; }
     // (the carried slots: a choice's server line, a sale or a handing over)
     for (const line of talking.talk.sends.splice(0)) dollQueue.push({ line, at: now });
+    if (go && Dice.state.mine.length && Dice.busy(now)) { input.yaw = board.seat ? board.seat.yaw : input.yaw; input.pitch = -1.1; } // (eyes on the table)
     if (!go) talkEnd();
     else TalkBox.show(Talk.view(talking.talk, talkFlags), now);
   }
@@ -1021,6 +1040,10 @@ const duelMain = (DM) => {
     swapTarget = null; putOffer = null;
     swapOffer = { text: `hold E: talk to ${/^(A|An) /.test(who) ? who.toLowerCase() : who.split(",")[0]}`, take: true };
     if (!Rack.hold(holdE, input.held.has("KeyE"), dt, true, `talk:${near.i}`, null)) return true;
+    // (regard.js: what they have heard of you, brought up once; a healer
+    // turns nobody away who is bleeding)
+    const heard = !(talk.remark && talk.remark.shun) && Regard.remark(regard, key);
+    if (heard && !(heard.shun && Regard.circleOf(key) === "healer" && (talkFlags.bodyDown || talkFlags.bodyHurt))) talk.remark = heard;
     talking = { talk, f: near.f };
     for (const k of ["KeyW", "KeyA", "KeyS", "KeyD", "KeyE", "ShiftLeft", "ShiftRight", "Space"]) input.held.delete(k);
     Town.hold(near.f, [player.p[0], player.p[2]]);
@@ -1031,12 +1054,28 @@ const duelMain = (DM) => {
   // what two of the house's people say to each other near you, a line at a
   // time under the view
   const tale = { hear: Tale.create(), hour: null };
+  // (the inn fills when it rains and empties when it clears: its people's
+  // `turns`, inn.js) the weather as the talk's flags, slow to clear
+  const sky = { wet: -Infinity, snow: -Infinity };
+  function skyFrame() {
+    if (!grid) return;
+    const now = performance.now();
+    if (Grid.rainOf(grid) > 80) sky.wet = now;
+    if (Grid.snowOf(grid) > 80) sky.snow = now;
+    const lately = (t) => now - t < 40000;
+    talkFlags.skySnow = lately(sky.snow);
+    talkFlags.skyWet = lately(sky.wet) && !talkFlags.skySnow;
+    talkFlags.skyIn = talkFlags.skyWet || talkFlags.skySnow;
+  }
   function taleFrame(dt) {
+    skyFrame();
+    talkFlags.atDice = !!board.seat && board.seat.key === Dice.SEAT;
+    Regard.step(regard, talkFlags, lightState.hour);
     Tale.dawn(talkFlags, tale.hour, lightState.hour);
     tale.hour = lightState.hour;
     if (player.p) Tale.been(player.p, talkFlags);
     const line = talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Tale.hear(tale.hear, town.T.folk, player.p, !!board.seat, talkFlags, dt);
-    const cry = line || talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Street.hear(town.T, player.p, dt); // (street.js)
+    const cry = line || talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Street.hear(town.T, player.p, dt, talkFlags); // (street.js)
     TalkBox.heard((line || cry) && (line || cry).name, (line || cry) && (line || cry).text);
   }
   // E at a thing looked at (a book, a table, a cradle): it opens in the talk's box
@@ -1061,7 +1100,7 @@ const duelMain = (DM) => {
   // lies down in it and the night goes by. The server is told of a
   // finished dish and a night slept (`board`).
   const board = Board.create(), BOARD_REACH = 1.15, MORNING = 6.6;
-  const BOARD_DRAW = 4300000;
+  const BOARD_DRAW = 4300000, DICE_DRAW = BOARD_DRAW + 1;
   let nightShade = null;
   const boardSay = (key, one) => Readout.push(seenLog, { key, one }, performance.now(), readoutKnobs);
   const bedTaken = (H) => { const k = Object.keys(H.beds).find((b) => talkFlags[b]); return k ? H.beds[k] : null; }; // (the bed in house H that is yours tonight)
@@ -1139,6 +1178,23 @@ const duelMain = (DM) => {
     dishBones.set([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, bones[o + 12] - s * 0.08, bones[o + 13] + 0.02, bones[o + 14] - c * 0.08, 1]);
     if (showWeapon(BOARD_DRAW, name, false)) bodies.push({ id: BOARD_DRAW, bones: dishBones, rest: swordRest, hide: NO_HIDE });
   }
+  // the dice on the inn's gaming table (dice.js), each rolled there and left lying
+  const diceHeard = new Set();
+  function drawDice(bodies) {
+    const metres = (voxelMm || 25) / 1000, all = talking && board.seat ? Dice.look(performance.now(), metres) : [];
+    if (!all.length) diceHeard.clear();
+    all.forEach((d, i) => {
+      const name = d.yours ? "inn-die-yours" : "inn-die-theirs";
+      if (!models.has(name)) {
+        const cells = Dice.cells(d.yours), set = Voxels.create(), pts = [];
+        for (const v of cells) { Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb); pts.push(v.x * metres, v.y * metres, v.z * metres); }
+        models.set(name, { cells, set, points: Float32Array.from(pts) });
+      }
+      if (d.landed && !diceHeard.has(i)) { diceHeard.add(i); Sound.ui("click"); }
+      if (showWeapon(DICE_DRAW + i, name, false)) bodies.push({ id: DICE_DRAW + i, bones: d.m, rest: swordRest, hide: NO_HIDE });
+    });
+    for (let i = all.length; i < 10; i++) if (itemShown.has(DICE_DRAW + i)) dropSet(DICE_DRAW + i);
+  }
   function eatFrame(dt) {
     if (!board.dish) return false;
     const now = performance.now(), d = Board.DISHES[board.dish.kind];
@@ -1148,7 +1204,7 @@ const duelMain = (DM) => {
     const kind = board.dish.kind, got = Board.bite(board, now);
     if (got !== "last") return true;
     board.dish = null;
-    dollQueue.push({ line: `board ${PLAYER} ${kind}`, at: now });
+    dollQueue.push({ line: `board ${PLAYER} ${d.as || kind}`, at: now });
     if (kind === "ale") { Board.drank(board, now); Nerve.calm(nerve, 0.35, Date.now()); } else if (kind === "tea") Nerve.calm(nerve, 0.4, Date.now()); else Nerve.calm(nerve, board.seat ? 0.25 : 0.1, Date.now());
     nerveSave(0, true);
     boardSay("board", d.says);
@@ -1274,6 +1330,8 @@ const duelMain = (DM) => {
   // things may keep their own keys in `townKeep`.
   const townKeep = Room.keep({ getItem: (k) => window.sessionStorage.getItem(k), setItem: (k, v) => window.sessionStorage.setItem(k, v) });
   if (TOWER) Object.assign(talkFlags, townKeep.get("flags") || {});
+  const regard = Regard.create(townKeep.get("regard"));
+  Dice.bind({ untold: () => Regard.untold(regard, "inn"), tell: (d) => Regard.tell(regard, d, "inn"), mine: Regard.mine });
   let townKeptAt = 0;
   function townKeepFrame(now) {
     if (!TOWER || !towerFog.started || now - townKeptAt < 1000) return;
@@ -1284,7 +1342,8 @@ const duelMain = (DM) => {
       const w = Grid.windOf(grid), rains = Grid.rainOf(grid), snows = Grid.snowOf(grid);
       Title.keepWeather({ kind: rains ? 1 : snows ? 2 : runWeather ? runWeather.kind : 3, rain: rains, snow: snows, fog: towerFog.base, wind: w.pm, gust: w.gust, dir: w.dir, lie: Math.min(1, Grid.fallenOf(grid) / 3000) });
     }
-    townKeep.set("flags", Object.fromEntries(Object.entries(talkFlags).filter(([k]) => !k.startsWith("mind"))));
+    townKeep.set("flags", Object.fromEntries(Object.entries(talkFlags).filter(([k]) => !/^(mind|sky|atDice|diceTell)|^(warm|cold|shut|knows)-/.test(k))));
+    townKeep.set("regard", Regard.save(regard));
   }
   const roadOut = { noteAt: -Infinity, going: false };
   const travel = (url) => { if (roadOut.going) return; roadOut.going = true; try { document.body.style.transition = "opacity 1.2s"; document.body.style.opacity = "0"; } catch { /* */ } setTimeout(() => { location.href = url; }, 1300); };
@@ -7437,7 +7496,7 @@ const duelMain = (DM) => {
     },
     life(msg) {
       if (msg.on) arrive();
-      else if (!DM && !chooser.open) { townKeep.clear(); for (const k of Object.keys(talkFlags)) delete talkFlags[k]; } // (the town begun anew remembers nothing)
+      else if (!DM && !chooser.open) { townKeep.clear(); for (const k of Object.keys(talkFlags)) delete talkFlags[k]; Object.assign(regard, Regard.create(null)); } // (the town begun anew remembers nothing)
       if (!msg.on && !DM) openChooser(); // (deathmatch, slice 3: the match's body was chosen before it joined)
     },
     // (the ladder, slice 3) your banked points
@@ -16642,6 +16701,7 @@ const duelMain = (DM) => {
         drawBelt(bodies, PLAYER, bones); // (blood, slice 2)
         drawRig(bodies, PLAYER, bones); // (the gun range, slice 2)
         drawDish(bodies, bones); // (the inn)
+        drawDice(bodies);
         drawFrags(bodies, PLAYER, bones); // (crippling, round 2)
         drawHung(bodies, PLAYER, bones); // (inventory, slice 1)
       }

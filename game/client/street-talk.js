@@ -96,6 +96,20 @@ window.StreetTalk = (() => {
     warren: [[0, "My gran got to eighty-one."], [1, "Eighty-one! Did she say it out loud?"], [0, "On her doorstep. Every morning. Facing the Tower."]],
     lamps: [[0, "Fourth row's late."], [1, "It's never late."], [0, "... No, there it goes."], [1, "Don't do that to me."]],
   };
+  // ---- of you, once the street has heard ([the talk's flag, regard.js; lines], the first that holds)
+  const WORD_OF = [
+    ["knows-street-killedwarden", [[0, "Don't look round."], [1, "Is it them?"], [0, "I said don't look round."]]],
+    ["knows-street-killed", [[1, "They'd laid the table at {who}'s. Four places."], [0, "For after?"], [1, "No. For supper."]]],
+    ["knows-street-rolltold", [[0, "Mine's eleven."], [1, "The roll says fourteen."], [0, "I know what the roll says. The whole street knows what the roll says, now."]]],
+    ["knows-street-fetched", [[0, "In a chair. With a cloth over."], [1, "Who told them which floor?"], [0, "Keep your voice down."]]],
+    ["knows-street-sold", [[1, "Thirty-one years, and it was a stranger said it."], [0, "It would be. Nobody from here would've had to be asked twice not to."]]],
+    ["knows-street-hurt", [[0, "Right in the road. {who}, of all people."], [1, "What for?"], [0, "I didn't stop to ask what for."]]],
+    ["knows-street-strip", [[1, "Thirty-eight across the shoulder!"], [0, "And married."], [1, "It's the shoulder she keeps saying."]]],
+    ["knows-street-named", [[0, "I saw her. By the window. She'd soup on her chin."], [1, "A Vessaly?"], [0, "It suited her."]]],
+    ["knows-street-ring", [[0, "Went through a crew's boxes for it, is what I heard."], [1, "For a stranger's ring?"], [0, "For a stranger's ring."]]],
+    ["knows-street-coat", [[1, "Green, wasn't it? His coat."], [0, "She's let it be hung in the shop. Where anyone can see it."]]],
+    ["knows-street-spared", [[0, "Had them flat on the sand. And stepped back."], [1, "Why?"], [0, "That's what everyone asked. Then nobody asked."]]],
+  ];
   // ---- cried over the wares
   const CRIES = {
     hawker: ["Candles! One for the stair, one for the sill!", "Don't be the dark window, now! Candles!", "Lights, lights, a copper a light!"],
@@ -110,5 +124,5 @@ window.StreetTalk = (() => {
     const mine = Object.keys(S).filter((k) => k.startsWith(`st-${f.role}`) && /^st-[a-z]+(-\d+)?$/.test(k));
     return mine.length ? mine[(f.talkSeed >>> 0) % mine.length] : "st-neighbour-0";
   }
-  return { WORDS, CRIES, scriptFor };
+  return { WORDS, WORD_OF, CRIES, scriptFor };
 })();

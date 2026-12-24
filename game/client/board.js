@@ -18,6 +18,7 @@ window.Board = (() => {
     ale: { name: "ale", verb: "drink", bites: 4, says: "Last month's, and it tastes of the barrel. Your hands feel further off." },
     tea: { name: "tea", verb: "drink", bites: 3, says: "Honey, and something behind the honey. Your shoulders come down." }, // (the healer's)
     bread: { name: "bread", verb: "eat", bites: 4, says: "Black bread, still warm in the middle." },
+    pie: { name: "pie", verb: "eat", bites: 4, as: "stew", says: "Eel and onion, and a crust somebody took trouble over. Two people looked at it, and then at you." }, // (for those the house thinks well of, regard.js)
   };
   const BITE_MS = 1300;
   const create = () => ({ dish: null, seat: null, from: null, u: 0, bitAt: -Infinity, nightAt: null, woken: false, merry: 0, merryAt: 0 });
@@ -31,6 +32,16 @@ window.Board = (() => {
         const v = (z - (W - 1) / 2) / (W / 2), h = y / H;
         if (v * v + h * h > 1.05) continue;
         put(x - (L >> 1), y, z - (W >> 1), x === to - 1 && share < 1 ? CRUMB : y === H - 1 && x % 3 === 1 ? CRUMB : CRUST);
+      }
+      return out;
+    }
+    if (kind === "pie") { // (a small round one, eaten from one side)
+      const r = n(0.075), h = n(0.06);
+      for (let x = -r; x <= r; x++) for (let y = 0; y < h; y++) for (let z = -r; z <= r; z++) {
+        const d = Math.hypot(x, z), top = y === h - 1;
+        if (d > r + 0.2 - (y === 0 ? 1 : 0) || x > -r + (2 * r + 1) * share) continue;
+        const rim = d > r - 0.9, slit = top && Math.abs(z) < 1 && Math.abs(x) < r * 0.5;
+        put(x, y, z, rim ? (top ? CRUST : CRUMB) : slit ? BROTH : top ? CRUMB : (x * 5 + z * 3 + 60) % 4 ? BROTH : LEEK);
       }
       return out;
     }
