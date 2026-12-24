@@ -57,7 +57,8 @@ for a in ((X0 + 0.05, Z1, CSTAIR[0], KZ1 - 0.05), (CSTAIR[2], Z1, KX1, KZ1 - 0.0
     box("stone", a[0], 0, a[1], a[2], G - 0.05, a[3])
 
 
-def flags(x0, z0, x1, z1, holes=()):   # (house_kit.py's, cut round the cellar stair's well)
+# (its own, not the kit's: it cuts the paving to the cellar stair's well)
+def flags(x0, z0, x1, z1, holes=()):
     z = z0
     row = 0
     while z < z1 - 0.01:
@@ -1298,7 +1299,7 @@ anchor("inn-loft", -34.8, F2, 210.5, 0)
 # behind a door under the second flight, a front cellar of casks, the crews'
 # night room under the taproom, and the old drain they come in by. It draws
 # its own numbers, so the house above stays as it was.
-R.seed(1224)    # (house_kit.py's own, so its furniture draws from it too)
+R.seed(1224)
 CF, CC = -2.9, -0.35                # its floor and ceiling
 CX0, CX1, CZ0, CZ1 = -33.2, -19.0, 197.6, 207.3     # the night room, as dug
 
