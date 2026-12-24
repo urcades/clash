@@ -135,6 +135,13 @@ window.Render = (() => {
   const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: a wall's length and height (Paint's)
   const ATLAS = 4096, ATLAS_ROW = 256, DIR_W = 2048; // (bodies, slice 3) the faces' paint (Paint's)
   const MATERIALS = 56; // the most material rows the place's shader takes (the Tower: its 30, the worn town's 8 and the inn's 15)
+  const THIN_FAR = 40; // m: (dotted see-through) leaves past it are drawn solid
+  // (dotted see-through) is this pixel one of the dots of a thing that hides `a` (0..1)?
+  const DOTS = `bool dotAt(float a, vec2 turn) {
+  const float m[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+  ivec2 i = ivec2(mod(floor(gl_FragCoord.xy) + turn, 4.0));
+  return a > (m[i.x + 4 * i.y] + 0.5) / 16.0;
+}`;
   const DRY = 12; // the most dry boxes a worn town has (a plan's `dry` lines)
   // (weather and light, slice L1) the shadows and the ambient
   const SHADOW_SIZE = 2048; // texels a side of each cascade
@@ -1747,7 +1754,9 @@ out highp vec3 vPos;
 out vec3 vN;
 out vec3 vQ;
 out float vAlpha;
+flat out vec2 vTurn;
 void main() {
+  vTurn = vec2(gl_InstanceID % 4, (gl_InstanceID / 4) % 4);
   float s = 0.02 * clamp(aTurn.w, 0.0, 3.0);
   float cy = cos(aAt.w), sy = sin(aAt.w);
   mat3 m = mat3(cy, 0.0, -sy, 0.0, 1.0, 0.0, sy, 0.0, cy);
@@ -1764,6 +1773,8 @@ in highp vec3 vPos;
 in vec3 vN;
 in vec3 vQ;
 in float vAlpha;
+flat in vec2 vTurn;
+${DOTS}
 out vec4 outColor;
 void main() {
   vec3 n = normalize(vN);
@@ -1771,11 +1782,12 @@ void main() {
   vec3 a = abs(vQ) * 2.0;
   float mx = max(a.x, max(a.y, a.z));
   float edge = 1.0 - smoothstep(0.3, 1.2, sqrt(max(dot(a, a) - mx * mx, 0.0)));
+  if (!dotAt(vAlpha * edge, vTurn)) discard;
   // lit as mist is: most by what shines through it toward the eye (the
   // light behind it), some by all round (the wrap)
   highp vec3 away = normalize(vPos - uDark.xyz);
   vec3 shade = lightAt(away, n, vPos, 1.0) * 1.3;
-  outColor = vec4(murked(min(vec3(0.86, 0.88, 0.9) * shade, vec3(1.0)), vPos), vAlpha * edge);
+  outColor = vec4(murked(min(vec3(0.86, 0.88, 0.9) * shade, vec3(1.0)), vPos), 1.0);
 }`;
   const DEBRIS_FS = `#version 300 es
 precision highp float;
@@ -1837,6 +1849,7 @@ uniform vec3 uLit; // (L1) the light on plain things: 1 at a clear midday
 uniform vec3 uZenith; // (weather, slice 1) the sky it catches
 uniform vec3 uHorizon;
 ${AIR_SEEN}
+${DOTS}
 out vec4 outColor;
 void main() {
   vec2 q = vWorld.xz - vFlow * uTime;
@@ -1872,8 +1885,9 @@ void main() {
   c = mix(c, sky * litSeen, fres * 0.85) + uKeyColor * glint * 1.5 * litSeen; // (the lit colour carries the darkness's share already: lightAt's)
   if (oil > 0.0) c += oil * (0.04 + 0.12 * fres) * (0.5 + 0.5 * cos(6.2832 * (vec3(0.0, 0.33, 0.67) + 0.6 * r + 2.0 * fres))) * light;
   float edge = abs(v.y);
-  float a = (vFace == 0 ? mix(0.85, 0.55, edge) : 0.7) + 0.12 * dye + fres * 0.2;
-  outColor = vec4(murked(aired(c, vWorld), vWorld), min(a, 0.95));
+  float a = (vFace == 0 ? mix(0.7, 0.45, edge) : 0.5) + 0.12 * dye + fres * 0.2;
+  if (!dotAt(min(a, 0.95), vec2(0.0))) discard;
+  outColor = vec4(murked(aired(c, vWorld), vWorld), 1.0);
 }`;
   // (hazards, slice 3) Fire and smoke: round points, sized in metres, soft
   // at their edges; a flame white-yellow at its heart to red at its rim, a
@@ -1885,7 +1899,9 @@ uniform mat4 uViewProj;
 uniform float uPxPerM;
 out vec3 vWorld;
 out vec2 vKind;
+flat out vec2 vTurn;
 void main() {
+  vTurn = vec2(gl_VertexID % 4, (gl_VertexID / 4) % 4);
   vWorld = aPos.xyz;
   vKind = aKind;
   gl_Position = uViewProj * vec4(aPos.xyz, 1.0);
@@ -1898,7 +1914,9 @@ in vec3 vWorld;
 in vec2 vKind;
 uniform vec3 uLit; // (L1) the light on the smoke: 1 at a clear midday
 uniform float uGlowsOnly; // (the wheel at night) 1: the fireflies alone (the flames drawn as voxels)
+flat in vec2 vTurn;
 ${AIR_SEEN}
+${DOTS}
 out vec4 outColor;
 void main() {
   vec2 q = gl_PointCoord * 2.0 - 1.0;
@@ -1917,8 +1935,8 @@ void main() {
     float g = (1.0 - r) * (1.0 - r), heart = smoothstep(0.25, 0.0, r);
     outColor = vec4((vec3(0.55, 0.8, 0.2) * g * 0.5 + vec3(0.9, 1.0, 0.6) * heart) * s * seen * aSeen, 1.0);
   } else {
-    float a = (1.0 - r) * (0.25 + 0.45 * s);
-    outColor = vec4(mix(aired(vec3(0.2, 0.19, 0.18) * uLit, vWorld), uMurk.rgb, 1.0 - seen), a);
+    if (!dotAt((1.0 - r) * (0.25 + 0.45 * s), vTurn)) discard;
+    outColor = vec4(mix(aired(vec3(0.2, 0.19, 0.18) * uLit, vWorld), uMurk.rgb, 1.0 - seen), 1.0);
   }
 }`;
   // (fix 7, 2026-12-09) The flames as voxels: Fire.points' flames (kind 0)
@@ -1950,9 +1968,11 @@ in float vHeat;
 in float vFace;
 uniform vec3 uLit;
 ${AIR_SEEN}
+${DOTS}
 out vec4 outColor;
 void main() {
   float h = vHeat;
+  if (!dotAt(mix(0.5, 1.0, smoothstep(0.1, 0.6, h)), vec2(0.0))) discard; // (its red tips let through)
   vec3 c = h > 0.66 ? mix(vec3(1.0, 0.78, 0.30), vec3(1.0, 0.96, 0.74), (h - 0.66) / 0.34)
     : h > 0.33 ? mix(vec3(0.98, 0.45, 0.08), vec3(1.0, 0.78, 0.30), (h - 0.33) / 0.33)
     : mix(vec3(0.62, 0.10, 0.03), vec3(0.98, 0.45, 0.08), h / 0.33);
@@ -2062,6 +2082,32 @@ void main() {
     }
   }
   outColor = vec4(c, 1.0);
+}`;
+  // (dotted see-through, Ed 2026-12-24) What lets light by is drawn as solid
+  // dots with what is behind showing between them, more dots the more it
+  // hides, as the player's own gun over the middle of the view is: leaves
+  // and wax (Place.THIN), water, breath, smoke, a flame's tips. A dot is a
+  // pixel of the canvas, as the gun's are: the brush smooths ones of two
+  // away, and ones of three and more swim as the view turns. `turn` moves
+  // the pattern (whole numbers), so puffs one behind another each hide some
+  // of what is left.
+  // (the leaves' and wax's) the place's depth, those dots alone; the place
+  // is then lit only where its own depth was laid
+  const THIN_FS = () => `#version 300 es
+precision highp float;
+${DOTS}
+in vec3 vPos;
+flat in uint vMat;
+flat in uint vFace;
+uniform float uThin[${MATERIALS}]; // each material's share that hides (1: solid)
+uniform vec3 uEye;
+void main() {
+  float share = uThin[min(vMat, ${MATERIALS - 1}u)], a = abs(share);
+  // (each block's dots turned its own way: a crown leaves deep hides more
+  // than its edge; not water's, under 0, or its tiles would show)
+  uint h = (vFace / 6u) * 2654435761u >> 28;
+  vec2 turn = share < 0.0 ? vec2(0.0) : vec2(h & 3u, h >> 2);
+  if (a < 1.0 && !dotAt(mix(a, 1.0, smoothstep(${(THIN_FAR * 0.5).toFixed(1)}, ${THIN_FAR.toFixed(1)}, distance(vPos, uEye))), turn)) discard;
 }`;
   // (L1) the shadow maps' programs: depth only
   const SHADOW_FS = `#version 300 es
@@ -2477,6 +2523,7 @@ void main() {
     const batchProg = program(gl, BATCH_VS, BATCH_FS, "still voxels", warnOptional);
     const batchShadow = batchProg && shadowVoxel ? program(gl, BATCH_VS, SHADOW_FS, "still voxels' shadow", warnOptional) : null;
     const shadowPlace = program(gl, PLACE_VS, SHADOW_FS, "place shadow", warnOptional);
+    const thinPlace = shadowPlace && program(gl, PLACE_VS, THIN_FS(), "leaves' dots", warnOptional); // (none: leaves drawn solid)
     // (L3) light through the air: its pass, the join, the copy to the screen (none without Air)
     const airProg = window.Air ? program(gl, SKY_VS, airFs(window.Air.GLSL), "light in the air", warnOptional) : null;
     const airJoin = airProg ? program(gl, SKY_VS, AIR_JOIN_FS, "light in the air's join", warnOptional) : null;
@@ -2717,6 +2764,7 @@ void main() {
       // was drawn for (per cascade), the matrices of this frame
       shadow: shadowOk ? {
         voxel: { ...skinned(shadowVoxel) }, place: { prog: shadowPlace, viewProj: gl.getUniformLocation(shadowPlace, "uViewProj"), model: gl.getUniformLocation(shadowPlace, "uModel") },
+        thin: thinPlace && { prog: thinPlace, viewProj: gl.getUniformLocation(thinPlace, "uViewProj"), model: gl.getUniformLocation(thinPlace, "uModel"), share: gl.getUniformLocation(thinPlace, "uThin"), eye: gl.getUniformLocation(thinPlace, "uEye") },
         live, still, keys: [null, null], dir: null, vp: new Float32Array(32), info: [0, 0, 0, SHADOW_SIZE],
       } : null,
       sky: { map: skyMap, box: [0, 0, 0, 0] },
@@ -3207,7 +3255,11 @@ void main() {
     }
     gl.bindVertexArray(null);
     // (L2: its bounds, m, for the flames' shadows)
-    return { key: m.key, vao, buf, ibuf, count: shared ? 6 * m.faces : m.index.length, big: m.big >= 0 ? 6 * m.big : undefined, lo, hi };
+    // (dotted see-through) the materials in it (byte 21 of a vertex of 28,
+    // four a face), a bit each: whether any is thin
+    const by = new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength), mats = [0, 0];
+    for (let i = 21; i < by.length; i += 112) mats[by[i] >> 5 & 1] |= 1 << (by[i] & 31);
+    return { key: m.key, vao, buf, ibuf, mats, count: shared ? 6 * m.faces : m.index.length, big: m.big >= 0 ? 6 * m.big : undefined, lo, hi };
   }
   // (the yard, worn) which patterns take the wear: stone's (flags, cobbles,
   // ashlar, rock); statues and their hollows are carved (no worn edges or
@@ -3227,6 +3279,13 @@ void main() {
     const w = wear ? [wear.streak, wear.pit, wear.edge, wear.moss].map((v) => Math.max(0, Math.min(100, v)) / 100) : [0, 0, 0, 0];
     const dry = ((wear && wear.town && wear.dry) || []).slice(0, DRY).flatMap((b) => b.flat().map((v) => v / 1000));
     a.materials = { colors, vary, pattern, wears, wear: w, world: !!(wear && wear.world), town: !!(wear && wear.town), dry: new Float32Array(dry), groundCount: (wear && wear.groundCount) || 0 };
+    // (dotted see-through) each one's share that hides, and a bit for each under 1
+    a.thin = new Float32Array(MATERIALS).fill(1);
+    a.thinBits = [0, 0];
+    materials.slice(0, MATERIALS).forEach((mat, i) => {
+      a.thin[i] = window.Place.thinOf ? window.Place.thinOf(mat.name) : 1;
+      if (a.thin[i] < 1) a.thinBits[i >> 5] |= 1 << (i & 31);
+    });
     a.fieldBox = [field[0], field[2], field[3], field[5]];
   }
 
@@ -4387,9 +4446,27 @@ void main() {
       gl.uniformMatrix4fv(pl.viewProj, false, viewProj);
       if (r.arena.materials) {
         gl.uniformMatrix4fv(pl.model, false, IDENTITY);
+        // (dotted see-through) the pieces near by with leaves or wax in
+        // them are left for the program that knows the dots (the others
+        // keep the plain one: a program that can leave a pixel out is slower)
+        const bits = r.arena.thinBits, dotted = [];
         for (const c of visible) {
+          if (S.thin && c.mats && ((c.mats[0] & bits[0]) | (c.mats[1] & bits[1])) && !farOff(c, [eye[12], eye[13], eye[14]], THIN_FAR)) { dotted.push(c); continue; }
           gl.bindVertexArray(c.vao);
           gl.drawElements(gl.TRIANGLES, c.draws, gl.UNSIGNED_INT, 0);
+        }
+        if (dotted.length) {
+          const t = S.thin;
+          gl.useProgram(t.prog);
+          gl.uniformMatrix4fv(t.viewProj, false, viewProj);
+          gl.uniformMatrix4fv(t.model, false, IDENTITY);
+          gl.uniform1fv(t.share, r.arena.thin);
+          gl.uniform3f(t.eye, eye[12], eye[13], eye[14]);
+          for (const c of dotted) {
+            gl.bindVertexArray(c.vao);
+            gl.drawElements(gl.TRIANGLES, c.draws, gl.UNSIGNED_INT, 0);
+          }
+          gl.useProgram(pl.prog);
         }
         for (const c of r.arena.falling) {
           if (!c.count) continue;
@@ -4472,7 +4549,8 @@ void main() {
         gl.uniform1i(r.arena.nearCount, n);
         if (n) gl.uniform1iv(r.arena.near, NEAR, 0, n);
       };
-      if (depthFirst) gl.depthFunc(gl.LEQUAL);
+      // (EQUAL: only where its own depth was laid, so a leaf's gaps stay open)
+      if (depthFirst) gl.depthFunc(gl.EQUAL);
       for (const c of visible) {
         setNear(c.lo, c.hi);
         gl.bindVertexArray(c.vao);
@@ -4625,12 +4703,9 @@ void main() {
       setLight(p);
       gl.uniformMatrix4fv(p.viewProj, false, viewProj);
       gl.bindVertexArray(r.debris.vao); // (its instances sent with the debris above)
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
+      gl.depthMask(false); // (the air is not to end on a wisp)
       gl.drawArraysInstanced(gl.TRIANGLES, 0, r.cubeCount, db.count);
       gl.depthMask(true);
-      gl.disable(gl.BLEND);
     }
     const drops = frame.drops;
     if (r.drop && drops && drops.count > 0) {
@@ -4748,10 +4823,7 @@ void main() {
       setLight(p);
       gl.uniform3f(p.zenith, light.zenith[0], light.zenith[1], light.zenith[2]);
       gl.uniform3f(p.horizon, horizon[0], horizon[1], horizon[2]);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.disable(gl.CULL_FACE);
-      gl.depthMask(false);
+      gl.disable(gl.CULL_FACE); // (dots: solid, the nearest of its faces seen)
       if (wt.count > 0) {
         gl.bindVertexArray(p.vao);
         gl.bindBuffer(gl.ARRAY_BUFFER, p.buf);
@@ -4895,7 +4967,7 @@ void main() {
       }
       if (fr.smoke && fr.smoke.count > 0) {
         gl.bufferData(gl.ARRAY_BUFFER, fr.smoke.data.subarray(0, fr.smoke.count * 6), gl.DYNAMIC_DRAW);
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.disable(gl.BLEND); // (dots)
         gl.drawArrays(gl.POINTS, 0, fr.smoke.count);
       }
       gl.depthMask(true);
