@@ -141,7 +141,9 @@ window.Town = (() => {
       const ways = lanes(pts, name), p = along(ways[0], length(ways[0]) * 0.7);
       add({ kind: "walk", role: "guard", route: name, ways, way: 0, loop: ways.length === 1, next: p.next, x: p.x, z: p.z, yaw: p.yaw, wait: 0, form: 0, outfit: "peasant", kit: "none", dye: "madder", trim: "black", pace: 1.05 });
     }
-    return { folk, rand: R, plan: P, hour, flags };
+    const T = { folk, rand: R, plan: P, hour, flags };
+    if (window.Street) window.Street.create(T, add, hour); // (street.js: all the rest of the street, after these)
+    return T;
   }
   function length(pts) { let l = 0; for (let i = 1; i < pts.length; i++) l += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); return l; }
   // the point `at` m along a line: { x, z, yaw, next (index of the point ahead) }
@@ -170,7 +172,7 @@ window.Town = (() => {
     const fx = -Math.sin(f.yaw), fz = -Math.cos(f.yaw);
     const ahead = (x, z) => { const dx = x - f.x, dz = z - f.z, d = Math.hypot(dx, dz); return d > 0.05 && d < STOP && (dx * fx + dz * fz) > d * 0.64; };
     if (player && ahead(player[0], player[1])) return true;
-    if (folkToo) for (const o of T.folk) if (o !== f && !o.away && !(o.y > 1) && ahead(o.x, o.z)) return true;
+    if (folkToo) for (const o of T.folk) if (o !== f && !o.away && !o.gone && Math.abs((o.y || 0) - (f.y || 0)) < 1.5 && ahead(o.x, o.z)) return true;
     return false;
   }
   // moves f toward (x, z) at its pace; true once there
@@ -191,6 +193,7 @@ window.Town = (() => {
     return false;
   }
 
+  const WALK = { walkTo, face, pace, heed }; // (what street.js moves its people with)
   function step(T, dt, player) {
     if (!T || !(dt > 0)) return;
     const R = T.rand;
@@ -200,11 +203,12 @@ window.Town = (() => {
       if (f.talk) {
         pace(f, 0, dt);
         const want = yawOf(f.talk[0] - f.x, f.talk[1] - f.z);
-        if (f.kind === "keeper" || (f.kind === "inn" && !f.way)) { face(f, f.base, dt * 0.5); f.look = f.pose === "lie" ? 0 : heed(f, f.talk, dt); }
+        if (f.kind === "keeper" || (f.kind === "inn" && !f.way) || (f.kind === "street" && f.pose && f.bend > 0)) { if (f.kind !== "street") face(f, f.base, dt * 0.5); f.look = f.pose === "lie" ? 0 : heed(f, f.talk, dt); }
         else { face(f, want, dt); f.look *= Math.max(0, 1 - dt * 3); }
         continue;
       }
       if (f.kind === "inn") { window.Inn.step(f, dt, T.hour, blocked(T, f, player, false), T.taken, T.flags); continue; }
+      if (f.kind === "street") { window.Street.step(T, f, dt, player, WALK); continue; }
       f.wait -= dt;
       if (f.kind === "keeper") {
         if (f.wait <= 0) { f.turn = f.turn ? 0 : (R() - 0.5) * 1.6; f.wait = f.turn ? 2 + R() * 3 : 6 + R() * 10; }

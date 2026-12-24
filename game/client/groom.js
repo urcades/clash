@@ -80,7 +80,7 @@ window.Groom = (() => {
     "powered-vanguard", "powered-salvage", "tactical", "tactical-desert", "tactical-urban", "tactical-jungle", "tactical-arctic",
     "insurgent-jacket", "insurgent-hoodie", "insurgent-track", "insurgent-fatigue", "response-swat", "response-gasmask", "response-ranger", "response-cap",
     "flight-suit", "eva-suit", "visor-rig"];
-  const KITS = ["none", "light", "full"];
+  const KITS = ["none", "light", "full", "dyed"]; // (dyed: nothing carried, and its plain cloth in its dye: the Tower's street people)
   const DYES = ["madder", "woad", "weld", "green", "linen", "black", "murrey", "russet"];
   // [field, names, bits] (the outfit's fields after the body's 20 bits:
   // a code from before outfits is the same look with none)
@@ -89,7 +89,7 @@ window.Groom = (() => {
     ["skin", SKINS.map((s) => s[0]), 3], ["eyes", EYES.map((e) => e[0]), 3], ["beard", BEARDS, 3],
     ["outfit", OUTFITS, 6], ["kit", KITS, 2], ["dye", DYES, 3], ["trim", DYES.slice(2).concat(DYES.slice(0, 2)), 3],
   ];
-  const CHOICES = Object.fromEntries(FIELDS.map(([f, names]) => [f, names]));
+  const CHOICES = Object.fromEntries(FIELDS.map(([f, names]) => [f, names.filter((n) => n !== "dyed")]));
   function decode(code) {
     const look = {};
     let c = Number(code) || 0, shift = 0;
