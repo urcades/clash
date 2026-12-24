@@ -55,9 +55,9 @@
     wall0: ["aisle", 37.2, G, 201.4, E_, "stand"], wall1: ["aisle", 37.2, G, 203.2, E_, "stand"], wall2: ["aisle", 37.2, G, 205.6, E_, "stand"], ask: ["aisle", 36.0, G, 203.75, W_, "stand"], ask2: ["aisle", 36.0, G, 204.7, W_, "stand"],
     coal: ["forge", 35.95, G, 214.6, N_ + 0.9, "stand"], cart: ["lot", 41.7, 0, 210.4, N_, "stand"], yardwall: ["yard", 39.9, 0, 213.2, W_, "stand"],
     chairNW: ["hearth", 34.75, F1, 200.2, E_, "sit"], chairSW: ["hearth", 34.75, F1, 198.95, E_, "sit"], chairNE: ["kitchen", 36.25, F1, 200.2, W_, "sit"], chairSE: ["kitchenE", 36.25, F1, 198.95, W_, "sit"],
-    settle: ["kitchenN", 33.35, F1, 202.15, S_, "sit"], settle2: ["kitchenN", 32.75, F1, 202.15, S_, "sit"], armchair: ["kitchenS", 32.7, F1, 197.55, N_, "sit"], balcony: ["window", 35.1, F1, 195.75, S_, "stand"], rail: ["gallery", 34.8, F1, 210.05, N_, "stand"],
+    kitchenSettle: ["kitchenN", 33.35, F1, 202.15, S_, "sit"], settle2: ["kitchenN", 32.75, F1, 202.15, S_, "sit"], kitchenChair: ["kitchenS", 32.7, F1, 197.55, N_, "sit"], balcony: ["window", 35.1, F1, 195.75, S_, "stand"], rail: ["gallery", 34.8, F1, 210.05, N_, "stand"],
     bedB: ["in_brannoc", 32.75, F1, 206.55, S_, "lie"], bedM: ["in_maren", 32.66, F2, 197.85, N_, "lie"], bedY: ["in_ysolt", 37.4, F2, 197.85, N_, "lie"], cot: ["galleryE", 37.62, F1, 209.32, N_, "lie", 0.58],
-    draw: ["in_maren", 34.2, F2, 197.75, S_, "stool"], desk: ["master", 35.25, F2, 203.4, E_, "sit"], masterStand: ["master", 34.5, F2, 204.6, W_, "stand"],
+    draw: ["in_maren", 34.2, F2, 197.75, S_, "stool"], masterDesk: ["master", 35.25, F2, 203.4, E_, "sit"], masterStand: ["master", 34.5, F2, 204.6, W_, "stand"],
     under: ["cellar", 34.42, C, 216.9, E_, "strike"], face: ["cellar", 35.8, C, 215.6, E_, "stand"],
   };
 
@@ -128,8 +128,8 @@
   const AWAY = [[0, "goneE"]];
   const CAST = [
     { name: "keeper-smith", form: 0, outfit: "peasant", dye: "russet", trim: "black", kit: "light", prop: { kind: "smith", at: ["hammer"] },
-      day: [[5, "chairNE"], [5.7, "anvil"], [8.3, "counter"], [12.2, "anvil"], [13.2, "chairNE"], [14.7, "anvil"], [16.2, "counter"], [18.5, "chairNE"], [20.2, "day"], [21.4, "settle"], [22.6, "bedB"]],
-      turns: [["smithDoneDay", [[5, "chairNE"], [5.7, "bellows"], [8.3, "counter"], [12.2, "bench"], [13.2, "chairNE"], [14.7, "bench"], [16.2, "counter"], [18.5, "chairNE"], [20.2, "day"], [21.4, "settle"], [22.6, "bedB"]]],
+      day: [[5, "chairNE"], [5.7, "anvil"], [8.3, "counter"], [12.2, "anvil"], [13.2, "chairNE"], [14.7, "anvil"], [16.2, "counter"], [18.5, "chairNE"], [20.2, "day"], [21.4, "kitchenSettle"], [22.6, "bedB"]],
+      turns: [["smithDoneDay", [[5, "chairNE"], [5.7, "bellows"], [8.3, "counter"], [12.2, "bench"], [13.2, "chairNE"], [14.7, "bench"], [16.2, "counter"], [18.5, "chairNE"], [20.2, "day"], [21.4, "kitchenSettle"], [22.6, "bedB"]]],
         ["smithToldDay", [[4.6, "anvil"], [8.3, "counter"], [12.2, "anvil"], [16.2, "counter"], [18.5, "chairNE"], [20.2, "anvil"], [21.6, "masterStand"], [23.2, "bedB"]]]] },
     { name: "smith-maren", form: 1, outfit: "peasant", dye: "madder", trim: "black", kit: "light", prop: { kind: "sledge", at: ["strike", "hammer"] },
       day: [[0.8, "under"], [4.2, "bedM"], [9.3, "chairSW"], [9.9, "bench"], [12.2, "sledge"], [13.2, "chairSW"], [14.7, "sledge"], [16.2, "bench"], [18.5, "chairSW"], [20.2, "balcony"], [21.1, "draw"], [22.4, "bedM"]],
@@ -140,7 +140,7 @@
       day: [[4.4, "bellows"], [8.4, "chairSE"], [8.9, "shopSweep"], [9.6, "small"], [11.2, "yardwall"], [12.1, "bellows"], [13.2, "chairSE"], [14.6, "bellows"], [16.3, "sweep"], [17.2, "yardwall"], [18.4, "chairSE"], [20.1, "small"], [21.2, "rail"], [21.8, "cot"]],
       turns: [["smithDoneDay", [[4.4, "sweep"], [5.6, "trough"], [8.3, "bellows"], [11.6, "small"], [12.1, "bellows"], [13.2, "chairSE"], [14.6, "bellows"], [17.6, "yardwall"], [18.4, "chairSE"], [20.1, "small"], [21.2, "rail"], [21.8, "cot"]]]] },
     { name: "smith-ysolt", form: 1, outfit: "chiton", dye: "linen", trim: "woad", kit: "none", prop: { kind: "blade", at: ["grind"] },
-      day: [[6.4, "chairNW"], [7.1, "grind"], [11.4, "bells"], [11.8, "armchair"], [13.2, "chairNW"], [14.7, "grind"], [17.9, "bells"], [18.4, "chairNW"], [20.3, "armchair"], [21.8, "desk"], [23.1, "bedY"]] },
+      day: [[6.4, "chairNW"], [7.1, "grind"], [11.4, "bells"], [11.8, "kitchenChair"], [13.2, "chairNW"], [14.7, "grind"], [17.9, "bells"], [18.4, "chairNW"], [20.3, "kitchenChair"], [21.8, "masterDesk"], [23.1, "bedY"]] },
     // whose son's sword hangs on the long wall
     { name: "smith-nerea", form: 1, outfit: "chiton", dye: "black", trim: "linen", kit: "dyed", day: [[0, "goneE"], [17.0, "wall1"], [18.6, "goneE"]],
       turns: [["smithSoldDay", [[0, "goneE"], [17.0, "porch"], [18.6, "goneE"]]]] },
@@ -552,7 +552,7 @@
   window.Tale.add({
     things: [
       { key: "thing-daybook", at: [35.05, G + 1.0, 203.9], name: "read the day book" },
-      { key: "thing-master", at: [35.85, F2 + 0.78, 203.4], name: "read the old master's book", busy: ["desk"] },
+      { key: "thing-master", at: [35.85, F2 + 0.78, 203.4], name: "read the old master's book", busy: ["masterDesk"] },
       { key: "thing-drawings", at: [34.97, F2 + 1.5, 198.85], name: "look at the drawings", busy: ["draw"] },
       { key: "thing-bar", at: [32.1, C + 0.46, 218.3], name: "look at what is in the cradle" },
       { key: "thing-face", at: [37.35, C + 0.9, 216.0], name: "look into the mouth" },
