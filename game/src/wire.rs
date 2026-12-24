@@ -1695,8 +1695,9 @@ pub enum ClientMsg {
     Unpocket(BodyId, u8, u8),
     Stash(BodyId, BodyId),
     Buy(BodyId, String),
-    /// `board <body> stew|ale|bread|bed|bunk`: a dish finished or a night
-    /// slept at the inn (`board::board`)
+    /// `board <body> stew|ale|bread|tea|bed|bunk|cot|stitch`: a dish
+    /// finished, a night slept or wounds sewn, at the inn or the healer's
+    /// (`board::board`)
     Board(BodyId, String),
     Deliver(BodyId),
     /// (The Shooting Gallery, 2026-12-20) `gallery <body> <gun>`: the body
@@ -2605,8 +2606,8 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         )),
         ["stash", body, loose] => Ok(ClientMsg::Stash(fighter(body)?, loose.parse().map_err(|_| format!("{loose:?} is not a body"))?)),
         ["buy", body, what @ ("pack" | "rucksack")] => Ok(ClientMsg::Buy(fighter(body)?, (*what).to_string())),
-        ["board", body, what @ ("stew" | "ale" | "bread" | "bed" | "bunk")] => Ok(ClientMsg::Board(fighter(body)?, (*what).to_string())),
-        ["board", ..] => Err("a board line is `board <body> stew|ale|bread|bed|bunk`".into()),
+        ["board", body, what @ ("stew" | "ale" | "bread" | "tea" | "bed" | "bunk" | "cot" | "stitch")] => Ok(ClientMsg::Board(fighter(body)?, (*what).to_string())),
+        ["board", ..] => Err("a board line is `board <body> stew|ale|bread|tea|bed|bunk|cot|stitch`".into()),
         ["deliver", body] => Ok(ClientMsg::Deliver(fighter(body)?)),
         ["gallery", body, what] => Ok(ClientMsg::Gallery(fighter(body)?, (*what).to_string())),
         ["gallery", ..] => Err("a gallery line is `gallery <body> <gun>` or `gallery 2 sword`".into()),

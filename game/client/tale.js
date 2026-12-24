@@ -79,6 +79,7 @@ window.Tale = (() => {
     if (flags.pellRota && !flags.pellSpared && !flags.cellarHask && !flags.ringJoss && !flags.cellarHaskDay) flags.pellGoneDay = true;
     flags.pellRota = false;
     for (const k of ["cellarQuiet", "cellarHask", "ringStolen", "ringJoss", "ringAldis", "ringTrue"]) if (flags[k]) flags[`${k}Day`] = true;
+    for (const k of Object.keys(DAWNS)) if (flags[k]) flags[DAWNS[k]] = true;
     flags.innKeysBack = !!(flags.innKeys || flags.innCellarKey);
     flags.innKeys = flags.innCellarKey = flags.innPlate = flags.sevenLet = false;
     return true;

@@ -12,10 +12,11 @@
 //   Board.arm(angles, b, now) carries the dish in the left arm, to the mouth and back
 //   Board.night(t) → { black (0..1), woken, over } t seconds after lying down
 window.Board = (() => {
-  const CLAY = [142, 88, 58], RIM = [170, 112, 76], BROTH = [122, 70, 34], CARROT = [206, 112, 40], LEEK = [128, 142, 74], HORN = [206, 186, 142], OAK = [112, 76, 44], IRON = [74, 74, 80], ALE = [168, 104, 36], FOAM = [232, 222, 196], CRUST = [160, 104, 52], CRUMB = [222, 192, 142];
+  const CLAY = [142, 88, 58], RIM = [170, 112, 76], BROTH = [122, 70, 34], CARROT = [206, 112, 40], LEEK = [128, 142, 74], HORN = [206, 186, 142], OAK = [112, 76, 44], IRON = [74, 74, 80], ALE = [168, 104, 36], TEA = [150, 96, 30], CUP = [104, 150, 128], FOAM = [232, 222, 196], CRUST = [160, 104, 52], CRUMB = [222, 192, 142];
   const DISHES = {
     stew: { name: "stew", verb: "eat", bites: 5, says: "Bones and patience, as she says. The heat goes all the way down." },
     ale: { name: "ale", verb: "drink", bites: 4, says: "Last month's, and it tastes of the barrel. Your hands feel further off." },
+    tea: { name: "tea", verb: "drink", bites: 3, says: "Honey, and something behind the honey. Your shoulders come down." }, // (the healer's)
     bread: { name: "bread", verb: "eat", bites: 4, says: "Black bread, still warm in the middle." },
   };
   const BITE_MS = 1300;
@@ -33,7 +34,7 @@ window.Board = (() => {
       }
       return out;
     }
-    const R = n(kind === "stew" ? 0.09 : 0.055), H = n(kind === "stew" ? 0.08 : 0.15), full = Math.round((H - 1) * share);
+    const R = n(kind === "stew" ? 0.09 : kind === "tea" ? 0.045 : 0.055), H = n(kind === "stew" ? 0.08 : kind === "tea" ? 0.09 : 0.15), full = Math.round((H - 1) * share);
     for (let x = -R; x <= R; x++) for (let y = 0; y < H; y++) for (let z = -R; z <= R; z++) {
       const r = kind === "stew" ? R * (0.6 + (0.4 * (y + 1)) / H) : R, d = Math.hypot(x, z);
       if (d > r + 0.2) continue;
@@ -41,10 +42,11 @@ window.Board = (() => {
       if (!wall && !top) continue;
       const k = (x * 7 + z * 13 + 40) % 6;
       if (kind === "stew") put(x, y, z, wall ? (y === H - 1 ? RIM : CLAY) : k === 0 ? CARROT : k === 3 ? LEEK : BROTH);
+      else if (kind === "tea") put(x, y, z, wall ? CUP : TEA);
       else put(x, y, z, wall ? (y === 1 || y === H - 2 ? IRON : OAK) : share === 1 ? FOAM : ALE);
     }
     if (kind === "stew") for (let i = 0; i < n(0.08); i++) put(Math.max(0, R - 2) + (i >> 1), H - 1 + i, 1, HORN); // (a horn spoon)
-    else for (let y = 1; y < H - 1; y++) { put(-R - 1, y, 0, OAK); if (y === 1 || y === H - 2) put(-R - 2, y, 0, OAK); } // (its handle)
+    else if (kind === "ale") for (let y = 1; y < H - 1; y++) { put(-R - 1, y, 0, OAK); if (y === 1 || y === H - 2) put(-R - 2, y, 0, OAK); } // (its handle)
     return out;
   }
   // the seat or bed nearest to p ([x, y, z], the feet) within reach, that nobody has
