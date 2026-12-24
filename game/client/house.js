@@ -30,6 +30,13 @@
 //             v), arm(side, flex, abduct, bend), and what they return is lift (m)
 //     props   name → () => [{ part, x, y, z, rgb }] (as Street.prop's)
 //     beds    { flag: spot } a bed the player may have for the night
+//     holds   { prop: one of Street.prop's } a prop of `props` held as that one is
+//     rests   [pose] work laid down while its worker is spoken to
+//     works   { spot: { beat: (t) → { k, hit }, at: [x, y, z], sparks, along, facts, quiet } }
+//             a blow at `at` each time k goes up and `hit` holds: `sparks`
+//             of them flying (about `along`, up if not given), and unless
+//             quiet a hammer on an anvil heard (sound-events.js, its `facts`)
+//     says    { spot: { name: script } } another talk than their name's, there
 //     things  whether it has things to look at (tale.js), seats the player
 //             may take: any house's free sit and stool spots
 //   House.at(p) → the house p is in, or null
@@ -87,7 +94,7 @@ window.House = (() => {
     const leaves = spec.leaves || {}, pre = spec.doors;
     const DOORS = WAYS.filter((w) => w[2]).flatMap(([a, b, door]) => [door, ...(leaves[door] || [])].map((leaf) => ({
       door: pre + leaf, way: pre + door, x: (N[a][0] + N[b][0]) / 2, y: (N[a][1] + N[b][1]) / 2, z: (N[a][2] + N[b][2]) / 2 })));
-    const H = { ...spec, NODES: N, WAYS, SPOTS, CAST, DOORS, route, spotAt, poses: spec.poses || {}, props: spec.props || {}, beds: spec.beds || {} };
+    const H = { ...spec, NODES: N, WAYS, SPOTS, CAST, DOORS, route, spotAt, poses: spec.poses || {}, props: spec.props || {}, beds: spec.beds || {}, holds: spec.holds || {}, rests: spec.rests || [], works: spec.works || {}, says: spec.says || {} };
     all.push(H);
     return H;
   }

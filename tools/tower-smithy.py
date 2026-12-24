@@ -160,10 +160,10 @@ flags(36.0, ZF, 37.6, ZG)
 flags(HA, ZN, HB, 210.6)
 flags(31.1, 210.6, HB, 215.4)
 flags(HA, 215.4, HB, HN)
-for _ in range(170):                                      # scale and soot trodden round the anvils
+for _ in range(80):                                      # scale and soot trodden round the anvils
     x, z = R.gauss(34.2, 1.1), R.gauss(216.3, 0.9)
     if 31.4 < x < 37.6 and 211 < z < 218:
-        q = R.uniform(0.02, 0.09)
+        q = R.uniform(0.015, 0.06)
         box("dark", x - q, G, z - q * 0.7, x + q, G + 0.0045, z + q * 0.7)
 for _ in range(60):
     x, z = R.gauss(34.4, 1.0), R.gauss(216.0, 0.8)
@@ -659,8 +659,8 @@ for k in range(7):                                         # her bells, from gre
     box("linen", x - 0.003, y, 199.207, x + 0.003, 2.66, 199.213)
     box("brass", x - q * 0.6, y - 0.04, 199.21 - q * 0.6, x + q * 0.6, y, 199.21 + q * 0.6)
     box("brass", x - q, y - 0.04 - q * 1.6, 199.21 - q, x + q, y - 0.04, 199.21 + q)
-bench(37.1, 0.1, 196.98, 1.5)
-barrel(38.2, 0.1, 199.25, 0.26, 0.78)
+bench(37.9, 0.1, 197.9, 1.5, "z")
+barrel(38.25, 0.1, 199.25, 0.26, 0.78)
 for k in range(5):
     box("timber", 38.12 + k * 0.035, 0.7, 199.18 + (k % 3) * 0.06, 38.14 + k * 0.035, 1.9 + 0.12 * (k % 3), 199.2 + (k % 3) * 0.06)
 box("iron", 35.55, 0.1, 199.35, 35.62, 0.3, 199.55)        # a scraper
@@ -767,7 +767,6 @@ rug(35.75, 200.35, 37.75, 201.7, G, "leather", "timber", "wine")
 stool(34.25, G, 201.75, 0.45)
 chest(33.2, G, 207.35, "s", 1.0)
 anchor("keeper-smith", 34.2, G, 203.9, YAW["e"])
-anchor("browse-smithy-0", 37.0, G, 202.6, YAW["e"])
 
 # ==== the forge hall ==================================================
 # the hearth: brick, chest-high, a hood on two jambs, its flue up through the roof
@@ -1036,12 +1035,6 @@ for k, (x, y) in enumerate(((31.0, 5.75), (31.55, 5.6), (36.45, 5.9), (37.45, 5.
         w = math.sqrt(max(0, 0.27 ** 2 - (h + (0.045 if h < 0 else 0.045)) ** 2 + 0.004))
         box(("wine", "blue", "pewter", "green")[k], x - w, y + h, HN - 0.04, x + w, y + h + 0.09, HN)
     box("iron", x - 0.06, y - 0.06, HN - 0.09, x + 0.06, y + 0.06, HN - 0.03)
-b = on("x", HN, -1)
-for k in range(40):                                        # soot, up the brick over the hood
-    a, y = R.gauss(34.6, 1.0), R.uniform(3.4, 6.9)
-    if not 33.7 < a < 35.5 and 32.2 < a < 36.8:
-        w = R.uniform(0.05, 0.2)
-        b("dark", a - w, a + w, y, y + R.uniform(0.07, 0.07), 0, 0.005)
 # ---- the gallery: the boy's cot in the warm, stores, a rail of aprons, a line of shoes outgrown
 cot = At(37.62, F1, ZN + 0.02, "n")
 cot.box("oak", -0.42, 0.42, 0.26, 0.34, 0, 1.95)
@@ -1290,7 +1283,7 @@ for k in range(8):
     x, z = 40.5 + math.cos(a) * 0.15, 216.75 + math.sin(a) * 0.15
     box("pewter" if k % 3 else "iron", x - 0.02, 0.6, z - 0.008, x + 0.02, 1.0 + 0.09 * (k % 4), z + 0.008)
 # the handcart, a blanket over what the Wardens brought: hilts, all sizes, out from under it
-kx, kz = 40.2, 212.3
+kx, kz = 41.7, 212.3
 box("boards", kx - 0.45, 0.55, kz - 0.85, kx + 0.45, 0.61, kz + 0.85)
 for s in (-1, 1):
     box("timber", kx + s * 0.45, 0.61, kz - 0.85, kx + s * 0.41, 0.85, kz + 0.85)

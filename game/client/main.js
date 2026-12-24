@@ -592,8 +592,8 @@ const duelMain = (DM) => {
       s.yaw = f.yaw; s.speed = f.speed; s.stride = f.stride; s.t = t + m.i * 7.3; s.look.yaw = f.look;
       Motion.step(rig, s, dt);
       Motion.angles(rig, s, m.angles);
-      const carries = !inside || !f.prop || !f.prop.at || (!f.way && f.prop.at.includes(f.pose));
-      if (inside) { m.angles.pitch = 0; if (f.prop && !f.prop.kind) Street.pose(m.angles, { prop: f.prop }, t, m.i); if (f.settled > 0) { s.pos[1] = m.y = f.y; House.sit(m.angles, f.pose, f.settled, t, m.i, f); } }
+      const carries = !inside || !f.prop || !f.prop.kind || !f.prop.at || (!f.way && f.prop.at.includes(f.pose));
+      if (inside) { m.angles.pitch = 0; if (f.prop && !f.prop.kind) Street.pose(m.angles, { prop: f.house.holds[f.prop] || f.prop }, t, m.i); if (f.settled > 0) { s.pos[1] = m.y = f.y; m.rest = Math.max(0, Math.min(1, (m.rest || 0) + (f.talk && f.house.rests.includes(f.pose) ? 2 : -2) * dt)); House.sit(m.angles, f.pose, f.settled * (1 - m.rest), t, m.i, f); } townWork(m, f, t); }
       else if (f.pose || f.prop) Street.pose(m.angles, f, t, m.i);
       m.root = Motion.root(s, m.angles, m.root || undefined);
       m.bones = Rig.matrices(rig, m.root, Rig.clamp(rig, m.angles), m.bones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
@@ -601,6 +601,17 @@ const duelMain = (DM) => {
       for (const id of m.ids) if (carries || id < TOWN_PROP) bodies.push({ id, bones: m.bones, rest, hide: NO_HIDE, noShadow });
     }
     town.ms += (performance.now() - t0 - town.ms) * 0.05;
+  }
+  // (house.js `works`) the blow someone at work has just struck: its sparks
+  // and its ring, in time with their arm (the same clock poses them)
+  function townWork(m, f, t) {
+    const w = f.house.works[f.spot];
+    if (!w || f.way || f.settled < 1 || m.rest > 0) { m.beat = undefined; return; }
+    const { k, hit } = w.beat(t), was = m.beat;
+    m.beat = k;
+    if (was === undefined || was === k || !hit) return;
+    Gun.throwDebris(debris, "spark", w.at, w.along || [0, 0.8, 0], Math.max(1, Math.round(w.sparks * (0.4 + Math.random() * 0.8))), w.along ? 2.4 : 2.8, w.along ? 0.35 : 0.9, f.y + 0.01);
+    if (!w.quiet) Sound.play(SoundEvents.describe("anvil", w.at, 0, performance.now(), w.facts), listenerView);
   }
   // (harm.js, Ed 2026-12-24) The town's people made full bodies when they
   // could be hurt: asked of the server one at a time (`town`), its answer
