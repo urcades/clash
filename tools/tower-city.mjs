@@ -195,6 +195,11 @@ carve({ x0: -35.6, x1: -33.7, y0: 0, y1: 1.9, z0: 204.55 + TZ, z1: 206.45 + TZ }
 // diorama put in its room (keeper, browser, lamps) goes with it
 const HOUSES = [
   // { service: "The smith", clear: [{ x0, x1, y0, y1, z0, z1 }] }, tools/tower-smithy.py
+  { service: "The healer", clear: [ // tools/tower-healer.py: its house and the next, behind the gate house's wall and up to the brick one's
+    { x0: 5, x1: 21, y0: 0, y1: 60, z0: 152.1, z1: 166.1 },
+    { x0: 5, x1: 21, y0: 0.17, y1: 60, z0: 166.1, z1: 167.8 }, // (its front, sign and balcony over the quay)
+    { x0: 5, x1: 21, y0: 4.6, y1: 60, z0: 151.3, z1: 152.1 },
+  ] },
 ];
 const ownHouse = (name) => HOUSES.some((h) => h.service === name);
 const inHouse = (x, z) => HOUSES.some((h) => h.clear.some((v) => x > v.x0 && x < v.x1 && z - TZ > v.z0 && z - TZ < v.z1));

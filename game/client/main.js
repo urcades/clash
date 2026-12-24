@@ -592,7 +592,7 @@ const duelMain = (DM) => {
       s.yaw = f.yaw; s.speed = f.speed; s.stride = f.stride; s.t = t + m.i * 7.3; s.look.yaw = f.look;
       Motion.step(rig, s, dt);
       Motion.angles(rig, s, m.angles);
-      const carries = !inside || !f.prop || !f.prop.at || (!f.way && f.prop.at.includes(f.pose));
+      const carries = !inside || !f.prop || !f.prop.kind || (!f.way && f.prop.at.includes(f.pose));
       if (inside) { m.angles.pitch = 0; if (f.prop && !f.prop.kind) Street.pose(m.angles, { prop: f.prop }, t, m.i); if (f.settled > 0) { s.pos[1] = m.y = f.y; House.sit(m.angles, f.pose, f.settled, t, m.i, f); } }
       else if (f.pose || f.prop) Street.pose(m.angles, f, t, m.i);
       m.root = Motion.root(s, m.angles, m.root || undefined);
@@ -854,6 +854,8 @@ const duelMain = (DM) => {
     talkFlags.mindShaken = Nerve.state(nerve, now) !== "level";
     talkFlags.mindHollow = t.hollow; talkFlags.mindCruel = t.cruel; talkFlags.mindHungry = t.cruel && t.hollow;
     talkFlags.mindRuthless = t.ruthless; talkFlags.mindKind = t.kind;
+    talkFlags.bodyDown = !Down.allows(downOf(PLAYER).state, "stand");
+    talkFlags.bodyHurt = (bloodOf.get(PLAYER) || { pm: 1000 }).pm < 985 || woundList().some((w) => w.body === PLAYER && w.drain > 0); // (what the healer sews)
     return Nerve.bearing(nerve, now);
   }
   const NERVE_EYE = 1.6, NERVE_CONE = Math.cos(55 * DEG);
@@ -916,6 +918,7 @@ const duelMain = (DM) => {
   function talkGo(what) {
     const [kind, which] = what.split(" ");
     if (kind === "match") openMatchKits(which === "guns");
+    if (kind === "carried") carriedToBed();
   }
   function talkEnd() {
     if (!talking) return;
@@ -958,7 +961,8 @@ const duelMain = (DM) => {
       swapTarget = null; putOffer = null; swapOffer = null;
       return true;
     }
-    if (!town || fp.locked || !Down.allows(downOf(PLAYER).state, "stand")) return false;
+    const helpless = !Down.allows(downOf(PLAYER).state, "stand");
+    if (!town || fp.locked || (helpless && !(House.at(player.p) && House.at(player.p).id === "healer"))) return false; // (at the healer's they'll talk to you on the floor)
     const near = Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, TALK_CONE, player.p[1]);
     if (!near || (rackTarget && rackTarget.d <= near.d)) return false;
     const key = Talk.scriptFor(near.f), talk = key && Talk.start(key, nerveBearing(), talkFlags); // (nerve: the folk read your face)
@@ -1002,7 +1006,7 @@ const duelMain = (DM) => {
   // to stay a night") Bed and board (Board): a dish ordered in a talk is
   // carried in the left hand and eaten a bite at a time with E, better
   // sitting; E takes a free seat (a house's SPOTS, the townsfolk's own), moving
-  // gets up; with a bed taken for the night (talkFlags.innBed, innBunk) E
+  // gets up; with a bed taken for the night (talkFlags.innBed, innBunk, healerCot) E
   // lies down in it and the night goes by. The server is told of a
   // finished dish and a night slept (`board`).
   const board = Board.create(), BOARD_REACH = 1.15, MORNING = 6.6;
@@ -1018,6 +1022,18 @@ const duelMain = (DM) => {
     board.seat = null; board.nightAt = null; board.woken = false;
     if (nightShade) nightShade.style.opacity = "0";
     if (town) town.T.taken = null;
+  }
+  // (the healer's: come in on your elbows, you are picked up and put in her
+  // cot, and it is morning) You get up beside it.
+  function carriedToBed() {
+    const H = House.all.find((h) => h.id === "healer"), k = H.beds.healerCot, s = H.SPOTS[k];
+    board.from = [s[1] - 0.85, s[2], s[3] - 0.95];
+    board.seat = { key: k, x: s[1], y: s[2], z: s[3], yaw: s[4], pose: s[5], rise: s[6] };
+    board.dish = null; board.u = 1; board.nightAt = performance.now(); board.woken = false;
+    talkFlags.healerCot = true;
+    player.p = [s[1], s[2], s[3]]; player.prev = player.p.slice(); player.v = [0, 0, 0];
+    town.T.taken = { house: H, spot: k };
+    input.yaw = s[4]; input.pitch = 0.9;
   }
   // the seat's hold on the player, each frame after its move: kept there, until it moves off
   function seatFrame(now, frameMs) {
@@ -1035,15 +1051,15 @@ const duelMain = (DM) => {
     nightShade.style.opacity = n.black.toFixed(3);
     if (n.woken && !board.woken) {
       board.woken = true;
-      const what = talkFlags.innBed ? "bed" : "bunk";
+      const what = talkFlags.healerCot && House.at(player.p) && House.at(player.p).id === "healer" ? "cot" : talkFlags.innBed ? "bed" : "bunk";
       lightState.hour = lightState.target = MORNING;
       Panel.setLight(panel, lightState.hour, lightState.run, Sky.phase(lightState.hour));
       if (net) net.send(hourLine(MORNING));
       dollQueue.push({ line: `board ${PLAYER} ${what}`, at: now });
-      Nerve.calm(nerve, what === "bed" ? 0.9 : 0.6, Date.now()); nerveBearing(); nerveSave(0, true);
+      Nerve.calm(nerve, what === "bunk" ? 0.6 : 0.9, Date.now()); nerveBearing(); nerveSave(0, true);
       board.merry = 0;
-      talkFlags.innBed = talkFlags.innBunk = talkFlags.innRoom = false;
-      boardSay("board", what === "bed" ? "Morning. Someone has been in and lit the candle. You feel mended." : "Morning. Somebody did snore. You feel better for it anyway.");
+      if (what === "cot") talkFlags.healerCot = false; else talkFlags.innBed = talkFlags.innBunk = talkFlags.innRoom = false;
+      boardSay("board", what === "cot" ? "Morning. Somebody is turning a page. Everything that was open is shut, and it itches." : what === "bed" ? "Morning. Someone has been in and lit the candle. You feel mended." : "Morning. Somebody did snore. You feel better for it anyway.");
     }
     if (n.over) getUp();
   }
@@ -1082,7 +1098,7 @@ const duelMain = (DM) => {
     if (got !== "last") return true;
     board.dish = null;
     dollQueue.push({ line: `board ${PLAYER} ${kind}`, at: now });
-    if (kind === "ale") { Board.drank(board, now); Nerve.calm(nerve, 0.35, Date.now()); } else Nerve.calm(nerve, board.seat ? 0.25 : 0.1, Date.now());
+    if (kind === "ale") { Board.drank(board, now); Nerve.calm(nerve, 0.35, Date.now()); } else if (kind === "tea") Nerve.calm(nerve, 0.4, Date.now()); else Nerve.calm(nerve, board.seat ? 0.25 : 0.1, Date.now());
     nerveSave(0, true);
     boardSay("board", d.says);
     return true;
