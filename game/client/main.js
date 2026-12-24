@@ -440,12 +440,12 @@ const duelMain = (DM) => {
   const fogState = Fog.make();
   const fogKnobs = { ...Fog.DEFAULTS };
   try { if (localStorage.getItem("duel.fogDrift") === "0") Fog.setDrift(fogState, false); } catch { /* (no storage: drifting) */ }
-  // (2026-12-23) Inside the inn, full of stools and doorways, the player's hull
+  // (2026-12-23) Inside the inn or a shop (House), full of stools and doorways, the player's hull
   // is as wide as the body drawn; come out, it is the full one again once that fits.
   let playerHull = HULL;
   const hullOf = (id) => (id === PLAYER ? playerHull : HULL);
   function hullFrame() {
-    if (town && Inn.inside(player.p)) playerHull = Move.BODY_RADIUS;
+    if (town && House.at(player.p)) playerHull = Move.BODY_RADIUS;
     else if (playerHull !== HULL && !Place.hits(Place.current(), player.p, Move.C.HEIGHT, HULL)) playerHull = HULL;
   }
   const env = { hits: (p, h) => Place.hits(Place.current(), p, h, playerHull), free: (p, h) => Place.free(Place.current(), p, h, playerHull), footing: (p) => Place.footing(Place.current(), p, playerHull), climb: (p) => Place.climbAt(Place.current(), p, playerHull), wet: (p) => wetFoot(p), slick: (p) => slickFoot(p), snow: (p) => Snow.underFoot(snowUnder(p), snowKnobs), nudge: (p) => galeNudge(PLAYER, p) }; // (weather, slice 2: wet ground holds the feet less; slice 3: snow drags and slips; slice 4: a strong gust nudges)
@@ -484,7 +484,7 @@ const duelMain = (DM) => {
   // walk the player has (Motion), drawn only within TOWN_DRAW m.
   // (2026-12-18, headless swiftshader: about 180 ms to make one, 0.6 ms a
   // frame to pose all 21; about 185k voxels drawn)
-  const TOWN_ID = 4000000, TOWN_HAIR = 4100000, TOWN_DRESS = 4200000, TOWN_SHARED = 1000, STREET_SHADE = 32, TOWN_DRAW = 60, TOWN_EVERY = 250, INN_DRAW = 32;
+  const TOWN_ID = 4000000, TOWN_HAIR = 4100000, TOWN_DRESS = 4200000, TOWN_PROP = 4250000, TOWN_SHARED = 1000, STREET_SHADE = 32, TOWN_DRAW = 60, TOWN_EVERY = 250, INN_DRAW = 32;
   const innDoors = new Map(); // (inn.js) how far each of the inn's doors is drawn open for its people, by the mechanism's name
   let town = null;
   function dropTown() {
@@ -529,6 +529,12 @@ const duelMain = (DM) => {
     showBody(id, set, Voxels.exposed(set, origins, skin, undefined, { ...(Voxels.look(src.figures) || {}), palette: palette || undefined, paint }));
     if (fit.hair && fit.hair.voxels.size) { showBody(TOWN_HAIR + i, fit.hair, Voxels.exposed(fit.hair, origins, skin)); ids.push(TOWN_HAIR + i); }
     if (dress.set && dress.set.voxels.size) { showBody(TOWN_DRESS + i, dress.set, Voxels.exposed(dress.set, origins, skin)); ids.push(TOWN_DRESS + i); }
+    const kind = f.prop && (f.prop.kind || f.prop), carried = kind && (f.house && f.house.props[kind] ? f.house.props[kind]() : Street.prop(kind));
+    if (carried && carried.length) { // (house.js: what one of a house's people carries, or works with)
+      const held = Voxels.create();
+      for (const v of carried) { const o = base[v.part] || [0, 0, 0]; Voxels.put(held, v.part, v.x - o[0], v.y - o[1], v.z - o[2], 0, 0, v.rgb); }
+      showBody(TOWN_PROP + i, held, Voxels.exposed(held, origins, skin)); ids.push(TOWN_PROP + i);
+    }
     town.made.push({ i, ids, own: true, ...angles() });
     return true;
   }
@@ -563,7 +569,7 @@ const duelMain = (DM) => {
     Town.step(town.T, dt, player && player.p ? [player.p[0], player.p[2]] : null);
     if (player && player.p) Street.frame(town.T, dt, player.p, streetSees);
     hourBell(now);
-    Inn.ajar(town.T.folk, innDoors, dt);
+    House.ajar(town.T.folk, innDoors, dt);
     taleFrame(dt);
     if (town.made.length < town.T.folk.length) {
       try { const m0 = performance.now(); if (now < (town.tryAt || 0)) { /* (one made every TOWN_EVERY ms: each takes a frame's worth) */ } else if (!makeTownFolk(town.made.length)) town.tryAt = now + 500; else { const ms = performance.now() - m0; if (ms > 2) { town.makeMs.push(Math.round(ms)); town.tryAt = now + TOWN_EVERY; } } } catch (e) { logOnce("townsfolk", e); town.T.folk.length = town.made.length; }
@@ -573,7 +579,7 @@ const duelMain = (DM) => {
       const f = town.T.folk[m.i];
       // (the inn's people: behind its walls, so only from near by, and not
       // between the top floor and those below it, or the cellar and those over it; gone home, not at all)
-      const inside = f.kind === "inn", far = inside && f.x < -16.5 ? INN_DRAW : TOWN_DRAW;
+      const inside = f.kind === "inn", far = inside && f.house.inside([f.x, f.y, f.z]) ? INN_DRAW : TOWN_DRAW;
       if (f.gone || f.role === "guard" || townFull(f)) { m.y = null; continue; } // (harm.js: drawn as the full body it is)
       if (f.away || Math.hypot(f.x - eye[0], f.z - eye[2]) > far || (inside && ((f.y > 7.4 && eye[1] < 6.5) || (f.y < 5 && eye[1] > 8.5) || (f.y < -1 && eye[1] > 1) || (f.y > 1 && eye[1] < -0.6)))) { m.y = null; continue; }
       if (f.moved) { f.moved = false; m.y = null; }
@@ -586,14 +592,26 @@ const duelMain = (DM) => {
       s.yaw = f.yaw; s.speed = f.speed; s.stride = f.stride; s.t = t + m.i * 7.3; s.look.yaw = f.look;
       Motion.step(rig, s, dt);
       Motion.angles(rig, s, m.angles);
-      if (inside) { m.angles.pitch = 0; if (f.settled > 0) { s.pos[1] = m.y = f.y; Inn.sit(m.angles, f.pose, f.settled, t, m.i); } }
+      const carries = !inside || !f.prop || !f.prop.kind || !f.prop.at || (!f.way && f.prop.at.includes(f.pose));
+      if (inside) { m.angles.pitch = 0; if (f.prop && !f.prop.kind) Street.pose(m.angles, { prop: f.house.holds[f.prop] || f.prop }, t, m.i); if (f.settled > 0) { s.pos[1] = m.y = f.y; m.rest = Math.max(0, Math.min(1, (m.rest || 0) + (f.talk && f.house.rests.includes(f.pose) ? 2 : -2) * dt)); House.sit(m.angles, f.pose, f.settled * (1 - m.rest), t, m.i, f); } townWork(m, f, t); }
       else if (f.pose || f.prop) Street.pose(m.angles, f, t, m.i);
       m.root = Motion.root(s, m.angles, m.root || undefined);
       m.bones = Rig.matrices(rig, m.root, Rig.clamp(rig, m.angles), m.bones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
       const noShadow = f.kind === "street" && Math.hypot(f.x - eye[0], f.z - eye[2]) > STREET_SHADE; // (there are many of them)
-      for (const id of m.ids) bodies.push({ id, bones: m.bones, rest, hide: NO_HIDE, noShadow });
+      for (const id of m.ids) if (carries || id < TOWN_PROP) bodies.push({ id, bones: m.bones, rest, hide: NO_HIDE, noShadow });
     }
     town.ms += (performance.now() - t0 - town.ms) * 0.05;
+  }
+  // (house.js `works`) the blow someone at work has just struck: its sparks
+  // and its ring, in time with their arm (the same clock poses them)
+  function townWork(m, f, t) {
+    const w = f.house.works[f.spot];
+    if (!w || f.way || f.settled < 1 || m.rest > 0) { m.beat = undefined; return; }
+    const { k, hit } = w.beat(t), was = m.beat;
+    m.beat = k;
+    if (was === undefined || was === k || !hit) return;
+    Gun.throwDebris(debris, "spark", w.at, w.along || [0, 0.8, 0], Math.max(1, Math.round(w.sparks * (0.4 + Math.random() * 0.8))), w.along ? 2.4 : 2.8, w.along ? 0.35 : 0.9, f.y + 0.01);
+    if (!w.quiet) Sound.play(SoundEvents.describe("anvil", w.at, 0, performance.now(), w.facts), listenerView);
   }
   // (harm.js, Ed 2026-12-24) The town's people made full bodies when they
   // could be hurt: asked of the server one at a time (`town`), its answer
@@ -989,7 +1007,7 @@ const duelMain = (DM) => {
   }
   // E at a thing looked at (a book, a table, a cradle): it opens in the talk's box
   function thingFrame(dt, rackTarget) {
-    if (!town || talking || fp.locked || !player.p || player.p[0] > -16.5 || player.p[0] < -39 || player.p[2] < 195 || player.p[2] > 215) return false;
+    if (!town || talking || fp.locked || !player.p || !House.at(player.p)) return false;
     const cp = Math.cos(input.pitch), dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
     const it = Tale.thing(town.T.folk, [player.p[0], player.p[1] + (board.seat ? 1.25 : 1.65), player.p[2]], dir, player.p);
     if (!it || (rackTarget && rackTarget.d <= it.d)) return false;
@@ -1004,17 +1022,17 @@ const duelMain = (DM) => {
   // (the inn, 2026-12-23: "to eat or to consume or to order food" ... "a way
   // to stay a night") Bed and board (Board): a dish ordered in a talk is
   // carried in the left hand and eaten a bite at a time with E, better
-  // sitting; E takes a free seat (Inn.SPOTS, the townsfolk's own), moving
+  // sitting; E takes a free seat (a house's SPOTS, the townsfolk's own), moving
   // gets up; with a bed taken for the night (talkFlags.innBed, innBunk) E
   // lies down in it and the night goes by. The server is told of a
   // finished dish and a night slept (`board`).
-  const board = Board.create(), BOARD_REACH = 1.15, BED_KEYS = { innBed: "bed3", innBunk: "bunkB" }, MORNING = 6.6;
+  const board = Board.create(), BOARD_REACH = 1.15, MORNING = 6.6;
   const BOARD_DRAW = 4300000;
   let nightShade = null;
   const boardSay = (key, one) => Readout.push(seenLog, { key, one }, performance.now(), readoutKnobs);
-  const bedTaken = () => Object.keys(BED_KEYS).find((k) => talkFlags[k]) || null;
+  const bedTaken = (H) => { const k = Object.keys(H.beds).find((b) => talkFlags[b]); return k ? H.beds[k] : null; }; // (the bed in house H that is yours tonight)
   // the seats somebody has, or is walking to
-  const seatsTaken = () => { const out = new Set(); if (town) for (const f of town.T.folk) if (f.kind === "inn") { out.add(f.spot); if (f.way) out.add(f.to); } return out; };
+  const seatsTaken = (H) => { const out = new Set(); if (town) for (const f of town.T.folk) if (f.house === H) { out.add(f.spot); if (f.way) out.add(f.to); } return out; };
   function getUp() {
     if (!board.seat) return;
     player.p = board.from.slice(); player.prev = board.from.slice(); player.v = [0, 0, 0];
@@ -1055,7 +1073,7 @@ const duelMain = (DM) => {
     if (board.dish && !(holds && holds.get(`${PLAYER}:0`))) Board.arm(angles, board, now);
     if (!board.seat) return;
     const lift = [angles["upper-left-arm"], angles["lower-left-arm"]].map((a) => a && Array.from(a));
-    Inn.sit(angles, board.seat.pose, board.u, 0, 0);
+    House.sit(angles, board.seat.pose, board.u, 0, 0, { rise: board.seat.rise });
     if (board.dish && board.seat.pose !== "lie") ["upper-left-arm", "lower-left-arm"].forEach((k, i) => { if (lift[i]) for (let j = 0; j < lift[i].length; j++) angles[k][j] = lift[i][j]; });
     playerPose.yaw = board.seat.yaw;
     if (!input.third) playerPose.look.yaw = Math.max(-1.2, Math.min(1.2, wrap(input.yaw - board.seat.yaw)));
@@ -1102,10 +1120,11 @@ const duelMain = (DM) => {
       swapOffer = { text: "move to get up", take: false };
       return true;
     }
-    if (player.p[0] > -16.5 || player.p[0] < -39 || player.p[2] < 195 || player.p[2] > 215) return false;
-    const mine = bedTaken(), spots = {};
-    for (const k of Object.keys(Inn.SPOTS)) if (Inn.SPOTS[k][5] !== "lie" || k === BED_KEYS[mine]) spots[k] = Inn.SPOTS[k];
-    const s = Board.seatNear(spots, seatsTaken(), player.p, BOARD_REACH);
+    const H = House.at(player.p);
+    if (!H) return false;
+    const mine = bedTaken(H), spots = {};
+    for (const k of Object.keys(H.SPOTS)) if (H.SPOTS[k][5] !== "lie" || k === mine) spots[k] = H.SPOTS[k];
+    const s = Board.seatNear(spots, seatsTaken(H), player.p, BOARD_REACH);
     if (!s || (rackTarget && rackTarget.d <= s.d)) return false;
     const door = mechOffer();
     if (door && door.d < s.d && Math.abs(wrap(Math.atan2(player.p[0] - s.x, player.p[2] - s.z) - bodyYaw())) > 0.6) return false; // (a door nearer, and the seat not faced)
@@ -1115,7 +1134,7 @@ const duelMain = (DM) => {
     swapOffer = { text: s.pose === "lie" ? "hold E: sleep till morning" : "hold E: sit down", take: true };
     if (!Rack.hold(holdE, input.held.has("KeyE"), dt, true, `seat:${s.key}`, null)) return true;
     board.seat = s; board.from = player.p.slice(); board.u = 0;
-    town.T.taken = s.key;
+    town.T.taken = { house: H, spot: s.key };
     input.yaw = s.yaw;
     if (s.pose === "lie") { board.dish = null; board.nightAt = performance.now(); board.woken = false; input.pitch = 0.9; }
     return true;

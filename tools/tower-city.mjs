@@ -190,6 +190,17 @@ const INN = [
 const inInn = (x, z) => INN.some((v) => x > v.x0 && x < v.x1 && z > v.z0 && z < v.z1);
 for (const v of INN) carve(v, (b) => b.src === "aqstone");
 carve({ x0: -35.6, x1: -33.7, y0: 0, y1: 1.9, z0: 204.55 + TZ, z1: 206.45 + TZ }, (b) => b.src !== "aqstone");
+// (2026-12-24) the shops that are their own models now: each its service's
+// name in the diorama and the volumes cleared for it (game metres); what the
+// diorama put in its room (keeper, browser, lamps) goes with it
+const HOUSES = [
+  // the house over the quay, and its forge hall on the open ground behind (tools/tower-smithy.py);
+  // the last: the hall's cellar, dug through the setts
+  { service: "The smith", clear: [{ x0: 31.6, x1: 38.6, y0: 0, y1: 60, z0: 196.2, z1: 208.25 }, { x0: 29.4, x1: 38.6, y0: 0, y1: 60, z0: 208.2, z1: 220 }, { x0: 31.4, x1: 38.62, y0: 0.17, y1: 60, z0: 195, z1: 196.2 }, { x0: 29.6, x1: 38.0, y0: -3.4, y1: 0, z0: 210.3, z1: 219.6 }] },
+];
+const ownHouse = (name) => HOUSES.some((h) => h.service === name);
+const inHouse = (x, z) => HOUSES.some((h) => h.clear.some((v) => x > v.x0 && x < v.x1 && z - TZ > v.z0 && z - TZ < v.z1));
+for (const h of HOUSES) for (const v of h.clear) carve({ ...v, z0: v.z0 + TZ, z1: v.z1 + TZ });
 // (2026-12-24: the inn's cellar, tools/tower-inn.py) the ground under the
 // inn dug out to 3 m: a stair, a front cellar, the crews' night room under
 // the taproom, and the drain they come in by, which stops short of the
@@ -332,7 +343,7 @@ for (const l of lines) out.push(l);
 // the Tower precinct's fire bowls and beacons (brazier-*: wide, day and night)
 let lamps = 0;
 for (const [x, y, z, kind] of B.lights) {
-  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z) || inPit(x, z) || inGallery(x, z) || inInn(x, z)) continue;
+  if (Math.abs(x) > EDGE || Math.abs(z - TZ) > EDGE || inArcade(x, y, z) || inPit(x, z) || inGallery(x, z) || inInn(x, z) || inHouse(x, z)) continue;
   // (Ed 2026-12-18: "a gradient of grandiosity to decrepit presentation as
   // the tower is scaled") past floor 1 (y > 150 m) a lamp is a guttering
   // candle's light: dim, short, the murk kept
@@ -346,13 +357,13 @@ for (const [x, y, z, kind] of B.lights) {
 const slug = (name) => name.replace(/^The /, "").replace(/[^A-Za-z]+/g, "-").toLowerCase();
 const yawOf = (dx, dz) => Math.round(Math.atan2(-dx, -dz) * 1000); // facing [dx, dz] (yaw 0 faces -z)
 for (const [kind, name, x, z] of B.spots || []) {
-  if (name === "The inn") continue; // (tower-inn.txt's)
+  if (name === "The inn" || ownHouse(name)) continue; // (their own files')
   const r = (B.interiors || []).find((q) => q.name === name);
   out.push(`anchor ${kind}-${slug(name)} ${mm(x)} 150 ${mm(z - TZ)} ${r ? yawOf(r.out[0], r.out[1]) : 0}`);
 }
 let browse = 0;
 for (const r of B.interiors || []) {
-  if (r.name === "The inn") continue;
+  if (r.name === "The inn" || ownHouse(r.name)) continue;
   const alongX = r.out[1] !== 0, len = alongX ? r.x1 - r.x0 : r.z1 - r.z0;
   for (const f of r.name === "The Hall" ? [0.35, 0.5, 0.65] : [0.5]) {
     // inside, a step in from the door side, at the counter's front
@@ -373,17 +384,7 @@ const WALKS = {
 // axis was 130 m south of the canal, move with the hub: HUB m further north
 const HUB = MOAT - 130;
 for (const [name, pts] of Object.entries(WALKS)) pts.forEach(([x, z], i) => out.push(`anchor walk-${name}-${i} ${mm(x)} 0 ${mm(z + HUB)} 0`));
-// (the hub's shop, game/client/rack.js `shop-<place>`) the arena's rack
-// places hung on the smith's walls (game metres, read off the fitted room:
-// x 32.4..37.65, z 155.3..162.3 + HUB, its door at the front's west end): the
-// first row (places 0-8) high over the quench trough on the west wall, the
-// second (18-26, the long blades) on the east wall, the third (48-52) along
-// the front wall east of the door. The rest of the rack is not drawn.
-const SHOP = [];
-for (let k = 0; k < 9; k++) SHOP.push([k, 32.48, 1.9, 155.6 + k * 0.6, -1571]);
-for (let k = 0; k < 9; k++) { const z = 155.6 + k * 0.55; SHOP.push([18 + k, z < 158.75 ? 37.57 : 37.32, 2.2, z, 1571]); }
-for (let k = 0; k < 5; k++) SHOP.push([48 + k, 34.6 + k * 0.6, 2.3, 155.38, 3142]);
-for (const [place, x, y, z, yaw] of SHOP) out.push(`anchor shop-${place} ${mm(x)} ${mm(y)} ${mm(z + HUB)} ${yaw}`);
+// (the hub's shop, `shop-<place>`: on the smithy's own walls, tools/tower-smithy.py)
 for (const c of climbs) out.push(`climb ${c[0]} ${mm(c[1])} ${mm(c[2])} ${mm(c[3] - TZ)} ${mm(c[4])} ${mm(c[5])} ${mm(c[6] - TZ)}`);
 process.stdout.write(out.join("\n") + "\n");
 process.stderr.write(`${lines.length} boxes; ${JSON.stringify(counts)}\n`);
