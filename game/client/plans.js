@@ -14,6 +14,8 @@
 //   Plans.fetch(plan, voxelMm, done)  → its file, then `done(plan)` once
 //   plan: { kind, first, count, name, ready, rig, skin, rest, origins,
 //     motion (CreatureMotion), body (the file, unpacked), feet, floor }
+//   Plans.blow(plan, name, t, at, yaw, sink) → { base, tip }: where what strikes
+//     in attack `name` is `t` seconds into it (world metres), or null
 //   Plans.colour(plan, voxel) → its rgb in the file, or null
 //   Plans.angles(plan, move, t, o) → fills o = { angles, off } with the
 //     pose CreatureMotion gives: each part's turn, and how far its trunk is
@@ -103,7 +105,7 @@ window.Plans = (() => {
   }
   const rel = new Float64Array(9);
   function angles(plan, move, t, o, how = {}) {
-    const M = plan.motion.pose(move, t, how.far || 0, how.sink || 0), P = plan.rig.parts, J0 = plan.motion.joints[0];
+    const M = plan.motion.pose(move, t, how.far || 0, how.sink || 0, how.way), P = plan.rig.parts, J0 = plan.motion.joints[0];
     const at = plan.motion.at(M[0], J0);
     for (let k = 0; k < 3; k++) o.off[k] = at[k] - J0[k];
     P.forEach((p, i) => {
@@ -113,5 +115,15 @@ window.Plans = (() => {
     });
     return o;
   }
-  return { LIST, of, near, far, note, on, byKind, unpack, build, fetch: fetchPlan, colour, turns, angles };
+  function blow(plan, name, t, pos, yaw, sink = 0) {
+    const act = plan.motion.moves[name], b = act && act.blow;
+    if (!b) return null;
+    const m = plan.motion.pose(name, t, 0, sink)[b.part], c = Math.cos(yaw + Math.PI), s = Math.sin(yaw + Math.PI);
+    const [base, tip] = b.ends.map((e) => {
+      const p = plan.motion.at(m, e.map((x) => x / 1000));
+      return [pos[0] + c * p[0] + s * p[2], pos[1] + p[1], pos[2] - s * p[0] + c * p[2]];
+    });
+    return { base, tip };
+  }
+  return { LIST, blow, of, near, far, note, on, byKind, unpack, build, fetch: fetchPlan, colour, turns, angles };
 })();

@@ -74,6 +74,7 @@ pub mod session;
 pub(crate) mod feeds;
 pub mod stomp;
 pub mod bite;
+pub mod maul;
 pub mod stone;
 pub mod sever;
 pub mod shot;

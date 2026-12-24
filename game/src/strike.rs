@@ -3372,6 +3372,9 @@ fn apply_inner(
     // (beasts, slice 3: the bite is the jaw's own blow, `crate::bite`, the
     // stomp's way: no hand, no held item)
     let bite = own && req.variant == crate::bite::BITE;
+    // (creature lab, slice 3: and a creature's own blow, `crate::maul`)
+    let maul = own && req.variant.starts_with(crate::maul::MAUL);
+    let bite = bite || maul;
     let stomp_side = req.hand.unwrap_or(bodies::RIGHT);
     let roll_pm = if quiet { 1000 } else { roll_pm.clamp(850, 1150) };
     // (deeper cuts, slice 1: the blow log's line, printed once committed)
@@ -3575,6 +3578,8 @@ fn apply_inner(
             if let Some(why) = crate::stomp::cannot(&r, req.attacker, stomp_side)? {
                 return refuse(why);
             }
+        } else if maul {
+            // (judged with its row, below)
         } else if bite {
             if let Some(why) = crate::bite::cannot(&r, req.attacker)? {
                 return refuse(why);
@@ -3672,7 +3677,15 @@ fn apply_inner(
                 Some(a) => a,
                 None => return refuse(format!("the {} has no attack {:?}", req.weapon, req.attack)),
             };
-            Some(crate::bite::blow(&r, req.attacker, &req.attack, timing, weapon.length_mm)?)
+            if maul {
+                let long = req.path.iter().map(|s| (0..3).map(|k| (s.tip[k] - s.base[k]).powi(2)).sum::<f32>().sqrt()).fold(0.0, f32::max);
+                match crate::maul::blow(&r, req.attacker, &req.variant, timing, long)? {
+                    Ok(b) => Some(b),
+                    Err(why) => return refuse(why),
+                }
+            } else {
+                Some(crate::bite::blow(&r, req.attacker, &req.attack, timing, weapon.length_mm)?)
+            }
         } else {
             None
         };
@@ -3736,6 +3749,10 @@ fn apply_inner(
             Some((_, head)) => head,
             None => weapon,
         };
+        // (a creature's blow is told by what struck: "a claw")
+        let called = if maul { crate::maul::called(crate::creature::of(&r, req.attacker)?, &req.variant) } else { None };
+        let called = called.map(|weapon| Request { weapon, ..req.clone() });
+        let told = called.as_ref().unwrap_or(req);
         let previous = if quiet {
             None
         } else {
@@ -3795,7 +3812,9 @@ fn apply_inner(
             // thrust, the push itself as before)
             let build = crate::build::of(&r, req.attacker)?;
             let thrust = crate::force::is_thrust(&weapon, &req.variant);
-            let drive = if thrust {
+            let drive = if maul {
+                1000 // (a creature's blow is as hard as its file says)
+            } else if thrust {
                 build.drive_blow_pm(1000)
             } else {
                 build.drive_blow_pm(crate::tuning::value_in(&r, "build.blow_exp_pm")?)
@@ -4715,7 +4734,7 @@ fn apply_inner(
                     &blade_of,
                     now_ms,
                     bleed,
-                    (req.attacker, &req.weapon),
+                    (req.attacker, &told.weapon),
                     !postmortem || !fragments,
                 )?;
                 }
@@ -4865,7 +4884,7 @@ fn apply_inner(
                     broken: &broken,
                     soft,
                 };
-                blunt.inner_wounds(tx, &mut ledger, bleed, (req.attacker, &req.weapon), now_ms)?;
+                blunt.inner_wounds(tx, &mut ledger, bleed, (req.attacker, &told.weapon), now_ms)?;
             }
         }
         // swell and release consult live views of the body. Every
@@ -5033,7 +5052,7 @@ fn apply_inner(
             }
         }
         let blow = Blow {
-            req,
+            req: told,
             weapon: &weapon,
             outcome: &outcome,
             rows: &rows,
@@ -5242,7 +5261,7 @@ fn apply_inner(
         // (bodies, slice 4) what this blow did to each fighter it struck,
         // a harm per part it reached
         let harm = Harmed {
-            req,
+            req: told,
             outcome: &outcome,
             rows: &rows,
             pieces: &pieces,
@@ -5425,6 +5444,8 @@ fn apply_inner(
                 "arrow"
             } else if stomp {
                 "stomp"
+            } else if maul {
+                "maul"
             } else if bite {
                 "bite"
             } else {

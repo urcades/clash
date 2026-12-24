@@ -997,7 +997,7 @@ window.Cut = (() => {
   }
 
   return {
-    JOINT_ORDER, poseWords, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, firstTouchAny, preview, landing, head, reachAt, pathDistance, nearby, whole, wholeBlade, armBlade, contactSpan, replies, sent, answered, refused, forget, stopAt,
+    JOINT_ORDER, near, poseWords, PREVIEW_CAP, MAX_TARGETS, SKIN_MARGIN, THRUST_COS, markThrust, thrustAt, reach, tooClose, fromSkin, travelAfter, lastStretch, touches, firstTouch, firstTouchAny, preview, landing, head, reachAt, pathDistance, nearby, whole, wholeBlade, armBlade, contactSpan, replies, sent, answered, refused, forget, stopAt,
     request, boneOf, rigid, place, point, voxelAt, meetZone, pending, hold, release, flush, free, freed, drop, flinch, lean, finishAt, REVEAL_AFTER_MS,
   };
 })();

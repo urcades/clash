@@ -46,6 +46,8 @@ pub struct Plan {
     /// By part number, those before `first` empty.
     pub fills: Vec<Fill>,
     pub row: KindRow,
+    /// Its attacks that strike, by name (`crate::maul`).
+    pub blows: Vec<(String, creature_lab::Blow)>,
 }
 
 /// The tissue whose rules each material of `c` keeps: the first of a job
@@ -116,7 +118,8 @@ fn make(kind: u8, first: PartIx, name: &str) -> Plan {
         chars: false,
         ..*dog
     };
-    Plan { kind, first, parts, fills, row }
+    let blows = c.moves.iter().filter_map(|m| Some((m.name.clone(), m.blow.clone()?))).collect();
+    Plan { kind, first, parts, fills, row, blows }
 }
 
 fn all() -> &'static [OnceLock<Plan>; PLANS.len()] {

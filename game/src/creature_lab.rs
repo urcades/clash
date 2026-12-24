@@ -251,6 +251,24 @@ pub struct Move {
     pub title: String,
     pub ms: f64,
     pub sets: Vec<(f64, Set)>,
+    /// What of it strikes; none for a move that only shows.
+    pub blow: Option<Blow>,
+}
+
+/// The part of a body that strikes in an attack, as a weapon would.
+#[derive(Clone, Debug)]
+pub struct Blow {
+    /// From when to when in the move, ms.
+    pub from: f64,
+    pub to: f64,
+    pub part: usize,
+    pub contact: crate::schema::Contact,
+    /// How hard, in the game's units of a blow (`arms::ATTACKS`).
+    pub force: f64,
+    /// Half its thickness, mm.
+    pub half: f64,
+    /// Its two ends, where they were sculpted; a point is the second.
+    pub ends: [P; 2],
 }
 
 /// Nerve (or what serves for it) run from an organ to parts, by the joints
@@ -821,6 +839,10 @@ pub fn json(c: &Creature, b: &Built, k: &Check) -> Json {
             }
             Json::Arr(v)
         }).collect())),
+        ("blow".into(), m.blow.as_ref().map_or(Json::Null, |b| Json::Obj(vec![
+            ("from".into(), int(b.from)), ("to".into(), int(b.to)), ("part".into(), Json::Int(b.part as i64)), ("half".into(), int(b.half)),
+            ("ends".into(), Json::Arr(b.ends.iter().map(trio).collect())),
+        ]))),
     ])).collect();
     let holds = c.holds.as_ref().map_or(Json::Null, |(item, part, at, axes)| Json::Obj(vec![
         ("item".into(), s(item)), ("part".into(), Json::Int(*part as i64)), ("at".into(), trio(at)), ("axes".into(), Json::Arr(axes.iter().map(|a| trio(&scale(*a, 1000.0))).collect())),
