@@ -551,12 +551,13 @@ window.Bow = (() => {
     const Ik = window.Ik, L = A[side], ids = ARMS[side];
     const J = ids.slice(0, 3).map((id) => rig.joints[id]);
     const dofs = [...J[0].dofs, ...J[1].dofs, ...J[2].dofs];
-    const pole = POLE[side], l1 = Math.hypot(...L.c1), palm = PALM[side];
+    // (guns: `opts.pole` in place of POLE[side]; `opts.wrist`: `T` is the wrist's place, not the palm's)
+    const pole = (opts && opts.pole) || POLE[side], wrist = !!(opts && opts.wrist), l1 = Math.hypot(...L.c1), palm = PALM[side];
     const fk = (q) => {
       const R1 = Ik.mul(Rp, Ik.rotation(J[0], q.slice(0, 3))), e = add(S, Ik.apply(R1, L.c1));
       const Rf = Ik.mul(R1, Ik.rotation(J[1], [q[3]])), wr = add(e, Ik.apply(Rf, L.c2));
       const Rh = Ik.mul(Rf, Ik.rotation(J[2], [q[4], q[5]]));
-      return { e, p: add(wr, Ik.apply(Rh, palm)), y: Ik.apply(Rh, GRIP), f: point ? Ik.apply(Rh, DOWN_HAND) : null };
+      return { e, p: wrist ? wr : add(wr, Ik.apply(Rh, palm)), y: Ik.apply(Rh, GRIP), f: point ? Ik.apply(Rh, DOWN_HAND) : null };
     };
     const want = add(S, Ik.apply(Rp, pole), l1);
     const res = (q) => {
@@ -590,9 +591,14 @@ window.Bow = (() => {
       return { q, c: cost(r) };
     };
     const own = [...angles[ids[0]], ...angles[ids[1]], ...angles[ids[2]]];
-    const a = solve(own), b = solve(START[side]);
-    let best = a.c <= b.c ? a : b;
-    if (opts && opts.starts) for (const q0 of opts.starts) { const c = solve(q0); if (c.c < best.c) best = c; }
+    // (guns: `opts.start`, one start always: the arm then never jumps between two ways to the same place)
+    let best;
+    if (opts && opts.start) best = solve(opts.start);
+    else {
+      const a = solve(own), b = solve(START[side]);
+      best = a.c <= b.c ? a : b;
+      if (opts && opts.starts) for (const q0 of opts.starts) { const c = solve(q0); if (c.c < best.c) best = c; }
+    }
     const q = best.q;
     for (let k = 0; k < 3; k++) angles[ids[0]][k] = q[k];
     angles[ids[1]][0] = q[3];

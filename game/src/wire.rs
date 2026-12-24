@@ -1501,6 +1501,9 @@ pub enum ClientMsg {
     /// checked: `grip <n>` the player's, `grip <body> <n>` either body's
     /// (stage 3E-5: the clone two-hands its weapon).
     Grip(BodyId, u8),
+    /// A body passes the item it holds in one hand to its other, this one
+    /// (0 left, 1 right): `pass <body> <0|1>`.
+    Pass(BodyId, u8),
     /// A testing aid: the sender's own eye (0 the left, 1 the right) goes
     /// on to its next state, seeing -> shut -> gone -> seeing.
     Eye(u8),
@@ -1986,10 +1989,10 @@ fn parse_sheathe(words: &[&str]) -> Result<ClientMsg, String> {
         _ => return Err(usage),
     };
     let hand = parse_hand(hand)?;
-    Ok(if verb == "stow" {
-        ClientMsg::Stow(body, hand)
-    } else {
-        ClientMsg::Draw(body, hand)
+    Ok(match verb {
+        "stow" => ClientMsg::Stow(body, hand),
+        "pass" => ClientMsg::Pass(body, hand),
+        _ => ClientMsg::Draw(body, hand),
     })
 }
 
@@ -2303,7 +2306,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["fall", ..] => parse_fall(line),
         ["swap", ..] => parse_swap(&words),
         ["put", ..] => parse_put(&words),
-        ["stow" | "draw", ..] => parse_sheathe(&words),
+        ["stow" | "draw" | "pass", ..] => parse_sheathe(&words),
         ["guard", ..] => parse_guard(&words),
         ["spawn", ..] => parse_spawn(line),
         ["fighter"] => Ok(ClientMsg::Fighter),

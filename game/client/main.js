@@ -4265,6 +4265,8 @@ const duelMain = (DM) => {
     const { v, list } = slotsNow();
     const e = list.find((x) => slots.by.get(x.key) === n);
     if (!e) return;
+    // (gun stances: the number of what is in one hand already passes it to the other)
+    if (e.at.kind === "hand" && !fragReady && passOver(now)) return;
     if (frag.since !== null && !frag.sent) return; // (a pin out: throw it first)
     const g = graspNow(), hand = g.right ? 1 : g.left ? 0 : 1;
     const queue = (lines) => { for (const l of lines) dollQueue.push({ line: l.line, at: now + l.after }); };
@@ -4287,6 +4289,14 @@ const duelMain = (DM) => {
       return;
     }
     if (r.lines) queue(r.lines);
+  }
+  // Asks for what one hand alone holds to go into the other, free one: the
+  // gun if there is one (a pistol, the charge gun), else the item. Returns
+  // whether it did.
+  function passOver(now) {
+    const it = [0, 1].map((h) => holds && holds.get(`${PLAYER}:${h}`)), from = it[1] ? 1 : 0, g = graspNow();
+    if (!it[from] || it[1 - from] || !(from ? g.left : g.right) || fp.locked || fp.swing || reloading.has(PLAYER) || Attack.stowRunning(playerMove, now)) return false;
+    return !!(net && net.send(`pass 1 ${1 - from}`));
   }
   const fragBones = Array.from({ length: 2 * (FRAG_WORN + 1) }, () => new Float32Array(16));
   const roundsShot = new Map(); // (firearms: a round's flight by id, for its shot's reply)
@@ -4659,6 +4669,7 @@ const duelMain = (DM) => {
           flying.set(frag.item, { s: { p: from.slice(), v }, born: now, done: false, weapon: Gun.GRENADE, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.06, trail: null, fuseAt: frag.since + FRAG_COOK_MS });
           frag.sent = true;
           frag.thrown = true;
+          tossedNow(PLAYER, "right", false, now);
         }
       } else {
         const at = [player.p[0], player.p[1] + 0.15, player.p[2]];
@@ -4676,6 +4687,7 @@ const duelMain = (DM) => {
   // (crippling, round 2) Body `id`'s worn grenades, on the front of its
   // belt (the server's grenade::SLOT_MM), and the primed one in its right
   // hand. Drawn ids 930..935 (bodies 1, 2 only).
+  const IN_PALM = [-0.045, -0.08, 0]; // m, the right hand's frame: a grenade in the palm, showing past the fingers
   function drawFrags(bodies, id, bones) {
     if (id < 1 || id > 2 || !rig || !models.has(FRAG)) return;
     const mine = pouches.get(id) || [];
@@ -4692,7 +4704,7 @@ const duelMain = (DM) => {
       if (!h || bone < 0) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
       const out = wornBone(id, slot), o = 16 * bone, mm = FRAG_MORE_MM[k];
       // (where it meets the skin, drawn 30 mm further out, front or back)
-      const at = inHand ? [0, -0.06, 0.03] : [mm[0] / 1000, mm[1] / 1000, (mm[2] + (mm[2] >= 0 ? 30 : -30)) / 1000];
+      const at = inHand ? IN_PALM : [mm[0] / 1000, mm[1] / 1000, (mm[2] + (mm[2] >= 0 ? 30 : -30)) / 1000];
       for (let i = 0; i < 12; i++) out[i] = bones[o + i];
       for (let r = 0; r < 3; r++) out[12 + r] = bones[o + 12 + r] + bones[o + r] * at[0] + bones[o + 4 + r] * at[1] + bones[o + 8 + r] * at[2];
       out[3] = 0; out[7] = 0; out[11] = 0; out[15] = 1;
@@ -4707,7 +4719,7 @@ const duelMain = (DM) => {
       const lying = k === FRAG_WORN && id === PLAYER && frag.dropped;
       if (!h || bone < 0) { if (itemShown.has(drawId)) dropSet(drawId); continue; }
       const out = fragBones[(FRAG_WORN + 1) * (id - 1) + k], o = 16 * bone;
-      const at = !inHand ? [k ? 0.15 : -0.15, -0.01, 0.13] : [0, -0.06, 0.03];
+      const at = !inHand ? [k ? 0.15 : -0.15, -0.01, 0.13] : IN_PALM;
       for (let i = 0; i < 12; i++) out[i] = bones[o + i];
       for (let r = 0; r < 3; r++) out[12 + r] = bones[o + 12 + r] + bones[o + r] * at[0] + bones[o + 4 + r] * at[1] + bones[o + 8 + r] * at[2];
       if (lying) { out.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]); out[12] = player.p[0] + 0.3; out[13] = player.p[1] + 0.05; out[14] = player.p[2]; }
@@ -4739,8 +4751,9 @@ const duelMain = (DM) => {
       if (!send(line)) break;
       any = true;
       const v = Gun.leaving(d, row.speed_mm_s / 1000, vel);
-      muzzleFlash(from, v, kg, now, body === PLAYER);
-      flying.set(q.round, { s: { p: from.slice(), v }, from: from.slice(), born: now, done: false, weapon: roundRow, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [from.slice()], ...(body === PLAYER ? {} : { by: body }), ...(Gun.sears(roundRow) ? { energy: true, over: charged, home: opts && opts.home, beam: roundRow === Gun.BEAM_PULSE } : {}) });
+      const seen = muzzleOf(body, dir) || from; // (gun stances: a gun held low flashes there)
+      muzzleFlash(seen, v, kg, now, body === PLAYER);
+      flying.set(q.round, { s: { p: from.slice(), v }, from: from.slice(), born: now, done: false, weapon: roundRow, round: true, kg, c: Gun.dragPerM(k, kg), len: 0.015, trail: HEADLESS ? null : [seen.slice()], ...(body === PLAYER ? {} : { by: body }), ...(Gun.sears(roundRow) ? { energy: true, over: charged, home: opts && opts.home, beam: roundRow === Gun.BEAM_PULSE } : {}) });
     }
     if (any) Gun.heat(st, row, now);
     return any;
@@ -4922,11 +4935,11 @@ const duelMain = (DM) => {
     const gun = Gun.held(holds, arms, body) || (xb && Bow.spans(xb.row) ? { item: xb.item, weapon: xb.weapon, hand: 1, row: xb.row } : null);
     const dt = Math.max(0, Math.min(100, now - (st.t || now)));
     st.t = now;
-    const want = gun && can && !(body === PLAYER && gunReload.since !== null) ? 1 : 0;
+    const want = gun && can ? 1 : 0;
     st.can = can;
     st.held = !!gun;
     st.w = want ? Math.min(1, st.w + dt / GUN_EASE_MS) : Math.max(0, st.w - dt / GUN_EASE_MS); // (at 1 it stays: not eased down while wanted)
-    st.look = null;
+    st.look = st.drawn = null;
     if (!gun || !(st.w > 0) || !rig) return;
     // (crippling: K held, the gun turns round on the player, its muzzle
     // coming back at the face over the first two thirds of the hold)
@@ -4936,15 +4949,81 @@ const duelMain = (DM) => {
     // nearer, the other on its fore-end)
     // (ranged grips: a pistol in both hands wrapped, a long gun's butt in
     // the shoulder; the gun's own way, which the drawn gun takes)
-    const side = gun.hand ? "right" : "left", kind = Gun.kindOf(gun.row, gunHands(body, gun));
-    const p = Gun.pose(rig, angles, Bow.toBody(look, yaw), side, kick, st.w, kind, gun.weapon, (voxelMm || 25) / 1000, body === PLAYER ? aimUp : 0);
+    const side = gun.hand ? "right" : "left", kind = Gun.kindOf(gun.weapon, gunHands(body, gun));
+    // (gun stances: reloading, the other hand to the magazine and the belt,
+    // unless it holds a thing of its own; the hands at other work, the gun down)
+    const rl = reloading.get(body), u = rl ? (now - rl.since) / rl.ms : 2, busy = workShows.get(body), low = busy && busy.kind === "tend" ? busy.w : 0;
+    if (rl && u > 1.5) reloading.delete(body);
+    const work = u >= 0 && u < 1 ? Handling.reload(gun.weapon, u, rl.rounds, side, gunHands(body, gun) > 1 || !holds.get(`${body}:${1 - gun.hand}`)) : low > 0 ? { tip: 0.5 * low, drop: 0.12 * low, back: 0.1 * low, amt: low } : null;
+    const p = Gun.pose(rig, angles, Bow.toBody(look, yaw), side, kick, st.w, kind, gun.weapon, (voxelMm || 25) / 1000, body === PLAYER ? aimUp * (1 - (work ? work.amt : 0)) : 0, work);
     st.look = look.slice();
     st.barrel = p ? Bow.toWorld(p.barrel, yaw) : look.slice();
     st.weapon = gun.weapon;
+    st.cant = p ? p.cant : 0;
+    st.kind = kind;
     st.miss = p ? [p.miss, p.support] : null;
     st.kick = kick;
     st.item = gun.item;
     st.side = gun.hand ? "right" : "left";
+  }
+  // ---- the hands at other work (gun stances, 2026-12-24; handling.js) ----
+  // Each body's reload under way (body → { since, ms, rounds }), and what
+  // else its hands are at, eased on and off (body → { w, t, kind "toss" or
+  // "tend", o (its pose's figures, kept while it eases off) }); the throws'
+  // swings (body → { at, side, spear }).
+  const reloading = new Map(), workShows = new Map(), tossed = new Map();
+  const WORK_EASE_MS = 160, PIN_MS = 220, COCK_MS = 220;
+  // The middle of rig part `part` from its joint (m, its own frame).
+  const partMid = (part) => { const next = rig.parts.find((p) => p.parent === part); return next ? [0, next.pivot[1] / 2, 0] : [0, rig.parts[part] && rig.parts[part].id === "head" ? 0.08 : 0, 0]; };
+  // What body `body`'s hands are at now besides its gun or its swing:
+  // { kind, o }, or null.
+  function workOf(body, now) {
+    const threw = tossed.get(body), wind = throwWinds.get(body);
+    if (threw && now - threw.at > Handling.SWING_MS) tossed.delete(body);
+    else if (threw) return { kind: "toss", o: { side: threw.side, cock: threw.cock, pin: 1, swing: (now - threw.at) / Handling.SWING_MS, spear: threw.spear, free: threw.free } };
+    const free = (hand) => { const it = holds.get(`${body}:${hand}`); return !it || (wind && it.item === wind.item); };
+    if (wind) return { kind: "toss", o: { side: wind.hand ? "right" : "left", cock: 0.35 + 0.65 * (Throw.sharePm(throwKnobs(), now - wind.since) / 1000), spear: wind.shape === "point", free: free(1 - wind.hand) } };
+    if (body === PLAYER && !frag.sent && !frag.dropped && (frag.since !== null || fragReady)) {
+      const t = frag.since === null ? -1 : now - frag.since;
+      return { kind: "toss", o: { side: "right", pin: t / PIN_MS, cock: (t - PIN_MS) / COCK_MS, free: free(0) } };
+    }
+    // a wound wrapped (the one asked for, else the worst: the server's own
+    // choice), a piece strapped, an arrow pulled
+    let part = null, way = null, since = 0, ms = 1;
+    if (body === PLAYER ? wrapState.since !== null : npcs.has(body) && npcs.get(body).wrapping) {
+      let worst = null;
+      for (const [seq, { w }] of blood.wounds) if (w.body === body && w.drain > 0 && !w.core && !w.plugged && (!worst || (body === PLAYER && Number.isInteger(wrapState.pick) && (seq === wrapState.pick || w.seq === wrapState.pick)) || (w.drain > worst.drain && !worst.picked))) worst = { part: w.part, drain: w.drain, picked: body === PLAYER && Number.isInteger(wrapState.pick) && (seq === wrapState.pick || w.seq === wrapState.pick) };
+      if (worst) { part = worst.part; way = "wrap"; since = body === PLAYER ? wrapState.since : 0; }
+    } else if (body === PLAYER && strapState.since !== null) { part = rig.parts.findIndex((p) => p.id === "torso"); way = "strap"; since = strapState.since; }
+    else if (body === PLAYER && pullState.since !== null) {
+      const a = Lodged.inBody(arrowsUnlessRounds(), body)[0];
+      if (a) { part = a.part; way = "pull"; since = pullState.since; ms = Lodged.knobs(tuningValues).pullMs; }
+    }
+    if (part === null || !rig.parts[part]) return null;
+    // (a hand that holds a thing keeps it while the other is free; both full,
+    // the off hand does the work)
+    const it = [0, 1].map((h) => holds.get(`${body}:${h}`)), grasp = body === PLAYER ? [fp.grasp.left, fp.grasp.right] : [true, true];
+    const same = it[0] && it[1] && it[0].item === it[1].item, hands = it[0] && it[1] ? [same || !Gun.held(holds, arms, body), false] : [!it[0], !it[1]];
+    return { kind: "tend", o: { part, way, ms: now - since, u: (now - since) / ms, hands: hands.map((h, k) => h && grasp[k]) } };
+  }
+  // That on `angles`, after the gun's pose; `can`: upright or kneeling, its
+  // arms its own.
+  function workPose(body, angles, pitch, can, now) {
+    let st = workShows.get(body);
+    if (!st) workShows.set(body, (st = { w: 0, t: now, kind: null, o: null }));
+    const dt = Math.max(0, Math.min(100, now - st.t)), at = can && rig ? workOf(body, now) : null;
+    st.t = now;
+    if (at && (st.kind === at.kind || !(st.w > 0))) { st.kind = at.kind; st.o = at.o; st.w = Math.min(1, st.w + dt / WORK_EASE_MS); }
+    else st.w = Math.max(0, st.w - dt / WORK_EASE_MS);
+    if (!(st.w > 0) || !rig) return;
+    const w = Handling.smooth(st.w);
+    if (st.kind === "toss") Handling.toss(rig, angles, st.o.side, { ...st.o, pitch }, w);
+    else Handling.tend(rig, angles, st.o.part, partMid(st.o.part), st.o.hands, st.o.ms, st.o.way, st.o.u, w);
+  }
+  // Body `body` let go of what its hand `side` threw.
+  function tossedNow(body, side, spear, now) {
+    const st = workShows.get(body);
+    tossed.set(body, { at: now, side, spear, cock: st && st.o && st.kind === "toss" ? st.o.cock : 1, free: !st || !st.o || st.o.free !== false });
   }
   // (crippling) The look `look` (world, unit) turned `u` (0..1, eased) of
   // the way round to point back at the face: up a little, then behind.
@@ -4964,22 +5043,105 @@ const duelMain = (DM) => {
   function gunMatrix(body, item, bones, out) {
     const st = gunShows.get(body);
     if (!st || !st.look || st.item !== item || !(st.w >= 0.5) || !rig || !out) return false;
-    const palm = Bow.palmAt(rig, bones, st.side), A = Bow.armsOf(rig);
-    if (!palm || !A) return false;
-    const unit = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return v.map((c) => c / l); };
-    // (ranged grips: the bore where the pose points it, lifted by the
-    // kick; the top turned with the trigger hand's fist round the grip)
-    const lk = st.barrel || st.look, flat = unit([-lk[0] * lk[1], 1 - lk[1] * lk[1], -lk[2] * lk[1]]);
-    const Y = unit(lk.map((c, k) => c + flat[k] * 0.5 * (st.kick || 0)));
-    const o = 16 * A[st.side].hand, G = [0, Math.sin(15 * Math.PI / 180), Math.cos(15 * Math.PI / 180)];
-    const fist = [0, 1, 2].map((r) => bones[o + r] * G[0] + bones[o + 4 + r] * G[1] + bones[o + 8 + r] * G[2]);
-    const top = flat[0] * fist[0] + flat[1] * fist[1] + flat[2] * fist[2] > 0.3 ? fist : flat;
-    const upY = top[0] * Y[0] + top[1] * Y[1] + top[2] * Y[2], U = unit(top.map((c, k) => c - Y[k] * upY));
-    const X = U.map((c) => -c), Z = [X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0]];
-    const m = (voxelMm || 25) / 1000, g = Gun.GRIP_OF(st.weapon);
-    const T = [0, 1, 2].map((r) => palm[r] - (g[0] * X[r] + g[1] * Y[r] + g[2] * Z[r]) * m);
-    out.set([X[0], X[1], X[2], 0, Y[0], Y[1], Y[2], 0, Z[0], Z[1], Z[2], 0, T[0], T[1], T[2], 1]);
+    if (!Gun.matrix(rig, bones, st, (voxelMm || 25) / 1000, out)) return false;
+    st.drawn = out; // (its hands are drawn on it: gripsFrame)
     return true;
+  }
+  // (Gun stances, 2026-12-24) The hands on each gun drawn in its pose
+  // within GRIPS_M of the eye: a hand made for holding it (Grips) in place
+  // of the body's own, in the colours the body's hand has (its glove's or
+  // its armour's over it); a hand that has lost much of itself is drawn as
+  // it is. In first person the player's forearms finer too (Grips.fine),
+  // solid where the clear centre would fade them. Before the shells, hair
+  // and outfits follow their bodies' `hide`.
+  const GRIPS_M = 15, GRIP_DRAW = 9000000, gripShown = new Map(), gripHides = new Map(), gripRest = new Float32Array(3), gripBones = new Map(), foreFor = new Map();
+  const gripBone = (id, n) => { if (!gripBones.has(id)) gripBones.set(id, new Float32Array(16 * n)); return gripBones.get(id); };
+  function gripsFrame(bodies, eye, firstPerson, now) {
+    if (HEADLESS || !rig || !window.Grips) return;
+    const A = Bow.armsOf(rig), m = (voxelMm || 25) / 1000;
+    for (const b of bodies.slice()) {
+      const st = gunShows.get(b.id);
+      if (!st || !st.look || !st.drawn || !A || !sets.has(b.id)) continue;
+      if (Math.hypot(st.drawn[12] - eye[0], st.drawn[13] - eye[1], st.drawn[14] - eye[2]) > GRIPS_M) continue;
+      const own = firstPerson && b.id === PLAYER, rec = own ? playerRec : npcs.has(b.id) ? npcs.get(b.id).rec : playerRec, less = new Set();
+      for (const h of Gun.hands(rig, b.bones, st, st.drawn, m)) {
+        const k = h.side === "left" ? 0 : 1, hand = A[h.side].hand;
+        if (rec.hands && !rec.hands[k]) continue;
+        const id = GRIP_DRAW + 4 * b.id + k, rgb = handRgb(b.id, hand), key = `${h.kind}|${h.side}|${h.size}|${rgb.join()}`;
+        if (gripShown.get(id) !== key) {
+          const set = Voxels.create();
+          for (const v of Grips.voxels(h.kind, h.side, h.size, rgb, rgb)) Voxels.put(set, 0, v.x, v.y, v.z, 0, 0, v.rgb);
+          showModel(id, set);
+          gripShown.set(id, key);
+        }
+        less.add(hand);
+        for (let q = 0; q < rig.parts.length; q++) if (rig.parts[q].parent === hand) less.add(q);
+        bodies.push({ id, bones: Grips.matrix(st.drawn, h.at, m, gripBone(id, 1)), rest: gripRest, hide: NO_HIDE });
+      }
+      if (own) for (const k of [0, 1]) {
+        const fore = A[k ? "right" : "left"].fore, id = GRIP_DRAW + 4 * b.id + 2 + k;
+        if (!foreShown(id, b.id, fore, now)) continue;
+        less.add(fore);
+        const out = gripBone(id, 1);
+        bodies.push({ id, bones: Grips.fineMatrix(b.bones, fore, m, out), rest: gripRest, hide: NO_HIDE });
+      }
+      if (less.size) { b.shadowHide = b.shadowHide ? hideAlso(b.shadowHide, less) : undefined; b.hide = hideAlso(b.hide, less); }
+    }
+  }
+  // `hide` and the parts `less` too, the same set for the same parts.
+  function hideAlso(hide, less) {
+    const all = [...new Set([...hide, ...less])].sort((a, b) => a - b), key = all.join();
+    if (!gripHides.has(key)) gripHides.set(key, new Set(all));
+    return gripHides.get(key);
+  }
+  // The colour of body `id`'s hand `hand` as it is drawn: the mean of its
+  // outermost layer there (its armour's, its outfit's, its skin's), kept
+  // while each is the same.
+  const handSeen = new Map();
+  function handRgb(id, hand) {
+    const layers = [SHELL + id, OUTFIT + id, id].map((k) => drawn.get(k)).filter(Boolean), had = handSeen.get(`${id}:${hand}`);
+    if (had && had.layers.length === layers.length && had.layers.every((l, i) => l === layers[i])) return had.rgb;
+    let rgb = [200, 160, 130];
+    for (const { exposed: e } of layers) {
+      const sum = [0, 0, 0];
+      let n = 0;
+      for (let i = 0; i < e.count; i++) if (e.parts[i] === hand) { n++; for (let c = 0; c < 3; c++) sum[c] += e.colors[3 * i + c]; }
+      if (n >= 6) { rgb = sum.map((v) => Math.round(v / n)); break; }
+    }
+    handSeen.set(`${id}:${hand}`, { layers, rgb });
+    return rgb;
+  }
+  // The player's forearm `part` drawn finer as `id` (Grips.fine): all it is
+  // made of, its armour and its outfit over it, in the colours drawn, the
+  // blood on it. Made again when one of them is (looked at every FORE_MS).
+  const FORE_MS = 250;
+  function foreShown(id, body, part, now) {
+    const had = foreFor.get(id);
+    if (had && now - had.at < FORE_MS) return had.any;
+    const layers = [body, OUTFIT + body, SHELL + body].map((k) => ({ k, d: drawn.get(k) })).filter((l) => l.d), stains = layers.map((l) => Paint.bodyPaint(paint, l.k).size).join();
+    if (had && had.stains === stains && had.layers.length === layers.length && had.layers.every((d, i) => d === layers[i].d)) { had.at = now; return had.any; }
+    const cells = new Map(), set = sets.get(body);
+    for (const v of set.voxels.values()) if (v.part === part) cells.set(Paint.key(part, v.x, v.y, v.z), { x: v.x, y: v.y, z: v.z, rgb: v.rgb || Voxels.COLORS[v.tissue] || [150, 60, 55] });
+    for (const { k, d: { exposed: e } } of layers) for (let i = 0; i < e.count; i++) {
+      if (e.parts[i] !== part) continue;
+      const x = e.positions[3 * i], y = e.positions[3 * i + 1], z = e.positions[3 * i + 2], key = Paint.key(part, x, y, z), level = Paint.bodyLevel(paint, k, key), rgb = [e.colors[3 * i], e.colors[3 * i + 1], e.colors[3 * i + 2]];
+      cells.set(key, { x, y, z, rgb: level ? Paint.tint(rgb, level, Paint.bodyLook(paint, k, key)) : rgb });
+    }
+    const fine = Voxels.create();
+    for (const v of Grips.fine([...cells.values()])) Voxels.put(fine, 0, v.x, v.y, v.z, 0, 0, v.rgb);
+    if (fine.voxels.size) showModel(id, fine);
+    foreFor.set(id, { at: now, stains, layers: layers.map((l) => l.d), any: fine.voxels.size > 0 });
+    return fine.voxels.size > 0;
+  }
+  // Where the muzzle of the gun body `body` was last drawn with is (world),
+  // or null (not drawn, or not turned `way`: just come up). What is seen
+  // only: a round leaves from in front of the eye all the same (gunFrom).
+  function muzzleOf(body, way) {
+    const st = gunShows.get(body), M = st && st.drawn, row = M && arms && arms.weapons[st.weapon];
+    if (!row) return null;
+    const l = Math.hypot(way[0], way[1], way[2]) || 1, hi = Throw.figures(row, "point").hi;
+    if ((M[4] * way[0] + M[5] * way[1] + M[6] * way[2]) / l < 0.9) return null;
+    return [0, 1, 2].map((k) => M[12 + k] + M[4 + k] * hi);
   }
   // (deathmatch) A puppet's gun along its look: its page posed its arms
   // (gunPose) but sends angles only, so here its look is its head's way
@@ -4989,6 +5151,7 @@ const duelMain = (DM) => {
   // Without it gunMatrix finds no look and the gun is carried as a blade is.
   function puppetGun(body, bones) {
     const st = gunShows.get(body), n = npcs.get(body), A = rig && Bow.armsOf(rig);
+    if (st) st.drawn = null;
     if (!st || !n || !n.angles || !A) return;
     const xb = Bow.held(holds, arms, body);
     const gun = Gun.held(holds, arms, body) || (xb && Bow.spans(xb.row) ? { item: xb.item, weapon: xb.weapon, hand: 1, row: xb.row } : null);
@@ -5005,6 +5168,13 @@ const duelMain = (DM) => {
     st.item = gun.item;
     st.weapon = gun.weapon;
     st.side = side;
+    // (gun stances) a long gun points from where it is held, low or
+    // shouldered, at what the eye is on, far off; how far its page has it
+    // tipped and turned over, handling it, is in its two hands' fingers
+    st.kind = Gun.kindOf(gun.weapon, gunHands(body, gun));
+    const h = 16 * A[side].hand, far = st.look.map((c, k) => bones[o + 12 + k] + (k === 1 ? 0.06 : 0) + 20 * c - bones[h + 12 + k]);
+    const at = st.kind === "long" ? far.map((c) => c / Math.hypot(...far)) : st.look, g = n.angles[`${side === "left" ? "right" : "left"}-fingers`];
+    [st.barrel, st.cant] = Gun.workOf(at, f[0], g ? g[0] : 0);
   }
   // A round's reply: where it went out of the body (the tissue it bored on
   // along its way from where it met), blood is thrown on with what it kept.
@@ -5146,6 +5316,7 @@ const duelMain = (DM) => {
     const line = `throw ${bodyWord(body)} ${w.hand} ${Math.floor(share)} ${mm(from)} ${dir.map((c) => Math.round(c * 1000)).join(" ")} ${mm(bodyV || [0, 0, 0])}`;
     if (!net.send(line)) return false;
     hurled.set(w.item, { by: body, weapon: w.weapon, row: w.row, f: Throw.start(w.row, w.shape, from, v), born: now, done: false, doneAt: null, m: null, confirmed: false });
+    tossedNow(body, w.hand ? "right" : "left", w.shape === "point", now);
     // (the sound pass, slice 2: the release by its weight, and the thrower's effort)
     const grams = gramsOf(w.weapon);
     noiseAt("throw", handsOf(body) || from, undefined, body, 1, { stage: "release", weapon: w.weapon, weight: grams, shape: w.shape, share: share / 1000, speed });
@@ -5661,6 +5832,7 @@ const duelMain = (DM) => {
     if (id >= Pieces.FIRST_LOOSE) outfits.delete(id);
     if (id >= Pieces.FIRST_LOOSE) grooms.delete(id);
     groomed.delete(id);
+    for (let k = 0; k < 4; k++) if (id < 1000 && drawn.has(GRIP_DRAW + 4 * id + k)) { const g = GRIP_DRAW + 4 * id + k; gripShown.delete(g); foreFor.delete(g); drawn.delete(g); Render.dropBody(renderer, g); } // (gun stances)
     sets.delete(id);
     shadeBuilt.delete(id);
     cuttable.delete(id);
@@ -6747,7 +6919,7 @@ const duelMain = (DM) => {
     npcs.delete(id);
     mortals.delete(id);
     if (n.state && n.state.pos) lastPlace.set(id, n.state.pos.slice(0, 3)); // (dropped gear lies where it fell: bodyDropAt)
-    for (const m of [downs, lungsOf, paleShown, coldShown, bandsShown, bowShows, gunShows, lastHeld, snowSoak, stuckBy, liveStates, liveTrackers, trackers, travels]) m.delete(id);
+    for (const m of [downs, lungsOf, paleShown, coldShown, bandsShown, bowShows, gunShows, reloading, workShows, tossed, lastHeld, snowSoak, stuckBy, liveStates, liveTrackers, trackers, travels]) m.delete(id);
     delete waterHow[id];
     for (const d of Object.values(n.draw)) if (itemShown.has(d)) dropSet(d);
     if (sets.has(id)) dropSet(id);
@@ -7412,7 +7584,7 @@ const duelMain = (DM) => {
       if (flying.has(msg.round) || !arms) return;
       const gun = msg.frag ? null : arms.guns && Object.entries(arms.guns).find(([, g]) => g && Math.abs(Math.hypot(...msg.v) - g.speed_mm_s / 1000) < 10);
       const weapon = msg.frag ? Gun.GRENADE : gun ? gun[1].round : "round", kg = Gun.roundKg(arms, weapon);
-      muzzleFlash(msg.from, msg.v, kg, performance.now());
+      muzzleFlash((!msg.frag && muzzleOf(msg.body, msg.v)) || msg.from, msg.v, kg, performance.now());
       const fuse = msg.frag ? { fuseAt: performance.now() + (msg.fuseMs ?? FRAG_COOK_MS), trail: null, len: 0.06 } : {}; // (a thrown hand grenade: bounces till its fuse is out)
       flying.set(msg.round, { s: { p: msg.from.slice(), v: msg.v.slice() }, from: msg.from.slice(), born: performance.now(), done: false, weapon, round: true, kg, c: Gun.dragPerM(bowKnobs(), kg), len: 0.015, trail: HEADLESS ? null : [msg.from.slice()], ghost: true, by: msg.body, beam: weapon === Gun.BEAM_PULSE, ...fuse });
       const t = performance.now(), last = ghostShotAt.get(msg.body) || -Infinity;
@@ -13275,6 +13447,11 @@ const duelMain = (DM) => {
       const r = gunRounds(body, gun), feed = SoundEvents.feedOf(gun.row, Number((rowOf(gun.weapon) || {}).hands) || 1);
       const rounds = Math.ceil(Math.min(r.spare.length, Math.max(0, (Number(gun.row.mag) || 0) - r.loaded.length)) / Math.max(1, Number(gun.row.pellets) || 1)); // (shellshock: shells)
       const stage = m[3] === "0" ? "start" : m[3] === "1" ? "done" : "stop";
+      // (gun stances) its hands' part of it (gunPose), as long as it takes
+      if (stage === "start") {
+        const fromMag = !r.spare.some((x) => x.slot < gun.row.mag + 1000) && r.mags.some((q) => q.n > 0), own = body === PLAYER && gunReload.since !== null ? gunReload.ms : 0;
+        reloading.set(body, { since: now, ms: own || Gun.reloadMs(gun.row, r.loaded.length, r.spare.length, gunKnobs().reloadMs, fromMag), rounds: Number(gun.row.round_ms) > 0 && !fromMag ? rounds : 0 });
+      } else reloading.delete(body);
       const oneByOne = stage === "start" && (feed === "cylinder" || feed === "tube"); // (a revolver's rounds, a shotgun's shells)
       heldSound(`loading:${body}`, "loading", oneByOne ? at : null, oneByOne ? { by: body, feed, roundMs: Number(gun.row.round_ms) || 500, rounds } : null);
       noiseAt("reload", at, undefined, body, 1, { stage, feed, weapon: gun.weapon, rounds });
@@ -14349,6 +14526,7 @@ const duelMain = (DM) => {
     // what its hands were doing
     bowShows.set(PLAYER, Bow.showNew());
     gunShows.set(PLAYER, { w: 0, t: 0 });
+    for (const m of [reloading, workShows, tossed]) m.delete(PLAYER);
     lastHeld.set(PLAYER, { left: null, right: null });
     bowDraw = playerMove = gripNote = gripPending = swapTarget = swapError = strapAsk = null;
     bowReadyAt = gunReadyAt = 0;
@@ -14642,6 +14820,7 @@ const duelMain = (DM) => {
       wornQuiver: wornQuiver(PLAYER) !== null,
       // (inventory, slice 3)
       wornPack: wornPack(PLAYER) !== null,
+      oneHanded: (w) => { const g = Weapons.grips(arms, w, PLAYER); return g.length === 1 && g[0] === 1; },
       pack: wornPack(PLAYER) !== null ? packs.get(wornPack(PLAYER)) || [] : [],
       // (inventory, the carried slots)
       carried: carried.get(PLAYER) || [],
@@ -15091,7 +15270,9 @@ const duelMain = (DM) => {
     }
     if (gripAsked && !qTwo) {
       const q = Hands.gripPress(Weapons.nextGrip(arms, gripHeld(), PLAYER), { swinging: !!fp.swing, locked: fp.locked, grasp: graspNow() });
-      if (q && q.notice) gripNote = { text: q.notice, since: now };
+      // (gun stances: a thing with one grip only goes to the other hand)
+      if (!q && passOver(now)) gripPending = null;
+      else if (q && q.notice) gripNote = { text: q.notice, since: now };
       else if (q && q.send) {
         if (net && net.send(Weapons.gripLine(q.send))) gripPending = { grip: q.send, item: gripHeld().id, since: now };
         else Panel.error(panel, "not connected: the grip was not changed");
@@ -15917,6 +16098,7 @@ const duelMain = (DM) => {
       // over all of that: Bow.pose)
       bowPose(PLAYER, angles, bowAim(standEye || player.p), playerPose.yaw, !crumpled() && playerUpright && !Attack.stowRunning(playerMove, now), now);
       gunPose(PLAYER, angles, bowAim(standEye || player.p), playerPose.yaw, !crumpled() && playerUpright && !Attack.stowRunning(playerMove, now) && !fp.swing, now); // (firearms, slice 1)
+      workPose(PLAYER, angles, input.pitch, !crumpled() && playerUpright && !Attack.stowRunning(playerMove, now) && !fp.swing, now); // (gun stances: a throw, a wrap)
       Motion.floor(rig, playerPose, angles);
       if (board.seat || board.dish) boardPose(angles, now); // (the inn: seated, a dish in hand)
       // drawn (and struck, cut and bled from) where its posture puts it; a
@@ -16209,6 +16391,7 @@ const duelMain = (DM) => {
               const ly = cb.pose.look.yaw, lp = cb.pose.look.pitch, sy = Math.sin(cb.pose.yaw + ly), cy = Math.cos(cb.pose.yaw + ly);
               bowPose(cb.id, cb.angles, [-sy * Math.cos(lp), Math.sin(lp), -cy * Math.cos(lp)], cb.pose.yaw, !lies && !cb.f.swing && (!cb.pose.posture || cb.pose.posture.to === Clone.STANDING), now);
               gunPose(cb.id, cb.angles, [-sy * Math.cos(lp), Math.sin(lp), -cy * Math.cos(lp)], cb.pose.yaw, !lies && !cb.f.swing && (!cb.pose.posture || cb.pose.posture.to === Clone.STANDING), now); // (firearms, slice 1: the same pose)
+              workPose(cb.id, cb.angles, lp, !lies && !cb.f.swing && (!cb.pose.posture || cb.pose.posture.to === Clone.STANDING), now);
             }
             // (stage 3E-3: helpless, cowering or pleading, its free working
             // arms, waist and head, Cower.pose: a pose only, never a guard; a
@@ -16488,6 +16671,7 @@ const duelMain = (DM) => {
         else if (!aimed && (b.id === SWORD || b.id === PLAYER_OFF)) b.clear = Camera.CLEAR_ITEM;
       }
     }
+    gripsFrame(bodies, eye, firstPerson, now); // (gun stances: hands made for the gun held)
     // (corpse gear: a frozen wearer's shell is frozen with it, its shadow kept and drawn only in view, as its own)
     for (const b of bodies.slice()) if (shells.has(b.id)) bodies.push({ id: SHELL + b.id, bones: b.bones, rest: b.rest, hide: b.hide, shadowHide: b.shadowHide, clear: b.clear, still: b.still, bound: b.bound });
     // (body cosmetics: and its hair)

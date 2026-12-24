@@ -184,7 +184,7 @@ pub fn acting(msg: &ClientMsg) -> Option<BodyId> {
         M::Fall(l) if l.at.is_none() => l.body,
         M::Obsidian(b, _) | M::Lab(_, b, _) | M::Suit(b, _) | M::Don(b, _, _) | M::DonAt(b, _, _, _) | M::Figures(b, _) | M::Grow(b, _) => *b,
         M::Stance(b, _) | M::Poise(b, _) | M::Wet(b, _, _) | M::Heat(b, _, _) | M::Light(b, _) | M::Chill(b, _) | M::Use(b, _) | M::Plate(b, _) => *b,
-        M::Swap(b, _, _) | M::Put(b, _, _) | M::Stow(b, _) | M::Draw(b, _) | M::Grip(b, _) | M::Guard(b, _) | M::GuardPress(b) => *b,
+        M::Swap(b, _, _) | M::Put(b, _, _) | M::Stow(b, _) | M::Draw(b, _) | M::Grip(b, _) | M::Pass(b, _) | M::Guard(b, _) | M::GuardPress(b) => *b,
         M::Undead(b, _) | M::Kind(b, _) | M::Wrap(b, _) | M::Pick(b, _) | M::Rolls(b, _) | M::Clotting(b, _) | M::PainTo(b, _) => *b,
         M::Surge(b) | M::Grit(b, _) | M::Retch(b) | M::Suffocate(b) | M::Nock(b) | M::LetDown(b) | M::WindUp(b, _) | M::Fetch(b, _) => *b,
         M::Reload(b, _) | M::Pull(b, _, _) | M::PullFrom(b, _, _) | M::WrapAt(b, _, _) | M::PullAt(b, _, _, _) | M::Strap(b, _, _, _) => *b,

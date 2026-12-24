@@ -315,6 +315,10 @@ pub struct Npc {
     pub bones: Vec<f32>,
     /// gunShows' record
     pub gun_show: super::arms::Show,
+    /// (gun stances) its reload's, its throw's and its wrap's part of its arms' pose
+    pub reload: Option<super::arms::Reload>,
+    pub work: Option<super::arms::Doing>,
+    pub tossed: Option<super::arms::Tossed>,
     /// bowShows: how its draw looks (Bow.showStep).
     pub bow_show: super::arms::BowShow,
     /// a puppet's poses (n.track)
@@ -420,6 +424,9 @@ impl Npc {
             top: None,
             bones: Vec::new(),
             gun_show: Default::default(),
+            reload: None,
+            work: None,
+            tossed: None,
             bow_show: Default::default(),
             track: super::dm::Track::default(),
             down: Default::default(),

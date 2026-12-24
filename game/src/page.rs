@@ -4,7 +4,7 @@
 use kit::http::{Response, fnv};
 use std::sync::LazyLock;
 
-const FILES: [&str; 113] = [
+const FILES: [&str; 115] = [
     // (Rust core, slice 1: first, so the place's queries find it)
     include_str!("../client/core.js"),
     include_str!("../client/place.js"),
@@ -88,7 +88,9 @@ const FILES: [&str; 113] = [
     include_str!("../client/belt.js"),
     include_str!("../client/bow.js"),
     include_str!("../client/throw.js"),
+    include_str!("../client/grips.js"),
     include_str!("../client/gun.js"),
+    include_str!("../client/handling.js"),
     include_str!("../client/lodged.js"),
     include_str!("../client/pain.js"),
     include_str!("../client/organs.js"),

@@ -18,26 +18,148 @@ const ELBOW_W: f64 = 0.15;
 const DIFF: f64 = 0.5;
 const START: [[f64; 6]; 2] = [[80.0, 10.0, 0.0, 5.0, 0.0, 0.0], [80.0, 60.0, 0.0, 120.0, 0.0, 0.0]];
 // gun.js
-const GUN_REACH_SHARE: f64 = 0.92;
-const RAKE: f64 = 18.0;
-const STOCK_RAKE: f64 = 40.0;
-const ONE_OUT: f64 = 0.07;
-const PAIR_OUT: f64 = 0.05;
-const ONE_BELOW: f64 = 0.1;
+const ONE_OUT: f64 = 0.13;
+const PAIR_OUT: f64 = 0.06;
+const ONE_BELOW: f64 = 0.19;
+const AIM_BELOW: f64 = 0.1;
+const REACH: f64 = 0.62;
+const AIM_REACH: f64 = 0.93;
 const POCKET: V3 = [0.05, 0.03, 0.07];
-const SUPPORT_M: f64 = 0.24;
-const SUPPORT_BELOW: f64 = 0.035;
-const AIM_SIGHT: f64 = 0.08;
 const AIM_UP: f64 = 0.08;
 const AIM_IN: f64 = 0.02;
+const LOW: V3 = [-0.09, 0.25, 0.3];
+const LOW_TURN: f64 = -32.0;
+const LOW_RISE: V3 = [0.2, 0.18, 0.05];
+const LOW_AIM: f64 = 0.09;
 const LONG_TWIST: f64 = -35.0;
 const PAIR_TWIST: f64 = -10.0;
 const GUN_CURL: f64 = 85.0;
+const WORK_CURL: f64 = 2.5;
+const WORK_MOST: f64 = 1.5;
 const GUN_EASE_MS: f64 = 140.0;
-const HOLD_ALONG_W: f64 = 0.12;
-const HOLD_POINT_W: f64 = 0.08;
-const HOLD_STEPS: usize = 24;
-const HOLD_STARTS: [[f64; 6]; 3] = [[90.0, -20.0, 0.0, 30.0, 0.0, 0.0], [70.0, 0.0, 40.0, 60.0, 0.0, 0.0], [100.0, -30.0, -30.0, 20.0, 0.0, 0.0]];
+const FORE_LEAST: f64 = 0.13;
+const PLACE: V3 = [0.03, -0.33, 0.29];
+const STUB: f64 = 30.0;
+
+/// Gun.HOLDS: a gun's grip, butt and fore-end (cells of its model: down,
+/// along the bore), the grip's half depth and the fore-end's half width
+/// (mm), and whether it is held low (1 shouldered to aim, 2 never).
+struct Hold {
+    grip: [f64; 2],
+    deep: f64,
+    butt: [f64; 2],
+    fore: [f64; 2],
+    half: f64,
+    low: u8,
+}
+fn hold_of(weapon: &str, kind: Kind) -> Hold {
+    let one = |grip, deep| Hold { grip, deep, butt: [0.0; 2], fore: [0.0; 2], half: 0.0, low: 0 };
+    let long = |grip, butt, fore, half, low| Hold { grip, deep: STUB, butt, fore, half, low };
+    match weapon {
+        "pistol" => one([1.0, -1.0], 30.0),
+        "revolver" => one([1.0, -2.0], 36.0),
+        "hand-cannon" | "smg" | "charge-pistol" => one([1.0, -2.5], 38.0),
+        "rifle" | "shotgun" | "slug-gun" => long([3.0, -2.5], [0.5, -16.0], [0.5, 11.0], 12.0, 0),
+        "carbine" | "burst-rifle" => long([3.0, -2.5], [0.5, -14.0], [0.5, 10.0], 12.0, 0),
+        "beam" => long([2.5, -2.5], [0.5, -14.0], [0.5, 11.0], 12.0, 0),
+        "grenade-launcher" => long([3.0, -2.5], [0.5, -14.0], [0.5, 12.0], 12.0, 0),
+        "lmg" => long([3.0, -3.0], [0.5, -16.0], [-0.5, 11.0], 12.0, 1),
+        "sniper" => long([3.0, -2.5], [0.5, -18.0], [0.5, 6.5], 30.0, 1),
+        "gatling" => long([3.3, -6.0], [0.5, -10.0], [0.5, 9.0], 30.0, 2),
+        "flamethrower" => long([3.0, -3.5], [0.5, -14.0], [4.5, 8.0], 50.0, 2),
+        _ if kind == Kind::Long => long([3.0, -2.5], [0.5, -16.0], [0.5, 11.0], 12.0, 0),
+        _ => one([1.0, -1.0], 30.0),
+    }
+}
+/// The elbow's way and the solving's start of the trigger arm (`second`
+/// false) or the other's, for a right hand's gun (Gun.ELBOW, Gun.START).
+fn arm_way(kind: Kind, low: bool, second: bool, side: usize) -> (V3, [f64; 6]) {
+    let (e, q) = match (kind, low, second) {
+        (Kind::One, _, false) => ([-0.25, -0.59, 0.77], [30.0, -5.0, -40.0, 100.0, -40.0, 5.0]),
+        (Kind::One, _, true) => ([0.0, -1.0, 0.0], [60.0, -25.0, 0.0, 50.0, -40.0, -20.0]),
+        (Kind::Pair, _, false) => ([-0.43, -0.85, 0.31], [30.0, -5.0, -45.0, 97.0, -45.0, 10.0]),
+        (Kind::Pair, _, true) => ([0.31, 0.14, 0.94], [40.0, -5.0, -60.0, 95.0, -45.0, 10.0]),
+        (Kind::Long, false, false) => ([-0.25, -0.59, 0.77], [15.0, 0.0, -60.0, 105.0, -45.0, 8.0]),
+        (Kind::Long, false, true) => ([0.97, -0.24, 0.0], [60.0, -25.0, 0.0, 50.0, -40.0, -20.0]),
+        (Kind::Long, true, false) => ([-0.43, -0.85, -0.31], [0.0, 5.0, -30.0, 90.0, -20.0, 0.0]),
+        (Kind::Long, true, true) => ([0.31, 0.14, 0.94], [60.0, -30.0, 30.0, 15.0, -30.0, -20.0]),
+    };
+    let flip = (side == 0) != second;
+    (unit(if flip { [-e[0], e[1], e[2]] } else { e }, [0.0, 1.0, 0.0]), q)
+}
+/// Gun.topOf: the top of a gun whose bore lies along `y`, turned `cant` about it.
+fn top_of(y: V3, cant: f64) -> V3 {
+    let u = unit([-y[0] * y[1], 1.0 - y[1] * y[1], -y[2] * y[1]], [0.0, 0.0, 1.0]);
+    if cant != 0.0 { add(u.map(|c| c * js::cos(cant)), cross(y, u), js::sin(cant)) } else { u }
+}
+/// Gun.inGun
+fn in_gun(p: V3, y: V3, u: V3) -> V3 {
+    add(add(u.map(|c| -c * p[0]), y, p[1]), cross(y, u), p[2])
+}
+fn curl_of(v: f64) -> f64 {
+    GUN_CURL + WORK_CURL * js::max(-1.0, js::min(1.0, v / WORK_MOST))
+}
+
+/// What a gun's handling makes of its pose (Gun.pose's `work`;
+/// Handling.reload): `feed` is where the other hand goes: (the gun's port,
+/// cells; how far away from it to the belt; how far from its place).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Work {
+    pub tip: f64,
+    pub cant: f64,
+    pub drop: f64,
+    pub back: f64,
+    pub feed: Option<(V3, f64, f64)>,
+}
+fn keyed(keys: &[(f64, f64)], u: f64) -> f64 {
+    if u <= keys[0].0 {
+        return keys[0].1;
+    }
+    for k in keys.windows(2) {
+        if u <= k[1].0 {
+            return k[0].1 + (k[1].1 - k[0].1) * smooth((u - k[0].0) / (k[1].0 - k[0].0));
+        }
+    }
+    keys[keys.len() - 1].1
+}
+/// Handling.reload
+pub fn reload_work(weapon: &str, u: f64, rounds: f64, side: usize, free: bool) -> Work {
+    const ONE: [f64; 4] = [0.45, 0.5, 0.0, 0.08];
+    const LONG: [f64; 4] = [0.4, 0.6, -0.02, 0.0];
+    const LOWER: [f64; 4] = [0.2, 0.4, -0.04, 0.0];
+    let (at, h): (V3, [f64; 4]) = match weapon {
+        "smg" => ([7.0, -5.0, 1.0], ONE),
+        "charge-pistol" => ([5.5, -4.0, 1.0], ONE),
+        "revolver" => ([1.0, 0.0, 3.0], [0.7, 0.5, 0.0, 0.08]),
+        "hand-cannon" => ([1.5, 0.0, 3.0], [0.7, 0.5, 0.0, 0.08]),
+        "rifle" => ([8.0, 0.0, 1.0], LONG),
+        "carbine" => ([9.0, 0.0, 1.0], LONG),
+        "burst-rifle" => ([9.0, -5.0, 3.0], LONG),
+        "beam" => ([5.0, 0.0, 2.0], LONG),
+        "shotgun" | "slug-gun" => ([4.0, 1.0, 2.0], LONG),
+        "grenade-launcher" => ([6.0, 2.0, 3.0], LONG),
+        "sniper" => ([6.0, -1.0, 2.0], LOWER),
+        "lmg" => ([8.0, 2.0, 5.0], LOWER),
+        "gatling" => ([8.0, 1.0, 4.0], LOWER),
+        "flamethrower" => ([6.0, 2.0, 4.0], LOWER),
+        _ => ([5.0, -3.0, 1.0], ONE),
+    };
+    let sign = if side == 0 { -1.0 } else { 1.0 };
+    let n = js::max(0.0, js::round(rounds));
+    let edge = if n > 0.0 { js::min(0.2, 0.3 / n) } else { 0.12 };
+    let k = js::min(smooth(u / edge), smooth((1.0 - u) / edge));
+    if !free {
+        return Work { tip: 0.5 * k, cant: 0.4 * sign * k, drop: 0.16 * k, back: 0.12 * k, feed: None };
+    }
+    let c = if n > 0.0 { (u * n) % 1.0 } else { 0.0 };
+    let away = if n > 0.0 {
+        keyed(&[(0.0, 1.0), (0.08, 1.0), (0.55, 0.0), (0.7, 0.0), (1.0, 1.0)], if u >= 1.0 { 1.0 } else { c })
+    } else {
+        keyed(&[(0.12, 0.0), (0.2, 0.0), (0.42, 1.0), (0.52, 1.0), (0.76, 0.0), (0.86, 0.0)], u)
+    };
+    let push = if n > 0.0 { js::max(0.0, 1.0 - (c - 0.62).abs() / 0.08) } else { js::max(0.0, 1.0 - (u - 0.79).abs() / 0.04) };
+    Work { tip: h[0] * k + 0.05 * push, cant: h[1] * sign * k, drop: h[2] * k - 0.01 * push, back: h[3] * k, feed: Some(([at[0], at[1], -sign * at[2]], away, k)) }
+}
 
 fn grip_dir() -> V3 {
     let a = 15.0 * std::f64::consts::PI / 180.0;
@@ -126,7 +248,12 @@ struct Opts {
     point: Option<V3>,
     point_w: f64,
     steps: usize,
-    starts: &'static [[f64; 6]],
+    /// the target is the wrist's place, not the palm's
+    wrist: bool,
+    /// the elbow's way, in place of the side's own
+    pole: Option<V3>,
+    /// one start, always the same, in place of its own pose and the side's
+    start: Option<[f64; 6]>,
 }
 
 /// M x = b, 6 × 6 (row-major), Gaussian elimination with pivoting (solveN).
@@ -177,7 +304,7 @@ fn arm_onto(r: &Rig, arms: &ArmsOf, s: usize, a: &mut Angles, rp: &M3, sh: V3, t
     if dofs.len() != 6 {
         return f64::INFINITY;
     }
-    let pole = unit(POLE[s], [0.0, 0.0, -1.0]);
+    let pole = o.pole.unwrap_or_else(|| unit(POLE[s], [0.0, 0.0, -1.0]));
     let l1 = js::hypot3(l.c1[0], l.c1[1], l.c1[2]);
     let palm = PALM[s];
     let grip = grip_dir();
@@ -187,7 +314,7 @@ fn arm_onto(r: &Rig, arms: &ArmsOf, s: usize, a: &mut Angles, rp: &M3, sh: V3, t
         let rf = ik::mul(&r1, &ik::rotation(jn[1], &q[3..4]));
         let wr = add(e, ik::apply(&rf, l.c2), 1.0);
         let rh = ik::mul(&rf, &ik::rotation(jn[2], &q[4..6]));
-        (e, add(wr, ik::apply(&rh, palm), 1.0), ik::apply(&rh, grip), o.point.map(|_| ik::apply(&rh, DOWN_HAND)))
+        (e, if o.wrist { wr } else { add(wr, ik::apply(&rh, palm), 1.0) }, ik::apply(&rh, grip), o.point.map(|_| ik::apply(&rh, DOWN_HAND)))
     };
     let want = add(sh, ik::apply(rp, pole), l1);
     let res = |q: &[f64; 6]| -> Vec<f64> {
@@ -244,16 +371,14 @@ fn arm_onto(r: &Rig, arms: &ArmsOf, s: usize, a: &mut Angles, rp: &M3, sh: V3, t
         let c = cost(&r0);
         (q, c)
     };
-    let own = [a.v[j0][0], a.v[j0][1], a.v[j0][2], a.v[j1][0], a.v[j2][0], a.v[j2][1]];
-    let (qa, ca) = solve(own);
-    let (qb, cb) = solve(START[s]);
-    let mut best = if ca <= cb { (qa, ca) } else { (qb, cb) };
-    for q0 in o.starts {
-        let c = solve(*q0);
-        if c.1 < best.1 {
-            best = c;
-        }
-    }
+    let best = if let Some(q0) = o.start {
+        solve(q0)
+    } else {
+        let own = [a.v[j0][0], a.v[j0][1], a.v[j0][2], a.v[j1][0], a.v[j2][0], a.v[j2][1]];
+        let (qa, ca) = solve(own);
+        let (qb, cb) = solve(START[s]);
+        if ca <= cb { (qa, ca) } else { (qb, cb) }
+    };
     let q = best.0;
     a.v[j0][0] = q[0];
     a.v[j0][1] = q[1];
@@ -265,16 +390,16 @@ fn arm_onto(r: &Rig, arms: &ArmsOf, s: usize, a: &mut Angles, rp: &M3, sh: V3, t
     js::hypot3(p[0] - t[0], p[1] - t[1], p[2] - t[2])
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
     One,
     Pair,
     Long,
 }
 
-/// Gun.kindOf(row, hands)
-pub fn kind_of(row: &clash_core::val::Val, hands: u8) -> Kind {
-    if row.get("hands").num() >= 2.0 {
+/// Gun.kindOf(weapon, hands)
+pub fn kind_of(weapon: &str, hands: u8) -> Kind {
+    if hold_of(weapon, Kind::Long).half > 0.0 {
         Kind::Long
     } else if hands >= 2 {
         Kind::Pair
@@ -283,18 +408,27 @@ pub fn kind_of(row: &clash_core::val::Val, hands: u8) -> Kind {
     }
 }
 
-/// Gun.pose(rig, angles, d, side, kick, w, kind, weapon, m, aim): the gun
-/// pose on `a`, in place, `w` of the way from the pose it had.
+fn hold_opts(point: V3, way: (V3, [f64; 6])) -> Opts {
+    Opts { along_w: 0.03, point: Some(point), point_w: 0.04, steps: 24, wrist: true, pole: Some(way.0), start: Some(way.1) }
+}
+
+/// Gun.pose(rig, angles, d, side, kick, w, kind, weapon, m, aim, work): the
+/// gun pose on `a`, in place, `w` of the way from the pose it had.
 #[allow(clippy::too_many_arguments)]
-pub fn gun_pose(r: &Rig, arms: &ArmsOf, a: &mut Angles, d: V3, side: usize, kick: f64, w: f64, kind: Kind, weapon: &str, m: f64, aim: f64) -> bool {
+pub fn gun_pose(r: &Rig, arms: &ArmsOf, a: &mut Angles, d: V3, side: usize, kick: f64, w: f64, kind: Kind, weapon: &str, m: f64, aim: f64, work: Option<&Work>) -> bool {
     let other = 1 - side;
+    let feed = work.and_then(|k| k.feed);
+    let both = kind != Kind::One || feed.is_some();
     let ids = arms.side[side].j;
-    let oids: [Option<usize>; 4] = if kind == Kind::One { [None; 4] } else { arms.side[other].j };
+    let oids: [Option<usize>; 4] = if both { arms.side[other].j } else { [None; 4] };
     if ids[..3].iter().any(|j| j.is_none()) {
         return false;
     }
     let mut was: Vec<(usize, [f64; 3])> = ids.iter().chain(oids.iter()).flatten().map(|&j| (j, a.v[j])).collect();
+    let h = hold_of(weapon, kind);
+    let low = if kind == Kind::Long { h.low } else { 0 };
     let twist = match kind {
+        Kind::Long if low > 0 => LOW_TURN + if low == 1 { (LONG_TWIST - LOW_TURN) * aim } else { 0.0 },
         Kind::Long => LONG_TWIST,
         Kind::Pair => PAIR_TWIST,
         Kind::One => 0.0,
@@ -320,60 +454,102 @@ pub fn gun_pose(r: &Rig, arms: &ArmsOf, a: &mut Angles, d: V3, side: usize, kick
     }
     let mut mm = Vec::new();
     r.core.matrices(&Root::default(), a, &mut mm);
-    let e = add(pos3(&mm, arms.head), [0.0, -0.07, 0.0], 1.0);
+    let e = add(pos3(&mm, arms.head), [0.0, 0.06, 0.0], 1.0);
     let l = &arms.side[side];
     let s = pos3(&mm, l.arm);
     let t0 = 16 * arms.torso;
-    let tx = [f64::from(mm[t0]), f64::from(mm[t0 + 1]), f64::from(mm[t0 + 2])];
-    let tz = [f64::from(mm[t0 + 8]), f64::from(mm[t0 + 9]), f64::from(mm[t0 + 10])];
+    let axis = |c: usize| [f64::from(mm[t0 + 4 * c]), f64::from(mm[t0 + 4 * c + 1]), f64::from(mm[t0 + 4 * c + 2])];
+    let (tx, ty, tz) = (axis(0), axis(1), axis(2));
     let inward = if side == 0 { tx.map(|c| -c) } else { tx };
-    let butt = add(add(add(s, inward, POCKET[0] + AIM_IN * aim), tz, POCKET[2]), [0.0, AIM_UP * aim - POCKET[1], 0.0], 1.0);
-    // lay(d, E, side, kind, reach, S, butt, buttCells, m, aim)
-    let reach = GUN_REACH_SHARE * l.l;
-    let up = unit([-d[0] * d[1], 1.0 - d[1] * d[1], -d[2] * d[1]], [0.0, 0.0, 1.0]);
-    let r0 = unit(cross(d, up), [1.0, 0.0, 0.0]);
-    let out = if side == 0 { r0.map(|c| -c) } else { r0 };
-    let (barrel, gup, right, palm) = if kind == Kind::Long {
+    let long = js::hypot3(l.c1[0], l.c1[1], l.c1[2]) + js::hypot3(l.c2[0], l.c2[1], l.c2[2]);
+    // (Grips.WRIST: where the wrists go from what each hand holds)
+    let deep = if kind == Kind::Long { STUB } else { h.deep } / 1000.0;
+    let mirrored = |p: V3, sd: usize| if sd == 0 { [p[0], p[1], -p[2]] } else { p };
+    let wr = mirrored([0.05, -deep - 0.075, 0.012], side);
+    let fwd = [0.0, 1.0, 0.0];
+    let (mut barrel, mut grip) = if kind == Kind::Long {
         let far = add(e, d, 20.0);
-        let barrel = unit(sub(far, butt), [0.0, 1.0, 0.0]);
-        let u = unit(sub(up, barrel.map(|c| c * dot(up, barrel))), [0.0, 1.0, 0.0]);
-        let g = butt_of(weapon);
-        let rifle = grips_of("rifle");
-        let (k, x) = ((g[1] - rifle[1]) * m, (g[0] - rifle[0]) * m);
-        (barrel, u, out, add(add(butt, barrel, -k), u, x))
-    } else {
-        let from = add(add(e, out, (if kind == Kind::Pair { PAIR_OUT } else { ONE_OUT }) * (1.0 - aim)), up, -ONE_BELOW + AIM_SIGHT * aim);
-        let w0 = sub(from, s);
-        let b = dot(d, w0);
-        let disc = b * b - (dot(w0, w0) - reach * reach);
-        let t = js::max(0.2, if disc >= 0.0 { -b + disc.sqrt() } else { -b });
-        (d, up, out, add(from, d, t))
-    };
-    let t = add(add(palm, gup, 0.05 * kick), barrel, -0.06 * kick);
-    let tilt = |deg: f64| {
-        let rad = (deg * std::f64::consts::PI) / 180.0;
-        unit(add(gup.map(|c| c * js::cos(rad)), barrel, js::sin(rad)), [0.0, 1.0, 0.0])
-    };
-    let channel = tilt(if kind == Kind::Long { STOCK_RAKE } else { RAKE });
-    let length = unit(add(barrel, channel, -1.1), [0.0, 1.0, 0.0]);
-    let hold = |point: V3| Opts { along_w: HOLD_ALONG_W, point: Some(point), point_w: HOLD_POINT_W, steps: HOLD_STEPS, starts: &HOLD_STARTS };
-    let rp = |sd: usize| rot3(&mm, arms.side[sd].parent);
-    arm_onto(r, arms, side, a, &rp(side), s, t, channel, &hold(length));
-    if kind != Kind::One && oids[..3].iter().all(|j| j.is_some()) {
-        let so = pos3(&mm, arms.side[other].arm);
-        if kind == Kind::Long {
-            let p = add(add(t, barrel, SUPPORT_M), gup, -SUPPORT_BELOW);
-            let across = unit(add(right.map(|c| -c), gup, -0.6), [0.0, 1.0, 0.0]);
-            arm_onto(r, arms, other, a, &rp(other), so, p, barrel, &hold(across));
+        let up0 = top_of(d, 0.0);
+        let butt = add(add(add(s, inward, POCKET[0] + AIM_IN * aim), tz, POCKET[2]), [0.0, AIM_UP * aim - POCKET[1], 0.0], 1.0);
+        let along = unit(sub(far, butt), fwd);
+        let high = add(butt, in_gun([(h.grip[0] - h.butt[0]) * m, (h.grip[1] - h.butt[1]) * m, 0.0], along, top_of(along, 0.0)), 1.0);
+        if low > 0 {
+            let down = js::max(0.0, -d[1]);
+            let lift = LOW_RISE[0] * js::max(0.0, d[1]) + LOW_RISE[1] * down + if low == 2 { LOW_AIM * aim } else { 0.0 };
+            let k = if low == 1 { aim * aim * (3.0 - 2.0 * aim) } else { 0.0 };
+            let by = add(add(add(s, inward, -LOW[0]), tz, LOW[2] + LOW_RISE[2] * down), up0, -LOW[1] + lift);
+            let grip: V3 = std::array::from_fn(|i| by[i] + (high[i] - by[i]) * k);
+            (unit(sub(far, grip), fwd), grip)
         } else {
-            let p = add(add(t, right, -0.035), channel, -0.04);
-            arm_onto(r, arms, other, a, &rp(other), so, p, channel, &hold(length));
+            (along, high)
+        }
+    } else {
+        let u = top_of(d, 0.0);
+        let r0 = cross(d, u);
+        let out = if side == 0 { r0.map(|c| -c) } else { r0 };
+        let from = add(add(e, out, (if kind == Kind::Pair { PAIR_OUT } else { ONE_OUT }) * (1.0 - aim)), u, -ONE_BELOW + (ONE_BELOW - AIM_BELOW) * aim);
+        let reach = long * (REACH + (AIM_REACH - REACH) * aim);
+        let v = sub(add(from, in_gun(wr, d, u), 1.0), s);
+        let b = dot(d, v);
+        let disc = b * b - (dot(v, v) - reach * reach);
+        (d, add(from, d, js::max(0.2, if disc >= 0.0 { -b + disc.sqrt() } else { -b })))
+    };
+    let (tip, cant) = work.map_or((0.0, 0.0), |k| (k.tip, k.cant));
+    if let Some(k) = work {
+        if tip != 0.0 {
+            barrel = unit(add(barrel.map(|c| c * js::cos(tip)), top_of(barrel, 0.0), js::sin(tip)), fwd);
+        }
+        grip = add(add(grip, [0.0, 1.0, 0.0], -k.drop), d, -k.back);
+    }
+    let up = top_of(barrel, cant);
+    let g = add(add(grip, up, 0.04 * kick), barrel, -0.05 * kick);
+    let length = unit(add(barrel, up, -0.8), fwd);
+    let rp = |sd: usize| rot3(&mm, arms.side[sd].parent);
+    arm_onto(r, arms, side, a, &rp(side), s, add(g, in_gun(wr, barrel, up), 1.0), up, &hold_opts(length, arm_way(kind, low > 0, false, side)));
+    if both && oids[..3].iter().all(|j| j.is_some()) {
+        let so = pos3(&mm, arms.side[other].arm);
+        let is_long = kind == Kind::Long;
+        let wo = mirrored(if is_long { [0.055, -0.09, h.half / 1000.0 + 0.012] } else { [0.075, -deep - 0.055, 0.05] }, other);
+        let at = |y: f64| add(g, in_gun([wo[0] + if is_long { (h.fore[0] - h.grip[0]) * m } else { 0.0 }, wo[1] + if is_long { y } else { 0.0 }, wo[2]], barrel, up), 1.0);
+        let mut y = if is_long { (h.fore[1] - h.grip[1]) * m } else { 0.0 };
+        let (least, most) = (js::min(y, FORE_LEAST), 0.97 * long);
+        for _ in 0..12 {
+            if !(y > least) {
+                break;
+            }
+            let v = sub(at(y), so);
+            if js::hypot3(v[0], v[1], v[2]) <= most {
+                break;
+            }
+            y = js::max(least, y - 0.015);
+        }
+        let rest = at(y);
+        let p = match feed {
+            Some((p, away, k)) => {
+                let port = add(g, in_gun([(p[0] - h.grip[0]) * m, (p[1] - h.grip[1]) * m, p[2] * m], barrel, up), 1.0);
+                let belt = add(add(add(so, if other == 0 { tx } else { tx.map(|c| -c) }, -PLACE[0]), tz, PLACE[2]), ty, PLACE[1]);
+                let to: V3 = std::array::from_fn(|i| port[i] + (belt[i] - port[i]) * away);
+                std::array::from_fn(|i| rest[i] + (to[i] - rest[i]) * k)
+            }
+            None => rest,
+        };
+        let right = cross(barrel, up);
+        let across = if is_long { unit(add(right.map(|c| if other == 0 { c } else { -c }), up, 0.4), fwd) } else { length };
+        arm_onto(r, arms, other, a, &rp(other), so, p, if is_long { barrel } else { up }, &hold_opts(across, arm_way(kind, low > 0, true, other)));
+        // (a hand free of a one-handed gun comes to it from where it was)
+        if let (Kind::One, Some((_, _, share))) = (kind, feed) {
+            for j in oids.iter().flatten() {
+                let v = was.iter().find(|(k, _)| k == j).map_or([0.0; 3], |(_, v)| *v);
+                for i in 0..r.core.joints[*j].dofs.len().min(3) {
+                    a.v[*j][i] = v[i] + (a.v[*j][i] - v[i]) * js::min(1.0, share);
+                }
+            }
         }
     }
-    let sides: &[usize] = if kind == Kind::One { &[side][..] } else { &[side, other][..] };
+    let sides: &[usize] = if both { &[side, other][..] } else { &[side][..] };
     for &sd in sides {
         if let Some(f) = arms.side[sd].j[3] {
-            a.v[f][0] = GUN_CURL;
+            a.v[f][0] = curl_of(if sd == side { tip } else { cant });
         }
     }
     if w < 1.0 {
@@ -385,6 +561,275 @@ pub fn gun_pose(r: &Rig, arms: &ArmsOf, a: &mut Angles, d: V3, side: usize, kick
         }
     }
     true
+}
+
+/// Handling's arms put somewhere: `set` poses `a` from its bones as they
+/// are, `w` of the way there.
+struct Reach<'a> {
+    r: &'a Rig,
+    arms: &'a ArmsOf,
+    mm: Vec<f32>,
+}
+impl Reach<'_> {
+    fn new<'a>(r: &'a Rig, arms: &'a ArmsOf, a: &Angles) -> Reach<'a> {
+        let mut mm = Vec::new();
+        r.core.matrices(&Root::default(), a, &mut mm);
+        Reach { r, arms, mm }
+    }
+    fn axis(&self, c: usize) -> V3 {
+        let t = 16 * self.arms.torso + 4 * c;
+        [f64::from(self.mm[t]), f64::from(self.mm[t + 1]), f64::from(self.mm[t + 2])]
+    }
+    /// The torso's way out to side `s`.
+    fn out(&self, s: usize) -> V3 {
+        if s == 0 { self.axis(0) } else { self.axis(0).map(|c| -c) }
+    }
+    /// `p` (out, up, forward) from shoulder `s`.
+    fn from(&self, s: usize, p: V3) -> V3 {
+        add(add(add(pos3(&self.mm, self.arms.side[s].arm), self.out(s), p[0]), self.axis(1), p[1]), self.axis(2), p[2])
+    }
+    /// Arm `s`'s wrist put at `p`, never past the arm's length.
+    #[allow(clippy::too_many_arguments)]
+    fn put(&self, a: &mut Angles, s: usize, p: V3, along: V3, point: V3, start: [f64; 6], pole: V3) {
+        let l = &self.arms.side[s];
+        let long = js::hypot3(l.c1[0], l.c1[1], l.c1[2]) + js::hypot3(l.c2[0], l.c2[1], l.c2[2]);
+        let sh = pos3(&self.mm, l.arm);
+        let v = sub(p, sh);
+        let (far, most) = (js::hypot3(v[0], v[1], v[2]), 0.96 * long);
+        let to = if far > most { add(sh, v, most / far) } else { p };
+        let pole = if s == 0 { [-pole[0], pole[1], pole[2]] } else { pole };
+        arm_onto(self.r, self.arms, s, a, &rot3(&self.mm, l.parent), sh, to, along, &hold_opts(point, (pole, start)));
+    }
+}
+fn turn(r: &Rig, a: &mut Angles, j: Option<usize>, i: usize, v: f64) {
+    if let Some(j) = j {
+        let q = &r.core.joints[j].dofs[i];
+        a.v[j][i] = js::min(q.hi, js::max(q.lo, a.v[j][i] + v));
+    }
+}
+fn curl(arms: &ArmsOf, a: &mut Angles, s: usize, v: f64) {
+    if let Some(f) = arms.side[s].j[3] {
+        a.v[f][0] = v;
+    }
+}
+fn blended(r: &Rig, arms: &ArmsOf, a: &mut Angles, w: f64, set: impl FnOnce(&mut Angles)) {
+    if !(w > 0.0) {
+        return;
+    }
+    let was: Vec<(usize, [f64; 3])> = arms.side.iter().flat_map(|s| s.j).chain(arms.jt).flatten().map(|j| (j, a.v[j])).collect();
+    set(a);
+    let k = js::max(0.0, js::min(1.0, w));
+    if k < 1.0 {
+        for (j, v) in was {
+            for i in 0..r.core.joints[j].dofs.len().min(3) {
+                a.v[j][i] = v[i] + (a.v[j][i] - v[i]) * k;
+            }
+        }
+    }
+}
+fn mix(a: V3, b: V3, u: f64) -> V3 {
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * u)
+}
+const UP1: V3 = [0.0, 1.0, 0.0];
+pub const SWING_MS: f64 = 420.0;
+const LEAVE: f64 = 0.24;
+const WORK_EASE_MS: f64 = 160.0;
+
+/// What a body's hands are at besides its gun or its swing (main.js's
+/// workOf): a throw (Handling.toss) or a wound wrapped (Handling.tend).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum What {
+    Toss { side: usize, cock: f64, swing: Option<f64>, spear: bool, free: bool },
+    Tend { part: usize, ms: f64, hands: [bool; 2] },
+}
+/// That, eased on and off.
+#[derive(Debug, Clone, Copy)]
+pub struct Doing {
+    pub w: f64,
+    pub t: f64,
+    pub what: What,
+}
+/// A reload under way.
+#[derive(Debug, Clone, Copy)]
+pub struct Reload {
+    pub since: f64,
+    pub ms: f64,
+    pub rounds: f64,
+}
+/// A throw just made: when, by which hand, how far wound back.
+#[derive(Debug, Clone, Copy)]
+pub struct Tossed {
+    pub at: f64,
+    pub side: usize,
+    pub cock: f64,
+    pub spear: bool,
+    pub free: bool,
+}
+
+/// Handling.toss (no pin: bots throw no hand grenades).
+#[allow(clippy::too_many_arguments)]
+fn toss(r: &Rig, arms: &ArmsOf, a: &mut Angles, side: usize, cock: f64, swing: Option<f64>, pitch: f64, spear: bool, free: bool, w: f64) {
+    let other = 1 - side;
+    let sgn = if side == 0 { -1.0 } else { 1.0 };
+    let s = swing.map_or(0.0, |s| js::max(0.0, js::min(1.0, s)));
+    let (gone, over) = if swing.is_some() { (smooth(s / LEAVE), smooth((s - LEAVE) / 0.4)) } else { (0.0, 0.0) };
+    let back = smooth(cock) * (1.0 - gone);
+    blended(r, arms, a, w * (1.0 - smooth((s - 0.7) / 0.3)), |a| {
+        let (yaw, lean) = (-26.0 * back + 20.0 * gone * (1.0 - 0.4 * over), -6.0 * back + 10.0 * gone);
+        turn(r, a, arms.jt[0], 0, sgn * yaw);
+        turn(r, a, arms.jt[0], 1, lean);
+        turn(r, a, arms.jt[1], 0, -0.5 * sgn * yaw);
+        turn(r, a, arms.jt[2], 0, -0.5 * sgn * yaw);
+        turn(r, a, arms.jt[1], 1, -0.6 * lean);
+        let f = Reach::new(r, arms, a);
+        let (up, fwd) = (f.axis(1), f.axis(2));
+        let p = mix(mix(mix([-0.02, -0.09, 0.32], [0.2, 0.14, -0.1], smooth(cock)), [0.02, 0.26, 0.36], gone), [-0.2, -0.2, 0.36], over);
+        let at = add(f.from(side, p), up, pitch * 0.35 * gone * (1.0 - over));
+        let look = unit(add(fwd, up, js::sin(js::max(-1.2, js::min(1.2, pitch))) / js::cos(js::max(-1.2, js::min(1.2, pitch)))), UP1);
+        let hand = unit(add(up.map(|c| c * (1.0 - 1.4 * over)), fwd, 0.5 * gone + 0.6 * over - 0.3 * back), UP1);
+        let along = if spear { look } else { unit(add(f.out(side).map(|c| -c), up, 0.4), UP1) };
+        f.put(a, side, at, along, hand, [40.0, 40.0, -20.0, 100.0, 0.0, 0.0], [-0.8, -0.35, -0.1]);
+        curl(arms, a, side, 80.0 * (1.0 - gone * (1.0 - 0.4 * over)));
+        if free {
+            let wound = js::max(back, cock * (1.0 - over));
+            let q = mix(f.from(other, [-0.02, -0.24, 0.2]), f.from(other, [0.04, -0.1, 0.4]), wound);
+            f.put(a, other, q, unit(add(up, f.out(other), -0.3), UP1), unit(add(fwd, f.out(other), -0.5), UP1), [55.0, 0.0, -40.0, 80.0, 0.0, 0.0], [-0.3, -0.9, 0.2]);
+            curl(arms, a, other, 0.0);
+        }
+    });
+}
+
+/// Handling.tend, a wound wrapped.
+#[allow(clippy::too_many_arguments)]
+fn tend(r: &Rig, arms: &ArmsOf, a: &mut Angles, part: usize, hands: [bool; 2], ms: f64, w: f64) {
+    const START: [f64; 6] = [45.0, 5.0, -45.0, 90.0, 0.0, 0.0];
+    let Some(id) = r.parts.get(part).map(|p| p.id.as_str()) else { return };
+    let leg = id.contains("leg") || id.contains("foot");
+    let arm = (id.contains("arm") || id.contains("hand") || id.contains("finger")).then(|| usize::from(!id.contains("left")));
+    // (main.js's partMid)
+    let mid = r.parts.iter().find(|p| p.parent == Some(part)).map_or(if id == "head" { 0.08 } else { 0.0 }, |p| p.pivot[1] / 2.0);
+    blended(r, arms, a, w, |a| {
+        if leg {
+            turn(r, a, arms.jt[0], 1, 22.0);
+        }
+        if id != "head" && id != "neck" {
+            turn(r, a, arms.jt[1], 1, 12.0);
+            turn(r, a, arms.jt[2], 1, 14.0);
+        }
+        if let Some(k) = arm {
+            let f = Reach::new(r, arms, a);
+            f.put(a, k, f.from(k, [-0.08, -0.2, 0.26]), f.axis(1), unit(add(f.axis(2), f.out(k), -0.8), UP1), START, [-0.4, -0.9, 0.1]);
+        }
+        let f = Reach::new(r, arms, a);
+        let (up, fwd) = (f.axis(1), f.axis(2));
+        let o = 16 * part;
+        let p: V3 = std::array::from_fn(|k| f64::from(f.mm[o + 12 + k]) + f64::from(f.mm[o + 4 + k]) * mid);
+        let by = (ms / 900.0) * 2.0 * std::f64::consts::PI;
+        for k in 0..2 {
+            if !hands[k] || arm == Some(k) {
+                continue;
+            }
+            let t = by + if k == 1 { std::f64::consts::PI } else { 0.0 };
+            let out = f.out(k);
+            let q = add(add(add(p, out, 0.05 + 0.055 * js::cos(t)), up, 0.055 * js::sin(t) + 0.02), fwd, 0.13);
+            let d = add(out.map(|c| -0.8 * c), fwd, if leg { 0.2 } else { -0.35 });
+            f.put(a, k, q, unit(add(up, fwd, 0.4), UP1), unit(add(d, up, -0.4), UP1), START, [-0.7, -0.7, 0.0]);
+            curl(arms, a, k, 45.0 + 15.0 * js::sin(t));
+        }
+    });
+}
+
+impl World {
+    /// lineSound's part of a bot's `reload <2|id> <0|1|2>` line: its
+    /// hands' reload begun or over.
+    pub fn reload_said(&mut self, i: usize, line: &str, now: f64) {
+        let mut words = line.split(' ');
+        if words.next() != Some("reload") {
+            return;
+        }
+        let id = self.npcs[i].id;
+        self.npcs[i].reload = (words.nth(1) == Some("0"))
+            .then(|| {
+                let gun = super::gun::held(&self.holds, self.arms.as_ref(), id)?;
+                let r = self.gun_rounds(id, &gun);
+                let mag = gun.row.get("mag").num();
+                let from_mag = !r.spare.iter().any(|x| (x.slot as f64) < mag + 1000.0) && r.mags.iter().any(|q| q.1 > 0);
+                let pellets = js::max(1.0, gun.row.get("pellets").num().max(1.0));
+                let rounds = (js::min(r.spare.len() as f64, js::max(0.0, mag - r.loaded.len() as f64)) / pellets).ceil();
+                let per = gun.row.get("round_ms").num();
+                let ms = super::gun::reload_ms(&gun.row, r.loaded.len(), r.spare.len(), super::gun::knobs(&self.tuning).reload_ms);
+                Some(Reload { since: now, ms: if from_mag && per > 0.0 { 2.0 * per } else { ms }, rounds: if per > 0.0 && !from_mag { rounds } else { 0.0 } })
+            })
+            .flatten();
+    }
+
+    /// The part its worst open wound is in (the server's own choice).
+    fn worst_wound(&self, id: i64) -> Option<usize> {
+        let w = self.wounds.iter().map(|(_, w)| w).filter(|w| w.body == id && w.plugged != Some(true)).filter_map(|w| w.blood.filter(|b| b.0 > 0 && !b.3).map(|b| (b.0, w.part)));
+        w.max_by_key(|w| w.0).and_then(|w| usize::try_from(w.1).ok())
+    }
+
+    /// workOf for npc `i`.
+    fn work_of(&mut self, i: usize, now: f64) -> Option<What> {
+        let id = self.npcs[i].id;
+        if let Some(t) = self.npcs[i].tossed {
+            if now - t.at > SWING_MS {
+                self.npcs[i].tossed = None;
+            } else {
+                return Some(What::Toss { side: t.side, cock: t.cock, swing: Some((now - t.at) / SWING_MS), spear: t.spear, free: t.free });
+            }
+        }
+        if let Some(t) = self.toss_wind(id, now) {
+            return Some(What::Toss { side: t.side, cock: t.cock, swing: None, spear: t.spear, free: t.free });
+        }
+        if !self.npcs[i].wrapping {
+            return None;
+        }
+        let part = self.worst_wound(id)?;
+        let it = [0, 1].map(|h| self.holds.get(&(id, h)).map(|x| x.item));
+        let gun = super::gun::held(&self.holds, self.arms.as_ref(), id).is_some();
+        let hands = match it {
+            [Some(l), Some(r)] => [l == r || !gun, false],
+            _ => [it[0].is_none(), it[1].is_none()],
+        };
+        Some(What::Tend { part, ms: now, hands })
+    }
+    /// Its throw winding up, as its pose has it.
+    pub fn toss_wind(&self, id: i64, now: f64) -> Option<Tossed> {
+        let t = self.throw_winds.get(&id)?;
+        let free = self.holds.get(&(id, 1 - t.hand)).is_none_or(|x| x.item == t.item);
+        Some(Tossed { at: now, side: usize::from(t.hand == 1), cock: 0.35 + 0.65 * super::throw::share_pm(&self.throw_knobs(), now - t.since) / 1000.0, spear: t.shape == "point", free })
+    }
+
+    /// workPose for npc `i`, after its gun's pose.
+    fn work_pose(&mut self, i: usize, can: bool, now: f64) {
+        let at = if can { self.work_of(i, now) } else { None };
+        let (Some(r), Some(arms)) = (self.rig.as_ref(), self.arms_of.as_ref()) else { return };
+        let n = &mut self.npcs[i];
+        let same = |a: &What, b: &What| matches!((a, b), (What::Toss { .. }, What::Toss { .. }) | (What::Tend { .. }, What::Tend { .. }));
+        let mut st = match (n.work, at) {
+            (Some(st), _) => st,
+            (None, Some(what)) => Doing { w: 0.0, t: now, what },
+            (None, None) => return,
+        };
+        let dt = js::max(0.0, js::min(100.0, now - st.t));
+        st.t = now;
+        match at {
+            Some(what) if same(&what, &st.what) || !(st.w > 0.0) => {
+                st.what = what;
+                st.w = js::min(1.0, st.w + dt / WORK_EASE_MS);
+            }
+            _ => st.w = js::max(0.0, st.w - dt / WORK_EASE_MS),
+        }
+        n.work = (st.w > 0.0 || at.is_some()).then_some(st);
+        let pitch = n.pose.look_pitch;
+        let Some(a) = n.angles.as_mut() else { return };
+        let w = smooth(st.w);
+        match st.what {
+            What::Toss { side, cock, swing, spear, free } => toss(r, arms, a, side, cock, swing, pitch, spear, free, w),
+            What::Tend { part, ms, hands } => tend(r, arms, a, part, hands, ms, w),
+        }
+    }
 }
 
 /// gunShows' record: how far the gun pose is on.
@@ -633,13 +1078,19 @@ impl World {
                 }
             }
         }
-        // gunPose(body, angles, look, yaw, can, now)
+        self.npc_gun(i, !lies && standing && self.npcs[i].f.swing.is_none(), now);
+        self.work_pose(i, !lies && standing && self.npcs[i].f.swing.is_none(), now);
+    }
+
+    /// gunPose(body, angles, look, yaw, can, now)
+    fn npc_gun(&mut self, i: usize, can: bool, now: f64) {
+        let (Some(r), Some(arms)) = (self.rig.as_ref(), self.arms_of.as_ref()) else { return };
+        let id = self.npcs[i].id;
         let gun = super::gun::held(&self.holds, self.arms.as_ref(), id);
         let n = &mut self.npcs[i];
         let st = &mut n.gun_show;
         let dt = js::max(0.0, js::min(100.0, now - st.t.unwrap_or(now)));
         st.t = Some(now);
-        let can = !lies && standing && n.f.swing.is_none();
         let want = gun.is_some() && can;
         st.w = if want { js::min(1.0, st.w + dt / GUN_EASE_MS) } else { js::max(0.0, st.w - dt / GUN_EASE_MS) };
         let Some(g) = gun else { return };
@@ -650,7 +1101,7 @@ impl World {
         // (Gun.kickAt of cb.recoil: the clone's, which never fires on the host)
         let kick = 0.0;
         let hands = super::gun::hands(&self.holds, id, &g);
-        let kind = kind_of(&g.row, hands);
+        let kind = kind_of(&g.weapon, hands);
         let (ly, lp, yaw) = (n.pose.look_yaw, n.pose.look_pitch, n.pose.yaw);
         let (sy, cy) = (js::sin(yaw + ly), js::cos(yaw + ly));
         let look = [-sy * js::cos(lp), js::sin(lp), -cy * js::cos(lp)];
@@ -659,8 +1110,15 @@ impl World {
         let d = [look[0] * c + look[2] * s, look[1], -look[0] * s + look[2] * c];
         let m = self.voxel_mm.unwrap_or(25.0) / 1000.0;
         let side = if g.hand == 1 { 1 } else { 0 };
+        // (reloading, or the hands at other work, the gun down: main.js's gunPose)
+        let busy = n.work.as_ref().filter(|k| matches!(k.what, What::Tend { .. })).map_or(0.0, |k| k.w);
+        let work = match n.reload {
+            Some(rl) if now >= rl.since && now < rl.since + rl.ms => Some(reload_work(&g.weapon, (now - rl.since) / rl.ms, rl.rounds, side, hands > 1 || self.holds.get(&(id, 1 - g.hand)).is_none())),
+            _ if busy > 0.0 => Some(Work { tip: 0.5 * busy, cant: 0.0, drop: 0.12 * busy, back: 0.1 * busy, feed: None }),
+            _ => None,
+        };
         if let Some(a) = n.angles.as_mut() {
-            gun_pose(r, arms, a, d, side, kick, w, kind, &g.weapon, m, 0.0);
+            gun_pose(r, arms, a, d, side, kick, w, kind, &g.weapon, m, 0.0, work.as_ref());
         }
     }
 }
@@ -1006,7 +1464,7 @@ pub fn bow_pose(r: &Rig, arms: &ArmsOf, a: &mut Angles, ph: &Phases, d: V3, time
     let turn = |v: V3| -> V3 { [0, 1, 2].map(|k| f64::from(m[o + k]) * v[0] + f64::from(m[o + 4 + k]) * v[1] + f64::from(m[o + 8 + k]) * v[2]) };
     let tail = add(turn([-0.07, 0.43, -0.2]), [f64::from(m[o + 12]), f64::from(m[o + 13]), f64::from(m[o + 14])], 1.0);
     let (grip, palm, curl) = bow_hands(&ln, ph, add(tail, [0.0, 0.05, 0.0], 1.0), side, time);
-    let opts = Opts { along_w: 0.05, point: None, point_w: 0.0, steps: 12, starts: &[] };
+    let opts = Opts { along_w: 0.05, point: None, point_w: 0.0, steps: 12, wrist: false, pole: None, start: None };
     for (sd, t) in [(0, grip), (1, palm)] {
         let l = &arms.side[sd];
         if l.j[..3].iter().any(|j| j.is_none()) {

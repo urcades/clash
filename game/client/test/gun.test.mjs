@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { rig } from "../tools/record-strike-lines.mjs";
 import { load } from "./load.mjs";
 
-load(["bow.js", "gun.js", "net.js"]);
+load(["bow.js", "grips.js", "gun.js", "net.js"]);
 const { Gun, Bow, Rig } = window;
 const near = (a, b, eps) => assert.ok(Math.abs(a - b) <= eps, `${a} vs ${b}`);
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -92,20 +92,26 @@ test("the_hand_kicks_fast_and_falls_back_slowly", () => {
   assert.equal(Gun.kickAt(st, 1000 + T, 1000, 1), 0);
 });
 
-test("the_pose_holds_the_gun_arm_straight_out_along_the_look_for_either_side", () => {
+test("the_pose_holds_the_gun_ahead_and_out_straight_when_aimed_for_either_side", () => {
   for (const side of ["right", "left"]) {
-    for (const pitch of [0, 0.3, -0.3]) {
+    // (gun stances: held with the elbow bent, the arm out straight to aim)
+    for (const [pitch, aim, least] of [[0, 0, 0.3], [0.3, 0, 0.3], [-0.3, 0, 0.3], [0, 1, 0.45], [0.3, 1, 0.4], [-0.3, 1, 0.4]]) {
       const a = Rig.zero(rig), d = [0, Math.sin(pitch), -Math.cos(pitch)];
-      const r = Gun.pose(rig, a, d, side, 0);
+      const r = Gun.pose(rig, a, d, side, 0, 1, "one", "pistol", 0.02, aim);
       assert.ok(r, side);
       assert.ok(r.miss < 0.08, `${side} ${pitch}: missed by ${r.miss}`);
       const m = Rig.matrices(rig, ROOT, a), palm = Bow.palmAt(rig, m, side);
       // (out ahead of the body: the look is along −z)
       const ahead = -palm[2];
-      assert.ok(ahead > 0.4, `${side} ${pitch}: ${ahead}`);
+      assert.ok(ahead > least, `${side} ${pitch} ${aim}: ${ahead}`);
       for (const id of Object.keys(rig.joints)) rig.joints[id].dofs.forEach((q, i) => assert.ok(a[id][i] >= q.lo - 1e-9 && a[id][i] <= q.hi + 1e-9, `${id} ${i}`));
     }
   }
+});
+
+test("a_long_gun_is_held_long_and_a_pistol_in_both_hands_wrapped", () => {
+  assert.deepEqual(["rifle", "gatling", "crossbow", "pistol", "charge-pistol"].map((w) => Gun.kindOf(w, 2)), ["long", "long", "long", "pair", "pair"]);
+  assert.equal(Gun.kindOf("charge-pistol", 1), "one");
 });
 
 test("the_pose_eases_in_and_the_kick_lifts_the_hand", () => {

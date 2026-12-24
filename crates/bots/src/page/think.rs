@@ -1298,6 +1298,7 @@ impl World {
                 self.clone_fire(i, &fire, now);
             }
             self.npc_send(id, l);
+            self.reload_said(i, l, now);
         }
         if fire_at == lines.len() && fire.truthy() {
             self.clone_fire(i, &fire, now);

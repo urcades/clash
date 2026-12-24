@@ -869,6 +869,44 @@ pub fn grip(db: &Db<Arena>, body: BodyId, grip: u8, now_ms: u64) -> Result<(), S
     })
 }
 
+/// (Gun stances, Ed 2026-12-24: a pistol "should be able to fit in either
+/// hand") `body` passes what it holds in one hand alone to its other hand,
+/// `hand` (`pass`). Refused, with nothing written: not awake, that hand not
+/// grasping, not free, or the other one empty (or holding it in both hands,
+/// or worn); still recovering or stowing.
+pub fn pass(db: &Db<Arena>, body: BodyId, hand: u8, now_ms: u64) -> Result<(), String> {
+    if !matches!(hand, LEFT | RIGHT) {
+        return Err("a hand is 0 or 1".into());
+    }
+    db.write(|tx| {
+        let r = tx.read();
+        awake(&r, body)?;
+        let (_, held) = caps::read(&r, body)?;
+        if held & (1 << if hand == LEFT { caps::GRASP_LEFT } else { caps::GRASP_RIGHT }) == 0 {
+            return refuse("that hand cannot grasp".into());
+        }
+        if tx.holds.get(&(body, hand))?.is_some() {
+            return refuse("the other hand is not free".into());
+        }
+        let Some(item) = tx.holds.get(&(body, RIGHT - hand))? else {
+            return refuse("nothing held to pass".into());
+        };
+        let Some(row) = tx.items.get(&item)? else {
+            return refuse(format!("there is no item {item}"));
+        };
+        if !matches!(row.at, Place::Held { .. }) {
+            return refuse(format!("the {} are worn, not held", row.weapon));
+        }
+        recovered(&r, body, now_ms)?;
+        still_moving(&r, body, now_ms)?;
+        bodies::set_grip(tx, body, item, 1, hand)
+    })
+    .map_err(|e| match e.rejected::<Refused>() {
+        Some(Refused(why)) => why.clone(),
+        None => format!("could not pass it over: {e}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use fold3::schema::Change;
