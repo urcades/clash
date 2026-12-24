@@ -1511,6 +1511,9 @@ pub enum ClientMsg {
     /// checked: `grip <n>` the player's, `grip <body> <n>` either body's
     /// (stage 3E-5: the clone two-hands its weapon).
     Grip(BodyId, u8),
+    /// A body passes the item it holds in one hand to its other, this one
+    /// (0 left, 1 right): `pass <body> <0|1>`.
+    Pass(BodyId, u8),
     /// A testing aid: the sender's own eye (0 the left, 1 the right) goes
     /// on to its next state, seeing -> shut -> gone -> seeing.
     Eye(u8),
@@ -1636,8 +1639,9 @@ pub enum ClientMsg {
     Fire(crate::gun::Fire),
     /// Firearms, slice 1: a body starts (`reload <body> 0`), finishes
     /// (`reload <body> 1`) or stops (`reload <body> 2`) reloading its gun
-    /// (steps as `Wrap`'s).
-    Reload(BodyId, u8),
+    /// (steps as `Wrap`'s); with a gun in each hand, a last word says the
+    /// hand whose gun it is (0 the left, 1 the right).
+    Reload(BodyId, u8, Option<u8>),
     /// The bow, slice 3: a body starts (`pull`), finishes (`pull-done <x>
     /// <z>`: where it drops the arrow if no quiver takes it, mm) or stops
     /// (`pull-stop`) pulling an arrow out of itself (steps as `Wrap`'s).
@@ -1997,10 +2001,10 @@ fn parse_sheathe(words: &[&str]) -> Result<ClientMsg, String> {
         _ => return Err(usage),
     };
     let hand = parse_hand(hand)?;
-    Ok(if verb == "stow" {
-        ClientMsg::Stow(body, hand)
-    } else {
-        ClientMsg::Draw(body, hand)
+    Ok(match verb {
+        "stow" => ClientMsg::Stow(body, hand),
+        "pass" => ClientMsg::Pass(body, hand),
+        _ => ClientMsg::Draw(body, hand),
     })
 }
 
@@ -2280,13 +2284,19 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["loose", ..] => parse_loose(line),
         // (firearms, slice 1)
         ["fire", ..] => parse_fire(line),
-        ["reload", body, step] => Ok(ClientMsg::Reload(
+        ["reload", body, step, hand @ ..] if hand.len() < 2 => Ok(ClientMsg::Reload(
             fighter(body)?,
             match *step {
                 "0" => WRAP_START,
                 "1" => WRAP_DONE,
                 "2" => WRAP_STOP,
-                _ => return Err("a reload line is `reload <body> <0|1|2>`".into()),
+                _ => return Err("a reload line is `reload <body> <0|1|2> [hand]`".into()),
+            },
+            match hand.first() {
+                None => None,
+                Some(&"0") => Some(crate::bodies::LEFT),
+                Some(&"1") => Some(crate::bodies::RIGHT),
+                _ => return Err("a reload's hand is 0 (the left) or 1".into()),
             },
         )),
         ["land", ..] => parse_land(line),
@@ -2314,7 +2324,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["fall", ..] => parse_fall(line),
         ["swap", ..] => parse_swap(&words),
         ["put", ..] => parse_put(&words),
-        ["stow" | "draw", ..] => parse_sheathe(&words),
+        ["stow" | "draw" | "pass", ..] => parse_sheathe(&words),
         ["guard", ..] => parse_guard(&words),
         ["spawn", ..] => parse_spawn(line),
         ["fighter"] => Ok(ClientMsg::Fighter),
