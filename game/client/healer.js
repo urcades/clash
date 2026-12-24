@@ -88,7 +88,7 @@
     { name: "keeper-healer-awake", form: 0, outfit: "nomad", dye: "black", trim: "madder", day: [[0, "warm"], [2, "wait2"], [5, "arc1"], [7, "bed4"], [15.5, "hands"], [17.5, "game"], [21.6, "settleB"]] },
     { name: "keeper-healer-birth", form: 1, outfit: "chiton", dye: "weld", trim: "madder", day: [[0, "gone"], [9.2, "wait1"], [11.4, "knots"], [13, "bench"], [15, "gone"]],
       turns: [["rollToldDay", [[0, "gone"]]]] },
-    { name: "keeper-healer-clerk", form: 0, outfit: "chiton", dye: "black", trim: "weld", day: [[0, "goneS"], [14.6, "counter"], [15.4, "knots"], [16.4, "roll"], [17.8, "counter"], [18.3, "goneS"]] },
+    { name: "keeper-healer-clerk", seed: 41607, form: 0, outfit: "chiton", dye: "black", trim: "weld", day: [[0, "goneS"], [14.6, "counter"], [15.4, "knots"], [16.4, "roll"], [17.8, "counter"], [18.3, "goneS"]] },
     // those who come and go: a quay hand, a cough, a Warden to be sewn up; at
     // night the ones who only want the light; and three who lie abed
     { day: [[7.6, "wait2"], [9, "patient"], [10, "goneE"]], dye: "russet", outfit: "peasant" },

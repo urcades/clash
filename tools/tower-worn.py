@@ -94,7 +94,7 @@ def light(kind, x, y, z, yaw=0):
 SOFT = {"water", "leaf"}
 SHOWN = {"glass", "lit", "timber", "iron", "lamp", "cloth", "gold", "statue", "bronze", "dark", "copper"}
 names, rows, anchors = [], [], {}
-for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer"):
+for f in ("tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer", "tower-hall"):
     for line in open(os.path.join(MODELS, f + ".txt")):
         if line.startswith("box "):
             w = line.split()
@@ -687,6 +687,7 @@ FOUND = []
 
 # ---------------------------------------------------------------- where nothing may stand
 LANES = [  # the townsfolk's walks and the ways through, metres
+    (-3.6, 224.6, 3.6, 229.8),  # the Hall's two flights down from its portico
     (-13, 197.2, 13, 200.6), (-13, 213.6, 13, 216.2), (-13.4, 197, -10.6, 216), (10.6, 197, 13.4, 216),
     (-46, 189.6, 46, 193.4), (-3.6, 120, 3.6, 200),
     (-5, -80, 5, 99), (-5, -210, 5, -98),
@@ -1063,7 +1064,7 @@ tell("the Shooting Gallery's street")
 
 # ---------------------------------------------------------------- out
 DRY = [(-38.4, 0.1, 196.3, -16.4, 14, 207.9), (-38.4, 0.1, 207.6, -27.4, 14, 214.4), (-27.0, 0.1, 208.9, -17.1, 4.4, 215.9),
-       (16.8, 0.1, 196.5, 31.3, 11.1, 202.9), (23.9, 0.1, 202.8, 31.3, 11.1, 207.95), (31.7, -3.4, 196.3, 38.5, 11.2, 208.3), (29.5, -3.4, 208.2, 38.5, 9.5, 219.9), (5.5, 0.1, 152.6, 20.5, 11.1, 162.0), (5.5, 4.3, 162.0, 20.5, 11.1, 165.6), (5.0, 0.01, 162.5, 21.0, 4.3, 165.4), (-15.4, 0.1, 230.4, 15.4, 16, 246.0)]
+       (16.8, 0.1, 196.5, 31.3, 11.1, 202.9), (23.9, 0.1, 202.8, 31.3, 11.1, 207.95), (31.7, -3.4, 196.3, 38.5, 11.2, 208.3), (29.5, -3.4, 208.2, 38.5, 9.5, 219.9), (5.5, 0.1, 152.6, 20.5, 11.1, 162.0), (5.5, 4.3, 162.0, 20.5, 11.1, 165.6), (5.0, 0.01, 162.5, 21.0, 4.3, 165.4), (-15.4, 0.1, 229.3, 15.4, 16, 246.0), (-15.4, 7.3, 226.0, 15.4, 16, 229.4), (-9.1, -4, 234.4, 15.4, 0.1, 246.0)]
 print("""# The town worn and lived in (Ed, 2026-12-23), written by tools/tower-worn.py
 # over what tower-city.mjs and the others laid: carvings, faces, frescoes,
 # doors and windows, statues, ivy and weeds. Don't edit by hand: run it again.

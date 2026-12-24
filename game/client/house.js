@@ -21,8 +21,9 @@
 //             how: stand, sit (a bench or chair), stool (a bar stool), lie (a
 //             bed: the yaw the way the feet point from the pillow; lift: the
 //             bed's height, 0.68 m if not given), away, or one of `poses`
-//     cast    [{ name, form, outfit, dye, trim, kit, prop, day, turns }]:
-//             name finds their talk (talk.js); turns: [flag, day], the day
+//     cast    [{ name, form, seed, outfit, dye, trim, kit, prop, day, turns }]:
+//             name finds their talk (talk.js); seed: the look drawn, given for
+//             someone who is in two houses (else Town's own); turns: [flag, day], the day
 //             kept instead once that flag is set (tale.js), the first that
 //             holds; prop: one of Street.prop's, or of `props`, carried
 //             always; or { kind, at: [how, ...] }, only in those poses
@@ -110,7 +111,7 @@ window.House = (() => {
   function create(anchors, hour, flags = null) {
     if (!anchors) return [];
     return all.filter((H) => anchors.has(H.needs)).flatMap((H) => H.CAST.map((c, i) => {
-      const f = { kind: "inn", house: H, name: c.name || null, day: c.day, turns: c.turns, form: c.form, outfit: c.outfit, dye: c.dye, trim: c.trim, kit: c.kit, prop: c.prop, look: 0, stride: 0, speed: 0, wait: 1 + i * 0.7, late: (i * 0.37) % 0.25 };
+      const f = { kind: "inn", house: H, name: c.name || null, day: c.day, turns: c.turns, form: c.form, seed: c.seed, outfit: c.outfit, dye: c.dye, trim: c.trim, kit: c.kit, prop: c.prop, look: 0, stride: 0, speed: 0, wait: 1 + i * 0.7, late: (i * 0.37) % 0.25 };
       for (const k of Object.keys(f)) if (f[k] === undefined) delete f[k]; // (the rest drawn by Town)
       place(f, spotOf(dayOf(c, flags), hour));
       return f;

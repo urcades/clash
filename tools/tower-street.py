@@ -25,7 +25,7 @@ from scipy import ndimage as nd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = os.path.join(HERE, "..", "game", "models")
-FILES = ["tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer", "tower-worn", "tower-lived"]
+FILES = ["tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer", "tower-hall", "tower-worn", "tower-lived"]
 C, V, PAD, TALL = 0.2, 0.1, 0.4, 1.8   # m: cells, layers, a body's half width and height
 X0, Z0, NX, NZ = -150, -365, 1240, 4250
 # where to look from: x0, x1, z0, z1, y0, y1 and a point known to be walked
@@ -38,7 +38,7 @@ WAYS = [[(-25, 218), (-24, 300), (-24, 380), (-27, 466)], [(-46, 262), (-47, 330
         [(-62, -192), (-20, -192), (20, -192), (66, -192)], [(-55, -158), (55, -158)], [(-60, -214), (-60, -330), (0, -338), (60, -330), (60, -214), (0, -208), (-60, -214)],
         [(-62, -206), (-104, -206), (-128, -200)], [(-128, -196), (-128, -304)]]
 WIDE = 13          # m: how far off a way they go
-INSIDE = [(-39.5, -15.5, 195, 216), (28, 38.8, 198, 208), (29.2, 38.8, 208, 220.2), (16.4, 31.6, 196.2, 203.3), (23.6, 31.6, 203.2, 208.3), (-27, -17, 208, 216), (5, 21, 152, 162.6), (12.3, 21.2, 148.5, 152.2)]   # the inn and the shops are not the street's
+INSIDE = [(-39.5, -15.5, 195, 216), (28, 38.8, 198, 208), (29.2, 38.8, 208, 220.2), (16.4, 31.6, 196.2, 203.3), (23.6, 31.6, 203.2, 208.3), (-27, -17, 208, 216), (5, 21, 152, 162.6), (12.3, 21.2, 148.5, 152.2), (-15.4, 15.4, 229.3, 246)]   # the inn and the shops are not the street's
 
 
 def boxes(x0, x1, z0, z1, y0, y1):
