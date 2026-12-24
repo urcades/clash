@@ -835,21 +835,6 @@ window.Talk = (() => {
         dark: { say: "Vesk lends you a gun, and you find out if you're any good with it. Bring nothing you'd miss.", choices: [ BYE ] },
       },
     },
-    "keeper-buyer": {
-      name: "Tull, who buys things",
-      start: "hi",
-      nodes: {
-        hi: { say: "Bring it down, I'll weigh it. Bronze, glass, anything with a crest on it. Especially anything with a crest on it.", choices: [
-          { say: "Why the crests?", to: "crest" },
-          { say: "What's worth the most?", to: "most" },
-          BYE ] },
-        crest: { say: "There's a gentleman pays well for them. Never comes himself. Sends a boy with a sealed note and a full purse. I don't open the note.", choices: [
-          { say: "Who is he?", to: "who" },
-          BYE ] },
-        who: { say: "If I knew, I'd charge him more. Bring me crests.", choices: [ BYE ] },
-        most: { say: "Things nobody's touched in a thousand years and that still look new. You'd be amazed how much of that comes down the stair. Gives me the shivers, honestly. Pays well, though.", choices: [ BYE ] },
-      },
-    },
     "keeper-healer": {
       name: "Sister Maelis, the healer",
       start: "hi",

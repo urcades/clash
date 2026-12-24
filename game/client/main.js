@@ -882,6 +882,13 @@ const duelMain = (DM) => {
     nerveSavedAt = now;
     try { localStorage.setItem(NERVE_KEY, JSON.stringify(Nerve.save(nerve))); } catch { /* (no storage: this page only) */ }
   };
+  // the thing in the player's hand: { name, grams, stuff: what most of it is made of, gun }, or null
+  function inHand() {
+    const h = arms && Weapons.held(holds, PLAYER), w = h && arms.weapons[h.weapon];
+    if (!w) return null;
+    const grams = Weapons.itemGrams(arms, h.weapon, h.id), most = (Array.isArray(w.parts) ? w.parts : []).map((p) => [Weapons.partGrams(p, arms.materials) || 0, p.material]).sort((a, b) => b[0] - a[0])[0];
+    return { name: Bar.nameOf(h.weapon), grams: grams || 0, stuff: most ? most[1] : null, gun: !!(arms.guns && arms.guns[h.weapon]) };
+  }
   // the bearing, and the talk's flags set by it
   function nerveBearing() {
     const now = Date.now(), t = Nerve.traits(nerve);
@@ -890,6 +897,7 @@ const duelMain = (DM) => {
     talkFlags.mindRuthless = t.ruthless; talkFlags.mindKind = t.kind;
     talkFlags.bodyDown = !Down.allows(downOf(PLAYER).state, "stand");
     talkFlags.bodyHurt = (bloodOf.get(PLAYER) || { pm: 1000 }).pm < 985 || woundList().some((w) => w.body === PLAYER && w.drain > 0); // (what the healer sews)
+    talkFlags.mindHand = inHand(); // (what the buyer weighs)
     return Nerve.bearing(nerve, now);
   }
   const NERVE_EYE = 1.6, NERVE_CONE = Math.cos(55 * DEG);

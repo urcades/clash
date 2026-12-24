@@ -14733,7 +14733,7 @@ anchor candle-gallery-11 -156270 5290 -227550 0
 anchor wick-gallery-25 -155430 5210 -227550 0
 anchor candle-gallery-12 -155430 5290 -227550 0
 anchor wick-gallery-26 -163150 5300 -225700 0
-anchor candle-gallery-13 -163150 5450 -225700 520000
+anchor candle-gallery-13 -163150 5450 -225700 420000
 anchor wick-gallery-27 -160400 5000 -215750 0
 anchor wick-gallery-28 -161200 6530 -218800 0
 anchor candle-gallery-14 -161200 6350 -218800 0
@@ -14749,6 +14749,6 @@ anchor lamp-gallery-stand-1 -172000 6500 -237510 0
 anchor lamp-gallery-stand-2 -161200 6500 -237510 0
 anchor lamp-gallery-stand-3 -155000 6500 -237510 0
 anchor wick-gallery-34 -161800 8770 -222500 0
-anchor candle-gallery-16 -161800 9050 -222500 480000
+anchor candle-gallery-16 -161800 9050 -222500 400000
 anchor candle-gallery-17 -145300 8800 -224600 0
 anchor wick-gallery-35 -145300 8490 -224600 0
