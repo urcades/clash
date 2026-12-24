@@ -2750,6 +2750,15 @@ void main() {
       showError("WebGL2 is not available in this browser, so the arena cannot be drawn.");
       return { failed: true };
     }
+    // On a Mac a `flat` value is read from a triangle's first corner; WebGL
+    // says the last. Unless told that either will do, Safari writes a new
+    // index list on the graphics card for every indexed draw of such a
+    // shader. The place's chunks share one list (arena.quads) at hundreds of
+    // lengths, so nearly every draw of every frame did, megabytes a frame.
+    // Either will do: a face's corners (Place.mesh, Lod.coarse, the snow's
+    // and the water's) all carry the same flat values. Keep it so.
+    const first = gl.getExtension("WEBGL_provoking_vertex");
+    if (first) first.provokingVertexWEBGL(first.FIRST_VERTEX_CONVENTION_WEBGL);
     const voxel = program(gl, VOXEL_VS, VOXEL_FS, "voxel");
     const walls = program(gl, PLACE_VS, PLACE_FS, "place");
     if (!voxel || !walls) return { failed: true };

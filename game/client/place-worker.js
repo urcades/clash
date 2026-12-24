@@ -98,6 +98,7 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
       if (!j.left.length) {
         self.postMessage({ t: "done", id: j.id, count: j.b.count, digest: j.b.digest, ms: performance.now() - j.t0 });
         job = null;
+        P.hideRest(j.b); // (kept for the redraws, but not the tables only drawing all of it needs)
         return;
       }
       const keys = new Set(j.left.splice(0, j.batch));
