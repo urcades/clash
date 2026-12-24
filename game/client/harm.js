@@ -17,12 +17,13 @@
 //     wide the aim is, or null) }; alarm: { x, z, at } the last violence, or
 //     null; called: whether the guards are out for the player
 //   Harm.rec(i, f) → a full body's record: { i, f, guard, mode, since, hurt }
-//     mode: "calm" (goes on with its day), "flee", "plead", "hunt" (a
+//     mode: "calm" (goes on with its day), "flee", "plead", "fight" (with its fists), "hunt" (a
 //     guard's), "home" (walks back to its day)
 //   Harm.struck(t, now): it was hurt. Harm.scare(t, now): it saw it
 //   Harm.after(t, s, now) → the mode it goes to now, "gone" (hurt and out of
 //     sight: it goes to be looked after, not seen again) or null. s: { far
 //     (m from the player), seen (whether the player could see it), called,
+//     weak (too hurt to fight),
 //     alarmAt, there (whether it is back at its place) }
 //   Harm.back(f) → [x, z] where its day goes on from here (its way's next
 //     point set to it)
@@ -32,7 +33,7 @@ window.Harm = (() => {
   const AIM_M = 50; // m: how far an aim is looked along
   const ROUND = 12, ROUND_MS = 10000; // m, ms: those by a fight just now
   const GUARD_IN = 56, GUARD_OUT = 62; // m: the guards, near enough to be drawn
-  const PLEAD_MS = 12000, CALM_MS = 25000, HUNTED_M = 18, AWAY_M = 30;
+  const PLEAD_MS = 12000, CALM_MS = 25000, HUNTED_M = 18, AWAY_M = 30, LOST_M = 60; // ms, m
 
   const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
   const can = (f) => !f.gone && !f.away && (f.role === "guard" || f.kind === "walk" || f.kind === "browse");
@@ -58,17 +59,18 @@ window.Harm = (() => {
     return out.sort((a, b) => a[0] - b[0]).slice(0, MOST).map((r) => r[1]);
   }
 
-  const rec = (i, f) => ({ i, f, guard: f.role === "guard", mode: "calm", since: 0, hurt: false, goal: null, goalAt: -Infinity, posing: false });
+  const rec = (i, f) => ({ i, f, guard: f.role === "guard", mode: "calm", since: 0, hurt: false, goal: null, goalAt: -Infinity, posing: false, blows: 0, blowAt: 0 });
   function go(t, mode, now) {
     if (t.mode === mode) return;
     t.mode = mode; t.since = now; t.goal = null; t.goalAt = -Infinity;
     t.f.busy = mode !== "calm";
   }
-  // one in four stands and begs
-  const begs = (t) => (t.f.seed >>> 4) % 4 === 0;
+  // struck, one in four stands and begs, one fights back, the others run
+  const nature = (t) => ["plead", "fight", "flee", "flee"][(t.f.seed >>> 4) % 4];
   function struck(t, now) {
+    const again = t.hurt;
     t.hurt = true;
-    go(t, t.guard ? "hunt" : begs(t) ? "plead" : "flee", now);
+    if (t.guard) go(t, "hunt", now); else if (!again) go(t, nature(t), now);
   }
   function scare(t, now) {
     if (!t.guard && (t.mode === "calm" || t.mode === "home")) go(t, "flee", now);
@@ -77,8 +79,9 @@ window.Harm = (() => {
     const quiet = now - Math.max(s.alarmAt, t.since);
     if (t.guard) return s.called ? (t.mode === "hunt" ? null : "hunt") : t.mode === "hunt" ? "home" : t.mode === "home" && s.there ? "calm" : null;
     if (t.mode === "plead") return quiet > PLEAD_MS || s.far > HUNTED_M ? "flee" : null;
+    if (t.mode === "fight") return s.weak || s.far > HUNTED_M ? "flee" : null;
     if (t.mode === "flee") {
-      if (t.hurt) return s.far > AWAY_M || (s.far > HUNTED_M && !s.seen) ? "gone" : null;
+      if (t.hurt) return s.far > LOST_M || (s.far > AWAY_M && !s.seen) ? "gone" : null;
       return s.far > AWAY_M || (quiet > CALM_MS && s.far > HUNTED_M) || quiet > 3 * CALM_MS ? "home" : null;
     }
     return t.mode === "home" && s.there ? "calm" : null;
