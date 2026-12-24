@@ -32,21 +32,21 @@ window.Harm = (() => {
   const NEAR = 3.4, CONE = 0.9; // m, rad: whom a blow could reach
   const AIM_M = 50; // m: how far an aim is looked along
   const ROUND = 12, ROUND_MS = 10000; // m, ms: those by a fight just now
-  const GUARD_IN = 56, GUARD_OUT = 62; // m: the guards, near enough to be drawn
+  const GUARD_IN = 56, GUARD_OUT = 62, GUARDS = 3, CALLED_M = 130; // m: the guards, near enough to be drawn; at most so many of them full; how far off a shout is heard
   const PLEAD_MS = 12000, CALM_MS = 25000, HUNTED_M = 18, AWAY_M = 30, LOST_M = 60; // ms, m
 
   const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
-  const can = (f) => !f.gone && !f.away && (f.role === "guard" || f.kind === "walk" || f.kind === "browse");
+  const can = (f) => !f.gone && !f.away && (f.role === "guard" || f.kind === "walk" || f.kind === "browse" || f.kind === "street");
 
   function wanted(folk, who, alarm, called, now) {
-    const out = [];
+    const out = [], guards = [];
     folk.forEach((f, i) => {
       if (!can(f)) return;
       const dx = f.x - who.p[0], dz = f.z - who.p[2], d = Math.hypot(dx, dz), full = f.full !== undefined;
       // (busy: hurt, frightened or hunting: it stays one until that is over)
       if (f.busy) { out.push([-2, i]); return; }
       if (f.role === "guard") {
-        if (called || d < (full ? GUARD_OUT : GUARD_IN)) out.push([-1, i]);
+        if (d < (called ? CALLED_M : full ? GUARD_OUT : GUARD_IN)) guards.push([d, i]);
         return;
       }
       const off = d > 0.5 ? Math.abs(wrap(Math.atan2(-dx, -dz) - who.yaw)) : 0;
@@ -56,6 +56,8 @@ window.Harm = (() => {
       // (one already full stays so while nobody else needs its place, but far off)
       else if (full && d < GUARD_OUT) out.push([10 + d, i]);
     });
+    // (Ed, 2026-12-24, more guards: the nearest few, so there is room for the others)
+    for (const [d, i] of guards.sort((a, b) => a[0] - b[0]).slice(0, GUARDS)) out.push([-1 + d / 1000, i]);
     return out.sort((a, b) => a[0] - b[0]).slice(0, MOST).map((r) => r[1]);
   }
 
@@ -88,6 +90,7 @@ window.Harm = (() => {
   }
 
   function back(f) {
+    if (f.kind === "street") return window.Street.back(f);
     if (f.kind === "browse") { const s = f.shop[f.spot]; return [s.x, s.z]; }
     const pts = f.ways[f.way];
     let best = 0;

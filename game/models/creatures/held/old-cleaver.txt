@@ -1,0 +1,40 @@
+clash-creature 1
+name old-cleaver
+title The Old Cleaver
+about A slab of blade as long as a man and a half, cut for a hand that size.
+
+material iron holds 7800 160 180 75 125 120 #57544e
+material edge holds 7800 165 185 75 125 120 #8d8a80
+material bronze holds 8700 145 160 70 120 150 #6f6a45
+material hide covers 1000 30 50 40 90 300 #4a3528
+layers iron iron
+layers bronze bronze
+layers edge edge
+layers hide hide 11 iron
+blend 6
+scale 1.22
+
+# --- gripped at 0 1000 0; the blade goes up, its edge to +z
+part cleaver trunk - 0 1000 0 iron
+limb cleaver 0 740 0 32 0 1200 0 34
+patch hide cleaver limb 0 830 0 46 0 1150 0 46
+ball cleaver 0 740 0 46 44 56
+patch bronze cleaver ball 0 740 0 70 58 80
+# the guard, a bar bent down
+limb cleaver 0 1190 -110 26 0 1215 0 36 0 1185 130 24
+patch bronze cleaver ball 0 1200 0 60 50 170
+# the blade: a flat slab, broad toward its end
+ball cleaver 0 1560 30 26 420 96
+ball cleaver 0 1950 50 28 520 128
+ball cleaver 0 2330 60 26 330 150
+limb cleaver 0 2560 -10 24 0 2790 60 8
+# notches
+carve cleaver ball 0 1720 178 60 46 58
+carve cleaver ball 0 2070 208 60 34 46
+carve cleaver ball 0 2430 -130 60 60 50
+carve cleaver ball 0 2250 222 60 24 34
+patch edge cleaver limb 0 1300 140 26 0 1900 205 46 0 2400 230 50 0 2790 90 40
+rough cleaver 5 60
+paint #6e4a32 cleaver blots 260 80
+paint #45423d cleaver blots 200 50
+paint #3f7f6a cleaver ball 0 1200 0 60 30 170

@@ -1,0 +1,218 @@
+clash-creature 1
+name hydra
+title The Five-Headed Hydra
+about Five necks from one trunk and a brain in every head. Any head that lives can move the whole of it.
+blood black
+
+material hide covers 1150 48 70 35 80 260 #46543f
+material scute holds 1800 105 125 45 90 180 #2f3a33
+material fat pads 950 25 45 20 60 350 #cdb98a
+material flesh moves 1060 35 60 30 70 250 #8e3b3a
+material bone holds 1900 115 130 40 80 200 #dccfae
+material tooth holds 2100 130 145 50 80 120 #e8dfc4
+material horn holds 1900 125 145 55 95 150 #6a5f4c
+material maw covers 1050 20 40 15 50 100 #7d2a33
+material gut digests 1040 15 30 20 60 150 #6d4640
+material lung breathes 1000 12 25 25 50 350 #c4625c
+material liver digests 1060 12 25 12 40 150 #5e2620
+material craw digests 1050 20 40 22 60 200 #b98a6a
+material bowel digests 1040 18 40 20 60 300 #cf9d86
+material nerve signals 1040 30 30 45 40 50 #f3ecc4
+material brain thinks 1040 15 30 20 60 150 #d99ab4
+material heart pumps 1060 30 55 30 70 250 #c02a2a
+material eye sees 1020 25 45 20 60 100 #f2c230
+
+layers trunk hide 24 fat 30 flesh 52 gut
+layers back scute 40 fat 20 flesh 52 gut
+layers limb hide 22 flesh 58 bone
+layers skull hide 20 bone
+layers tooth tooth
+layers horn horn
+layers maw maw 26 bone
+blend 40
+
+# --- the trunk: low, heavy, slung between four legs
+part body trunk - 0 800 0 trunk
+ball body 0 800 -60 330 280 560
+ball body 0 870 300 310 270 300
+ball body 0 700 -100 280 210 420
+ball~ body 200 850 -400 170 210 200
+ball~ body 210 850 340 160 200 190
+limb body 0 760 -480 210 0 700 -640 150
+patch back body ball 0 1130 -60 290 230 860
+# plates down its back
+limb body 0 1060 330 60 0 1190 270 16
+limb body 0 1070 160 64 0 1220 90 16
+limb body 0 1070 -20 66 0 1230 -100 16
+limb body 0 1060 -200 64 0 1210 -290 16
+limb body 0 1020 -370 58 0 1150 -460 16
+limb body 0 950 -520 50 0 1060 -610 16
+limb~ body 140 1040 240 48 180 1120 190 16
+limb~ body 150 1050 60 50 195 1135 0 16
+limb~ body 150 1045 -120 50 195 1130 -190 16
+limb~ body 140 1010 -300 46 185 1090 -370 16
+
+# --- legs
+leg~ fore~ body limb 260 800 340 150 400 430 420 105 370 90 400 86
+leg~ hind~ body limb 250 790 -400 170 420 420 -330 112 380 90 -480 90
+kit foot
+part % foot ^ 0 0 0 limb
+ball % 0 -45 40 105 50 130
+limb~ % 60 -45 120 44 85 -58 200 36 95 -72 250 8
+limb % 0 -45 130 46 0 -58 225 36 0 -72 275 8
+patch tooth % ball 0 -70 270 170 44 62
+swing % x -20 25
+end
+stamp~ foot fore~-paw fore~-2 370 92 400
+stamp~ foot hind~-paw hind~-2 380 92 -480
+swing fore*-1,hind*-1 x -25 25
+swing fore*-2,hind*-2 x -20 30
+
+# --- the tail
+chain tail tail body limb 6 0 730 -600 165 0 560 -900 120 160 330 -1230 84 140 160 -1560 56 -160 90 -1820 36 -420 100 -1950 14
+swing tail* y -14 14
+swing tail* x -8 8
+limb tail-1 0 780 -680 40 0 850 -740 8
+limb tail-2 20 650 -900 38 20 720 -960 8
+
+# --- five necks
+chain neck-mid neck body limb 4 0 940 470 175 0 1400 640 128 0 1900 560 108 0 2170 760 98
+chain~ neck~-in neck body limb 4 150 930 440 160 420 1310 640 122 610 1680 700 104 560 1880 940 94
+chain~ neck~-out neck body limb 4 210 830 430 150 610 930 700 118 900 1130 960 100 860 1300 1230 92
+swing neck* x -10 10
+swing neck* y -12 12
+
+# --- a head, facing +z from the top of its neck
+kit head
+part %-head head ^ 0 0 0 skull
+ball %-head 0 30 70 118 104 160
+limb %-head 0 40 150 96 0 14 330 62 0 6 400 48
+limb~ %-head 72 78 110 36 60 72 230 26 40 58 330 16
+limb~ %-head 70 90 20 44 125 170 -90 34 150 270 -200 15
+limb~ %-head 100 40 0 40 170 70 -110 28 200 90 -190 14
+limb %-head 0 130 30 40 0 200 -60 14
+patch~ horn %-head limb 98 130 -30 52 125 170 -90 46 150 270 -200 30
+patch~ horn %-head limb 130 54 -55 42 170 70 -110 40 200 90 -190 28
+patch horn %-head limb 0 165 -20 44 0 200 -60 30
+organ~ %-eye~ eye %-head ball 92 70 150 28 24 30
+carve~ %-head ball 32 48 432 14 12 18
+patch maw %-head ball 0 -46 270 74 38 190
+limb~ %-head 52 -10 300 25 54 -88 306 13
+limb~ %-head 40 -14 372 26 42 -108 384 13
+limb~ %-head 62 -4 220 24 64 -74 226 13
+patch~ tooth %-head limb 53 -48 304 32 53 -100 306 30
+patch~ tooth %-head limb 41 -52 378 34 42 -116 384 30
+patch~ tooth %-head limb 63 -42 224 30 64 -86 226 28
+part %-jaw jaw %-head 0 -44 60 skull
+limb %-jaw 0 -70 40 74 0 -150 200 56 0 -190 350 40
+limb~ %-jaw 40 -155 300 27 42 -108 312 16
+limb~ %-jaw 54 -130 220 24 56 -76 230 13
+patch~ tooth %-jaw limb 41 -128 306 32 42 -88 312 30
+patch~ tooth %-jaw limb 55 -104 225 30 56 -66 230 28
+patch maw %-jaw ball 0 -70 220 60 52 170 turn 24 0 0
+swing %-jaw x -14 8
+swing %-head x -20 20
+swing %-head y -25 25
+organ~ %-brain brain %-head ball 27 66 56 33 42 60
+organ %-brain brain %-head ball 0 34 -18 36 30 34
+wire nerve 20 %-brain %-*
+end
+stamp head mid neck-mid-4 0 2185 790 turn 14 0 0 scale 1.12
+stamp~ head inner~ neck~-in-4 555 1890 960 turn 4 14 0
+stamp~ head outer~ neck~-out-4 852 1310 1250 turn -4 -8 0 scale 0.94
+# spines down the necks' backs
+limb neck-mid-1 0 1230 470 50 0 1330 380 8
+limb neck-mid-2 0 1510 500 44 0 1600 400 8
+limb neck-mid-3 0 1800 480 40 0 1880 370 8
+
+# (two lungs of three lobes, liver and stomach under them, the bowel coiled
+# behind, a heart for the necks and one for the legs)
+organ~ lung~ lung body ball 135 915 250 74 90 140
+organ~ lung~ lung body ball 140 920 60 64 70 130
+organ~ lung~ lung body ball 115 910 -110 44 48 100
+organ liver liver body ball 70 730 150 130 58 90
+organ liver liver body ball -90 720 110 110 50 80
+organ liver liver body ball -20 700 30 90 40 60
+organ stomach craw body limb 0 880 180 28 70 830 60 44 130 780 -50 72 60 740 -150 60 -50 760 -170 34
+organ bowel bowel body limb -50 760 -170 30 -140 740 -200 30 -100 690 -240 30 100 680 -250 30 150 720 -300 30 60 760 -330 30 -130 750 -330 30 -140 690 -380 30 60 680 -400 30 120 720 -450 28 0 740 -520 26 0 720 -600 24
+organ fore-heart heart body ball -14 800 285 62 80 60
+organ fore-heart heart body ball 42 770 255 46 60 48
+organ fore-heart heart body ball 10 860 270 48 36 42
+organ~ fore-heart heart body limb 10 870 280 24 60 930 370 20 130 960 440 16
+organ hind-heart heart body ball 0 850 -260 50 60 66
+organ hind-heart heart body ball 26 830 -220 38 42 40
+organ hind-heart heart body limb 0 880 -230 20 0 930 -80 17 0 930 120 15
+wire nerve 24 mid-brain *
+wire nerve 20 inner-l-brain neck-l-in*,body
+wire nerve 20 inner-r-brain neck-r-in*,body
+wire nerve 20 outer-l-brain neck-l-out*,body
+wire nerve 20 outer-r-brain neck-r-out*,body
+dies 5 *-brain
+
+# --- how it goes: one foot at a time
+walk 640 1500 150 700
+step hind-l-paw 0
+step fore-l-paw 250
+step hind-r-paw 500
+step fore-r-paw 750
+
+attack bite 2100 Bite with the middle head
+at 480 body 0 -30 -130 turn -3 0 0
+at 480 reach mid-head 0 2020 480 turn -8 0 0
+at 480 turn mid-jaw x 12
+at 700 body 0 -70 230 turn 3 0 0
+at 700 reach mid-head 0 1400 1600 turn 22 0 0
+at 700 turn mid-jaw x 30
+at 790 turn mid-jaw x -4
+at 790 reach mid-head 0 1330 1660 turn 20 0 0
+at 790 hit 0 1250 2060 360
+at 980 reach mid-head 190 1500 1500 turn 6 26 14
+at 1160 reach mid-head -190 1520 1480 turn 6 -26 -14
+at 1340 reach mid-head 130 1620 1420 turn 0 16 8
+at 1340 turn mid-jaw x -4
+at 1340 body 0 -40 120
+attack all 2900 Every head at once
+at 500 body 0 -40 -150 turn -4 0 0
+at 500 reach mid-head 0 2050 480 turn -10 0 0
+at 500 reach inner~-head 560 1850 640 turn -10 -8 0
+at 500 reach outer~-head 900 1360 900 turn -8 -14 0
+at 500 turn *-jaw x 14
+at 720 body 0 -90 230 turn 4 0 0
+at 720 reach mid-head 0 1420 1560 turn 22 0 0
+at 720 turn mid-jaw x -4
+at 900 reach inner-l-head 330 1330 1800 turn 14 -22 0
+at 900 turn inner-l-jaw x -4
+at 1040 reach inner-r-head -330 1280 1800 turn 14 22 0
+at 1040 turn inner-r-jaw x -4
+at 1180 reach outer-l-head 620 900 1800 turn 4 -34 0
+at 1180 turn outer-l-jaw x -4
+at 1300 reach outer-r-head -620 900 1780 turn 4 34 0
+at 1300 turn outer-r-jaw x -4
+at 720 hit 0 1100 2160 420
+at 1500 body 0 -110 240 turn 4 0 0
+at 1500 reach mid-head 0 1600 1420 turn 10 0 0
+at 1800 body 0 -60 60 turn 0 0 0
+attack lash 2000 Lash with the tail
+at 520 body 60 -30 0 turn 0 -22 0
+at 520 turn tail* y -12
+at 860 body -60 -50 40 turn 0 26 0
+at 860 turn tail* y 6
+at 1000 turn tail* y 17
+at 1000 body -60 -50 40 turn 0 28 0
+at 1000 hit -1250 500 -1250 520
+
+rough body,neck*,tail*,fore*,hind* 6 55
+paint #59684a * blots 420 120
+paint #323d31 * blots 230 45
+paint #6d7a52 body,tail*,neck* blots 110 28
+paint #a49a72 body ball 0 520 0 420 150 900
+paint #8a8a5a body up 900
+paint #1f2723 *-head blots 260 40
+
+expect joined
+expect wired
+expect stands
+expect parts 49
+expect height 2300 2900
+expect under 140000
+expect cover mid-brain over 20
