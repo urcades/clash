@@ -486,6 +486,14 @@ fn read(c: &mut Creature, w: &mut Words, line: &str) -> Result<(), String> {
             };
             c.paints.extend(at.into_iter().map(|at| Paint { rgb, on: on.clone(), at }));
         }
+        "cracks" => {
+            let key = w.next("a material")?;
+            let of = c.matter(key)?;
+            if c.matters[of].tissue != Tissue::Bone {
+                return Err(format!("only a material that holds cracks, and \"{key}\" {}", c.matters[of].job));
+            }
+            c.cracks.push((of, w.size("the force that breaks a piece out")? as i64, w.size("how far round the blow, mm")?));
+        }
         "dies" => {
             let n = w.size("how many organs")? as usize;
             let mut of = Vec::new();

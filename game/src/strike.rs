@@ -419,6 +419,10 @@ pub struct Outcome {
     /// group: (group, armour voxel index in [`Worn::cells`], the momentum
     /// then, thousandths). A heavy one knocks that piece loose.
     pub blunt_in: Vec<(usize, usize, i64)>,
+    /// (creatures) Where a hard blunt head or a pick's point first met what
+    /// holds a body, once per group: (group, voxel index in it, the
+    /// momentum then, thousandths, whether a pick's point). See [`crack`].
+    pub knocks: Vec<(usize, usize, i64, bool)>,
     /// Deeper cuts, slice 1 (the blow log): why the blade stopped and what
     /// it went through, for [`crate::blowlog`] only; nothing reads it to
     /// decide anything.
@@ -841,6 +845,7 @@ fn empty_outcome(start: i64) -> Outcome {
         bone: None,
         angles: Vec::new(),
         blunt_in: Vec::new(),
+        knocks: Vec::new(),
         trace: Trace::default(),
     }
 }
@@ -1197,6 +1202,13 @@ fn resolve_contacts(
         }
         let mat = materials(p.key.body, p.row.tissue);
         let crushed = p.row.state == VoxelState::Crushed;
+        if matches!(p.row.tissue, Tissue::Bone | Tissue::Tendon) && !turned[g] {
+            let z = &weapon.zones[zone];
+            let pick = contact == Contact::Piercing && z.is_pick();
+            if (pick || contact == Contact::Blunt && z.contact == Contact::Blunt && !z.soft) && outcome.knocks.iter().all(|k| k.0 != g) {
+                outcome.knocks.push((g, i, layers[g].as_ref().map_or(m, |l| l.m_in), pick));
+            }
+        }
         // (slice 3a-2: an edge armour turned spreads along the edge in
         // contact: a bar, `armour.bar_area`)
         let spread_pm = match worn {
@@ -4396,6 +4408,11 @@ fn apply_inner(
                 shatter(&mut outcome, &armoured, w, mm);
             }
         }
+        // (creatures: a shell cracks where a heavy head or a pick lands; a
+        // blade's flat, a round and a fall do not crack it)
+        if fall.is_none() && !arrow_shot && !round_shot && !fragments && !landed_flat {
+            crack(&mut outcome, &placed_bodies, &|b| kinds.get(&b).and_then(|k| crate::plan::of_kind(*k)));
+        }
         // (fix-ups, call 5) a broken rib driven into the lung, a crushed
         // skull into the brain
         // (not counted in the reply's `removed` and `crushed`: what the
@@ -7328,6 +7345,65 @@ fn shatter(outcome: &mut Outcome, armoured: &[Option<Vec<Placed>>], w: &Worn, mm
                 }
             } else if d2 <= 4.0 * mm * mm && cracked.insert((g, k)) {
                 outcome.armour.push((g, k, ArmourHit::Marked(crate::wear::MAX_MARK)));
+            }
+        }
+    }
+}
+
+/// A pick's point counts this many times its force against what cracks: all
+/// of it lands on one spot.
+const PICK_CRACKS: i64 = 2;
+
+/// (creatures) What a file says `cracks` breaks where a hard blunt head or a
+/// pick's point landed ([`Outcome::knocks`]), on that part only. A blow of
+/// the force the file gives breaks a piece out, `mm` round where it landed
+/// (a harder one wider), and cracks what lies within twice that. Half that
+/// force cracks it, and breaks out what was cracked already. A lighter blow
+/// does nothing here.
+fn crack<'p>(
+    outcome: &mut Outcome,
+    placed_bodies: &[(BodyId, Vec<Placed>, Bones, Origin)],
+    plan: &dyn Fn(BodyId) -> Option<&'p crate::plan::Plan>,
+) {
+    for (g, i, m, pick) in outcome.knocks.clone() {
+        let (body, placed, ..) = &placed_bodies[g];
+        let (Some(plan), Some(at)) = (plan(*body), placed.get(i)) else { continue };
+        let Some(&(tissue, force, mm)) = plan.cracks.iter().find(|c| c.0 == at.row.tissue) else { continue };
+        let came = m / 1000 * if pick { PICK_CRACKS } else { 1 };
+        if force <= 0 || came * 2 < force {
+            continue;
+        }
+        let through = came >= force;
+        let r = mm * (came as f64 / force as f64).sqrt().clamp(0.7, 1.6);
+        let mut had: FxMap<VoxelKey, usize> = outcome.effects.iter().enumerate().map(|(n, (k, _))| (k.clone(), n)).collect();
+        for p in placed.iter().filter(|p| p.key.part == at.key.part && p.row.tissue == tissue) {
+            let k = &p.key;
+            // (a jagged edge: each clump of eight voxels breaks as one)
+            let clump = [k.x, k.y, k.z].iter().fold(k.part as u32, |h, v| (h ^ (v.div_euclid(2) as u32 & 0xffff)).wrapping_mul(0x9E37_79B1).rotate_left(13));
+            let d = length(std::array::from_fn(|n| f64::from(p.world_mm[n] - at.world_mm[n]))) * (0.8 + 0.4 * f64::from(clump % 1000) / 1000.0);
+            if d > 2.0 * r {
+                continue;
+            }
+            let was = p.row.state == VoxelState::Crushed;
+            let effect = if d <= r && (through || was) || through && was {
+                Effect::Removed
+            } else if !was {
+                Effect::Crushed
+            } else {
+                continue;
+            };
+            let contact = if pick { Contact::Piercing } else { Contact::Blunt };
+            match had.get(k) {
+                Some(&n) => {
+                    if effect == Effect::Removed {
+                        outcome.effects[n].1 = effect;
+                    }
+                }
+                None => {
+                    had.insert(k.clone(), outcome.effects.len());
+                    outcome.effects.push((k.clone(), effect));
+                    outcome.contacts.push(contact);
+                }
             }
         }
     }
@@ -23597,6 +23673,7 @@ mod apply_tests {
             bone: None,
             angles: vec![],
             blunt_in: vec![],
+            knocks: vec![],
             trace: Trace::default(),
         };
         let req = Request {

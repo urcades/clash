@@ -317,6 +317,9 @@ pub struct Creature {
     pub signal: Vec<&'static str>,
     /// How many of which organs it dies without.
     pub dies: Option<(usize, Vec<String>)>,
+    /// The materials that crack: which, the force that breaks a piece out,
+    /// and how far round the blow it breaks at that force, mm.
+    pub cracks: Vec<(usize, i64, f64)>,
     pub blood: String,
     pub walk: Option<Walk>,
     /// (the foot, where in the stride it comes down, per mille)

@@ -127,4 +127,34 @@ mod tests {
         assert!(ask(c, "maul-crush", 100.0).is_err());
         assert!(ask(c, "maul-scissor", 100.0).is_ok());
     }
+
+    /// A mace's heavy swing breaks its shell open; its quick one only
+    /// cracks it, wound up.
+    #[test]
+    fn a_shell_cracks_under_a_heavy_head() {
+        use crate::{arms, items, pose, strike};
+        let lost = |weapon: &str, kind: &str, variant: &str| {
+            let db = schema::memory();
+            bodies::ensure_spawned(&db).unwrap();
+            arms::seed(&db).unwrap();
+            let c = bodies::CLONE;
+            creature::set_kind(&db, c, creature::CRAB).unwrap();
+            db.write(|tx| tx.holds.remove(&(bodies::PLAYER, bodies::RIGHT)).map(|_| ())).unwrap();
+            items::give(&db, bodies::PLAYER, bodies::RIGHT, weapon, 1_000_000).unwrap();
+            let mut at = pose::Pose::rest([0, 0, -1500], 0);
+            at.plan = creature::CRAB;
+            let shell = |r: &crate::schema::ArenaRead<'_>| pose::place(r, c, &at).unwrap().into_iter().filter(|v| v.row.tissue == crate::schema::Tissue::Bone).collect::<Vec<_>>();
+            let was = db.read(|r| Ok::<_, fold3::Error>(shell(r))).unwrap();
+            let top = was.iter().filter(|v| v.world_mm[0].abs() < 30.0 && (v.world_mm[2] + 1500.0).abs() < 30.0).map(|v| v.world_mm[1]).fold(f32::MIN, f32::max);
+            let path = (0..17).map(|i| top + 120.0 - 420.0 * i as f32 / 16.0).map(|y| strike::Sample { base: [0.0, y, -890.0], tip: [0.0, y, -1590.0] }).collect();
+            let req = strike::Request {
+                attacker: bodies::PLAYER, weapon: weapon.into(), attack: kind.into(), variant: variant.into(), speed_mm_s: 0,
+                charge_pm: 1000, span_ms: 200, path, targets: vec![strike::Target { body: c, at: strike::Placement::Posed(at) }], weapons: vec![], hand: None,
+            };
+            strike::apply(&db, &req, 1_000_000, 1000).unwrap();
+            was.len() - db.read(|r| Ok::<_, fold3::Error>(shell(r))).unwrap().len()
+        };
+        assert!(lost("mace", "heavy", "sweep") > 50);
+        assert_eq!(lost("mace", "light", "sweep"), 0);
+    }
 }

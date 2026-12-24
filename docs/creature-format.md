@@ -55,6 +55,7 @@ line after ` # `, is a remark.
 | `blend <mm>` | how softly shapes run together (20) |
 | `scale <k>` | everything after it, `k` times as big; before the first part |
 | `material <key> <job> <kg/m3> <shear yield> <shear fail> <impact yield> <impact fail> <absorb> <#colour>` | a material; see below |
+| `cracks <material> <force> <mm>` | a material that `holds` and is brittle, as a shell is. A hard blunt head that lands on it with this force (or a pick with half of it) breaks a piece out, so far round the blow, and cracks what lies round that; at half the force it only cracks, and what was cracked already breaks out. A mace's heavy swing brings about 800, fully wound up 2,000; its quick one 140 to 350. Without this line it only dents |
 | `layers <key> <material> <mm> <material> <mm> ... <material>` | from the outside in; the last goes on to the middle |
 | `part <name> <job> <parent> <x y z> <layers>` | a part, and where its joint is. The first is the trunk, parent `-` |
 | `leg` or `arm <name> <parent> <layers> <x y z r> <x y z r> ...` | a jointed limb: a part for each straight piece, `name-1`, `name-2`, ... |

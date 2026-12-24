@@ -48,6 +48,9 @@ pub struct Plan {
     pub row: KindRow,
     /// Its attacks that strike, by name (`crate::maul`).
     pub blows: Vec<(String, creature_lab::Blow)>,
+    /// What cracks under a heavy blow: its tissue, the force that breaks a
+    /// piece out, and how far round the blow, mm (`strike::crack`).
+    pub cracks: Vec<(Tissue, i64, f64)>,
 }
 
 /// The tissue whose rules each material of `c` keeps: the first of a job
@@ -119,7 +122,8 @@ fn make(kind: u8, first: PartIx, name: &str) -> Plan {
         ..*dog
     };
     let blows = c.moves.iter().filter_map(|m| Some((m.name.clone(), m.blow.clone()?))).collect();
-    Plan { kind, first, parts, fills, row, blows }
+    let cracks = c.cracks.iter().map(|&(m, force, mm)| (slot[m], force, mm)).collect();
+    Plan { kind, first, parts, fills, row, blows, cracks }
 }
 
 fn all() -> &'static [OnceLock<Plan>; PLANS.len()] {
