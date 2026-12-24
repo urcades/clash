@@ -1154,6 +1154,7 @@ const duelMain = (DM) => {
     if (!TOWER || !towerFog.started || now - townKeptAt < 1000) return;
     townKeptAt = now;
     townKeep.set("hour", lightState.hour);
+    Title.keepHour(lightState.hour); // (and for the start screen, and the next new game)
     townKeep.set("flags", Object.fromEntries(Object.entries(talkFlags).filter(([k]) => !k.startsWith("mind"))));
   }
   const roadOut = { noteAt: -Infinity, going: false };
@@ -6522,7 +6523,7 @@ const duelMain = (DM) => {
       towerFog.started = true;
       net.send(`weather set 3 ${towerFog.base} ${F.wind}`);
       net.send(`gale ${F.wind} ${F.toward} ${F.gust}`);
-      const hour = Number.isFinite(townKeep.get("hour")) ? townKeep.get("hour") : F.opens; // (back from elsewhere: the hour you left at)
+      const hour = Number.isFinite(townKeep.get("hour")) ? townKeep.get("hour") : Title.hour(); // (back from elsewhere: the hour you left at; a new game: the start screen's, F.opens in a browser that never saw it)
       lightState.hour = lightState.target = hour; net.send(hourLine(hour));
       lightState.rate = 24 / (F.dayMin * 60); lightState.run = true;
       towerFog.sent = towerFog.base; towerFog.at = performance.now();
@@ -16533,7 +16534,8 @@ const duelMain = (DM) => {
     // (2026-12-18) under the loading cover nothing is drawn: the frame is
     // short, so the page reads the place's frame (megabytes, taken a slice
     // a task) without waiting on drawing the old room between slices
-    if (placeCover) { ribbons.count = 0; glows.count = 0; return; }
+    // (the start screen's picture, title.js: the same)
+    if (placeCover || Chooser.covers(chooser)) { ribbons.count = 0; glows.count = 0; return; }
     townFrame(bodies, eye, now); // (the hub's townsfolk)
     errandFrame();
     pitFrame(now); // (the Tower's world: a bout in the Pit)

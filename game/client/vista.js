@@ -11,6 +11,12 @@
 //     sea, with its own projection (5 m .. 400 km), then the depth cleared,
 //     so the place (always nearer: it is inside the field) draws over it.
 //     f: { view, proj, eye ([x, y, z] m), light (Sky.at's) }.
+//     (the title's far shot, title.js) optional: f.near (m: the nearest
+//     drawn; far off, a near of 5 m leaves the depth too coarse for the
+//     Tower's face), f.haze (the air's haze, x its own), f.keyed (true: lit
+//     from light.key, the moon by night, not from the sun under the land),
+//     f.glint (toward what the sea throws back; none: the light), f.lamps
+//     (the lit windows' brightness, x their own), f.keepDepth (true: the depth left for the clouds after it).
 //   Vista.near(V, gl, f): after the place and the see-through things, over
 //     the scene: the clouds marched along each pixel's ray up to what is
 //     solid there (the scene's depth, texture unit f.depthUnit), and the
@@ -31,7 +37,8 @@
 //     there smoothed under the place's ground (its 0 the land's height
 //     there, `Vista.groundAt`), and the Tower and its town drawn whole far
 //     off, as from the ground (its floor band filled), the clouds stopping
-//     at it.
+//     at it. opts.bare (true): without the meadow's road and farms
+//     (title.js: from too far to see them).
 //   Vista.DECK: [bottom, top] m, the deck's slab; Vista.weather(y) → the
 //     conditions at height y m ({ tempC, windMs, pressure (kPa) }: the real
 //     lapse rate from a 16 °C day at the foot, the wind rising with height).
@@ -317,7 +324,7 @@ void main() { vCol = aCol.rgb; vWater = aCol.a; vWorld = aPos; gl_Position = uVP
   const LAND_FS = `#version 300 es
 precision highp float;
 in vec3 vCol; in vec3 vWorld; flat in float vWater;
-uniform vec3 uEye, uSun, uKey, uSky, uHor, uZen;
+uniform vec3 uEye, uFrom, uGlint, uKey, uSky, uHor, uZen;
 uniform float uGain, uHaze; // (the meadow: the land near, lit as the place's own ground is, and hazed)
 uniform float uSnow, uWet; // (the meadow: the weather where you stand carried out over the far land, coarsely)
 out vec4 o;
@@ -326,11 +333,11 @@ void main() {
   if (n.y < 0.0) n = -n;
   vec3 c = vCol * (1.0 - 0.3 * uWet);
   if (vWater < 0.5) c = mix(c, vec3(0.62, 0.64, 0.69) * (0.9 + 0.1 * vCol.g / max(vCol.r, 0.01)), uSnow * (0.5 + 0.4 * smoothstep(0.75, 0.95, n.y)));
-  vec3 lit = c * (uKey * max(dot(n, uSun), 0.0) * 0.9 + uSky * 0.55) * uGain;
+  vec3 lit = c * (uKey * max(dot(n, uFrom), 0.0) * 0.9 + uSky * 0.55) * uGain;
   vec3 v = vWorld - uEye; float d = length(v);
   if (vWater > 0.5) {
     vec3 r = reflect(normalize(v), vec3(0, 1, 0));
-    lit = mix(c * (0.35 + 0.4 * uSky), mix(uHor, uZen, 0.3), 0.35) + uKey * pow(max(dot(r, uSun), 0.0), 120.0) * 1.5;
+    lit = mix(c * (0.35 + 0.4 * uSky), mix(uHor, uZen, 0.3), 0.35) + uKey * pow(max(dot(r, uGlint), 0.0), 120.0) * 1.5;
   }
   // the air's haze, thinner the higher the eye and the land
   float hAvg = max(0.0, (uEye.y + vWorld.y) * 0.5);
@@ -736,7 +743,7 @@ void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
   // night, each its own warmth and flicker, hid by the land in front of them
   const LIGHT_VS = `#version 300 es
 in vec4 aPos;
-uniform mat4 uVP; uniform vec3 uEye; uniform float uTime, uNight, uHaze;
+uniform mat4 uVP; uniform vec3 uEye; uniform float uTime, uNight, uHaze, uLamps;
 out vec3 vC; out float vA;
 float h1(float x) { return fract(sin(x * 91.17) * 43758.5453); }
 void main() {
@@ -746,7 +753,7 @@ void main() {
   gl_PointSize = clamp(5000.0 / d, 1.5, 3.5);
   float lit = step(h1(k * 3.1), 0.35 + 0.65 * uNight); // (the town lights up as the dusk comes)
   float fl = 0.85 + 0.15 * sin(uTime * (1.5 + 3.0 * h1(k)) + k * 7.0);
-  vC = mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.84, 0.55), h1(k * 1.7)) * (2.4 + 2.6 * h1(k * 5.3)) * fl;
+  vC = mix(vec3(1.0, 0.62, 0.28), vec3(1.0, 0.84, 0.55), h1(k * 1.7)) * (2.4 + 2.6 * h1(k * 5.3)) * fl * uLamps;
   float fo = 1.0 - exp(-d * 0.0000125 * 3.0 * uHaze * 0.3);
   vA = uNight * lit * (1.0 - fo);
 }`;
@@ -786,7 +793,7 @@ void main() { vCol = aCol.rgb; vFlag = floor(aCol.a * 255.0 + 0.5); vN = aNrm; v
   const TOWER_FS = `#version 300 es
 precision highp float;
 in vec3 vCol; in vec3 vWorld; in vec3 vN; flat in float vFlag;
-uniform vec3 uEye, uSun, uKey, uSky, uHor, uZen;
+uniform vec3 uEye, uSun, uFrom, uKey, uSky, uHor, uZen;
 uniform float uHaze;
 out vec4 o;
 void main() {
@@ -795,14 +802,14 @@ void main() {
   vec3 lit;
   if (vFlag > 3.5) { // water
     vec3 v = normalize(vWorld - uEye), r = reflect(v, vec3(0, 1, 0));
-    lit = mix(c * (0.35 + 0.4 * uSky), mix(uHor, uZen, 0.3), 0.35) + uKey * pow(max(dot(r, uSun), 0.0), 120.0) * 1.5;
+    lit = mix(c * (0.35 + 0.4 * uSky), mix(uHor, uZen, 0.3), 0.35) + uKey * pow(max(dot(r, uFrom), 0.0), 120.0) * 1.5;
   } else if (vFlag > 2.5) lit = mix(c * 0.06, c * 1.4, night); // a window, lit at night
   else if (vFlag > 1.5) lit = mix(uHor, uZen, 0.4) * 1.1; // an opening onto the sky, from within
   else if (vFlag > 0.5) lit = c * (uSky * 1.0 + uKey * 0.22 * (0.7 - 0.3 * n.y)); // indoors: the day in through the arches
   else {
     // the sun, the sky's light (less on faces looking down), the ground's bounce
     float sky = 0.8 + 0.2 * n.y;
-    lit = c * (uKey * max(dot(n, uSun), 0.0) * 0.95 + uSky * sky * 0.8 + uKey * 0.1 * max(-n.y, 0.0) + uKey * 0.08);
+    lit = c * (uKey * max(dot(n, uFrom), 0.0) * 0.95 + uSky * sky * 0.8 + uKey * 0.1 * max(-n.y, 0.0) + uKey * 0.08);
   }
   vec3 v = vWorld - uEye; float d = length(v);
   float hAvg = max(0.0, (uEye.y + vWorld.y) * 0.5);
@@ -836,7 +843,7 @@ void main() {
         V.towerCount = t.ix.length;
         gl.bindVertexArray(null);
       }
-      if (V.at) {
+      if (V.at && !V.bare) {
         const c = countryMesh(V.at);
         V.countryVao = gl.createVertexArray();
         gl.bindVertexArray(V.countryVao);
@@ -852,6 +859,8 @@ void main() {
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, c.ix, gl.STATIC_DRAW);
         V.countryCount = c.ix.length;
         gl.bindVertexArray(null);
+      }
+      if (V.at) {
         V.lights = compile(gl, LIGHT_VS, LIGHT_FS, ["aPos"]);
         const lp = lightsMesh(V.at);
         V.lightVao = gl.createVertexArray();
@@ -895,7 +904,7 @@ void main() {
   const FAR_LIFT = 20 * FLOOR + 4, FAR_DRUM = { r: 82, below: -100, above: 100 };
   function create(opts = {}) {
     const at = opts.at ? { x: opts.at.x, z: opts.at.z, y: groundAt(opts.at.x, opts.at.z) + RAISE } : null;
-    return { gl: null, failed: false, cover: opts.cover ?? HEAVY, clouds: opts.clouds !== false, div: Math.max(1, Math.min(4, opts.div || 2)), low: null, lift: opts.lift || 0, drum: opts.drum || null, at };
+    return { gl: null, failed: false, cover: opts.cover ?? HEAVY, clouds: opts.clouds !== false, div: Math.max(1, Math.min(4, opts.div || 2)), low: null, lift: opts.lift || 0, drum: opts.drum || null, at, bare: !!opts.bare };
   }
 
   const lightOf = (light) => ({ sun: light.sun, key: light.color, sky: light.sky, hor: light.horizon, zen: light.zenith });
@@ -903,7 +912,7 @@ void main() {
   function far(V, gl, f) {
     if (!make(V, gl)) return;
     // the game's projection, its near and far put out to the land's
-    const p = f.proj, near = 5, farM = 400000;
+    const p = f.proj, near = f.near || 5, farM = 400000;
     const P = new Float32Array(p);
     P[10] = (farM + near) / (near - farM);
     P[14] = (2 * farM * near) / (near - farM);
@@ -913,16 +922,17 @@ void main() {
     const T = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -O[0], -V.lift - O[1], -O[2], 1]);
     const vp = window.Mat.multiply(P, V.lift || V.at ? window.Mat.multiply(f.view, T) : f.view);
     const eyeL = [f.eye[0] + O[0], f.eye[1] + V.lift + O[1], f.eye[2] + O[2]];
-    const L = lightOf(f.light), u = V.land.u;
+    const L = lightOf(f.light), u = V.land.u, from = f.keyed ? f.light.key : L.sun, air = f.haze ?? 1;
     gl.useProgram(V.land.prog);
     gl.uniformMatrix4fv(u.uVP, false, vp);
     gl.uniform3fv(u.uEye, eyeL);
     gl.uniform1f(u.uGain, V.at ? LAND_GAIN : 1);
     const murk = V.at ? Math.min(1, V.murk || 0) : 0;
-    gl.uniform1f(u.uHaze, V.at ? 3.5 * (1 + 2.5 * murk) : 1);
+    gl.uniform1f(u.uHaze, (V.at ? 3.5 * (1 + 2.5 * murk) : 1) * air);
     gl.uniform1f(u.uSnow, V.at ? Math.min(1, V.snowLie || 0) : 0);
     gl.uniform1f(u.uWet, V.at ? Math.min(1, V.wet || 0) : 0);
-    gl.uniform3fv(u.uSun, L.sun);
+    gl.uniform3fv(u.uFrom, from);
+    gl.uniform3fv(u.uGlint, f.glint || from);
     gl.uniform3fv(u.uKey, L.key);
     gl.uniform3fv(u.uSky, L.sky);
     gl.uniform3fv(u.uHor, L.hor);
@@ -939,11 +949,12 @@ void main() {
       gl.uniformMatrix4fv(t.uVP, false, vp);
       gl.uniform3fv(t.uEye, eyeL);
       gl.uniform3fv(t.uSun, L.sun);
+      gl.uniform3fv(t.uFrom, from);
       gl.uniform3fv(t.uKey, L.key);
       gl.uniform3fv(t.uSky, L.sky);
       gl.uniform3fv(t.uHor, L.hor);
       gl.uniform3fv(t.uZen, L.zen);
-      gl.uniform1f(t.uHaze, V.at ? 1.6 * (1 + 2.5 * murk) : 1);
+      gl.uniform1f(t.uHaze, (V.at ? 1.6 * (1 + 2.5 * murk) : 1) * air);
       gl.bindVertexArray(V.towerVao);
       gl.drawElements(gl.TRIANGLES, V.towerCount, gl.UNSIGNED_INT, 0);
       if (V.countryVao) {
@@ -958,9 +969,10 @@ void main() {
         gl.useProgram(V.lights.prog);
         gl.uniformMatrix4fv(q.uVP, false, vp);
         gl.uniform3fv(q.uEye, eyeL);
+        gl.uniform1f(q.uLamps, f.lamps ?? 1);
         gl.uniform1f(q.uTime, performance.now() / 1000);
         gl.uniform1f(q.uNight, night * night * (3 - 2 * night));
-        gl.uniform1f(q.uHaze, 3.5 * (1 + 2.5 * murk));
+        gl.uniform1f(q.uHaze, 3.5 * (1 + 2.5 * murk) * air);
         gl.depthMask(false);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE);
@@ -971,7 +983,7 @@ void main() {
       }
     }
     gl.bindVertexArray(null);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
+    if (!f.keepDepth) gl.clear(gl.DEPTH_BUFFER_BIT);
   }
 
   // the low target, w × h at 1 / div
