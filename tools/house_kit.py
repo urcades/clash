@@ -48,8 +48,8 @@ def anchor(name, x, y, z, yaw=0.0):
 
 
 def light(x, y, z, noon=0):
-    """a lamp or candle that lights the room round it, day and night (noon, in
-    thousandths: how strong by day; 0 is the 350 of any candle, 1000 as by night, 2000 twice that)"""
+    """a lamp or candle that lights the room round it, day and night (noon: 1
+    burns as bright by day as by night, for a room with little sun)"""
     anchor(f"candle-{HOUSE['name']}-{HOUSE['lamps']}", x, y, z, noon)
     HOUSE["lamps"] += 1
 

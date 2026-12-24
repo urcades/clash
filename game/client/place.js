@@ -1086,6 +1086,11 @@ window.Place = (() => {
       }
     }
   }
+  // The squares of every plane let go (hundreds of MB for the Tower's town,
+  // once all of it is drawn); a plane asked again makes its own anew.
+  function hideRest(b) {
+    if (b.hide) for (const at of b.hide.planes) for (const p of at.values()) p.cells = p.big = null;
+  }
   // (hidden's) each block of `list` there once: true when one covers the
   // face whole, else those that cover some of it kept as pieces
   const hideAt = { id: 0, s: 0, np: 0, area: 0, u0: 0, u1: 0, v0: 0, v1: 0, ua: 0, va: 0 };
@@ -1471,7 +1476,7 @@ window.Place = (() => {
 
   return {
     Q, COL, CLASSES, PATTERNS, thinOf, SKIN, NEAR, FLAT_TEXT, GONE, MECH_KINDS, USE_ACTIONS, hingeOpen, raise, setOff,
-    hash, noise, tile, parse, boxesOf, build, later, flat, current, use, listen, mesh, CHUNK,
+    hash, noise, tile, parse, boxesOf, build, later, flat, current, use, listen, mesh, hideRest, CHUNK,
     near, nearGround, hits, free, FREE_REACH, groundAt, topAt, faceAt, footing, climbAt, enter, segment, ray, pen, penAmong, outPoint, anchor, material, classOf, matterOf,
     apply, stirrings, follow, chunkKey, chunkMm, touching, redraw, pack, takeChunks, quadIndices,
   };
