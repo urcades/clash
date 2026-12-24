@@ -1,1 +1,6 @@
 # The smithy (tools/tower-smithy.py).
+material hollow   stone  ice     62 55 45    4  2700
+material oldstone stone  ice     206 196 172 5  2900
+material fresco-red   stone rock 142 62 46   10 1800
+material fresco-blue  stone rock 62 92 104   10 1800
+material fresco-ochre stone rock 186 142 72  10 1800

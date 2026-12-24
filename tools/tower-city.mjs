@@ -195,6 +195,17 @@ carve({ x0: -35.6, x1: -33.7, y0: 0, y1: 1.9, z0: 204.55 + TZ, z1: 206.45 + TZ }
 // diorama put in its room (keeper, browser, lamps) goes with it
 const HOUSES = [
   // { service: "The smith", clear: [{ x0, x1, y0, y1, z0, z1 }] }, tools/tower-smithy.py
+  // the outfitter's (tools/tower-outfitter.py): the corner on the quay, its
+  // back range, and the frontage's old awnings and planters over the paving
+  {
+    service: "The outfitter",
+    clear: [
+      { x0: 16.5, x1: 31.6, y0: 0, y1: 40, z0: 196.2, z1: 203.2 },
+      { x0: 23.6, x1: 31.6, y0: 0, y1: 40, z0: 203.2, z1: 208.25 },
+      { x0: 14.7, x1: 16.5, y0: 0.17, y1: 18, z0: 195.0, z1: 203.2 },
+      { x0: 14.7, x1: 31.4, y0: 0.17, y1: 18, z0: 194.6, z1: 196.2 },
+    ],
+  },
 ];
 const ownHouse = (name) => HOUSES.some((h) => h.service === name);
 const inHouse = (x, z) => HOUSES.some((h) => h.clear.some((v) => x > v.x0 && x < v.x1 && z - TZ > v.z0 && z - TZ < v.z1));
