@@ -847,7 +847,9 @@ window.Talk = (() => {
     }
     return out;
   }
-  return { scriptFor, start, holds, view, choose, remarkOf, PARCEL, parcelCells, SCRIPTS: S, REMARKS };
+  // (the shops, each in its own file) scripts and remarks by speaker, new or in place of the ones here
+  function add(scripts, remarks = {}) { Object.assign(S, scripts); Object.assign(REMARKS, remarks); }
+  return { add, BYE, scriptFor, start, holds, view, choose, remarkOf, PARCEL, parcelCells, SCRIPTS: S, REMARKS };
 })();
 
 // The box a talk is shown in, along the bottom of the view: the speaker's

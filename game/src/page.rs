@@ -68,6 +68,7 @@ const FILES: [&str; 117] = [
     include_str!("../client/vista.js"),
     include_str!("../client/tower.js"),
     include_str!("../client/board.js"),
+    include_str!("../client/house.js"),
     include_str!("../client/inn.js"), // (before town.js, which steps its people)
     include_str!("../client/harm.js"),
     include_str!("../client/street-map.js"),
@@ -76,6 +77,9 @@ const FILES: [&str; 117] = [
     include_str!("../client/talk.js"),
     include_str!("../client/street-talk.js"),
     include_str!("../client/tale.js"),
+    include_str!("../client/smithy.js"), // (the shops: after house, talk and tale, which they add to)
+    include_str!("../client/outfitter.js"),
+    include_str!("../client/healer.js"),
     include_str!("../client/nerve.js"),
     include_str!("../client/lod.js"),
     include_str!("../client/render.js"),
