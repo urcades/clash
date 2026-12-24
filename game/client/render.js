@@ -134,7 +134,8 @@ window.Render = (() => {
   const EDGE = window.Noise.EDGE.toFixed(2); // a cube face's border, in its face coordinates
   const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: a wall's length and height (Paint's)
   const ATLAS = 4096, ATLAS_ROW = 256, DIR_W = 2048; // (bodies, slice 3) the faces' paint (Paint's)
-  const MATERIALS = 48; // the most material rows the place's shader takes (the Tower: its 29 and the inn's 15)
+  const MATERIALS = 56; // the most material rows the place's shader takes (the Tower: its 30, the worn town's 8 and the inn's 15)
+  const DRY = 12; // the most dry boxes a worn town has (a plan's `dry` lines)
   // (weather and light, slice L1) the shadows and the ambient
   const SHADOW_SIZE = 2048; // texels a side of each cascade
   const CASCADES = [{ half: 8, snap: 1 }, { half: 48, snap: 3 }]; // m: each cascade's half-width, and the step its centre moves by (whole texels)
@@ -943,7 +944,9 @@ uniform float uGlow; // (the hub at night) how lit the glow pattern is (0..1: th
 uniform float uSnowCap; // (fix-ups: snow on things) a mechanism's part kept still in the snowfall: 0 none .. 1 its open tops white
 uniform vec4 uWear; // (the yard, worn) streaks, pits, worn edges, moss, 0..1 each (the plan's \`wear\` line)
 uniform int uMatWear[${MATERIALS}];
-uniform float uWorld; // (the worn wheel) 1: the wear is the whole place's weather (wornWorld)
+uniform float uWorld; // (the worn wheel) 1: the wear is the whole place's weather (wornWorld); 2: a town's, laid over each stone's own pattern
+uniform vec3 uDry[${2 * DRY}]; // (the worn town) the rooms no weather reaches: low corner, high corner
+uniform int uDryCount;
 uniform uint uGroundCount; // the place's ground cells come first: their wear runs on across them // 0 takes no wear, 1 worn, 2 carved (statues: no edges or streaks, moss faint)
 out vec4 outColor;
 // (the yard, worn) an integer hash per 20 mm cell, and blocky value noise
@@ -1041,21 +1044,26 @@ float mossCover(float wide, float mid, bool up, float edgeC, float joint, float 
 // (the cheaper wall shader) The moss is found first: what it covers shows
 // through by 6 in 100, so the stains under it are left out; and each noise
 // is worked out only where what it is for could show.
+// (the worn town) kind 4: painted or inlaid, stained but never mossy.
+// In a town (uWorld 2) great stones, brick, bands and setts keep their pattern.
+bool townStone(int pattern) { return uWorld > 1.5 && (pattern == 3 || pattern == 13 || pattern == 14 || pattern == 16); }
 vec3 wornWorld(vec3 base, vec3 c, int kind, int m, int pattern, vec2 uv, vec2 wh) {
   bool carved = kind == 2, iron = kind == 3, side = abs(vNormalL.y) < 0.5, up = vNormalL.y > 0.5;
   uint block = vFace / 6u;
   float bid = carved || block < uGroundCount ? 0.0 : float(block);
-  float edge = uWear.z, streak = iron ? 0.0 : uWear.x, pit = iron ? 0.0 : uWear.y, moss = uWear.w;
+  bool keeps = iron || townStone(pattern); // (its own pattern, as laid in main)
+  float edge = uWear.z, streak = iron ? 0.0 : uWear.x, pit = iron ? 0.0 : uWear.y, moss = kind == 4 ? 0.0 : uWear.w;
   vec2 wp = abs(vNormalL.x) > 0.5 ? vLocal.zy : abs(vNormalL.y) > 0.5 ? vLocal.xz : vLocal.xy;
   vec2 vc = floor(wp * 50.0 + 1e-3), wq = (vc + 0.5) / 50.0;
   vec2 uc = floor(uv * 50.0 + 1e-3), whc = floor(wh * 50.0 + 1e-3);
   float vpx = 1.0 / max(length(fwidth(wp * 50.0)), 1e-4), fine = smoothstep(1.2, 3.5, vpx);
   float edgeC = min(min(uc.x, whc.x - 1.0 - uc.x), min(uc.y, whc.y - 1.0 - uc.y));
   float joint = 0.0, face = vNormalL.x * 7.0 + vNormalL.z * 13.0;
-  vec3 col = pow(max(iron ? c : base, 0.0), vec3(1.6));
+  vec3 col = pow(max(keeps ? c : base, 0.0), vec3(1.6));
   if (!iron) {
-    col *= 1.0 + (carved ? 0.0 : vShade - 0.5) * uMatVary[m] * 2.0;
-    if (pattern == 2) { // flags: joints a voxel wide on 1.5 x 1 m
+    if (!keeps) col *= 1.0 + (carved ? 0.0 : vShade - 0.5) * uMatVary[m] * 2.0;
+    if (keeps) {
+    } else if (pattern == 2) { // flags: joints a voxel wide on 1.5 x 1 m
       vec2 q = mod(uc, vec2(75.0, 50.0));
       joint = q.x < 1.0 || q.y < 1.0 ? 1.0 : 0.0;
       col *= 1.0 - 0.05 * wFbmStep(wq * 3.0, 3.0);
@@ -1076,7 +1084,8 @@ vec3 wornWorld(vec3 base, vec3 c, int kind, int m, int pattern, vec2 uv, vec2 wh
       col *= 1.0 - 0.4 * edge * chip * (1.0 - w) * fine;
     }
     if (!carved) col *= 1.0 - 0.06 * edge * (1.0 - fine);
-    col *= up ? vec3(0.8, 0.76, 0.66) : vec3(0.96, 0.93, 0.84); // rain-darkened, a little warm
+    if (uWorld > 1.5) col *= up ? vec3(0.94, 0.9, 0.8) : vec3(1.08, 1.0, 0.92); // (a town, bright and warm in what light its lanes get)
+    else col *= up ? vec3(0.8, 0.76, 0.66) : vec3(0.96, 0.93, 0.84); // rain-darkened, a little warm
   }
   float mo = 0.0, cover = 0.0;
   if (moss > 0.0 && (up || side || carved)) { // (none grows on an underside)
@@ -1254,9 +1263,10 @@ void main() {
   float speck = h21(cellP.xz + cellP.y * 17.0);
   vec3 c = base * tone;
   int wearKind = uMatWear[m];
+  for (int i = 0; i < uDryCount; i++) if (all(greaterThan(vLocal, uDry[2 * i])) && all(lessThan(vLocal, uDry[2 * i + 1]))) wearKind = 0; // (indoors)
   // (the cheaper wall shader) stone in a worn place is coloured by its
   // weather alone (wornWorld; iron keeps its pattern): none is laid here
-  bool weathered = uWorld > 0.5 && wearKind > 0 && wearKind != 3;
+  bool weathered = uWorld > 0.5 && wearKind > 0 && wearKind != 3 && !townStone(pattern);
   if (weathered) {
   } else if (pattern == 0) {
     // grass: speckled green on top; its sides earth, a band of green at the lip
@@ -2747,7 +2757,7 @@ void main() {
         ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], visible: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, biteAtlas, biteUnit: gl.getUniformLocation(walls, "uBite"), dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
-        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), near: gl.getUniformLocation(walls, "uNear"), nearCount: gl.getUniformLocation(walls, "uNearCount"), wear: gl.getUniformLocation(walls, "uWear"), world: gl.getUniformLocation(walls, "uWorld"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
+        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), near: gl.getUniformLocation(walls, "uNear"), nearCount: gl.getUniformLocation(walls, "uNearCount"), wear: gl.getUniformLocation(walls, "uWear"), world: gl.getUniformLocation(walls, "uWorld"), dry: gl.getUniformLocation(walls, "uDry"), dryCount: gl.getUniformLocation(walls, "uDryCount"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
         materials: null, fieldBox: [-12, -12, 12, 12],
       },
       cubeBuf, cubeIdx, cubeCount: cubeData.length / 6,
@@ -3209,11 +3219,14 @@ void main() {
       for (let k = 0; k < 3; k++) colors[3 * i + k] = mat.rgb[k] / 255;
       vary[i] = mat.vary / 100;
       pattern[i] = Math.max(0, window.Place.PATTERNS.indexOf(mat.pattern));
-      if (wear && WEARS.includes(mat.pattern)) wears[i] = /-worn$|^statue$|^hollow$/.test(mat.name) ? 2 : 1;
+      if (wear && wear.town && /^(leaf|bread)$/.test(mat.name)) wears[i] = 0;
+      else if (wear && wear.town && /^fresco-/.test(mat.name)) wears[i] = 4;
+      else if (wear && WEARS.includes(mat.pattern)) wears[i] = /-worn$|^statue$|^hollow$/.test(mat.name) ? 2 : 1;
       else if (wear && wear.world) wears[i] = mat.pattern === "ice" ? 2 : mat.pattern === "iron" ? 3 : 0; // (statues, bronze; iron)
     });
     const w = wear ? [wear.streak, wear.pit, wear.edge, wear.moss].map((v) => Math.max(0, Math.min(100, v)) / 100) : [0, 0, 0, 0];
-    a.materials = { colors, vary, pattern, wears, wear: w, world: !!(wear && wear.world), groundCount: (wear && wear.groundCount) || 0 };
+    const dry = ((wear && wear.town && wear.dry) || []).slice(0, DRY).flatMap((b) => b.flat().map((v) => v / 1000));
+    a.materials = { colors, vary, pattern, wears, wear: w, world: !!(wear && wear.world), town: !!(wear && wear.town), dry: new Float32Array(dry), groundCount: (wear && wear.groundCount) || 0 };
     a.fieldBox = [field[0], field[2], field[3], field[5]];
   }
 
@@ -4302,7 +4315,7 @@ void main() {
       gl.uniform3fv(p.key, light.key);
       gl.uniform3fv(p.keyColor, light.color);
       gl.uniform3fv(p.skyAmb, light.sky);
-      gl.uniform1f(p.openHall, r.arena.materials && r.arena.materials.world ? OPEN_HALL : 0);
+      gl.uniform1f(p.openHall, r.arena.materials && r.arena.materials.world && !r.arena.materials.town ? OPEN_HALL : 0);
       gl.uniform3fv(p.groundAmb, light.ground);
       gl.uniform1i(p.shadowUnit, 3);
       gl.uniform1i(p.skyUnit, 4);
@@ -4442,7 +4455,9 @@ void main() {
       gl.uniform1iv(r.arena.matPattern, mats.pattern);
       gl.uniform1iv(r.arena.matWear, mats.wears);
       gl.uniform4fv(r.arena.wear, mats.wear);
-      gl.uniform1f(r.arena.world, mats.world ? 1 : 0);
+      gl.uniform1f(r.arena.world, mats.town ? 2 : mats.world ? 1 : 0);
+      gl.uniform1i(r.arena.dryCount, mats.dry.length / 6);
+      if (mats.dry.length) gl.uniform3fv(r.arena.dry, mats.dry);
       gl.uniform1ui(r.arena.groundCount, mats.groundCount);
       const fb = r.arena.fieldBox;
       gl.uniform4f(r.arena.field, fb[0], fb[1], fb[2], fb[3]);

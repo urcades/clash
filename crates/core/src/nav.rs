@@ -11,7 +11,9 @@ use crate::js::hypot;
 use crate::place::Place;
 
 pub const CELL: f64 = 0.5;
-pub const LEVELS: usize = 6;
+/// (ten: the wheel's keep has nine floors, ledges and roofs in a column, and
+/// the map takes the highest first: at six its lower storeys were not on it)
+pub const LEVELS: usize = 10;
 const DIRS: [[i32; 2]; 8] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 const JUMP_COST: f64 = 1.5;
 const DROP_COST: f64 = 0.5;
@@ -41,7 +43,7 @@ pub struct Nav {
     /// Each column's places' heights (NaN for none), LEVELS a column.
     pub y: Vec<f32>,
     pub count: Vec<u8>,
-    /// Each place's links, 8 a place: the level reached + 1 (0 none), | 8 a jump, | 16 a drop.
+    /// Each place's links, 8 a place: the level reached + 1 (0 none), | 16 a jump, | 32 a drop.
     pub links: Vec<u8>,
     dirty: Vec<u8>,
     cursor: usize,
@@ -306,9 +308,9 @@ impl Nav {
         if walk >= 0 {
             (walk + 1) as u8
         } else if jump >= 0 {
-            ((jump + 1) | 8) as u8
+            ((jump + 1) | 16) as u8
         } else if drop >= 0 {
-            ((drop + 1) | 16) as u8
+            ((drop + 1) | 32) as u8
         } else {
             0
         }
@@ -617,12 +619,12 @@ impl Nav {
                 if link == 0 {
                     continue;
                 }
-                let Ok(u) = usize::try_from(base + strides[d] + i64::from(link & 7) - 1) else { continue };
+                let Ok(u) = usize::try_from(base + strides[d] + i64::from(link & 15) - 1) else { continue };
                 let node = &mut s.nodes[u];
                 if node.shut == stamp {
                     continue;
                 }
-                let kind = link >> 3;
+                let kind = link >> 4;
                 let g = at + self.cost(node, stamp, v, u, d, kind, max_drop, &mut danger);
                 if !(g <= max_cost) {
                     continue;
@@ -805,8 +807,8 @@ mod search_tests {
         let upper = east + 1;
         nav.count[5] = 2;
         nav.y[upper] = 1.0;
-        nav.links[centre * 8] = 2 | 8;
-        nav.links[upper * 8 + 1] = 1 | 16;
+        nav.links[centre * 8] = 2 | 16;
+        nav.links[upper * 8 + 1] = 1 | 32;
         let mut scratch = Scratch::default();
         let mut route = Vec::new();
         let mut danger_at = Vec::new();
@@ -823,13 +825,13 @@ mod search_tests {
         assert_eq!(find(west, east, true), [(west, WALK), (LEVELS, WALK), (east, WALK)]);
         assert_eq!(find(west, upper, false), [(west, WALK), (centre, WALK), (upper, 1)]);
         assert_eq!(find(upper, west, false), [(upper, WALK), (centre, 2), (west, WALK)]);
-        assert_eq!(danger_at, [24, 36, 0, 42, 6, 12, 30, 48]);
+        assert_eq!(danger_at, [4, 6, 0, 7, 1, 2, 5, 8].map(|k| k * LEVELS as i64));
 
         let mut near = Vec::new();
         assert!(nav.reachable(&mut scratch, nav.node_xyz(upper), 100., 0.5, 100., None, &mut near));
         assert_eq!(near, [(upper, 0.)]);
         assert!(nav.reachable(&mut scratch, nav.node_xyz(west), 1.1, 1.5, 100., None, &mut near));
         let diag = f64::from((CELL * std::f64::consts::SQRT_2) as f32);
-        assert_eq!(near, [(west, 0.), (centre, CELL), (36, CELL), (0, CELL), (42, diag), (6, diag)]);
+        assert_eq!(near, [(west, 0.), (centre, CELL), (6 * LEVELS, CELL), (0, CELL), (7 * LEVELS, diag), (LEVELS, diag)]);
     }
 }

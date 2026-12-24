@@ -276,6 +276,7 @@ pub fn gunner_args(s: &Val, view: &Val, ctx: &Val, knobs: &Val, now: f64, limit:
             "loaded" => c.get("loaded").clone(), "spare" => c.get("spare").clone(), "reloadMs" => c.get("reloadMs").clone(),
             "recoil" => pick_of(c.get("recoil"), &["up", "aside"]),
             "dragC" => c.get("dragC").clone(), "sees" => c.get("sees").clone(), "swinging" => c.get("swinging").clone(), "locked" => c.get("locked").clone(), "youReach" => c.get("youReach").clone(), "putLine" => c.get("putLine").clone(),
+            "fireM" => c.get("fireM").clone(), "aimRad" => c.get("aimRad").clone(),
         }
     });
     list(vec![s.clone(), v, Val::Undef, c, knobs.clone(), now.into(), limit.into(), z_more.into()])
