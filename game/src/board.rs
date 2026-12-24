@@ -1,7 +1,7 @@
 //! Bed and board in the Tower's town (`game/client/board.js`): what a
 //! finished dish and a night's sleep do to the body that had them, at the
-//! inn and at the healer's. Free, as the shops are, and only in the house
-//! that gives it.
+//! inn and at the healer's; the Shooting Gallery's bar and kitchen serve
+//! dishes too. Free, as the shops are, and only in the house that gives it.
 //!
 //! - **A hot dish** warms from within: it adds to the fires' heat the
 //!   warmth tick works out ([`crate::warmth::fed`]) for a while after.
@@ -26,6 +26,9 @@ const INN_MM: [[i32; 2]; 2] = [[-39_000, -16_000], [195_700, 214_800]];
 /// The healer's house with its arcade and garden, the same.
 const HEALER_MM: [[i32; 2]; 2] = [[4_300, 21_700], [148_000, 167_500]];
 
+/// The crews' house at the Shooting Gallery, its gun yard and its graves.
+const GALLERY_MM: [[i32; 2]; 2] = [[-233_000, -142_000], [-263_000, -204_000]];
+
 /// What can be had: a dish's heat (as a fire's at the chest) and how long
 /// it lasts (ms).
 fn heat_of(what: &str) -> Option<(f64, u64)> {
@@ -47,7 +50,8 @@ pub fn board(db: &Arc<Db<Arena>>, body: BodyId, what: &str, feet_mm: [i32; 3], n
         "tea" | "stitch" | "cot" => (HEALER_MM, "the healer's"),
         _ => (INN_MM, "the inn"),
     };
-    if !within(house) {
+    let crews = matches!(what, "ale" | "stew" | "bread") && within(GALLERY_MM);
+    if !within(house) && !crews {
         return Err(format!("that is had at {name}"));
     }
     if let Some((heat, ms)) = heat_of(what) {

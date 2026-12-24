@@ -37,6 +37,7 @@ M = 1000
 CX, CZ = -190 * M, -250 * M   # the lane's middle in the town
 YARD = (-250 * M, -306 * M, -114 * M, -194 * M)  # the carve, tools/tower-city.mjs
 GATE = 2000                   # the near end's gate: half its width
+HOUSE = (-167 * M, -231 * M, -143 * M, -204 * M)  # the crews' house and its yard (tools/tower-gallery-house.py): kept clear
 
 # range.txt's materials to the tower's
 MAT = {"wall": "stone", "floor": "earth", "iron": "iron", "timber": "timber", "sand": "earth"}
@@ -73,6 +74,9 @@ here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, "..", "game", "models", "range.txt")) as f:
     for line in f:
         p = line.split()
+        if p and p[0] == "anchor" and p[1].startswith("lamp-"):  # (its torches burn after dark, as the range's do)
+            x, y, z, yaw = (int(v) for v in p[2:6])
+            anchor(p[1].replace("lamp-", "lamp-gallery-"), *[v for v in (turn(x, z)[0], y, turn(x, z)[1])], yaw - 1571)
         if not p or p[0] != "box":
             continue
         name, mat = p[1], p[2]
@@ -81,6 +85,12 @@ with open(os.path.join(here, "..", "game", "models", "range.txt")) as f:
         pieces = [(x0, x1)]
         if name == "outer-s":  # the near end's gate, the way in from the town
             pieces = [(x0, -GATE), (GATE, x1)]
+        if name == "outer-e":  # the crews' house's door into the corridor (tools/tower-gallery-house.py)
+            for a, b, c, d in ((z0, -40500, y0, y1), (-39300, z1, y0, y1), (-40500, -39300, 2350, y1)):
+                X0, Z0 = turn(x0, a)
+                X1, Z1 = turn(x1, b)
+                box(f"gallery-{name}", MAT.get(mat, "stone"), X0, c, Z0, X1, d, Z1, bx=bz, by=by, bz=bx)
+            continue
         for k, (a, b) in enumerate(pieces):
             X0, Z0 = turn(a, z0)
             X1, Z1 = turn(b, z1)
@@ -108,6 +118,8 @@ def wall_run(nm, ax, az, bx, bz, thick=900):
         t0, t1 = i / n, (i + 1) / n
         u0, v0 = ax + (bx - ax) * t0, az + (bz - az) * t0
         u1, v1 = ax + (bx - ax) * t1, az + (bz - az) * t1
+        if nm == "en" and v1 > HOUSE[1] and v0 < HOUSE[3] - 9 * M:
+            continue  # (the house's own front stands there)
         r = h(len(nm), i)
         top = 1200 if r < 0.15 else 3500 + int(r * 7000)
         mat = "dark" if h(i, 7, len(nm)) < 0.45 else "brick"
@@ -141,6 +153,8 @@ for i in range(26):
     if abs(z - CZ) < 22 * M:  # (not in the lane's walled corridor)
         continue
     w = 2000 + int(r3 * 4000)
+    if x + w > HOUSE[0] and x - w < HOUSE[2] and z + w > HOUSE[1] and z - w < HOUSE[3]:
+        continue
     box(f"gallery-rubble-{i}", "brick" if r3 < 0.5 else "dark", x - w / 2, 0, z - w / 2, x + w / 2, 500 + int(r3 * 1500), z + w / 2, bx=1000, by=500, bz=1000)
     if r1 < 0.5:
         box(f"gallery-beam-{i}", "timber", x - w, 0, z + w / 2, x + w, 350, z + w / 2 + 350, bx=2000, by=350, bz=350)
@@ -158,7 +172,7 @@ for k in range(5):
 box("gallery-chain-hook", "iron", GH + 1500, 2200, CZ - 5200, GH + 1700, 2400, CZ - 3800, bx=200, by=200, bz=1400)
 box("gallery-chain-coil", "iron", GH + 1500, 1300, CZ - 4900, GH + 1900, 2200, CZ - 4100, bx=400, by=900, bz=800)
 # the crews' table in the near corridor, north of the way in: five guns
-# laid on it (`gallery-gun-<gun>`: hold E there to take it), the boss
+# laid on it (drawn by tools/tower-gallery-house.py; `gallery-gun-<gun>`: hold E there to take it), the boss
 # behind it (`keeper-gallery`), a guard at the gatehouse (`keeper-gallery-guard`)
 TX0, TX1 = CX + 38600, CX + 39400
 box("gallery-table-top", "timber", TX0, 820, CZ + 4000, TX1, 900, CZ + 10000, bx=800, by=80, bz=1500)
@@ -166,10 +180,8 @@ for zz in (CZ + 4100, CZ + 9800):
     for xx in (TX0 + 50, TX1 - 150):
         box(f"gallery-table-leg-{xx - CX}-{zz - CZ}", "timber", xx, 0, zz, xx + 100, 820, zz + 100, bx=100, by=820, bz=100)
 GUNS = [("pistol", 300), ("revolver", 320), ("carbine", 800), ("rifle", 1100), ("shotgun", 1000)]
-for i, (g, ln) in enumerate(GUNS):
+for i, (g, _) in enumerate(GUNS):
     z = CZ + 4600 + i * 1200
-    box(f"gallery-gun-{g}", "iron", TX0 + 200, 900, z - ln // 2, TX0 + 260, 960, z + ln // 2, bx=60, by=60, bz=ln)
-    box(f"gallery-gun-{g}-stock", "timber", TX0 + 180, 900, z + ln // 2 - min(300, ln // 3), TX0 + 300, 990, z + ln // 2, bx=120, by=90, bz=min(300, ln // 3))
     anchor(f"gallery-gun-{g}", TX0 - 900, 0, z, 1571)
 anchor("keeper-gallery", TX1 + 1100, 0, CZ + 7000, 1571)
 anchor("keeper-gallery-guard", GH + 2000, 0, CZ - 3500, -1571)

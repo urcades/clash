@@ -224,7 +224,23 @@ const HOUSES = [
       { x0: -33.7, x1: -27.5, y0: 0.17, y1: 60, z0: 214.8, z1: 222.05 },
     ],
   },
+  { service: "The crews", clear: [{ x0: -165.8, x1: -155.65, y0: -3.4, y1: 0, z0: -226.6, z1: -215.15 }] }, // the cellar of their house at the Shooting Gallery (tools/tower-gallery-house.py), dug through the setts
 ];
+// the Hall (tools/tower-hall.py): inside its outer walls, floor to roof; the
+// ground floor's front wall; the vault, and the stair to it. Its front, its
+// loggia and its roof stay: only the upstairs windows' panes go, for its own
+{
+  const X = 15.28, wins = [14.437, 10.312, 6.187, 2.062].flatMap((c) => [-c, c]);
+  HOUSES.push({ service: "The Hall", clear: [
+    { x0: -X, x1: X, y0: 0, y1: 14.4, z0: 229.1, z1: 245.8 },
+    { x0: -X, x1: X, y0: 0.041, y1: 6.9, z0: 228.9, z1: 229.1 },
+    { x0: -3.4, x1: -0.8, y0: 0.041, y1: 3.4, z0: 228.4, z1: 229.1 }, // (a stall that stood before the In door)
+    { x0: -X, x1: X, y0: 7.2, y1: 14.4, z0: 226.2, z1: 229.1 },
+    { x0: -9.1, x1: 11.9, y0: -3.9, y1: 0, z0: 234.4, z1: 245.9 },
+    { x0: 11.6, x1: X, y0: -3.9, y1: 0, z0: 239.3, z1: 245.9 },
+    ...wins.flatMap((c) => [[0.8, 8.3, 10.5], [0.74, 10.5, 10.8], [0.6, 10.8, 11.05], [0.4, 11.05, 11.28]].map(([w, y0, y1]) => ({ x0: Math.max(-X, c - w), x1: Math.min(X, c + w), y0, y1, z0: 225.6, z1: 226.2 }))),
+  ] });
+}
 const ownHouse = (name) => HOUSES.some((h) => h.service === name);
 const inHouse = (x, z) => HOUSES.some((h) => h.clear.some((v) => x > v.x0 && x < v.x1 && z - TZ > v.z0 && z - TZ < v.z1));
 for (const h of HOUSES) for (const v of h.clear) carve({ ...v, z0: v.z0 + TZ, z1: v.z1 + TZ });
@@ -392,7 +408,7 @@ let browse = 0;
 for (const r of B.interiors || []) {
   if (r.name === "The inn" || ownHouse(r.name)) continue;
   const alongX = r.out[1] !== 0, len = alongX ? r.x1 - r.x0 : r.z1 - r.z0;
-  for (const f of r.name === "The Hall" ? [0.35, 0.5, 0.65] : [0.5]) {
+  for (const f of [0.5]) {
     // inside, a step in from the door side, at the counter's front
     const a = (alongX ? r.x0 : r.z0) + f * len, d = 1.4;
     const x = alongX ? a : r.out[0] < 0 ? r.x0 + d : r.x1 - d, z = alongX ? (r.out[1] < 0 ? r.z0 + d : r.z1 - d) : a;

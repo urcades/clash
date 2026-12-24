@@ -856,27 +856,7 @@ window.Talk = (() => {
         canal: { say: "Closer to the Tower. When they come down, this is the first door with a light in it. I'd rather they found me than the canal.", choices: [ BYE ] },
       },
     },
-    "keeper-hall": {
-      name: "Steward Aldric, of the Hall",
-      start: "hi",
-      nodes: {
-        hi: { say: "The Hall keeps what you leave with it, under seal, in the vaults below. That is all the Hall does now. It used to do a great deal more.", when: [
-          ["pageCorvinDay", "Good day. The bench is one family shorter this morning. There was a paper on my door. The Hall has no opinion of it. I have read it four times."],
-          ["sevenNamedDay", "Good day. A lady came in, wrote her name in the roll and asked for nothing whatever. The roll had her down as gone up. I have had to rule a line through it. My hand shook."],
-        ], choices: [
-          { say: "What did it used to do?", to: "used" },
-          { say: "Tell me about the Court.", to: "court" },
-          BYE ] },
-        used: { say: "Taxes. Judgements. Weddings, for families of standing. All of it in the King's name, and his seal came down the stair every spring. Then it came every second spring. Then it stopped.", choices: [
-          { say: "When did it stop?", to: "stop" },
-          BYE ] },
-        stop: { say: "Before my time. Before my master's. The ledgers say the last seal was pressed in good red wax and the date was left blank. I've looked at it more often than I should.", choices: [ BYE ] },
-        court: { say: "The King's household lived in the Tower, above the first deck, in the towers within the Tower. Courtiers, guards, cooks, the lot. They went up and didn't come down, a few at a time, over a long time.", choices: [
-          { say: "And the King?", to: "king" },
-          BYE ] },
-        king: { say: "Long may he reign. That is what we say. I find I can't say it any other way.", choices: [ BYE ] },
-      },
-    },
+    // ("keeper-hall", Aldric, and the Hall's people: hall.js)
     // the rest: a short word in passing, one of a few by seed
     browse0: { name: "A shopper", start: "a", nodes: { a: { say: "Prices are up again. Everything that comes down the stair is dearer than what we make, and better. Shouldn't be that way round.", choices: [ BYE ] } } },
     browse1: { name: "A shopper", start: "a", nodes: { a: { say: "I'm only looking. My husband says I'm only ever looking. He's not wrong.", choices: [
