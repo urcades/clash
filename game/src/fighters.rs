@@ -17,9 +17,18 @@ use crate::bodies::{self, CLONE, MAX_FIGHTERS};
 use crate::pose::{self, Pose};
 use crate::schema::{Arena, ArenaWrite, BodyId, Holder, ItemId, Place, Stance};
 
-/// The most `fighter`, `fighter-off` and `corpse` lines one connection may
+/// The most `fighter` and `corpse` lines one connection may
 /// send in a second.
 pub const PER_SECOND: u32 = 4;
+
+/// The most `town` lines one connection may send in a second (a crowded
+/// street walked through asks for several at once; the page keeps to about
+/// half of this).
+pub const TOWN_PER_SECOND: u32 = 12;
+
+/// The most `fighter-off` lines: one refused leaves a body nobody has,
+/// standing until the town is left, so there is room to spare.
+pub const OFF_PER_SECOND: u32 = 24;
 
 /// Clear height looked for above a spawn: the standing top there.
 const STAND_CLEAR_MM: i32 = 2_000;
