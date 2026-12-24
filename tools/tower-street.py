@@ -167,8 +167,9 @@ def main():
             continue
         cell.setdefault(g, []).append(len(nodes))
         nodes.append((round(float(x), 2), round(float(z), 2), round(float(H[i, k]), 2)))
-    # (and one every 3 m down the middle of the stairs and the bridge)
-    for x, z in [(0, z) for z in range(100, 127, 3)] + [(0, -z) for z in range(82, 200, 4)] + [(0, z) for z in range(162, 190, 4)]:
+    # (and one every 3 m down the middle of the stairs and the bridge; and through the
+    # wicket in the great doors, or the town north of them can fall away)
+    for x, z in [(2.3, z) for z in (96.5, 98.3, 99.1, 99.9, 101.7)] + [(0, z) for z in range(100, 127, 3)] + [(0, -z) for z in range(82, 200, 4)] + [(0, z) for z in range(162, 190, 4)]:
         i, k = at(x, z)
         if free[i, k] and room[i, k] > .4:
             nodes.append((x, z, round(float(H[i, k]), 2)))

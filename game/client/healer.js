@@ -62,7 +62,7 @@
     // the ward
     bed1: ["northW", 8.4, F1, 165.48, S_, "lie"], bed2: ["northM", 10.6, F1, 165.48, S_, "lie"], bed3: ["northM", 12.95, F1, 165.48, S_, "lie"], bed4: ["northE", 15.3, F1, 165.48, S_, "lie"], bed5: ["northE", 17.5, F1, 165.48, S_, "lie"],
     bed6: ["aisleW", 9.9, F1, 157.52, N_, "lie"], bed7: ["aisleM", 12.1, F1, 157.52, N_, "lie"], bed8: ["aisleE", 14.4, F1, 157.52, N_, "lie"],
-    round1: ["northM", 11.55, F1, 163.2, W_, "stand"], round2: ["aisleM", 11.0, F1, 159.6, S_, "stand"], desk: ["nurse", 16.5, F1, 162.1, S_, "sit"], roll: ["aisleE", 15.4, F1, 160.7, N_, "sit"],
+    round1: ["northM", 11.55, F1, 163.2, W_, "stand"], round2: ["aisleM", 11.0, F1, 159.6, S_, "stand"], nursedesk: ["nurse", 16.5, F1, 162.1, S_, "sit"], roll: ["aisleE", 15.4, F1, 160.7, N_, "sit"],
     leg: ["aisleW", 7.15, F1, 160.45, S_, "legup"], game: ["birthOut", 8.0, F1, 158.75, N_, "sit"], sheets: ["northM", 13.9, F1, 163.4, E_, "stand"],
     // the lying-in room, the bath
     knots: ["birth", 6.7, F1, 156.2, W_, "look"], tub: ["bath", 11.7, F1, 154.9, W_, "stand"],
@@ -77,7 +77,7 @@
     { name: "keeper-healer", form: 1, outfit: "chiton", dye: "linen", trim: "green", day: [[1, "bedM"], [5.6, "write"], [6.3, "keep"], [11, "round1"], [11.8, "keep"], [13.2, "bees"], [14.2, "keep"], [17, "table"], [18, "keep"], [20, "supper"], [20.6, "quietS"], [21.1, "keep"]],
       turns: [["tamsinHallDay", [[1.5, "bedM"], [5.6, "keep"], [11, "round1"], [11.8, "keep"], [17, "table"], [18, "keep"], [21, "hands"], [21.8, "keep"]]]] },
     { name: "keeper-healer-teo", form: 0, outfit: "peasant", dye: "green", trim: "linen", day: [[0, "cot1"], [6, "still1"], [8, "mix"], [10.8, "weed"], [12.6, "dry"], [15, "grind"], [17, "mix"], [18.2, "hang"], [19.3, "settleB"], [21.3, "still1"], [22.6, "cot1"]] },
-    { name: "keeper-healer-sitter", form: 0, outfit: "druid", dye: "woad", trim: "black", day: [[0.8, "settleA"], [5.7, "desk"], [7.6, "cot2"], [16, "arc4"], [18, "bench"], [19.2, "settleA"], [21, "desk"]] },
+    { name: "keeper-healer-sitter", form: 0, outfit: "druid", dye: "woad", trim: "black", day: [[0.8, "settleA"], [5.7, "nursedesk"], [7.6, "cot2"], [16, "arc4"], [18, "bench"], [19.2, "settleA"], [21, "nursedesk"]] },
     { name: "keeper-healer-maid", form: 1, outfit: "peasant", dye: "linen", trim: "woad", prop: "washing", day: [[0, "goneS"], [6.4, "sheets"], [9, "balcony"], [11, "tub"], [14, "round2"], [16, "balcony"], [18, "goneS"]] },
     { name: "keeper-healer-quiet", form: 1, outfit: "chiton", dye: "murrey", trim: "weld", day: [[0, "bedQ"], [7, "quietC"], [12, "quietW"], [13.5, "quietC"], [22.5, "bedQ"]],
       turns: [["tamsinHallDay", AWAY], ["tamsinBetteDay", [[0, "bedQ"], [6.5, "quietC"], [23, "bedQ"]]], ["tamsinToldDay", [[0, "bedQ"], [7, "supper"], [9, "bench"], [12, "balcony"], [15, "hands"], [16, "quayside"], [18.6, "arc3"], [22, "bedQ"]]]] },

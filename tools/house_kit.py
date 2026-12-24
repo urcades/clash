@@ -656,8 +656,8 @@ def window(x0, z0, x1, z1, y0, y1, curtain=None, inside=1, arch=False):
             box("iron", face + s * 0.06, y1 + 0.12, a0 - 0.4, face + s * 0.085, y1 + 0.145, a1 + 0.4)
 
 
-def lantern(x, y_top, z, y):
-    """an iron lantern hung on a chain, its flame at y"""
+def lantern(x, y_top, z, y, lit=True):
+    """an iron lantern hung on a chain, its flame at y (lit: it lights the room too)"""
     q = y + 0.3
     while q < y_top:
         box("iron", x - 0.008, q, z - 0.008, x + 0.008, min(y_top, q + 0.05), z + 0.008)
@@ -671,7 +671,8 @@ def lantern(x, y_top, z, y):
             box("iron", x + sx * 0.085 - 0.007, y - 0.1, z + sz * 0.085 - 0.007, x + sx * 0.085 + 0.007, y + 0.16, z + sz * 0.085 + 0.007)
     box("wax", x - 0.025, y - 0.1, z - 0.025, x + 0.025, y - 0.02, z + 0.025)
     wick(x, y - 0.02, z)
-    light(x, y - 0.2, z)
+    if lit:
+        light(x, y - 0.2, z)
 
 
 def wheel(x, y_top, z, y, r=0.85, n=8):

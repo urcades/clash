@@ -315,7 +315,7 @@ for a, b in zip(PIERS, PIERS[1:]):              # the arches between
 for x in (6.8, 8.55, 10.3, 11.85, 13.4, 15.05, 16.6, 18.05, 19.6):   # joists over the arcade
     box("timber", x - 0.09, C0 - 0.18, ZA, x + 0.09, C0, 165.5)
 for x in (6.8, 10.0, 13.4, 16.6, 19.6):
-    lantern(x, C0 - 0.18, 164.0, 2.85)
+    lantern(x, C0 - 0.18, 164.0, 2.85, x in (6.8, 13.4, 19.6))
 
 # the wall of hands: ochre and red, a few blue, thickest by the door, high as a
 # man on somebody's shoulders; children's low down; one very old, half gone
@@ -633,7 +633,7 @@ for i, z in enumerate((158.1, 158.45, 158.75, 159.6, 160.0, 160.3)):   # the man
     if i % 2:
         jar(6.26, 1.6, z)
     else:
-        candle(6.26, 1.6, z, i == 2)
+        candle(6.26, 1.6, z)
 # the rooms' upper breast, a little stove's door on each
 for y in (F1, F2):
     box("iron", 6.1, y + 0.3, 158.85, 6.14, y + 0.8, 159.55)
@@ -708,7 +708,7 @@ t.box("jade", -0.2, 0.2, 1.78, 1.96, 0.13, 0.2)
 t.box("dark", -0.12, 0.12, 1.85, 1.89, 0.2, 0.204)
 t.box("wine", -0.34, 0.34, 2.5, 2.62, 0.13, 0.15)
 for s in (-0.28, 0.28):
-    candle(8.95 - s, G + 1.41, 156.16, s > 0)
+    candle(8.95 - s, G + 1.41, 156.16)
 anchor("keeper-healer", 9.7, G, 156.85, YAW["n"])
 for k in range(11):                             # the ladder that runs along the shelves
     box("oak", 6.62, G + 0.25 + k * 0.29, 156.62 - k * 0.032, 7.08, G + 0.29 + k * 0.29, 156.68 - k * 0.032)
@@ -742,7 +742,7 @@ for x in (9.2, 10.6):
         box("iron", x - 0.014, y + 0.06, cz - 0.004, x + 0.014, y + 0.1, cz + 0.004)
         y += 0.1
 for x, z in ((8.0, 160.6), (12.2, 159.4), (9.9, 157.0)):
-    lantern(x, C0 - 0.02, z, 2.75)
+    lantern(x, C0 - 0.02, z, 2.75, x != 9.9)
 # those who wait: benches, a chair, a low table, the numbers on their nails
 bench(7.15, G, 161.45, 2.3)
 bench(6.05, G, 161.3, 0.9, "z")
@@ -823,7 +823,7 @@ boots(13.4, G, 155.35, "w")
 line(9.0, 153.9, 13.4, 153.9, C0 - 0.24, 0.26)
 line(6.0, 154.7, 13.4, 154.7, C0 - 0.24, 0.26)
 lantern(11.6, C0 - 0.2, 154.4, 2.7)
-lantern(8.4, C0 - 0.2, 154.3, 2.7)
+lantern(8.4, C0 - 0.2, 154.3, 2.7, False)
 
 # ==== the surgery =====================================================
 tiles(At(XB, G, 159.7, "w"), -2.1, 2.1, 0.02, 1.32, 0.014, 0.15, ("limewash", "limewash", "wax", "jade"))
@@ -1003,7 +1003,7 @@ for x in (10.4, 13.4, 17.4):                    # the ward's posts, lamps, and p
         for k in range(4):
             box("timber", x, C1 - 0.12 * (k + 1), 161.34, x + s * (0.62 - k * 0.14), C1 - 0.12 * k, 161.46)
 for x, z in ((9.3, 161.6), (15.0, 162.6), (18.7, 160.4)):
-    lantern(x, C1 - 0.02, z, F1 + 2.2)
+    lantern(x, C1 - 0.02, z, F1 + 2.2, x != 15.0)
 for k in range(16):
     x, z, y = R.uniform(8.0, 18.5), pick(R.uniform(163.0, 164.8), R.uniform(158.3, 159.6)), F1 + R.uniform(2.35, 2.75)
     m = pick("wax", "linen", "wine", "blue", "ochre")
