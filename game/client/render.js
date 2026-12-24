@@ -2422,16 +2422,6 @@ void main() {
   highp float ev = uAirEvenS;
   highp float L = min(dist, uMarch.y);
   if (ev > 1e-4) L = min(L, 4.6 / ev);
-  // the sun's or the moon's light on the air along this ray
-  float g = uMarch.w, ck = dot(d, uKey);
-  float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * ck, 1e-4), 1.5);
-  bool keyOn = dot(uKeyColor, vec3(1.0)) > 0.0;
-  vec3 keyL = uKeyColor * mix(1.0, hg, ${AIR_FORWARD.toFixed(2)}) * ${AIR_BRIGHT.toFixed(2)};
-  // (deathmatch, slice 6c) the ray in each cascade's light space: the
-  // shadows' projections are orthographic, so a point t along it is o's
-  // place there plus t times d's
-  highp vec3 ko0 = (uShadowVP[0] * vec4(o, 1.0)).xyz, kd0 = (uShadowVP[0] * vec4(d, 0.0)).xyz;
-  highp vec3 ko1 = (uShadowVP[1] * vec4(o, 1.0)).xyz, kd1 = (uShadowVP[1] * vec4(d, 0.0)).xyz;
   // (6c) the plumes this ray passes within AIR_PLUME_NEAR of: the rest
   // are left out of its steps (a plume's σ there is under e^-10 of its heart's)
   int near = 0;
@@ -2455,6 +2445,23 @@ void main() {
     highp vec2 m = e + dxz * tn;
     if (dot(m, m) <= rad * rad || uPlumesAll) near |= 1 << i;
   }
+  // With no plume on this ray, room smoke, precipitation or fog, both
+  // scattering and extinction are zero, including at the flames and beyond
+  // the last step. A clear eye alone cannot rule out a distant fog bank.
+  if (near == 0 && uAirBoxes == 0 && uAirFall == 0.0 && uAirFog.x == 0.0) {
+    outColor = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+  // the sun's or the moon's light on the air along this ray
+  float g = uMarch.w, ck = dot(d, uKey);
+  float hg = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * ck, 1e-4), 1.5);
+  bool keyOn = dot(uKeyColor, vec3(1.0)) > 0.0;
+  vec3 keyL = uKeyColor * mix(1.0, hg, ${AIR_FORWARD.toFixed(2)}) * ${AIR_BRIGHT.toFixed(2)};
+  // (deathmatch, slice 6c) the ray in each cascade's light space: the
+  // shadows' projections are orthographic, so a point t along it is o's
+  // place there plus t times d's
+  highp vec3 ko0 = (uShadowVP[0] * vec4(o, 1.0)).xyz, kd0 = (uShadowVP[0] * vec4(d, 0.0)).xyz;
+  highp vec3 ko1 = (uShadowVP[1] * vec4(o, 1.0)).xyz, kd1 = (uShadowVP[1] * vec4(d, 0.0)).xyz;
   // the flames this ray passes within reach of: where it passes nearest (t0), how near (h²)
   highp float t0s[${FLAMES_MAX}], h2s[${FLAMES_MAX}], ws[${FLAMES_MAX}];
   int mask = 0;
@@ -2786,7 +2793,7 @@ void main() {
     const shadowPlace = program(gl, PLACE_VS, SHADOW_FS, "place shadow", warnOptional);
     const thinPlace = shadowPlace && program(gl, PLACE_VS, THIN_FS(), "leaves' dots", warnOptional); // (none: leaves drawn solid)
     // (L3) light through the air: its pass, the join, the copy to the screen (none without Air)
-    const airProg = window.Air ? program(gl, SKY_VS, airFs(window.Air.GLSL), "light in the air", warnOptional) : null;
+    const airProg = window.Air ? program(gl, SKY_VS, SHADERS.AIR_FS, "light in the air", warnOptional) : null;
     const airJoin = airProg ? program(gl, SKY_VS, AIR_JOIN_FS, "light in the air's join", warnOptional) : null;
     const airCopy = airJoin ? program(gl, SKY_VS, AIR_COPY_FS, "light in the air's copy", warnOptional) : null;
     // (painted look: drawn off screen as the air is) a radius's program is made when the screen first asks for it
@@ -5311,7 +5318,9 @@ void main() {
   }
 
   // the shader sources (the tests read them)
-  const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS };
+  const SHADERS = { DEBRIS_VS, DEBRIS_FS, PUFF_VS, PUFF_FS, FLAMEBOX_VS, FLAMEBOX_FS, SNOW_VS, SNOW_FS, FLAKE_VS, FLAKE_FS, RAIN_VS, RAIN_FS, VOXEL_VS, VOXEL_FS, GLOW_FS, LINE_VS, LINE_FS, RIBBON_VS, RIBBON_FS, DROP_VS, DROP_FS, PLACE_VS, PLACE_FS, SKY_VS, SKY_FS, WATER_VS, WATER_FS, TINT_FS, FIRE_VS, FIRE_FS, HEAVEN_FS, SHADOW_FS,
+    get AIR_FS() { return window.Air && airFs(window.Air.GLSL); },
+  };
 
   // (the start screen's rain and snow are these)
   const FALLING = { RAIN: { most: RAIN_MOST, box: RAIN_BOX, tall: RAIN_TALL, fall: RAIN_FALL }, FLAKES: { most: FLAKES_MOST, box: FLAKE_BOX, tall: FLAKE_TALL, fall: FLAKE_FALL } };
