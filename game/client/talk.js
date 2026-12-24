@@ -782,6 +782,7 @@ window.Talk = (() => {
   function scriptFor(f) {
     if (!f) return null;
     if (f.kind === "keeper" || (f.kind === "inn" && f.name)) return S[f.name] ? f.name : WALK[0];
+    if (f.kind === "street") return window.StreetTalk.scriptFor(f);
     if (f.role === "guard") return "guard";
     const list = f.kind === "browse" ? BROWSE : WALK;
     return list[(f.seed >>> 0) % list.length];

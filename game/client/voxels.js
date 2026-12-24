@@ -283,6 +283,20 @@ window.Voxels = (() => {
     return { count: n, caps: caps.length, ...to, bones, bones2, weights, instance };
   }
 
+  // Several bodies' `exposed` as one body's (the street's people: one call
+  // to draw each). For drawing alone: it says of no voxel where it is drawn.
+  function joined(list) {
+    const n = list.reduce((k, e) => k + e.count, 0), out = { count: n, caps: 0 };
+    for (const key of Object.keys(list[0])) {
+      const a = list[0][key];
+      if (key === "instance" || !ArrayBuffer.isView(a)) continue;
+      const each = a.length / list[0].count, to = (out[key] = new a.constructor(each * n));
+      let at = 0;
+      for (const e of list) { to.set(e[key], at); at += e[key].length; }
+    }
+    return out;
+  }
+
   // The arrays of `n` instances that `bake` fills.
   const instances = (n) => ({
     parts: new Uint8Array(n), positions: new Int8Array(3 * n), colors: new Uint8Array(3 * n), normals: new Int8Array(3 * n), ao: new Uint8Array(n), pushes: new Int8Array(3 * n),
@@ -1027,5 +1041,5 @@ window.Voxels = (() => {
   // SKIN_GLSL): an instance's code is 1 (skin) | bruise level << 1 | sore
   // level << 3 | op << 5 (1 crushed, 2 charred, 3 over crushed tissue)
   const SHADE = { PALE, COLD_RGB, COLD_PART, BAND, BAND_STAINED, BRUISE, BRUISE_MIX, SORE, SORE_MIX, CHAR, CHAR_MIX, OVER_DARK };
-  return { cache, forget, MEMO_REACH, SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, shownIndex, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
+  return { cache, forget, MEMO_REACH, SHADE, GLOW, SCAR, SCAR_RGB, isScar, look, create, key, put, remove, origins, exposed, joined, shownIndex, dentStep, dentCode, COLORS, BRUISE, BRUISE_MIX, SORE, EYE_LEFT, EYE_RIGHT, isEye };
 })();

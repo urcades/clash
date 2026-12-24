@@ -484,17 +484,23 @@ const duelMain = (DM) => {
   // walk the player has (Motion), drawn only within TOWN_DRAW m.
   // (2026-12-18, headless swiftshader: about 180 ms to make one, 0.6 ms a
   // frame to pose all 21; about 185k voxels drawn)
-  const TOWN_ID = 4000000, TOWN_HAIR = 4100000, TOWN_DRESS = 4200000, TOWN_DRAW = 60, TOWN_EVERY = 250, INN_DRAW = 32;
+  const TOWN_ID = 4000000, TOWN_HAIR = 4100000, TOWN_DRESS = 4200000, TOWN_SHARED = 1000, STREET_SHADE = 32, TOWN_DRAW = 60, TOWN_EVERY = 250, INN_DRAW = 32;
   const innDoors = new Map(); // (inn.js) how far each of the inn's doors is drawn open for its people, by the mechanism's name
   let town = null;
   function dropTown() {
     if (!town) return;
-    for (const f of town.made) for (const id of f.ids) { drawn.delete(id); Render.dropBody(renderer, id); }
+    for (const f of town.made) for (const id of f.own ? f.ids : []) { drawn.delete(id); Render.dropBody(renderer, id); }
     town = null;
   }
   // folk `i`'s bodies (its own, its hair, its outfit) made and shown; false while the lineup's bodies have not come
   function makeTownFolk(i) {
-    const f = town.T.folk[i], offered = Chooser.offered(chooser).filter((b) => b.voxels);
+    const f = town.T.folk[i];
+    const angles = () => ({ bones: null, angles: Rig.zero(rig), root: null, y: null,
+      pose: { pos: [f.x, 0, f.z], yaw: f.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0, look: { yaw: 0, pitch: 0 }, travel: [0, 1], feet: Motion.feet() } });
+    // (street.js: a look made once is worn by all who have it; a guard is only ever drawn as a full body)
+    const shared = f.kind === "street" && f.role !== "guard" ? town.looks.get(f.lk) : undefined;
+    if (rig && (shared || f.role === "guard")) { town.made.push({ i, ids: shared || [], own: false, ...angles() }); return true; }
+    const offered = Chooser.offered(chooser).filter((b) => b.voxels);
     // (the lineup comes only when asked, its names too: the new-game screens
     // ask, a life gone on with, back from a match or a reload, does not)
     if (!offered.length && !chooser.asked && net && net.send("lineup")) chooser.asked = true;
@@ -508,13 +514,44 @@ const duelMain = (DM) => {
     const palette = Groom.palette(look, Voxels.COLORS);
     const fit = Groom.fit(Groom.template(look, cells, []), set, base, dress.head, (palette || Voxels.COLORS)[0]);
     const paint = dress.paint.size ? new Map([...fit.paint, ...dress.paint]) : fit.paint;
+    if (f.kind === "street") { // (a look of the street's: body, hair, clothes and what it carries as one, one call to draw, for all who wear it)
+      const id = TOWN_ID + TOWN_SHARED + f.lk, held = Voxels.create();
+      for (const v of f.prop ? Street.prop(f.prop) : []) { const o = base[v.part] || [0, 0, 0]; Voxels.put(held, v.part, v.x - o[0], v.y - o[1], v.z - o[2], 0, 0, v.rgb); }
+      showBody(id, set, Voxels.joined([
+        Voxels.exposed(set, origins, skin, undefined, { ...(Voxels.look(src.figures) || {}), palette: palette || undefined, paint }),
+        ...[fit.hair, dress.set, held].filter((x) => x && x.voxels.size).map((x) => Voxels.exposed(x, origins, skin)),
+      ]));
+      town.looks.set(f.lk, [id]);
+      town.made.push({ i, ids: [id], own: true, ...angles() });
+      return true;
+    }
     const id = TOWN_ID + i, ids = [id];
     showBody(id, set, Voxels.exposed(set, origins, skin, undefined, { ...(Voxels.look(src.figures) || {}), palette: palette || undefined, paint }));
     if (fit.hair && fit.hair.voxels.size) { showBody(TOWN_HAIR + i, fit.hair, Voxels.exposed(fit.hair, origins, skin)); ids.push(TOWN_HAIR + i); }
     if (dress.set && dress.set.voxels.size) { showBody(TOWN_DRESS + i, dress.set, Voxels.exposed(dress.set, origins, skin)); ids.push(TOWN_DRESS + i); }
-    town.made.push({ i, ids, bones: null, angles: Rig.zero(rig), root: null, y: null,
-      pose: { pos: [f.x, 0, f.z], yaw: f.yaw, speed: 0, stride: 0, air: 0, boost: 0, t: 0, vy: 0, look: { yaw: 0, pitch: 0 }, travel: [0, 1], feet: Motion.feet() } });
+    town.made.push({ i, ids, own: true, ...angles() });
     return true;
+  }
+  // (street.js) whether the player could see someone standing at x, y, z: in
+  // the fog's reach and nothing of the place in between, whichever way they
+  // face but for those well behind them
+  function streetSees(x, y, z, around = false) {
+    const eye = [player.p[0], player.p[1] + 1.6, player.p[2]], d = [x - eye[0], y + 1.3 - eye[1], z - eye[2]], len = Math.hypot(...d);
+    if (len > TOWN_DRAW + 2) return false;
+    if (len < 6) return true;
+    if (!around && -Math.sin(input.yaw) * d[0] - Math.cos(input.yaw) * d[2] < -0.3 * len) return false;
+    const b = Place.current(), hit = b && Place.ray(b, eye, d.map((v) => v / len), len);
+    return !hit || hit.t === undefined || hit.t >= len - 0.6;
+  }
+  // The Hour: one stroke of a bell from the Tower's side, and the street
+  // stops and bows (street.js)
+  let hourWas = null;
+  function hourBell(now) {
+    const h = lightState.hour, was = hourWas;
+    hourWas = h;
+    if (was === null || !(was < Street.HOUR[0] && h >= Street.HOUR[0] && h - was < 1)) return;
+    const l = Math.hypot(player.p[0], player.p[2]) || 1, k = Math.min(l, 14) / l;
+    Sound.play(SoundEvents.describe("bell", [player.p[0] * (1 - k), player.p[1] + 9, player.p[2] * (1 - k)], 0, now, { stage: "ring" }), listenerView);
   }
   // moves the townsfolk on and adds the ones near the eye to `bodies`
   function townFrame(bodies, eye, now) {
@@ -524,10 +561,12 @@ const duelMain = (DM) => {
     town.T.hour = lightState.hour;
     harmFrame(now);
     Town.step(town.T, dt, player && player.p ? [player.p[0], player.p[2]] : null);
+    if (player && player.p) Street.frame(town.T, dt, player.p, streetSees);
+    hourBell(now);
     Inn.ajar(town.T.folk, innDoors, dt);
     taleFrame(dt);
     if (town.made.length < town.T.folk.length) {
-      try { const m0 = performance.now(); if (now < (town.tryAt || 0)) { /* (one made every TOWN_EVERY ms: each takes a frame's worth) */ } else if (!makeTownFolk(town.made.length)) town.tryAt = now + 500; else { town.makeMs.push(Math.round(performance.now() - m0)); town.tryAt = now + TOWN_EVERY; } } catch (e) { logOnce("townsfolk", e); town.T.folk.length = town.made.length; }
+      try { const m0 = performance.now(); if (now < (town.tryAt || 0)) { /* (one made every TOWN_EVERY ms: each takes a frame's worth) */ } else if (!makeTownFolk(town.made.length)) town.tryAt = now + 500; else { const ms = performance.now() - m0; if (ms > 2) { town.makeMs.push(Math.round(ms)); town.tryAt = now + TOWN_EVERY; } } } catch (e) { logOnce("townsfolk", e); town.T.folk.length = town.made.length; }
     }
     const b = Place.current(), t = now / 1000, t0 = performance.now(); // (the posing's time: duelTownStats)
     for (const m of town.made) {
@@ -539,17 +578,20 @@ const duelMain = (DM) => {
       if (f.away || Math.hypot(f.x - eye[0], f.z - eye[2]) > far || (inside && ((f.y > 7.4 && eye[1] < 6.5) || (f.y < 5 && eye[1] > 8.5)))) { m.y = null; continue; }
       if (f.moved) { f.moved = false; m.y = null; }
       // (on the ground under it, up a step of at most 0.6 m)
-      const g = b ? Place.groundAt(b, f.x, f.z, (m.y === null ? (inside ? f.y : 0.5) : m.y) + 0.6) : null;
+      const g = b ? Place.groundAt(b, f.x, f.z, (m.y === null ? (inside || f.kind === "street" ? f.y : 0.5) : m.y) + 0.6) : null;
       m.y = g === null ? (m.y === null ? 0 : m.y) : g;
+      if (f.kind === "street") f.y = m.y;
       const s = m.pose;
       s.pos[0] = f.x; s.pos[1] = m.y; s.pos[2] = f.z;
       s.yaw = f.yaw; s.speed = f.speed; s.stride = f.stride; s.t = t + m.i * 7.3; s.look.yaw = f.look;
       Motion.step(rig, s, dt);
       Motion.angles(rig, s, m.angles);
       if (inside) { m.angles.pitch = 0; if (f.settled > 0) { s.pos[1] = m.y = f.y; Inn.sit(m.angles, f.pose, f.settled, t, m.i); } }
+      else if (f.pose || f.prop) Street.pose(m.angles, f, t, m.i);
       m.root = Motion.root(s, m.angles, m.root || undefined);
       m.bones = Rig.matrices(rig, m.root, Rig.clamp(rig, m.angles), m.bones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES)));
-      for (const id of m.ids) bodies.push({ id, bones: m.bones, rest, hide: NO_HIDE });
+      const noShadow = f.kind === "street" && Math.hypot(f.x - eye[0], f.z - eye[2]) > STREET_SHADE; // (there are many of them)
+      for (const id of m.ids) bodies.push({ id, bones: m.bones, rest, hide: NO_HIDE, noShadow });
     }
     town.ms += (performance.now() - t0 - town.ms) * 0.05;
   }
@@ -560,7 +602,9 @@ const duelMain = (DM) => {
   // when the guards are out for you, `seenAt` when one last saw you.
   const harm = { asked: [], askAt: -Infinity, alarm: null, called: null, seenAt: -Infinity, offAt: -Infinity };
   const HARM_ASK_MS = 300, HARM_LOST_MS = 40000, HARM_MEMORY_MS = 300000, HARM_SEE = 25;
-  const townFull = (f) => { const n = f.full !== undefined && npcs.get(f.full); return !!n && !!n.bones && cuttable.has(f.full); };
+  const townFull = (f) => { const n = f.full !== undefined && npcs.get(f.full); return !!n && !!n.bones && cuttable.has(f.full) && !asDrawn(n); };
+  // (street.js: one of the street's stays drawn as it was, with what it carries, until something happens to it)
+  const asDrawn = (n) => !!n.town && n.town.f.kind === "street" && !n.town.guard && n.town.mode === "calm" && !n.town.hurt;
   const townSay = (one) => Readout.push(seenLog, { key: "guards", one }, performance.now(), readoutKnobs);
   // whether nothing of the place stands between two heads (feet a, c)
   function clearBetween(a, c, most) {
@@ -665,7 +709,7 @@ const duelMain = (DM) => {
       if (!t) continue;
       if (deaths.has(n.id)) { if (!t.f.gone) townGone(t.f); continue; }
       const p = n.state.pos;
-      if (t.mode === "calm") { if (harm.called === null || !t.guard) continue; } else { t.f.x = p[0]; t.f.z = p[2]; t.f.yaw = n.state.yaw; t.f.speed = 0; }
+      if (t.mode === "calm") { if (harm.called === null || !t.guard) continue; } else { t.f.x = p[0]; t.f.z = p[2]; t.f.yaw = n.state.yaw; t.f.speed = 0; if (t.f.kind === "street") t.f.y = p[1]; }
       const next = Harm.after(t, { far: Math.hypot(p[0] - player.p[0], p[2] - player.p[2]), seen: nerveSees(p), called: harm.called !== null, weak: n.f.locked || (bloodOf.get(n.id) ? bloodOf.get(n.id).pm : 1000) < 750, alarmAt, there: !!t.goal && Math.hypot(t.goal[0] - p[0], t.goal[1] - p[2]) < 0.6 }, now);
       if (next === "gone") { if (now - harm.offAt > HARM_ASK_MS && net.send(`fighter-off ${n.id}`)) { harm.offAt = now; townGone(t.f); dropNpc(n.id); } } else if (next) {
         Harm.go(t, next, now);
@@ -688,7 +732,7 @@ const duelMain = (DM) => {
       if (net.send(`fighter-off ${id}`)) { harm.offAt = now; dropNpc(id); }
     } else if (ask !== undefined && now - harm.askAt > HARM_ASK_MS && full.length < Harm.MOST && ask < town.made.length) {
       const f = T.folk[ask], look = { ...Groom.roll(f.seed, f.form), outfit: f.outfit, kit: f.kit, dye: f.dye, trim: f.trim };
-      const y = Place.groundAt(serverPlace, f.x, f.z, 0.5 + 0.6) ?? 0;
+      const y = Place.groundAt(serverPlace, f.x, f.z, (f.kind === "street" ? f.y : 0.5) + 0.6) ?? 0;
       if (net.send(["town", f.role === "guard" ? 1 : 0, f.form, Math.round(f.x * 1000), Math.round(y * 1000), Math.round(f.z * 1000), Math.round(f.yaw * 1000), Groom.encode(look)].join(" "))) { harm.askAt = now; harm.asked.push({ i: ask, f, at: now }); }
     }
   }
@@ -930,7 +974,8 @@ const duelMain = (DM) => {
     Tale.dawn(talkFlags, tale.hour, lightState.hour);
     tale.hour = lightState.hour;
     const line = talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Tale.hear(tale.hear, town.T.folk, player.p, !!board.seat, talkFlags, dt);
-    TalkBox.heard(line && line.name, line && line.text);
+    const cry = line || talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Street.hear(town.T, player.p, dt); // (street.js)
+    TalkBox.heard((line || cry) && (line || cry).name, (line || cry) && (line || cry).text);
   }
   // E at a thing looked at (a book, a table, a cradle): it opens in the talk's box
   function thingFrame(dt, rackTarget) {
@@ -1300,9 +1345,9 @@ const duelMain = (DM) => {
   window.duelTalk = (patch) => (Object.assign(talkFlags, patch || {}), talking ? { ...Talk.view(talking.talk, talkFlags), flags: { ...talkFlags } } : { flags: { ...talkFlags } }); // (browser checks)
   // (?folk=N: at most N of them, 0 none; for the checks)
   const FOLK_MAX = (() => { const v = typeof location !== "undefined" && new URLSearchParams(location.search).get("folk"); return v === null || v === false || v === "" ? Infinity : Number(v) || 0; })();
-  if (TOWER && !HEADLESS) Place.listen((b) => { talkEnd(); dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871, lightState.hour, talkFlags); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], at: null, ms: 0, makeMs: [] } : null; });
+  if (TOWER && !HEADLESS) Place.listen((b) => { talkEnd(); dropTown(); const T = FOLK_MAX > 0 && Town.create(b && b.anchors, 1871, lightState.hour, talkFlags); if (T) T.folk.length = Math.min(T.folk.length, FOLK_MAX); town = T ? { T, made: [], looks: new Map(), at: null, ms: 0, makeMs: [] } : null; });
   window.duelTownStats = () => (town ? { ms: +town.ms.toFixed(2), made: town.made.length, makeMs: town.makeMs.slice(0, 30), voxels: town.made.reduce((n, m) => n + m.ids.reduce((k, id) => k + (drawn.get(id) ? drawn.get(id).exposed.count : 0), 0), 0) } : null);
-  window.duelTown = () => (town ? town.T.folk.map((f, i) => ({ kind: f.kind, route: f.route, x: +f.x.toFixed(2), z: +f.z.toFixed(2), speed: +f.speed.toFixed(2), made: i < town.made.length, ...(f.kind === "inn" ? { name: f.name, y: +f.y.toFixed(2), spot: f.spot, to: f.way ? f.to : null, away: f.away } : {}) })) : null);
+  window.duelTown = () => (town ? town.T.folk.map((f, i) => ({ kind: f.kind, route: f.route, x: +f.x.toFixed(2), z: +f.z.toFixed(2), speed: +f.speed.toFixed(2), ...(f.kind === "street" ? { role: f.role, y: +f.y.toFixed(2), away: !!f.away, pose: f.pose, says: f.says } : {}), made: i < town.made.length, ...(f.kind === "inn" ? { name: f.name, y: +f.y.toFixed(2), spot: f.spot, to: f.way ? f.to : null, away: f.away } : {}) })) : null);
   // Pose states, reused every frame (see Motion.angles), each with its
   // walker record (`feet`), moved on once a frame by Motion.step. Both
   // bodies carry what their damage does to the pose (as the clone's below):
@@ -16254,7 +16299,7 @@ const duelMain = (DM) => {
             if (cv.placed) cb.top = cv.top - cb.pose.pos[1];
           }
           const gloves = wears(cb.id);
-          bodies.push({ id: cb.id, bones: cb.bones, rest: cb.rec.rest || rest, hide: hideOf(false, gloves), bound: DM && cv && cv.placed ? { centre: cv.centre, radius: cv.radius + 0.5 } : null });
+          if (!asDrawn(cb)) bodies.push({ id: cb.id, bones: cb.bones, rest: cb.rec.rest || rest, hide: hideOf(false, gloves), bound: DM && cv && cv.placed ? { centre: cv.centre, radius: cv.radius + 0.5 } : null });
           if (gloves) drawGloves(bodies, cb.draw.gloves, cb.bones, cb.gloveBones, cb.rec);
           // its weapon in the hand that holds it, drawn while the server says
           // it holds it (where the one it held last would be, in the hand it
