@@ -1230,7 +1230,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
         let label = match line.split_whitespace().next() {
             Some(
                 word @ ("strike" | "live" | "fstrike" | "flive" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
-                | "draw" | "grip" | "eye" | "guard" | "spawn" | "fighter" | "town" | "fighter-off" | "corpse" | "choose" | "figures" | "look" | "pulse" | "wrap"
+                | "draw" | "grip" | "pass" | "eye" | "guard" | "spawn" | "fighter" | "town" | "fighter-off" | "corpse" | "choose" | "figures" | "look" | "pulse" | "wrap"
                 | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "kit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "give-in" | "prime" | "lob" | "cook-off" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
@@ -1600,6 +1600,14 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
             Ok(ClientMsg::Grip(body, n)) => {
                 if allow(&mut grip_rate, &mut extra_rates, "grip", rack::GRIPS_PER_SECOND, body, came) {
                     rack::grip(&db, body, n, now_ms())
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (gun stances) from one hand to the other
+            Ok(ClientMsg::Pass(body, hand)) => {
+                if allow(&mut grip_rate, &mut extra_rates, "grip", rack::GRIPS_PER_SECOND, body, came) {
+                    rack::pass(&db, body, hand, now_ms())
                 } else {
                     Err("slow down".into())
                 }
@@ -2121,10 +2129,10 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                     })
                     .map_err(|why| format!("body {body}: round {}: {why}", f.round))
             }
-            Ok(ClientMsg::Reload(body, step)) => match step {
-                wire::WRAP_START => crate::gun::reload_start(&db, body, at_ms),
-                wire::WRAP_DONE => crate::gun::reload_done(&db, body, at_ms),
-                _ => crate::gun::reload_stop(&db, body, at_ms),
+            Ok(ClientMsg::Reload(body, step, hand)) => match step {
+                wire::WRAP_START => crate::gun::reload_start(&db, body, hand, at_ms),
+                wire::WRAP_DONE => crate::gun::reload_done(&db, body, hand, at_ms),
+                _ => crate::gun::reload_stop(&db, body, hand, at_ms),
             },
             Ok(ClientMsg::Shot(arrow, req, winds)) => {
                 use crate::benchstat::Schedule;

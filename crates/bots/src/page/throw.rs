@@ -366,6 +366,7 @@ impl World {
     /// `letdown` under throw.least_pm), and the thing flown here.
     pub fn throw_launch(&mut self, i: usize, from: V3, dir: V3, now: f64) -> Option<String> {
         let body = self.npcs[i].id;
+        let wound = self.toss_wind(body, now);
         let w = self.throw_winds.remove(&body)?;
         let k = self.throw_knobs();
         let share = share_pm(&k, now - w.since);
@@ -379,6 +380,7 @@ impl World {
         let mm = |a: V3| a.iter().map(|c| int(js::round(c * 1000.0))).collect::<Vec<_>>().join(" ");
         let line = format!("throw {body} {} {} {} {} {}", w.hand, int(share.floor()), mm(from), mm(dir), mm(body_v));
         let f = start(&w.row, &w.shape, from, v);
+        self.npcs[i].tossed = wound;
         self.hurled.retain(|(id, _)| *id != w.item);
         self.hurled.push((w.item, Hurled { by: body, weapon: w.weapon, row: w.row, f, born: now, done: false, confirmed: false }));
         Some(line)
