@@ -797,7 +797,7 @@ window.Doll = (() => {
         inside.push(tile(s, null, r ? thingOf(r, false) : null, { kind: "pack" }, r ? { kind: "pack", n } : null, { empty: "", css: "border-style:dashed;" }));
       }
       carry.append(rowOf(...inside));
-    } else carry.append(el("div", `color:${FAINT};margin-top:6px;`, "A pack adds slots: the outfitter on the quay sells them."));
+    } else carry.append(el("div", `color:${FAINT};margin-top:6px;`, "A pack adds slots: the outfitter on Hall Square sells them."));
     d.right.append(worn, carry);
 
     // under the doll: at your feet

@@ -13,7 +13,8 @@
 // choice's `send` is a line for the server (a sale, a handing over): it
 // collects in the talk's `sends` for the page to send. A choice's `go`
 // names something the page then does (main.js talkGo): it is left in the
-// talk's `go` and the talk ends.
+// talk's `go` and the talk ends. A choice's `wear` is part of a look (Groom's
+// fields: outfit, dye, ...) the page puts on the player, the talk going on.
 //
 //   Talk.scriptFor(folk) → the script's key for one of the town's folk
 //     (Town: a keeper by its anchor's name, the rest by kind and seed)
@@ -55,40 +56,7 @@ window.Talk = (() => {
         court: { say: "Up there. Was, anyway. Ask the steward in the Hall if you want the long version. I've iron to quench.", choices: [ BYE ] },
       },
     },
-    "keeper-outfitter": {
-      name: "Isaura, the outfitter",
-      start: "hi",
-      nodes: {
-        hi: { say: "Wool, leather, a little mail if you can carry it. Everything here was somebody's once. I just make it fit the next somebody.", choices: [
-          { say: "Here's your parcel.", to: "done", if: "parcelGot", unless: "parcelDone", set: "parcelDone", send: "deliver 1" },
-          { say: "Do you sell packs?", to: "packs" },
-          { say: "About your parcel...", to: "still", if: "parcelAsked", unless: "parcelGot" },
-          { say: "Anything I can do for you?", to: "ask", if: "!parcelAsked" },
-          { say: "Somebody's once?", to: "once" },
-          { say: "What would you wear up the Tower?", to: "wear" },
-          BYE ] },
-        ask: { say: "Since you ask. The carter left my parcel of dyed wool at the wrong door. Over the canal, at Sister Maelis's, I'd wager: he always mixes up the two of us. My knees don't like the bridge. Would you fetch it?", choices: [
-          { say: "I'll fetch it.", to: "yes", set: "parcelAsked" },
-          { say: "Not now.", to: "hi" } ] },
-        yes: { say: "You're a dear. Sackcloth, tied with red twine, my mark on the side. Over the bridge, through the gate, the healer's is on the arcade to the right.", choices: [ BYE ] },
-        still: { say: "Still over the canal, is it? Sister Maelis's, on the arcade past the gate. Sackcloth, red twine.", choices: [ { say: "On my way.", end: true } ] },
-        done: { say: "That's the one! Feel the weight of that wool. Dyed in the old way, with the shells off the moat wall. I'll not forget this. Come back when you need something warm.", choices: [ BYE ] },
-        packs: { say: "Packs I have. A plain one, canvas, holds eight things more than your belt and pockets will. Or a rucksack: sixteen more, with a bedroll on top. Heavy, mind. If your back isn't up to it, you'll know by the bridge.", choices: [
-          { say: "The plain pack.", to: "sold", send: "buy 1 pack" },
-          { say: "The rucksack.", to: "sold", send: "buy 1 rucksack" },
-          { say: "Not now.", to: "hi" } ] },
-        sold: { say: "There. If you've one on already I've set it by your feet: swap them over in your own time. No, no coin. Bring it back full of something interesting.", choices: [
-          { say: "Thank you.", to: "hi" },
-          BYE ] },
-        once: { say: "Cloth comes down from the upper houses. Fine work, old work. The weave's tighter than anything the looms in town can do now. Nobody asks who wore it. I'd not ask either.", choices: [
-          { say: "Fair enough.", to: "hi" },
-          BYE ] },
-        wear: { say: "Something that doesn't catch. The stairs past the first deck are all splinters and nails. And something dark. The lamps up there aren't lit for you.", choices: [
-          { say: "Who are they lit for?", to: "lit" },
-          BYE ] },
-        lit: { say: "Couldn't say. They're lit, though. Every night. You can see them from the quay if the fog lifts.", choices: [ BYE ] },
-      },
-    },
+    // ("keeper-outfitter", Isaura, and her errand: outfitter.js)
     "keeper-inn": {
       name: "Old Wenna, at the inn",
       start: "hi",
@@ -820,6 +788,7 @@ window.Talk = (() => {
     // the page sends what collects here)
     if (c.send) (talk.sends || (talk.sends = [])).push(c.send);
     if (c.give) talk.give = c.give; // (the inn: a dish put in your hand, board.js)
+    if (c.wear) talk.wear = { ...talk.wear, ...c.wear }; // (the outfitter's glass)
     // (nerve) a kind word that steadies: the page eases the player's nerve by it
     if (c.calm) talk.calm = Math.max(talk.calm || 0, c.calm);
     if (talk.remark && talk.remark.shun) return false;

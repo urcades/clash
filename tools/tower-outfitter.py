@@ -440,7 +440,10 @@ def band(y0, y1, o, m="trim"):
     box(m, X0, y0, Z0 - o, X1, y1, Z0)
 
 
-band(0, 0.5, 0.06, "stone")
+for z0, z1 in ((Z0 - 0.06, FRONT[0]), (FRONT[1], Z1)):              # (the plinth, but for the doors)
+    box("stone", X0 - 0.06, 0, z0, X0, 0.5, z1)
+for x0, x1 in ((X0, QUAY[0]), (QUAY[1], X1)):
+    box("stone", x0, 0, Z0 - 0.06, x1, 0.5, Z0)
 band(GROUND - 0.1, GROUND + 0.06, 0.12)
 band(GROUND + 0.62, GROUND + 0.72, 0.08)
 band(F2 - 0.3, F2 - 0.16, 0.1)
@@ -588,6 +591,7 @@ box("iron", 22.86, 1.24, Z0 - 0.075, 23.94, 1.29, Z0 - 0.05)
 for k in range(5):
     x = 22.88 + k * 0.26
     box("brass" if k in (0, 4) else "iron", x - 0.012, 1.19, Z0 - 0.085, x + 0.012, 1.34, Z0 - 0.05)
+box("dark", 22.8, 1.155, Z0 - 0.054, 24.02, 1.163, Z0 - 0.05)               # (an older one under it, longer by a hand)
 # the dyers try a colour on the wall before they trust a coat to it: years of daubs by the quay door
 for r_ in range(6):
     for k in range(6):
@@ -1269,7 +1273,7 @@ for k in range(28):
     x, z = 26.85 + R.uniform(-0.24, 0.24), 201.1 + R.uniform(-0.38, 0.38)
     box(pick("brass", "wax", "pewter", "clay", "gold", "cloth"), x, F1 + 0.76, z, x + 0.022, F1 + 0.768, z + 0.022)
 candle(26.85, F1 + 0.76, 201.42, True)
-stool(27.5, F1, 201.1)
+stool(26.85, F1, 200.35)
 painting(At(PX[1], F1, 198.3, "e"), 0.7, 0.5, 1.45, "land")
 lantern(27.0, F2 - 0.5, 198.6, F1 + 2.35)
 rug(26.0, 197.0, 28.1, 198.9, F1, "green", "ochre", "wine")
@@ -1428,14 +1432,14 @@ for k in range(8):
     box("lamp" if k % 3 else "dark", 30.125, F2 + 0.15, q, 30.145, F2 + 0.17 + e, q + e)
 rod("iron", 30.28, F2 + 0.82, 205.0, F2 + 1.0, 0.12)
 anchor("hearth-outfitter-kitchen", 29.9, F2 + 0.45, 205.4)
-ty = table(27.4, F2, 205.35, 2.2, 0.9, "x", True, "linen")
-bench(27.4, F2, 204.6, 1.9)
-chair(26.9, F2, 206.1, "s")
-chair(27.9, F2, 206.1, "s", "green")
-chair(28.8, F2, 205.35, "w", "wine")
-loaf(27.4, ty, 205.35)
-candle(27.05, ty, 205.35, True)
-jug(27.8, ty, 205.4)
+ty = table(27.6, F2, 205.35, 2.2, 0.9, "x", True, "linen")
+bench(27.75, F2, 204.6, 1.7)
+chair(27.1, F2, 206.1, "s")
+chair(28.1, F2, 206.1, "s", "green")
+chair(29.0, F2, 205.35, "w", "wine")
+loaf(27.6, ty, 205.35)
+candle(27.25, ty, 205.35, True)
+jug(28.0, ty, 205.4)
 t = At(30.2, F2, KZA, "n")
 shelf(t, 1.4, (1.1, 1.5, 1.9), crockery)
 t.box("oak", -0.7, 0.7, 0.8, 0.85, 0, 0.5)

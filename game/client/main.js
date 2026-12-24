@@ -592,7 +592,7 @@ const duelMain = (DM) => {
       s.yaw = f.yaw; s.speed = f.speed; s.stride = f.stride; s.t = t + m.i * 7.3; s.look.yaw = f.look;
       Motion.step(rig, s, dt);
       Motion.angles(rig, s, m.angles);
-      const carries = !inside || !f.prop || !f.prop.at || (!f.way && f.prop.at.includes(f.pose));
+      const carries = !inside || !f.prop || !f.prop.kind || !f.prop.at || (!f.way && f.prop.at.includes(f.pose));
       if (inside) { m.angles.pitch = 0; if (f.prop && !f.prop.kind) Street.pose(m.angles, { prop: f.prop }, t, m.i); if (f.settled > 0) { s.pos[1] = m.y = f.y; House.sit(m.angles, f.pose, f.settled, t, m.i, f); } }
       else if (f.pose || f.prop) Street.pose(m.angles, f, t, m.i);
       m.root = Motion.root(s, m.angles, m.root || undefined);
@@ -917,6 +917,35 @@ const duelMain = (DM) => {
     const [kind, which] = what.split(" ");
     if (kind === "match") openMatchKits(which === "guns");
   }
+  // (the outfitter's glass) part of the player's look changed: kept by this
+  // browser as the new-game screen's is, and told to the server
+  function wearLook(part) {
+    const look = { ...Groom.decode(lookCodeOf(PLAYER)), ...part }, code = Groom.encode(look);
+    chooser.groom = look;
+    try { window.localStorage.setItem(LOOK_KEY, String(code)); } catch { /* (no storage) */ }
+    if (net) net.send(`look ${PLAYER} ${code}`);
+  }
+  // A house's glass (house.js `glass`, facing -z) shows the player: a body
+  // seen in a mirror from its own eyes is half its size on the glass, so
+  // that is what is drawn there, pressed nearly flat against it.
+  const GLASS_NEAR = 3, GLASS_FLAT = 0.08;
+  let glassBones = null;
+  function glassFrame(bodies, eye) {
+    const H = player && player.p && playerBones ? House.at(player.p) : null, g = H && H.glass, p = player && player.p;
+    if (!g || Math.abs(p[1] - g.y0) > 1.2 || p[2] > g.z - 0.2 || g.z - p[2] > GLASS_NEAR) return;
+    const at = (p[0] + eye[0]) / 2;
+    if (at < g.x0 + 0.1 || at > g.x1 - 0.1) return;
+    if (!glassBones || glassBones.length !== playerBones.length) glassBones = new Float32Array(playerBones.length);
+    for (let i = 0; i < playerBones.length; i += 4) {
+      const w = i % 16 === 12 ? 1 : 0; // (a bone's last column is where it is, the rest its turn)
+      // (turned about, not mirrored, so that its faces still face out)
+      glassBones[i] = 0.5 * (w * (2 * p[0] + eye[0]) - playerBones[i]);
+      glassBones[i + 1] = 0.5 * (playerBones[i + 1] + w * eye[1]);
+      glassBones[i + 2] = w * (g.z - 0.03) - GLASS_FLAT * (playerBones[i + 2] - w * p[2]);
+      glassBones[i + 3] = playerBones[i + 3];
+    }
+    for (const id of [PLAYER, SHELL + PLAYER, HAIR + PLAYER, OUTFIT + PLAYER]) if (drawn.has(id)) bodies.push({ id, bones: glassBones, rest: (playerRec && playerRec.rest) || rest, hide: NO_HIDE, noShadow: true });
+  }
   function talkEnd() {
     if (!talking) return;
     if (talking.f) Town.hold(talking.f, null);
@@ -940,6 +969,7 @@ const duelMain = (DM) => {
     if (talkFlags.innKeys && !keys) boardSay("tale", "A ring of seven keys, each one worn a different way.");
     if (talking.talk.calm) { Nerve.calm(nerve, talking.talk.calm, Date.now()); talking.talk.calm = 0; nerveBearing(); nerveSave(0, true); } // (nerve: a kind word steadies)
     if (talking.talk.give) { board.dish = { kind: talking.talk.give, left: Board.DISHES[talking.talk.give].bites }; board.bitAt = -Infinity; talking.talk.give = null; } // (the inn: served)
+    if (talking.talk.wear) { wearLook(talking.talk.wear); talking.talk.wear = null; }
     if (talking.talk.go) { const what = talking.talk.go; talkEnd(); talkGo(what); return; }
     // (the carried slots: a choice's server line, a sale or a handing over)
     for (const line of talking.talk.sends.splice(0)) dollQueue.push({ line, at: now });
@@ -1348,7 +1378,7 @@ const duelMain = (DM) => {
     if (!TOWER) return;
     talkFlags.parcelGot = carriesParcel();
     TalkBox.note(!town || input.tab || !talkFlags.parcelAsked || talkFlags.parcelDone ? null
-      : talkFlags.parcelGot ? "Bring the parcel back to Isaura, the outfitter, on the quay row."
+      : talkFlags.parcelGot ? "Bring the parcel back to Isaura, the outfitter, on the corner of Hall Square."
       : "Fetch Isaura's parcel from Sister Maelis, the healer, across the canal.");
   }
   window.duelTalk = (patch) => (Object.assign(talkFlags, patch || {}), talking ? { ...Talk.view(talking.talk, talkFlags), flags: { ...talkFlags } } : { flags: { ...talkFlags } }); // (browser checks)
@@ -16590,6 +16620,7 @@ const duelMain = (DM) => {
     // (the start screen's picture, title.js: the same)
     if (placeCover || Chooser.covers(chooser)) { ribbons.count = 0; glows.count = 0; return; }
     townFrame(bodies, eye, now); // (the hub's townsfolk)
+    if (town) glassFrame(bodies, eye);
     errandFrame();
     pitFrame(now); // (the Tower's world: a bout in the Pit)
     galleryFrame(now); // (and a duel in the Shooting Gallery)
