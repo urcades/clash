@@ -572,10 +572,10 @@ const duelMain = (DM) => {
     for (const m of town.made) {
       const f = town.T.folk[m.i];
       // (the inn's people: behind its walls, so only from near by, and not
-      // between the top floor and those below it; gone home, not at all)
+      // between the top floor and those below it, or the cellar and those over it; gone home, not at all)
       const inside = f.kind === "inn", far = inside && f.x < -16.5 ? INN_DRAW : TOWN_DRAW;
       if (f.gone || f.role === "guard" || townFull(f)) { m.y = null; continue; } // (harm.js: drawn as the full body it is)
-      if (f.away || Math.hypot(f.x - eye[0], f.z - eye[2]) > far || (inside && ((f.y > 7.4 && eye[1] < 6.5) || (f.y < 5 && eye[1] > 8.5)))) { m.y = null; continue; }
+      if (f.away || Math.hypot(f.x - eye[0], f.z - eye[2]) > far || (inside && ((f.y > 7.4 && eye[1] < 6.5) || (f.y < 5 && eye[1] > 8.5) || (f.y < -1 && eye[1] > 1) || (f.y > 1 && eye[1] < -0.6)))) { m.y = null; continue; }
       if (f.moved) { f.moved = false; m.y = null; }
       // (on the ground under it, up a step of at most 0.6 m)
       const g = b ? Place.groundAt(b, f.x, f.z, (m.y === null ? (inside || f.kind === "street" ? f.y : 0.5) : m.y) + 0.6) : null;
