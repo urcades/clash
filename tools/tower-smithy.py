@@ -17,7 +17,7 @@ the canal on its south side):
   cellar (-3.0)   under the hall, down the stair behind its door: a street
                   older than the town, and a furnace mouth in its wall
   first (4.35)    the gallery over the hall; the kitchen, Brannoc's room
-  second (7.85)   Maren's room, Ysolt's, and the old master's, shut up
+  second (7.85)   Nahia's room, Ysolt's, and the old master's, shut up
 
   doors: door-smithy-<name>. anchors: hearth-smithy, hearth-smithy-kitchen,
   hearth-smithy-old (fires), candle-smithy-*, wick-smithy-*, anvil (where a
@@ -292,7 +292,7 @@ for s in (-1, 1):
     t.box("trim", s * 0.55, s * 0.9, 0, 0.2, 0, 0.13)
 t.box("trim", -0.95, 0.95, 1.75, 2.0, 0, 0.14)
 fret(lambda m, a0, a1, y0, y1, o0, o1: t.box(m, a0, a1, y0, y1, o0, o1), -0.9, 0.9, 1.78, 0.033, 0.14, 0.16, "hollow")
-# what Maren has brought down: a low anvil, a bucket, a board of tools, one candle; the last bar in its cradle
+# what Nahia has brought down: a low anvil, a bucket, a board of tools, one candle; the last bar in its cradle
 anvil(35.2, C0, 216.9, "z", 0.86)
 rod("oak", 35.95, C0, 217.75, C0 + 0.34, 0.16)
 for y in (0.06, 0.26):
@@ -561,7 +561,7 @@ door("kitchen", 35.8, 202.7, "x", 1.1, F1, H, "lo", -1)
 inner(35.5, 202.8, 35.7, ZB, F1, C1, [(204.4, 205.5)])
 door("brannoc", 35.6, 204.4, "z", 1.1, F1, H, "hi", -1)
 inner(XA, 200.1, XB, 200.3, F2, C2, [(33.0, 34.1), (36.0, 37.1)])
-door("maren", 33.0, 200.2, "x", 1.1, F2, H, "hi", -1)
+door("nahia", 33.0, 200.2, "x", 1.1, F2, H, "hi", -1)
 door("ysolt", 36.0, 200.2, "x", 1.1, F2, H, "hi", -1)
 wall("limewash", 35.0, ZA, 35.2, 200.1, F2, C2)
 inner(XA, 201.56, 36.95, 201.76, F2, C2, [(33.2, 34.3)])
@@ -1122,11 +1122,11 @@ box("wax", 35.05, F1 + 0.56, 207.3, 35.15, F1 + 0.572, 207.34)
 painting(At(35.5, F1, 206.4, "w"), 0.5, 0.62, 1.4, "face")
 blade(on("x", 202.8, 1), 33.4, F1 + 1.1, 0.85, 0.05)
 
-# ==== the second: Maren's, Ysolt's, the old master's ==================
+# ==== the second: Nahia's, Ysolt's, the old master's ==================
 rug(32.4, 200.5, 36.8, 201.4, F2, "wine", "ochre", "green")
 lantern(35.0, C2, 200.95, F2 + 2.25)
 box("brick", XA, F2, hz - 0.6, XA + 0.4, TOP, hz + 0.5)    # the kitchen's flue goes up by
-bed(32.66, F2, ZA + 0.02, "n", 1.0, "ochre", False)        # Maren's
+bed(32.66, F2, ZA + 0.02, "n", 1.0, "ochre", False)        # Nahia's
 table(34.2, F2, 197.1, 1.4, 0.65, "x", False)
 for k in range(7):
     box(pick("wax", "linen"), 33.6 + k * 0.14, F2 + 0.76 + k * 0.004, 196.9 + 0.05 * (k % 3), 33.85 + k * 0.13, F2 + 0.764 + k * 0.004, 197.26 + 0.05 * (k % 3))

@@ -10,7 +10,7 @@
 // a forge lit, its anvil warm, nobody at it, and a rack of finished blades,
 // each with this shop's own mark. He broke them up, brought them down as
 // bars, and everything sold since was beaten out of them. One bar is left,
-// with another mark on it: the one Maren has been drawing, and thinks is
+// with another mark on it: the one Nahia has been drawing, and thinks is
 // hers. Told of (smithTold), put back (smithQuit) or finished (smithDone),
 // it shows from the next morning.
 (() => {
@@ -34,7 +34,7 @@
     in_brannoc: [34.6, F1, 204.95],
     // the second
     foot2: [37.5, F1, 207.05], top2: [37.5, F2, 200.93], corr2: [36.55, F2, 200.93], corr2m: [33.75, F2, 200.93], corr2w: [33.5, F2, 200.93],
-    in_ysolt: [36.45, F2, 199.35], in_maren: [33.4, F2, 199.35], in_master: [33.75, F2, 202.6], master: [34.4, F2, 203.4],
+    in_ysolt: [36.45, F2, 199.35], in_nahia: [33.4, F2, 199.35], in_master: [33.75, F2, 202.6], master: [34.4, F2, 203.4],
   };
   const WAYS = [
     ["bridge", "quay"], ["quay", "quayE"], ["quay", "step"], ["step", "arcade"], ["arcade", "wheelside"], ["step", "alleyS"], ["alleyS", "alley"], ["alley", "lot"], ["lot", "yard"],
@@ -43,7 +43,7 @@
     ["hallS", "under"], ["under", "cellarDoor", "cellar"], ["cellarDoor", "cellarTop"], ["cellarTop", "cellarFoot"], ["cellarFoot", "cellarW"], ["cellarW", "cellarM"], ["cellarM", "cellar"],
     ["foot", "top1"], ["top1", "gallery"], ["gallery", "galleryE"], ["galleryE", "pass", "gallery"], ["pass", "pass2"], ["pass2", "pass3"], ["pass3", "kitchen", "kitchen"], ["pass2", "in_brannoc", "brannoc"],
     ["kitchen", "kitchenN"], ["kitchenN", "hearth"], ["hearth", "kitchenS"], ["kitchen", "kitchenE"], ["kitchenS", "window"], ["kitchenE", "window"], ["window", "balcony", "balcony"],
-    ["pass", "foot2"], ["foot2", "top2"], ["top2", "corr2"], ["corr2", "corr2m"], ["corr2m", "corr2w"], ["corr2", "in_ysolt", "ysolt"], ["corr2w", "in_maren", "maren"], ["corr2m", "in_master", "master"], ["in_master", "master"],
+    ["pass", "foot2"], ["foot2", "top2"], ["top2", "corr2"], ["corr2", "corr2m"], ["corr2m", "corr2w"], ["corr2", "in_ysolt", "ysolt"], ["corr2w", "in_nahia", "nahia"], ["corr2m", "in_master", "master"], ["in_master", "master"],
   ];
   const SPOTS = {
     goneQ: ["quay", 36.8, 0, 191.5, 0, "away"],
@@ -56,8 +56,8 @@
     coal: ["forge", 35.95, G, 214.6, N_ + 0.9, "stand"], cart: ["lot", 41.7, 0, 210.4, N_, "stand"], yardwall: ["yard", 39.9, 0, 213.2, W_, "stand"],
     chairNW: ["hearth", 34.75, F1, 200.2, E_, "sit"], chairSW: ["hearth", 34.75, F1, 198.95, E_, "sit"], chairNE: ["kitchen", 36.25, F1, 200.2, W_, "sit"], chairSE: ["kitchenE", 36.25, F1, 198.95, W_, "sit"],
     kitchenSettle: ["kitchenN", 33.35, F1, 202.15, S_, "sit"], settle2: ["kitchenN", 32.75, F1, 202.15, S_, "sit"], kitchenChair: ["kitchenS", 32.7, F1, 197.55, N_, "sit"], balcony: ["window", 35.1, F1, 195.75, S_, "stand"], rail: ["gallery", 34.8, F1, 210.05, N_, "stand"],
-    bedB: ["in_brannoc", 32.75, F1, 206.55, S_, "lie"], bedM: ["in_maren", 32.66, F2, 197.85, N_, "lie"], bedY: ["in_ysolt", 37.4, F2, 197.85, N_, "lie"], cot: ["galleryE", 37.62, F1, 209.32, N_, "lie", 0.58],
-    draw: ["in_maren", 34.2, F2, 197.75, S_, "stool"], masterDesk: ["master", 35.25, F2, 203.4, E_, "sit"], masterStand: ["master", 34.5, F2, 204.6, W_, "stand"],
+    bedB: ["in_brannoc", 32.75, F1, 206.55, S_, "lie"], bedM: ["in_nahia", 32.66, F2, 197.85, N_, "lie"], bedY: ["in_ysolt", 37.4, F2, 197.85, N_, "lie"], cot: ["galleryE", 37.62, F1, 209.32, N_, "lie", 0.58],
+    draw: ["in_nahia", 34.2, F2, 197.75, S_, "stool"], masterDesk: ["master", 35.25, F2, 203.4, E_, "sit"], masterStand: ["master", 34.5, F2, 204.6, W_, "stand"],
     under: ["cellar", 34.42, C, 216.9, E_, "strike"], face: ["cellar", 35.8, C, 215.6, E_, "stand"],
   };
 
@@ -131,7 +131,7 @@
       day: [[5, "chairNE"], [5.7, "anvil"], [8.3, "counter"], [12.2, "anvil"], [13.2, "chairNE"], [14.7, "anvil"], [16.2, "counter"], [18.5, "chairNE"], [20.2, "day"], [21.4, "kitchenSettle"], [22.6, "bedB"]],
       turns: [["smithDoneDay", [[5, "chairNE"], [5.7, "bellows"], [8.3, "counter"], [12.2, "bench"], [13.2, "chairNE"], [14.7, "bench"], [16.2, "counter"], [18.5, "chairNE"], [20.2, "day"], [21.4, "kitchenSettle"], [22.6, "bedB"]]],
         ["smithToldDay", [[4.6, "anvil"], [8.3, "counter"], [12.2, "anvil"], [16.2, "counter"], [18.5, "chairNE"], [20.2, "anvil"], [21.6, "masterStand"], [23.2, "bedB"]]]] },
-    { name: "smith-maren", form: 1, outfit: "peasant", dye: "madder", trim: "black", kit: "light", prop: { kind: "sledge", at: ["strike", "hammer"] },
+    { name: "smith-nahia", form: 1, outfit: "peasant", dye: "madder", trim: "black", kit: "light", prop: { kind: "sledge", at: ["strike", "hammer"] },
       day: [[0.8, "under"], [4.2, "bedM"], [9.3, "chairSW"], [9.9, "bench"], [12.2, "sledge"], [13.2, "chairSW"], [14.7, "sledge"], [16.2, "bench"], [18.5, "chairSW"], [20.2, "balcony"], [21.1, "draw"], [22.4, "bedM"]],
       turns: [["smithDoneDay", [[0, "bedM"], [6, "chairSW"], [6.6, "anvil"], [11.6, "bench"], [12.2, "anvil"], [13.2, "chairSW"], [14.7, "anvil"], [17.6, "balcony"], [18.5, "chairSW"], [20.2, "settle2"], [22, "bedM"]]],
         ["smithToldDay", AWAY],
@@ -154,7 +154,7 @@
   ];
   const inside = (p) => p[0] < 38.8 && ((p[1] > -3.4 && p[1] < 13 && p[0] > 31.4 && p[2] > 195.8 && p[2] <= 208.2) || (p[1] > -3.4 && p[1] < 9 && p[0] > 29.2 && p[2] > 208.2 && p[2] < 220.2));
   window.House.add({ id: "smithy", needs: "hearth-smithy", doors: "door-smithy-", leaves: { front: ["front-half"], yard: ["yard-half"] }, inside, nodes: N, ways: WAYS, spots: SPOTS, cast: CAST, poses, props, works,
-    holds: { spears: "staff" }, rests: ["hammer", "strike", "tap", "bellows", "file", "sweep"], says: { under: { "smith-maren": "smith-maren-under" } } });
+    holds: { spears: "staff" }, rests: ["hammer", "strike", "tap", "bellows", "file", "sweep"], says: { under: { "smith-nahia": "smith-nahia-under" } } });
 
   // ---- what they say
   const BYE = window.Talk.BYE, OVER = ["smithToldDay", "smithQuitDay", "smithDoneDay"], SET = ["smithTold", "smithQuit", "smithDone"];
@@ -211,7 +211,7 @@
           { say: "Back to the wall, then.", to: "hi" },
           BYE ] },
         god: { say: "He was in the wall when they dug for the hearth. An old man with a fire on his head. My gran called him Huehueteotl, that's only 'the old, old one', and she gave him the first crust of the loaf. So he gets the first crust. I've had worse masters.", choices: [ BYE ] },
-        who: { say: "Maren strikes for me. Tobin blows the fire and burns his thumbs. Ysolt does the edges, out front, and don't tell her it's a pity about her eyes. It was her father had the place.", choices: [
+        who: { say: "Nahia strikes for me. Tobin blows the fire and burns his thumbs. Ysolt does the edges, out front, and don't tell her it's a pity about her eyes. It was her father had the place.", choices: [
           { say: "Who buys swords in a town this quiet?", to: "buys" },
           BYE ] },
         buys: { say: "Climbers. Gate wardens. The odd fool who thinks the Court still pays a bounty on what comes down the stair. It doesn't. It hasn't for a long time.", choices: [
@@ -251,8 +251,8 @@
         yours: { say: "I don't buy swords. I sell them. It's the only sure way I could think of.", choices: [ BYE ] },
       },
     },
-    "smith-maren": {
-      name: "Maren, the striker",
+    "smith-nahia": {
+      name: "Nahia, the striker",
       start: "hi",
       nodes: {
         hi: { say: "If it's a blade you want, he's the shop. I'm the noise.", when: [
@@ -261,12 +261,12 @@
           ["smithTold", "He's been looking at me. Do you know why he's been looking at me?"],
           ["smithDone", "Tonight. It only wants the edge and the mark. Tonight."],
           ["smithQuit", "I'll take it back up after supper. I'll be glad to get it out of my hands. I keep saying that."],
-          ["smithMaren", "Not up here. ... He's got ears like a cat when it's metal."],
+          ["smithNahia", "Not up here. ... He's got ears like a cat when it's metal."],
         ], choices: [
           { say: "You look tired.", to: "tired", unless: [...SET, ...OVER] },
           { say: "What does a striker do?", to: "striker" },
-          { say: "You were hammering last night.", to: "night", if: "smithRing", unless: ["smithMaren", ...SET, ...OVER] },
-          { say: "What are you making, down there?", to: "making", if: "smithMaren", unless: [...SET, ...OVER] },
+          { say: "You were hammering last night.", to: "night", if: "smithRing", unless: ["smithNahia", ...SET, ...OVER] },
+          { say: "What are you making, down there?", to: "making", if: "smithNahia", unless: [...SET, ...OVER] },
           { say: "What does it say, your mark?", to: "says", if: "smithDoneDay" },
           BYE ] },
         tired: { say: "I'm a heavy sleeper. It takes it out of you.", choices: [ BYE ] },
@@ -274,7 +274,7 @@
           { say: "Do you make anything of your own?", to: "own", unless: OVER },
           BYE ] },
         own: { say: "Hinges. ... I'm to have a mark when I've a masterpiece, and a masterpiece when there's iron fit for it, and there's been no iron fit for it for nine years. So. Hinges. They're very good hinges.", choices: [ BYE ] },
-        night: { say: "Did you hear it, or did somebody tell you? ... Heard it. All right. Did it sound right? The third blow, the one after the turn. Was it flat?", set: "smithMaren", choices: [
+        night: { say: "Did you hear it, or did somebody tell you? ... Heard it. All right. Did it sound right? The third blow, the one after the turn. Was it flat?", set: "smithNahia", choices: [
           { say: "It sounded fine.", to: "fine" },
           { say: "A little flat.", to: "flat" } ] },
         fine: { say: "It was flat. But you're kind. Come down tonight, if you like. After one. Tread on the outsides of the steps.", choices: [ BYE ] },
@@ -326,7 +326,7 @@
         out: { say: "I did let it, once. I was that scared. But the floor stays warm. You put your hand flat, there, by the stair door. It's never cold. So I got it lit again and nobody knew. Don't tell.", set: "smithWarm", choices: [
           { say: "What's under there?", to: "below" },
           BYE ] },
-        below: { say: "Charcoal and spiders, Maren says. You go down by the little door under the stair. I don't. There's a face.", choices: [ BYE ] },
+        below: { say: "Charcoal and spiders, Nahia says. You go down by the little door under the stair. I don't. There's a face.", choices: [ BYE ] },
         nail: { say: "A nail. It's my hundred and twelfth. It's to be the same as the hundred and eleventh, that's the whole trick of it, he says. Any fool can make one good nail.", choices: [
           { say: "Is it the same?", to: "same" },
           BYE ] },
@@ -520,14 +520,14 @@
       },
     },
   };
-  // (Maren come upon in the cellar, one to four in the morning: the same talk, begun otherwise)
-  const maren = scripts["smith-maren"].nodes;
-  scripts["smith-maren-under"] = { name: "Maren, in the cellar", start: "found", nodes: {
-    found: { say: "Oh! ... Shut your mouth and shut the door. In that order. ... Well. You've heard it, then. Did it sound right? The third blow, the one after the turn. Was it flat?", set: ["smithMaren", "smithRing"], when: [
+  // (Nahia come upon in the cellar, one to four in the morning: the same talk, begun otherwise)
+  const nahia = scripts["smith-nahia"].nodes;
+  scripts["smith-nahia-under"] = { name: "Nahia, in the cellar", start: "found", nodes: {
+    found: { say: "Oh! ... Shut your mouth and shut the door. In that order. ... Well. You've heard it, then. Did it sound right? The third blow, the one after the turn. Was it flat?", set: ["smithNahia", "smithRing"], when: [
       ["smithDone", "It only wants the edge. Hold that candle. No. Higher. ... There. Look at it. Look at it."],
       ["smithQuit", "I only came down to say goodbye to it. Is that stupid? It's a bar of iron."],
       ["smithTold", "One more night. I've a feeling I've only the one more night, and I don't know why. Do you?"],
-      ["smithMaren", "You trod on the third step. I heard you. Mind the wall, it's hotter than it looks."],
+      ["smithNahia", "You trod on the third step. I heard you. Mind the wall, it's hotter than it looks."],
     ], choices: [
       { say: "It sounded fine.", to: "fine", unless: ["smithDrop", ...SET], set: "smithDrop" },
       { say: "A little flat.", to: "flat", unless: ["smithDrop", ...SET], set: "smithDrop" },
@@ -539,10 +539,10 @@
     wall: { say: "I don't know. It was a street, all this, before it was a cellar. It had doors. That was some sort of an oven, or some sort of a church. I've never put a thing in it. It's never gone down. I used to say good evening to it, and then one night I thought, what if that's rude.", set: "smithWarm", choices: [
       { say: "What are you making?", to: "making", unless: [...SET, ...OVER] },
       BYE ] },
-    ...Object.fromEntries(["making", "finish", "already", "flaw", "from", "finished", "finish2", "quit"].map((k) => [k, maren[k]])),
+    ...Object.fromEntries(["making", "finish", "already", "flaw", "from", "finished", "finish2", "quit"].map((k) => [k, nahia[k]])),
   } };
   window.Talk.add(scripts, {
-    "smith-maren": { shaken: "Put your hands in your armpits. I'm serious. It works.", hollow: "You've got the look the iron gets when it's been in too long.", cruel: "I swing twelve pounds for a living. Just so that's been said.", hungry: "Brannoc. Brannoc? Somebody for you.", ruthless: "I know that sort of tired. Not from hammering, though.", kind: "You've a nice way of standing about. Most people get in the light." },
+    "smith-nahia": { shaken: "Put your hands in your armpits. I'm serious. It works.", hollow: "You've got the look the iron gets when it's been in too long.", cruel: "I swing twelve pounds for a living. Just so that's been said.", hungry: "Brannoc. Brannoc? Somebody for you.", ruthless: "I know that sort of tired. Not from hammering, though.", kind: "You've a nice way of standing about. Most people get in the light." },
     "smith-tobin": { shaken: "You can hold the cat. It helps. It doesn't like it but it helps.", hollow: "Are you all right? You were looking at the fire like it was a long way off.", cruel: "I'm not supposed to talk to people when I'm blowing.", hungry: "I've got to go and... coal.", ruthless: "Did you really? How many? No, don't. Did you really, though?", kind: "You can have a nail if you like. I've got a hundred and eleven." },
     "smith-ysolt": { shaken: "You're rattling, dear. Sit. It's only a stone, it won't mind.", hollow: "There's an echo on you. I'd get that seen to.", cruel: "I may be blind but I'm the one with the sharp things.", hungry: "No, I don't think so. Off you go.", ruthless: "That blade's been busy. It's gone sour at the edge.", kind: "You've a light step for somebody carrying so much." },
   });
@@ -559,15 +559,15 @@
     ],
     dawns: { smithTold: "smithToldDay", smithQuit: "smithQuitDay", smithDone: "smithDoneDay", smithSold: "smithSoldDay" },
     heard: [
-      { id: "smith-point", who: [["bellows", "Brannoc"], ["anvil", "Maren"]], if: "smithDoneDay", lines: [[0, "You're hitting it late."], [1, "I'm hitting it when I like."], [0, "Aye. ... Aye, you are."]] },
+      { id: "smith-point", who: [["bellows", "Brannoc"], ["anvil", "Nahia"]], if: "smithDoneDay", lines: [[0, "You're hitting it late."], [1, "I'm hitting it when I like."], [0, "Aye. ... Aye, you are."]] },
       { id: "smith-chair", who: [["chairNE", "Brannoc"], ["chairSE", "Tobin"]], if: "smithToldDay", lines: [[1, "Shall I put the fourth plate back?"], [0, "Leave it out."], [1, "She took the good sledge."], [0, "I know what she took. Eat."]] },
-      { id: "smith-plain", who: [["anvil", "Brannoc"], ["sledge", "Maren"]], if: "smithQuitDay", lines: [[1, "This is horrible iron."], [0, "It's honest."], [1, "It's horrible, though."], [0, "Oh, it's horrible. Hit it."]] },
+      { id: "smith-plain", who: [["anvil", "Brannoc"], ["sledge", "Nahia"]], if: "smithQuitDay", lines: [[1, "This is horrible iron."], [0, "It's honest."], [1, "It's horrible, though."], [0, "Oh, it's horrible. Hit it."]] },
       { id: "smith-gone", who: [NE, BR], if: "smithSold", lines: [[1, "It's going up, then."], [0, "It's going up."], [1, "They looked a decent pair of hands."], [0, "They were all decent hands, Brannoc."]] },
       { id: "smith-evening", who: [NE, BR], unless: ["smithSold"], lines: [[1, "Evening, Nerea."], [0, "Evening. Nobody's been?"], [1, "A fellow looked at it. I told him it pulled to the left."], [0, "You're a good man. You're a terrible shopkeeper."]] },
-      { id: "smith-yawn", who: [["anvil", "Brannoc"], ["sledge", "Maren"]], unless: OVER, set: "smithRing", lines: [[0, "You're slow today."], [1, "I'm not slow."], [0, "You're a hair slow. Didn't you sleep?"], [1, "Did you?"], [0, "... Turn it. Again."]] },
+      { id: "smith-yawn", who: [["anvil", "Brannoc"], ["sledge", "Nahia"]], unless: OVER, set: "smithRing", lines: [[0, "You're slow today."], [1, "I'm not slow."], [0, "You're a hair slow. Didn't you sleep?"], [1, "Did you?"], [0, "... Turn it. Again."]] },
       { id: "smith-twelve", who: [CO, TO], set: "smithWarm", lines: [[0, "Twelve."], [1, "I make it ten."], [0, "Then make it twice more. Here, boy, does this floor never get cold?"], [1, "I'm not to say."], [0, "Ha! Who told you not to say?"], [1, "Nobody. I just thought it."]] },
       { id: "smith-stairfoot", who: [WA, BR], set: "smithMarks", lines: [[0, "Two swords and an axe. Bottom step, same as ever."], [1, "Whose?"], [0, "Yours."], [1, "I know mine. Whose were they?"], [0, "You've the book, smith. I've only the cart."]] },
-      { id: "smith-soup", who: [["chairNW", "Ysolt"], ["chairSW", "Maren"]], unless: OVER, set: "smithRing", lines: [[0, "Your hands are warm, for somebody just out of bed."], [1, "I sat by the fire."], [0, "Which one, dear?"], [1, "... Pass the bread, Ysolt."]] },
+      { id: "smith-soup", who: [["chairNW", "Ysolt"], ["chairSW", "Nahia"]], unless: OVER, set: "smithRing", lines: [[0, "Your hands are warm, for somebody just out of bed."], [1, "I sat by the fire."], [0, "Which one, dear?"], [1, "... Pass the bread, Ysolt."]] },
       { id: "smith-nailed", who: [["chairSE", "Tobin"], ["chairNW", "Ysolt"]], lines: [[0, "Listen to this one. ... Is it good?"], [1, "It's a nail that wants to be a hook."], [0, "It is a hook."], [1, "Then it's got what it wanted. Eat up."]] },
       { id: "smith-crust", who: [["chairSE", "Tobin"], ["chairNE", "Brannoc"]], lines: [[0, "Why does he get the first bit? He's stone."], [1, "He was here before the bread was."], [0, "He never eats it, though. It's the cat eats it."], [1, "And has that cat ever been cold?"]] },
       { id: "smith-looking", who: [["wall0", "A climber"], ["wall2", "Another"]], lines: [[0, "They've all somebody's name rubbed out over them."], [1, "It's a second-hand shop. What did you expect?"], [0, "Luck, I suppose."]] },

@@ -4292,28 +4292,28 @@ box smithy timber 34220 7850 200080 35880 7990 200320 1660 140 240 0 0
 box smithy timber 34220 8770 200075 35880 8830 200325 1660 60 250 0 0
 box smithy timber 37220 7850 200080 38100 7990 200320 880 140 240 0 0
 box smithy timber 37220 8770 200075 38100 8830 200325 880 60 250 0 0
-box door-smithy-maren-b0 timber 33012 7865 200165 33188 9985 200235 176 2120 70 0 0
-box door-smithy-maren-b1 oak 33191 7865 200165 33368 9985 200235 177 2120 70 0 0
-box door-smithy-maren-b2 timber 33371 7865 200165 33547 9985 200235 176 2120 70 0 0
-box door-smithy-maren-b3 oak 33550 7865 200165 33726 9985 200235 176 2120 70 0 0
-box door-smithy-maren-b4 timber 33729 7865 200165 33906 9985 200235 177 2120 70 0 0
-box door-smithy-maren-b5 oak 33909 7865 200165 34085 9985 200235 176 2120 70 0 0
-box door-smithy-maren-l0a timber 33040 8130 200147 34060 8260 200165 1020 130 18 0 0
-box door-smithy-maren-s0a iron 33308 8175 200139 34080 8215 200147 772 40 8 0 0
-box door-smithy-maren-l0b timber 33040 8130 200235 34060 8260 200253 1020 130 18 0 0
-box door-smithy-maren-s0b iron 33308 8175 200253 34080 8215 200261 772 40 8 0 0
-box door-smithy-maren-l1a timber 33040 9580 200147 34060 9710 200165 1020 130 18 0 0
-box door-smithy-maren-s1a iron 33308 9625 200139 34080 9665 200147 772 40 8 0 0
-box door-smithy-maren-l1b timber 33040 9580 200235 34060 9710 200253 1020 130 18 0 0
-box door-smithy-maren-s1b iron 33308 9625 200253 34080 9665 200261 772 40 8 0 0
-box door-smithy-maren-pa iron 33095 8830 200155 33165 9010 200165 70 180 10 0 0
-box door-smithy-maren-ra brass 33085 8810 200125 33175 8830 200155 90 20 30 0 0
-box door-smithy-maren-ua brass 33085 8830 200130 33100 8900 200155 15 70 25 0 0
-box door-smithy-maren-va brass 33160 8830 200130 33175 8900 200155 15 70 25 0 0
-box door-smithy-maren-pb iron 33095 8830 200235 33165 9010 200245 70 180 10 0 0
-box door-smithy-maren-rb brass 33085 8810 200245 33175 8830 200275 90 20 30 0 0
-box door-smithy-maren-ub brass 33085 8830 200245 33100 8900 200270 15 70 25 0 0
-box door-smithy-maren-vb brass 33160 8830 200245 33175 8900 200270 15 70 25 0 0
+box door-smithy-nahia-b0 timber 33012 7865 200165 33188 9985 200235 176 2120 70 0 0
+box door-smithy-nahia-b1 oak 33191 7865 200165 33368 9985 200235 177 2120 70 0 0
+box door-smithy-nahia-b2 timber 33371 7865 200165 33547 9985 200235 176 2120 70 0 0
+box door-smithy-nahia-b3 oak 33550 7865 200165 33726 9985 200235 176 2120 70 0 0
+box door-smithy-nahia-b4 timber 33729 7865 200165 33906 9985 200235 177 2120 70 0 0
+box door-smithy-nahia-b5 oak 33909 7865 200165 34085 9985 200235 176 2120 70 0 0
+box door-smithy-nahia-l0a timber 33040 8130 200147 34060 8260 200165 1020 130 18 0 0
+box door-smithy-nahia-s0a iron 33308 8175 200139 34080 8215 200147 772 40 8 0 0
+box door-smithy-nahia-l0b timber 33040 8130 200235 34060 8260 200253 1020 130 18 0 0
+box door-smithy-nahia-s0b iron 33308 8175 200253 34080 8215 200261 772 40 8 0 0
+box door-smithy-nahia-l1a timber 33040 9580 200147 34060 9710 200165 1020 130 18 0 0
+box door-smithy-nahia-s1a iron 33308 9625 200139 34080 9665 200147 772 40 8 0 0
+box door-smithy-nahia-l1b timber 33040 9580 200235 34060 9710 200253 1020 130 18 0 0
+box door-smithy-nahia-s1b iron 33308 9625 200253 34080 9665 200261 772 40 8 0 0
+box door-smithy-nahia-pa iron 33095 8830 200155 33165 9010 200165 70 180 10 0 0
+box door-smithy-nahia-ra brass 33085 8810 200125 33175 8830 200155 90 20 30 0 0
+box door-smithy-nahia-ua brass 33085 8830 200130 33100 8900 200155 15 70 25 0 0
+box door-smithy-nahia-va brass 33160 8830 200130 33175 8900 200155 15 70 25 0 0
+box door-smithy-nahia-pb iron 33095 8830 200235 33165 9010 200245 70 180 10 0 0
+box door-smithy-nahia-rb brass 33085 8810 200245 33175 8830 200275 90 20 30 0 0
+box door-smithy-nahia-ub brass 33085 8830 200245 33100 8900 200270 15 70 25 0 0
+box door-smithy-nahia-vb brass 33160 8830 200245 33175 8900 200270 15 70 25 0 0
 box door-smithy-ysolt-b0 timber 36012 7865 200165 36188 9985 200235 176 2120 70 0 0
 box door-smithy-ysolt-b1 oak 36191 7865 200165 36368 9985 200235 177 2120 70 0 0
 box door-smithy-ysolt-b2 timber 36371 7865 200165 36547 9985 200235 176 2120 70 0 0
@@ -9971,8 +9971,8 @@ mech door-smithy-kitchen hinge door-smithy-kitchen-b0,door-smithy-kitchen-b1,doo
 use door-smithy-kitchen door door-smithy-kitchen
 mech door-smithy-brannoc hinge door-smithy-brannoc-b0,door-smithy-brannoc-b1,door-smithy-brannoc-b2,door-smithy-brannoc-b3,door-smithy-brannoc-b4,door-smithy-brannoc-b5,door-smithy-brannoc-l0a,door-smithy-brannoc-s0a,door-smithy-brannoc-l0b,door-smithy-brannoc-s0b,door-smithy-brannoc-l1a,door-smithy-brannoc-s1a,door-smithy-brannoc-l1b,door-smithy-brannoc-s1b,door-smithy-brannoc-pa,door-smithy-brannoc-ra,door-smithy-brannoc-ua,door-smithy-brannoc-va,door-smithy-brannoc-pb,door-smithy-brannoc-rb,door-smithy-brannoc-ub,door-smithy-brannoc-vb 35600 4350 205500 y 0 1700 0 - 0
 use door-smithy-brannoc door door-smithy-brannoc
-mech door-smithy-maren hinge door-smithy-maren-b0,door-smithy-maren-b1,door-smithy-maren-b2,door-smithy-maren-b3,door-smithy-maren-b4,door-smithy-maren-b5,door-smithy-maren-l0a,door-smithy-maren-s0a,door-smithy-maren-l0b,door-smithy-maren-s0b,door-smithy-maren-l1a,door-smithy-maren-s1a,door-smithy-maren-l1b,door-smithy-maren-s1b,door-smithy-maren-pa,door-smithy-maren-ra,door-smithy-maren-ua,door-smithy-maren-va,door-smithy-maren-pb,door-smithy-maren-rb,door-smithy-maren-ub,door-smithy-maren-vb 34100 7850 200200 y 0 -1700 0 - 0
-use door-smithy-maren door door-smithy-maren
+mech door-smithy-nahia hinge door-smithy-nahia-b0,door-smithy-nahia-b1,door-smithy-nahia-b2,door-smithy-nahia-b3,door-smithy-nahia-b4,door-smithy-nahia-b5,door-smithy-nahia-l0a,door-smithy-nahia-s0a,door-smithy-nahia-l0b,door-smithy-nahia-s0b,door-smithy-nahia-l1a,door-smithy-nahia-s1a,door-smithy-nahia-l1b,door-smithy-nahia-s1b,door-smithy-nahia-pa,door-smithy-nahia-ra,door-smithy-nahia-ua,door-smithy-nahia-va,door-smithy-nahia-pb,door-smithy-nahia-rb,door-smithy-nahia-ub,door-smithy-nahia-vb 34100 7850 200200 y 0 -1700 0 - 0
+use door-smithy-nahia door door-smithy-nahia
 mech door-smithy-ysolt hinge door-smithy-ysolt-b0,door-smithy-ysolt-b1,door-smithy-ysolt-b2,door-smithy-ysolt-b3,door-smithy-ysolt-b4,door-smithy-ysolt-b5,door-smithy-ysolt-l0a,door-smithy-ysolt-s0a,door-smithy-ysolt-l0b,door-smithy-ysolt-s0b,door-smithy-ysolt-l1a,door-smithy-ysolt-s1a,door-smithy-ysolt-l1b,door-smithy-ysolt-s1b,door-smithy-ysolt-pa,door-smithy-ysolt-ra,door-smithy-ysolt-ua,door-smithy-ysolt-va,door-smithy-ysolt-pb,door-smithy-ysolt-rb,door-smithy-ysolt-ub,door-smithy-ysolt-vb 37100 7850 200200 y 0 -1700 0 - 0
 use door-smithy-ysolt door door-smithy-ysolt
 mech door-smithy-master hinge door-smithy-master-b0,door-smithy-master-b1,door-smithy-master-b2,door-smithy-master-b3,door-smithy-master-b4,door-smithy-master-b5,door-smithy-master-l0a,door-smithy-master-s0a,door-smithy-master-l0b,door-smithy-master-s0b,door-smithy-master-l1a,door-smithy-master-s1a,door-smithy-master-l1b,door-smithy-master-s1b,door-smithy-master-pa,door-smithy-master-ra,door-smithy-master-ua,door-smithy-master-va,door-smithy-master-pb,door-smithy-master-rb,door-smithy-master-ub,door-smithy-master-vb 34300 7850 201660 y 0 1700 0 - 0
