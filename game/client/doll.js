@@ -240,7 +240,11 @@ window.Doll = (() => {
       // (the carried slots: into the first free one)
       if (to.kind === "carry") return one(`pocket 1 ${from.hand}`);
       if (to.kind === "away") return one(`put 1 ${from.hand} feet`);
-      if (to.kind === "hand" && to.hand !== from.hand) return one(held.both ? "grip 1 1" : "grip 1 2");
+      if (to.kind === "hand" && to.hand !== from.hand) {
+        // (gun stances: what fits one hand only goes to the other one)
+        if (!held.both && view.oneHanded && view.oneHanded(held.weapon) && !g.hands[to.hand].item) return one(`pass 1 ${to.hand}`);
+        return one(held.both ? "grip 1 1" : "grip 1 2");
+      }
       return null;
     }
     if (from.kind === "sheath" || from.kind === "back") {

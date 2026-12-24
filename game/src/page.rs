@@ -30,6 +30,8 @@ const FILES: [&str; 121] = [
     include_str!("../client/hud.js"),
     include_str!("../client/voxels.js"),
     include_str!("../client/creature.js"),
+    include_str!("../client/creature-motion.js"), // (before plans.js, which asks it for its creatures' poses)
+    include_str!("../client/plans.js"),
     include_str!("../client/groom.js"),
     include_str!("../client/outfit.js"),
     include_str!("../client/pry.js"),
@@ -95,7 +97,9 @@ const FILES: [&str; 121] = [
     include_str!("../client/belt.js"),
     include_str!("../client/bow.js"),
     include_str!("../client/throw.js"),
+    include_str!("../client/grips.js"),
     include_str!("../client/gun.js"),
+    include_str!("../client/handling.js"),
     include_str!("../client/lodged.js"),
     include_str!("../client/pain.js"),
     include_str!("../client/organs.js"),

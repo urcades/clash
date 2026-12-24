@@ -19,7 +19,7 @@
     own.window = win;
     (0, eval)(await unzip(window.BENCH.sides[key]))(win);
     if (own.Core && own.Core.load) await own.Core.load();
-    const { Bench, Render, Place, Sky, Voxels, Attack, Weapons, Mat, Paint } = win, B = Bench.make(data);
+    const { Bench, Render, Place, Sky, Voxels, Attack, Weapons, Mat, Paint, Camera } = win, B = Bench.make(data);
     void Paint;
     const r = Render.create(canvas);
     if (r.failed) throw new Error("this browser does not offer WebGL 2");
@@ -47,6 +47,23 @@
       for (const v of Weapons.model(row, B.mm, id)) Voxels.put(set, v.part, v.x, v.y, v.z, 0, 0, v.rgb);
       Render.setBody(r, ITEM, Voxels.exposed(set, null, null));
     };
+    // the hands on a gun (Grips), in place of the body's own
+    const foreBones = [0, 1].map(() => new Float32Array(16 * 32)), gripBones = [0, 1].map(() => new Float32Array(16 * 32));
+    const grips = (f, bodies) => {
+      if (!win.Grips || !win.Gun.hands) return;
+      win.Gun.hands(B.rig, f.bones, f.held.gun, itemBones, B.metre).forEach((h, k) => {
+        const id = ITEM + 1 + k, key = `${h.kind}|${h.side}|${h.size}`;
+        if (S[`grip${k}`] !== key) {
+          S[`grip${k}`] = key;
+          const set = Voxels.create();
+          for (const v of win.Grips.voxels(h.kind, h.side, h.size, [206, 170, 140], [212, 178, 148])) Voxels.put(set, 0, v.x, v.y, v.z, 0, 0, v.rgb);
+          Render.setBody(r, id, Voxels.exposed(set, null, null));
+        }
+        bodies.push({ id, bones: win.Grips.matrix(itemBones, h.at, B.metre, gripBones[k]), rest: zeros });
+        const own = new Set(bodies[0].hide || []); B.rig.parts.forEach((q, i) => { if (q.id.startsWith(`${h.side}-hand`) || q.id.startsWith(`${h.side}-fingers`)) own.add(i); });
+        for (const b of bodies) if (b.id === BODY || b.id === SUIT) b.hide = own;
+      });
+    };
     // clip i whole: its frames, and each one's figures as they are asked
     S.clip = (i) => {
       if (!S.kept.has(i)) { if (S.kept.size > 12) S.kept.delete(S.kept.keys().next().value); S.kept.set(i, { frames: Bench.record(B.clips[i]), figures: [] }); }
@@ -54,6 +71,10 @@
     };
     S.figure = (c, n) => c.figures[n] || (c.figures[n] = { ...S.inside(c.frames[n].bones, true), blade: S.through(c.frames[n].bones, c.frames[n].held).count });
     const itemBones = new Float32Array(16 * 32);
+    const heldAt = (f) => {
+      if (f.held.gun) { win.Gun.matrix(B.rig, f.bones, f.held.gun, B.metre, itemBones); return itemBones; }
+      return Attack.itemMatrix(B.rig, f.bones, f.held.row, B.metre, itemBones, f.held.hand);
+    };
     S.draw = (i, n, mark) => {
       const c = S.clip(i), f = c.frames[Math.min(n, c.frames.length - 1)], fig = S.figure(c, Math.min(n, c.frames.length - 1));
       const old = S.marked;
@@ -62,7 +83,27 @@
       const hips = 3, at = [f.bones[16 * hips + 12], Math.max(0.35, f.bones[16 * hips + 13] * 0.55 + 0.45), f.bones[16 * hips + 14]];
       const bodies = [{ id: BODY, bones: f.bones, rest: B.rest }];
       if (S.suit) bodies.push({ id: SUIT, bones: f.bones, rest: B.rest });
-      if (f.held) { item(f.held.id, f.held.row); bodies.push({ id: ITEM, bones: Attack.itemMatrix(B.rig, f.bones, f.held.row, B.metre, itemBones, f.held.hand), rest: zeros }); }
+      if (f.held) { item(f.held.id, f.held.row); bodies.push({ id: ITEM, bones: heldAt(f), rest: zeros }); if (f.held.gun) grips(f, bodies); }
+      if (cam.first) {
+        if (f.held && f.held.gun && win.Grips) for (const [k, sd] of [["right"], ["left"]].map((v, q) => [q, v[0]])) {
+          // (its own forearms, as main.js draws them so near)
+          const bone = B.rig.parts.findIndex((q) => q.id === `lower-${sd}-arm`), id = ITEM + 4 + k;
+          if (!S[`fore${k}`]) {
+            S[`fore${k}`] = true;
+            const set = Voxels.create();
+            for (const v of win.Grips.fine([...B.set.voxels.values()].filter((v) => v.part === bone).map((v) => ({ x: v.x, y: v.y, z: v.z, rgb: [208, 174, 144] })))) Voxels.put(set, 0, v.x, v.y, v.z, 0, 0, v.rgb);
+            Render.setBody(r, id, Voxels.exposed(set, null, null));
+          }
+          for (const b of bodies) if (b.id === BODY) b.hide = new Set([...(b.hide || []), bone]);
+          bodies.push({ id, bones: win.Grips.fineMatrix(f.bones, bone, B.metre, foreBones[k]), rest: zeros });
+        }
+        // (through its own eyes: the game's own camera and hidden parts)
+        const p = f.look ? f.look.pitch : 0, hide = Camera.hidden(B.rig.parts.map((q) => q.id), { firstPerson: true });
+        const e = Camera.firstPersonEye([0, win.Move.C.EYE, 0], p, 0, null);
+        for (const b of bodies) if (b.id === BODY || b.id === SUIT) { b.hide = new Set([...hide, ...(b.hide || [])]); b.clear = 1; }
+        Render.draw(r, { eye: e, view: Mat.lookAt(e, [e[0], e[1] + Math.sin(p), e[2] - Math.cos(p)], [0, 1, 0]), proj: Mat.perspective(Math.PI / 2, canvas.clientWidth / Math.max(1, canvas.clientHeight), 0.05, 100), bodies, clear: Camera.clear(null), light: Sky.at(10.5) });
+        return;
+      }
       const eye = [at[0] + Math.sin(cam.yaw + Math.PI) * Math.cos(cam.pitch) * cam.far, Math.max(0.05, at[1] + Math.sin(cam.pitch) * cam.far), at[2] + Math.cos(cam.yaw + Math.PI) * Math.cos(cam.pitch) * cam.far];
       Render.draw(r, { eye, view: Mat.lookAt(eye, at, [0, 1, 0]), proj: Mat.perspective(0.75, canvas.clientWidth / Math.max(1, canvas.clientHeight), 0.05, 100), bodies, light: Sky.at(10.5) });
       const say = pane.querySelector("span"), clear = !fig.count && !fig.blade;

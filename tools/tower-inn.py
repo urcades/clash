@@ -52,12 +52,45 @@ H = 2.15                                        # a door's height
 
 # the ground: flags in the taproom and kitchen, boards in the snug and stage
 box("stone", X0 + 0.05, 0, Z0 + 0.05, X1 - 0.05, G - 0.05, Z1)
-box("stone", X0 + 0.05, 0, Z1, KX1, G - 0.05, KZ1 - 0.05)
+CSTAIR = (-32.4, 209.22, -31.05, 212.5)          # the cellar stair's well
+for a in ((X0 + 0.05, Z1, CSTAIR[0], KZ1 - 0.05), (CSTAIR[2], Z1, KX1, KZ1 - 0.05), (CSTAIR[0], Z1, CSTAIR[2], CSTAIR[1]), (CSTAIR[0], CSTAIR[3], CSTAIR[2], KZ1 - 0.05)):
+    box("stone", a[0], 0, a[1], a[2], G - 0.05, a[3])
+
+
+def flags(x0, z0, x1, z1, holes=()):   # (house_kit.py's, cut round the cellar stair's well)
+    z = z0
+    row = 0
+    while z < z1 - 0.01:
+        e = min(z1, z + 0.62)
+        x = x0 - (0.45 if row % 2 else 0)
+        while x < x1 - 0.01:
+            f = x + R.uniform(0.7, 1.05)
+            a, b = max(x0, x), min(x1, f)
+            c = ((a + b) / 2, (z + e) / 2)
+            if b - a > 0.02 and not any(h[0] < c[0] < h[2] and h[1] < c[1] < h[3] for h in holes if h is not CSTAIR):
+                m, y = "flags" if R.random() < 0.8 else "stone", G - (0.005 if R.random() < 0.25 else 0)
+                if CSTAIR in holes and a < CSTAIR[2] and b > CSTAIR[0] and z < CSTAIR[3] and e > CSTAIR[1]:  # cut to the well's edge
+                    if z < CSTAIR[1]:
+                        box(m, a + 0.006, G - 0.05, z + 0.006, b - 0.006, y, CSTAIR[1])
+                    if e > CSTAIR[3]:
+                        box(m, a + 0.006, G - 0.05, CSTAIR[3], b - 0.006, y, e - 0.006)
+                    for p, q in ((a, CSTAIR[0]), (CSTAIR[2], b)):
+                        if q - p > 0.02:
+                            box(m, p + 0.006, G - 0.05, max(z, CSTAIR[1]) + 0.006, q - 0.006, y, min(e, CSTAIR[3]) - 0.006)
+                    x = f
+                    continue
+                box(m, a + 0.006, G - 0.05, z + 0.006, b - 0.006, y, e - 0.006)
+            x = f
+        z = e
+        row += 1
+    w = next((h for h in holes if h is CSTAIR), None)
+    for a in ([(x0, z0, x1, z1)] if w is None else [(x0, z0, w[0], z1), (w[2], z0, x1, z1), (w[0], z0, w[2], w[1]), (w[0], w[3], w[2], z1)]):
+        box("dark", a[0], G - 0.052, a[1], a[2], G - 0.012, a[3])
 
 
 SNUG = (-33.5, 203.9, -28.2, 207.2)
 flags(XA, ZA, XB, ZB, holes=[BASE])
-flags(XA, Z1, KX1, KZ)
+flags(XA, Z1, KX1, KZ, holes=[CSTAIR])
 
 STAIR1 = [(-32.4, 209.1, -31.05, 213.7), (-31.05, 209.66, -29.7, 213.7)]
 STAIR2 = [(-32.4, 209.66, -29.7, 213.7)]
@@ -892,10 +925,8 @@ chest(-28.0, G, 211.6, "w", 0.9)
 pegs(At(KX1 - 0.12, G, 211.7, "w"), 1.5, ["cloak", "bag", "hat", "cloak"])
 boots(-28.1, G, 212.35, "w")
 boots(-28.1, G, 212.7, "w")
-for i in range(3):                                              # under the stair: kegs, a crate, a broom
+for i in range(3):                                              # under the stair: kegs, a broom
     barrel(-30.75 + 0.62 * i, G, 213.3, 0.28, 0.72)
-box("boards", -32.3, G, 212.7, -31.6, G + 0.5, 213.3)
-box("timber", -32.32, G + 0.5, 212.68, -31.58, G + 0.54, 213.32)
 candle(-28.05, G + 0.5, 211.4)
 # (the kitchen, x -37.7 .. -32.8, z 207.8 .. 213.7): the range against the party wall
 box("brick", -37.4, G, Z1, -34.0, G + 0.72, 208.75)
@@ -1261,6 +1292,264 @@ candle(-36.3, F2 + 0.45, 211.95, True)
 box("linen", -35.5, F2 + 0.62, 212.95, -35.4, F2 + 0.82, 213.02)
 box("flesh", -35.485, F2 + 0.82, 212.95, -35.415, F2 + 0.89, 213.02)
 anchor("inn-loft", -34.8, F2, 210.5, 0)
+
+# ==== the cellar (2026-12-24) =========================================
+# Dug under the house (tools/tower-city.mjs clears the ground): a stair down
+# behind a door under the second flight, a front cellar of casks, the crews'
+# night room under the taproom, and the old drain they come in by. It draws
+# its own numbers, so the house above stays as it was.
+R.seed(1224)    # (house_kit.py's own, so its furniture draws from it too)
+CF, CC = -2.9, -0.35                # its floor and ceiling
+CX0, CX1, CZ0, CZ1 = -33.2, -19.0, 197.6, 207.3     # the night room, as dug
+
+
+def pave(x0, z0, x1, z1):
+    box("stone", x0, -3.0, z0, x1, CF - 0.04, z1)
+    z = z0
+    while z < z1 - 0.01:
+        e = min(z1, z + R.uniform(0.38, 0.6))
+        x = x0
+        while x < x1 - 0.01:
+            f = min(x1, x + R.uniform(0.5, 1.1))
+            if x1 - f < 0.2:
+                f = x1
+            box("stone" if R.random() < 0.12 else "setts", x + 0.006, CF - 0.05, z + 0.006, f - 0.006, CF - pick(0, 0, 0.008, 0.014), e - 0.006)
+            x = f
+        z = e
+
+
+def lining(along, at, s, a0, a1, holes=(), y1=CC):
+    """rubble courses proud of the dug face at `at`, toward s, missing the
+    openings [(a0, a1, height)]"""
+    def b(m, p0, p1, q0, q1, d):
+        if along == "x":
+            box(m, p0, q0, at, p1, q1, at + s * d)
+        else:
+            box(m, at, q0, p0, at + s * d, q1, p1)
+    n = 9
+    for i in range(n):
+        y, e = CF + (y1 - CF) * i / n, CF + (y1 - CF) * (i + 1) / n
+        a = a0
+        while a < a1 - 0.01:
+            f = min(a1, a + R.uniform(0.28, 0.75))
+            if a1 - f < 0.2:
+                f = a1
+            for h0, h1, top in holes:       # stop at an opening, start after it
+                if y < CF + top - 0.02:
+                    if a < h0 < f:
+                        f = h0
+                    if h0 - 0.001 <= a < h1:
+                        a, f = h1, max(h1 + 0.4, f)
+            f = min(f, a1)
+            if f - a > 0.03:
+                q = R.random()
+                b("brick" if q < 0.05 else "setts" if q < 0.17 else "stone", a + 0.005, f - 0.005, y + 0.005, e - 0.005, pick(0.035, 0.05, 0.05, 0.07))
+            a = f
+
+
+# the stair: fifteen steep risers under the second flight, behind a door
+STEPS = 15
+for k in range(1, STEPS + 1):
+    y, a = G + (CF - G) * k / STEPS, 209.22 + 0.22 * (k - 1)
+    box("stone", SX0, y - 0.3, a, SXM, y, a + 0.22 + (0.0 if k == STEPS else 0.02))
+    if k < STEPS:
+        box("timber", SX0, y + 0.86, a - 0.02, SX0 + 0.06, y + 1.1, a + 0.24)     # a handrail on the wall
+box("dark", SX0, -0.33, 209.2, SX0 + 0.004, 0.02, 212.5)
+yl, e = G + 12 * 0.175, 209.1 + 11 * 0.28
+for k in range(1, 12):                                                          # boarded in under the flight
+    a, b_, top = e - 0.28 * k, e - 0.28 * (k - 1), yl + (k - 1) * 0.175 - 0.12
+    box("boards" if k % 2 else "timber", SXM - 0.05, G - 0.05, a, SXM - 0.005, top, b_)
+box("boards", SXM - 0.05, G - 0.05, e, SXM - 0.005, yl - 0.2, 212.55)
+box("boards", SX0, G - 0.05, 212.5, SXM, yl - 0.2, 212.55)
+box("boards", SX0, G + H, 209.1, SXM, F1 - 0.48, 209.16)                          # over its door
+box("timber", SX0, G + H, 209.08, SXM, G + H + 0.1, 209.18)
+for a, b_ in ((SX0, SX0 + 0.1), (SXM - 0.1, SXM)):
+    box("timber", a, G - 0.05, 209.08, b_, G + H, 209.18)
+door("cellar", SX0 + 0.1, 209.13, "x", SXM - SX0 - 0.2, G, H - 0.02, "lo", 1)
+box("iron", SXM - 0.3, G + 1.18, 209.085, SXM - 0.2, G + 1.3, 209.095)            # a lock newer than the door
+lantern(-31.75, CC, 213.0, CF + 1.95)
+
+# the front cellar: what the house says it hasn't got
+pave(SX0, 212.5, -30.9, 213.6)
+pave(-30.9, 208.0, -28.0, 213.6)
+lining("x", 213.6, -1, SX0, -28.0)
+lining("z", SX0, 1, 212.5, 213.55)
+lining("z", -30.9, 1, 208.0, 212.45)
+lining("z", -28.0, -1, 208.05, 213.55)
+lining("x", 208.0, 1, -30.85, -28.05, [(-30.2, -28.9, 2.15)])
+box("setts", SX0, CC - 0.05, 212.55, -30.9, CC, 213.6)
+box("setts", -30.9, CC - 0.05, 208.0, -28.0, CC, 213.6)
+for z in (209.3, 210.7, 212.1):                                                   # ribs
+    box("stone", -30.85, CC - 0.17, z - 0.12, -28.05, CC - 0.05, z + 0.12)
+    for x, s in ((-30.85, 1), (-28.05, -1)):
+        box("stone", x, CC - 0.42, z - 0.12, x + s * 0.2, CC - 0.17, z + 0.12)
+        box("stone", x, CF, z - 0.14, x + s * 0.1, CC - 0.42, z + 0.14)
+t = At(-28.07, CF, 210.7, "w")                                                    # casks on a stillage
+for q in (0.12, 0.5):
+    t.box("timber", -2.1, 2.1, 0, 0.3, q, q + 0.1)
+for i, a in enumerate((-1.75, -1.15, -0.55, 0.05, 0.65, 1.25, 1.85)):
+    if i != 4:
+        cask(t, a, 0.3, 0.66, 0.26, 0.6)
+box("clay", t.p(0.65, 0.35)[0] - 0.12, CF + 0.3, t.p(0.65, 0.35)[1] - 0.12, t.p(0.65, 0.35)[0] + 0.12, CF + 0.55, t.p(0.65, 0.35)[1] + 0.12)
+for i in range(6):                                                                # hams and strings of onions off the ribs
+    z, x = pick(209.3, 210.7, 212.1), -30.55 + 0.02 * i
+    q = 208.5 + i * 0.75
+    box("iron", -30.72, CC - 0.3, q - 0.006, -30.71, CC - 0.05, q + 0.006)
+    if i % 2:
+        box(pick("flesh", "leather"), -30.8, CC - 0.68, q - 0.1, -30.64, CC - 0.3, q + 0.1)
+    else:
+        for j in range(4):
+            box("ochre", -30.77 + 0.02 * (j % 2), CC - 0.4 - j * 0.09, q - 0.05, -30.67 + 0.02 * (j % 2), CC - 0.31 - j * 0.09, q + 0.05)
+barrel(-28.45, CF, 213.15, 0.3, 0.85)
+barrel(-29.15, CF, 213.2, 0.28, 0.8)
+for j in range(3):                                                                # sacks
+    box("linen", -30.75 + j * 0.03, CF + j * 0.2, 211.0 + j * 0.05, -30.4 + j * 0.02, CF + 0.2 + j * 0.2, 211.7 - j * 0.04)
+box("iron", -28.33, CF + 1.78, 209.34, -28.07, CF + 1.81, 209.46)                  # a sconce by the way through
+candle(-28.25, CF + 1.81, 209.4, True)
+# the way through: an arch with a bolt on the wrong side
+pave(-30.2, 207.3, -28.9, 208.0)
+for x, s in ((-30.2, 1), (-28.9, -1)):
+    box("stone", x, CF, 207.3, x + s * 0.08, CC, 208.0)
+box("stone", -30.2, CF + 2.15, 207.3, -28.9, CC, 208.0)
+door("night", -30.12, 207.42, "x", 1.14, CF, 2.12, "lo", -1, stock="boards")
+
+# the night room
+pave(CX0, CZ0, CX1, CZ1)
+lining("x", CZ1, -1, CX0, CX1, [(-30.2, -28.9, 2.15)])
+lining("x", CZ0, 1, CX0, CX1, [(-24.6, -23.0, 2.15)])
+lining("z", CX0, 1, CZ0 + 0.07, CZ1 - 0.07)
+lining("z", CX1, -1, CZ0 + 0.07, CZ1 - 0.07)
+box("setts", CX0, CC - 0.05, CZ0, CX1, CC, CZ1)
+PX, PZ = (-30.35, -26.1, -21.85), (200.8, 204.1)
+for x in PX:
+    for z in PZ:
+        for r, y0, y1, m in ((0.36, CF, CF + 0.16, "stone"), (0.3, CF + 0.16, CF + 0.24, "trim"), (0.25, CF + 0.24, CF + 1.5, "stone"), (0.3, CF + 1.5, CF + 1.58, "trim"), (0.36, CF + 1.58, CF + 1.7, "trim")):
+            box(m, x - r, y0, z - r, x + r, y1, z + r)
+        for q in (0.55, 0.9, 1.25):                                               # courses, a chip out of some
+            box("dark", x - 0.252, CF + q, z - 0.252, x + 0.252, CF + q + 0.012, z + 0.252)
+
+
+def ribs(axis, at, c0, c1):
+    """a stepped arch springing at c0 and c1 along axis, on the line `at`"""
+    for d0, d1, drop in ((0, 0.4, 0.85), (0.4, 0.62, 0.62), (0.62, 0.95, 0.42), (0.95, 1.4, 0.28), (1.4, 99, 0.18)):
+        for a0, a1 in (((c0 + d0, min(c0 + d1, (c0 + c1) / 2)), (max(c1 - d1, (c0 + c1) / 2), c1 - d0)) if d0 < (c1 - c0) / 2 else ()):
+            if a1 - a0 < 0.02:
+                continue
+            for m, w, up in (("stone", 0.2, 0), ("setts", 0.13, -0.03)):
+                if axis == "x":
+                    box(m, a0, CC - drop + up, at - w, a1, CC - 0.05, at + w)
+                else:
+                    box(m, at - w, CC - drop + up, a0, at + w, CC - 0.05, a1)
+
+
+for z in PZ:
+    for a, b_ in zip((CX0,) + PX, PX + (CX1,)):
+        ribs("x", z, a, b_)
+for x in PX:
+    for a, b_ in zip((CZ0,) + PZ, PZ + (CZ1,)):
+        ribs("z", x, a, b_)
+
+# the card table under a lantern, what they sit on, what's on it
+T = (-24.0, 202.45)
+ty = table(T[0], CF, T[1], 1.5, 0.95, "x", laid=False)
+for x, z in ((-24.45, 201.6), (-23.55, 201.6), (-24.45, 203.3)):
+    stool(x, CF, z)
+box("boards", -23.8, CF, 203.08, -23.35, CF + 0.42, 203.52)                         # the fourth sits on a crate
+box("timber", -23.82, CF + 0.42, 203.06, -23.33, CF + 0.45, 203.54)
+for i in range(14):
+    x, z = T[0] + R.uniform(-0.55, 0.55), T[1] + R.uniform(-0.3, 0.3)
+    box("wax", x, ty, z, x + 0.05, ty + 0.0045 + 0.0004 * i, z + 0.075)
+for x, z in ((-24.5, 202.15), (-23.45, 202.2), (-24.4, 202.8)):
+    mug(x, ty, z)
+bottle(-23.9, ty, 202.35, "green")
+for i in range(9):
+    x, z = T[0] + 0.3 + R.uniform(-0.1, 0.1), T[1] + 0.28 + R.uniform(-0.06, 0.06)
+    box(pick("gold", "brass", "pewter"), x, ty, z, x + 0.018, ty + 0.005 + 0.001 * i, z + 0.018)
+lantern(T[0], CC - 0.05, T[1], CF + 1.98)
+
+# the stash: crates to the ceiling along the west, each with its chalk
+for x, z, w, h, y in ((-32.65, 198.2, 0.42, 0.75, 0), (-32.65, 198.2, 0.38, 0.6, 0.75), (-32.6, 199.15, 0.42, 0.7, 0), (-32.68, 199.1, 0.34, 0.55, 0.7),
+                      (-31.7, 198.15, 0.4, 0.6, 0), (-32.65, 200.1, 0.42, 0.85, 0), (-32.68, 203.2, 0.4, 0.8, 0), (-32.65, 204.1, 0.42, 0.65, 0), (-32.7, 204.05, 0.35, 0.55, 0.65),
+                      (-32.6, 205.1, 0.42, 0.8, 0), (-31.75, 198.2, 0.3, 0.5, 0.6)):
+    box("boards", x - w, CF + y, z - w, x + w, CF + y + h, z + w)
+    for q in (0.04, h - 0.1):
+        box("timber", x - w - 0.015, CF + y + q, z - w - 0.015, x + w + 0.015, CF + y + q + 0.07, z + w + 0.015)
+    for j in range(R.randrange(2, 6)):                                            # tallies
+        box("wax", x + w + 0.015, CF + y + h * 0.45, z - 0.2 + j * 0.06, x + w + 0.02, CF + y + h * 0.45 + 0.14, z - 0.185 + j * 0.06)
+box("green", -33.1, CF + 1.36, 197.75, -32.2, CF + 1.39, 199.5)                      # a tarp thrown over
+box("green", -32.24, CF + 0.95, 197.75, -32.2, CF + 1.37, 199.45)
+# the open one, straw and small things: what the ring is in
+ox, oz = -32.0, 201.6
+box("boards", ox - 0.42, CF, oz - 0.36, ox + 0.42, CF + 0.5, oz + 0.36)
+for a0, a1, b0, b1 in ((-0.42, 0.42, -0.36, -0.32), (-0.42, 0.42, 0.32, 0.36), (-0.42, -0.38, -0.36, 0.36), (0.38, 0.42, -0.36, 0.36)):
+    box("timber", ox + a0, CF + 0.5, oz + b0, ox + a1, CF + 0.62, oz + b1)
+box("straw", ox - 0.38, CF + 0.5, oz - 0.32, ox + 0.38, CF + 0.54, oz + 0.32)
+for i in range(26):
+    x, z = ox + R.uniform(-0.3, 0.3), oz + R.uniform(-0.25, 0.25)
+    m = pick("straw", "straw", "brass", "gold", "pewter", "leather", "iron")
+    box(m, x, CF + 0.54, z, x + (0.12 if m == "straw" else 0.035), CF + 0.55 + 0.02 * R.random(), z + 0.03)
+t = At(ox - 0.75, CF, oz + 0.05, "e")                                               # its lid against the wall
+t.box("boards", -0.42, 0.42, 0, 0.74, 0, 0.03)
+# boots along the south wall, in pairs, chalked with a number: nobody's now
+box("timber", -27.9, CF, 206.88, -21.4, CF + 0.12, 207.22)
+for i in range(11):
+    boots(-27.6 + i * 0.58, CF + 0.12, 207.05, "s")
+    for j in range(1 + i % 4):
+        box("wax", -27.7 + i * 0.58 + j * 0.05, CF + 0.62, 207.225, -27.688 + i * 0.58 + j * 0.05, CF + 0.78, 207.235)
+# coils of rope, hooks and lines for going up
+for i, (x, r) in enumerate(((-20.0, 0.26), (-20.65, 0.22))):
+    for j in range(4):
+        q = r - 0.01 * (j % 2)
+        rod("straw", x, CF + j * 0.07, 198.2, CF + j * 0.07 + 0.06, q)
+    rod("dark", x, CF + 0.28, 198.2, CF + 0.285, r * 0.45)
+t = At(CX1 - 0.07, CF, 200.8, "w")
+t.box("timber", -1.3, 1.3, 1.55, 1.65, 0, 0.04)
+for i in range(6):
+    a = -1.1 + i * 0.44
+    t.box("iron", a - 0.012, a + 0.012, 0.75 + 0.1 * (i % 3), 1.6, 0.05, 0.075)
+    t.box("iron", a - 0.012, a + 0.1, 0.75 + 0.1 * (i % 3), 0.78 + 0.1 * (i % 3), 0.05, 0.075)
+    if i % 2:
+        t.box("straw", a + 0.06, a + 0.16, 0.9, 1.58, 0.04, 0.1)
+# the reckoning: a barrel for a desk, the book of who owes
+barrel(-20.1, CF, 205.4, 0.33, 0.92)
+book(-20.1, CF + 0.92, 205.4, open_=True)
+candle(-20.38, CF + 0.92, 205.3, True)
+stool(-20.1, CF, 206.15)
+# bedrolls on straw in the north-west bay
+for i, x in enumerate((-29.1, -27.6)):
+    box("straw", x - 0.45, CF, 197.75, x + 0.45, CF + 0.1, 199.7)
+    box(pick("wine", "ochre"), x - 0.4, CF + 0.1, 198.1, x + 0.4, CF + 0.17, 199.6)
+    box("linen", x - 0.25, CF + 0.1, 197.8, x + 0.25, CF + 0.22, 198.08)
+candle(-28.35, CF, 198.0)
+# a brazier, for the damp, and a stool drawn up to it
+stool(-27.5, CF, 203.35)
+for sx in (-1, 1):
+    for sz in (-1, 1):
+        box("iron", -27.5 + sx * 0.18 - 0.015, CF, 202.45 + sz * 0.18 - 0.015, -27.5 + sx * 0.18 + 0.015, CF + 0.5, 202.45 + sz * 0.18 + 0.015)
+rod("iron", -27.5, CF + 0.42, 202.45, CF + 0.62, 0.27)
+rod("dark", -27.5, CF + 0.62, 202.45, CF + 0.63, 0.22)
+for i in range(9):
+    x, z = -27.5 + R.uniform(-0.15, 0.15), 202.45 + R.uniform(-0.15, 0.15)
+    box("lamp" if i % 3 else "dark", x - 0.03, CF + 0.62, z - 0.03, x + 0.03, CF + 0.66 + 0.01 * (i % 3), z + 0.03)
+light(-27.5, CF + 0.95, 202.45)
+
+# the drain: an arch, a grating leant open, the dark going round a corner
+for x0, z0, x1, z1 in ((-24.6, 195.1, -23.0, 197.6), (-23.0, 195.1, -17.6, 196.5)):
+    pave(x0, z0, x1, z1)
+box("dark", -24.05, CF, 195.8, -23.55, CF + 0.006, 197.6)                           # a wet run down the middle
+box("dark", -23.55, CF, 195.62, -17.6, CF + 0.006, 195.98)
+for x, s in ((-24.6, 1), (-23.0, -1)):
+    box("stone", x, CF, 197.5, x + s * 0.12, CF + 2.15, 197.75)
+box("stone", -24.8, CF + 2.1, 197.6, -22.8, CF + 2.3, 197.76)
+for i in range(7):                                                                # the grating, swung in on the wall
+    box("iron", -25.95 + i * 0.2, CF + 0.05, 197.72, -25.92 + i * 0.2, CF + 2.0, 197.75)
+for q in (0.15, 1.0, 1.85):
+    box("iron", -26.0, CF + q, 197.715, -24.68, CF + q + 0.05, 197.755)
+for i in range(6):                                                                # and one that doesn't swing, at the far end
+    box("iron", -17.7, CF, 195.2 + i * 0.22, -17.66, CF + 2.15, 195.23 + i * 0.22)
+box("dark", -17.63, CF, 195.1, -17.6, CF + 2.15, 196.5)
+candle(-22.0, CF, 196.35, True)
+anchor("inn-cellar", -29.4, CF, 209.0, YAW["s"])
 
 # ---- out
 MATERIALS = [  # name, matter kind, shader kind, r g b, jitter, density (tower-plan.py's lines)

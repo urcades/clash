@@ -475,7 +475,7 @@ pub fn caps(bodies: &[(BodyId, u16, u8, i64, u16, u16)]) -> String {
 /// voxel's record) with the body's place in `build::NAMED` where a
 /// snapshot has its body id. The parts' cells are in each part's own
 /// frame, as a snapshot's.
-pub fn lineup(index: u32, fills: &[crate::voxels::Fill; 16]) -> Vec<u8> {
+pub fn lineup(index: u32, fills: &[crate::voxels::Fill]) -> Vec<u8> {
     let count = fills.iter().map(Vec::len).sum();
     let mut out = header(4, index, count);
     for (part, fill) in fills.iter().enumerate() {
@@ -948,8 +948,11 @@ fn parse_paint(line: &str) -> Result<ClientMsg, String> {
 /// attacker, weapon, attack, variant, speed, charge, span.
 const STRIKE_HEAD: usize = 8;
 /// The most words one target can take: body, tag, a transform and a pose
-/// (a folded piece, bodies slice 1).
-const MAX_TARGET_WORDS: usize = 2 + 7 + POSE_INTS;
+/// (a folded piece, bodies slice 1; a creature's is the longest,
+/// `plan.rs`).
+const MAX_TARGET_WORDS: usize = 2 + 7 + MAX_POSE_INTS;
+/// The most integers any body's pose is.
+const MAX_POSE_INTS: usize = 8 + 3 * crate::rig::BONES;
 /// The most words the tails can take: the weapons tail, `w`, `m`, and
 /// `m` entries of at most eleven words (`<body> V <hand> <attack>
 /// <charge_pm>` and six velocity words, stage 3D-2); the wind tail (stage
@@ -973,7 +976,9 @@ const MAX_STRIKE_BYTES: usize =
 /// <POSE_INTS pose ints>` (an articulated body) or `<body> R <7 transform
 /// ints>` (a piece: position mm, quaternion × 10000, not zero), or (bodies,
 /// slice 1) `<body> F <7 transform ints> <POSE_INTS pose ints>` (a ragdoll
-/// piece moving, by its folded pose now), and then
+/// piece moving, by its folded pose now), or (creature lab, slice 2) `C`
+/// and `G`, as `A` and `F` with the pose of a creature that has its own
+/// parts (`pose::ints_of`: its eighth integer is its kind), and then
 /// optionally the weapons tail: `w <m>` and `m` (0..=`MAX_TARGETS`)
 /// entries, each `<body> C` (its weapon carried) or `<body> S <attack>
 /// <charge_pm>` (swinging that attack, charged that much; any `i32` here,
@@ -1121,7 +1126,12 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
             "A" => POSE_INTS,
             "R" => 7,
             "F" => 7 + POSE_INTS,
-            _ => return Err(format!("target tag {:?} is not A, R or F", clip(tag))),
+            "C" | "G" => {
+                let at = if *tag == "G" { 7 } else { 0 };
+                let kind = tail.get(at + 7).ok_or("a creature's pose names its kind")?;
+                at + crate::pose::ints_of(num(kind, "target's kind")?)
+            }
+            _ => return Err(format!("target tag {:?} is not A, R, F, C or G", clip(tag))),
         };
         if tail.len() < count {
             return Err(format!("target {body} needs {count} integers"));
@@ -1130,7 +1140,7 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
             .iter()
             .map(|w| num::<i64>(w, "target value"))
             .collect::<Result<Vec<_>, _>>()?;
-        let at = if *tag == "A" {
+        let at = if matches!(*tag, "A" | "C") {
             Placement::Posed(parse_pose(&ints)?)
         } else {
             let mut at = [0i32; 7];
@@ -1139,7 +1149,7 @@ fn parse_strike(line: &str) -> Result<(Request, Winds), String> {
                     .map_err(|_| format!("transform value {v} is out of range"))?;
             }
             check_rigid(&at)?;
-            if *tag == "F" {
+            if matches!(*tag, "F" | "G") {
                 Placement::Folded(at, parse_pose(&ints[7..])?)
             } else {
                 Placement::Rigid(at)
@@ -1501,6 +1511,9 @@ pub enum ClientMsg {
     /// checked: `grip <n>` the player's, `grip <body> <n>` either body's
     /// (stage 3E-5: the clone two-hands its weapon).
     Grip(BodyId, u8),
+    /// A body passes the item it holds in one hand to its other, this one
+    /// (0 left, 1 right): `pass <body> <0|1>`.
+    Pass(BodyId, u8),
     /// A testing aid: the sender's own eye (0 the left, 1 the right) goes
     /// on to its next state, seeing -> shut -> gone -> seeing.
     Eye(u8),
@@ -1626,8 +1639,9 @@ pub enum ClientMsg {
     Fire(crate::gun::Fire),
     /// Firearms, slice 1: a body starts (`reload <body> 0`), finishes
     /// (`reload <body> 1`) or stops (`reload <body> 2`) reloading its gun
-    /// (steps as `Wrap`'s).
-    Reload(BodyId, u8),
+    /// (steps as `Wrap`'s); with a gun in each hand, a last word says the
+    /// hand whose gun it is (0 the left, 1 the right).
+    Reload(BodyId, u8, Option<u8>),
     /// The bow, slice 3: a body starts (`pull`), finishes (`pull-done <x>
     /// <z>`: where it drops the arrow if no quiver takes it, mm) or stops
     /// (`pull-stop`) pulling an arrow out of itself (steps as `Wrap`'s).
@@ -1847,7 +1861,7 @@ pub const WRAP_STOP: u8 = 2;
 fn parse_corpse(line: &str) -> Result<ClientMsg, String> {
     const USAGE: &str = "a corpse line is `corpse <body>` and a pose";
     let words: Vec<&str> = line.split_whitespace().collect();
-    if words.len() != 2 + crate::pose::POSE_INTS {
+    if !(3..=2 + MAX_POSE_INTS).contains(&words.len()) {
         return Err(USAGE.into());
     }
     let body = fighter(words[1])?;
@@ -1861,7 +1875,7 @@ fn parse_corpse(line: &str) -> Result<ClientMsg, String> {
 fn parse_spawn(line: &str) -> Result<ClientMsg, String> {
     const USAGE: &str = "a spawn line is `spawn <x> <z> <yaw>` and a pose";
     let words: Vec<&str> = line.split_whitespace().collect();
-    if words.len() != 4 + crate::pose::POSE_INTS {
+    if !(5..=4 + MAX_POSE_INTS).contains(&words.len()) {
         return Err(USAGE.into());
     }
     let mut ints = Vec::with_capacity(words.len() - 1);
@@ -1986,10 +2000,10 @@ fn parse_sheathe(words: &[&str]) -> Result<ClientMsg, String> {
         _ => return Err(usage),
     };
     let hand = parse_hand(hand)?;
-    Ok(if verb == "stow" {
-        ClientMsg::Stow(body, hand)
-    } else {
-        ClientMsg::Draw(body, hand)
+    Ok(match verb {
+        "stow" => ClientMsg::Stow(body, hand),
+        "pass" => ClientMsg::Pass(body, hand),
+        _ => ClientMsg::Draw(body, hand),
     })
 }
 
@@ -2117,7 +2131,7 @@ fn parse_rest(line: &str) -> Result<ClientMsg, String> {
     // (bodies, slice 1) `rest <id> <at 7>`, or with a pose: `<n> <n ints>`,
     // n 0 or `POSE_INTS` (a ragdoll's folded pose)
     const SHAPE: &str = "a rest line is `rest <id>`, 7 integers, and maybe `<n>` and n pose integers";
-    let words: Vec<&str> = line.split_whitespace().take(11 + crate::pose::POSE_INTS).collect();
+    let words: Vec<&str> = line.split_whitespace().take(11 + MAX_POSE_INTS).collect();
     let [_, id, rest @ ..] = words.as_slice() else {
         return Err(SHAPE.into());
     };
@@ -2136,7 +2150,7 @@ fn parse_rest(line: &str) -> Result<ClientMsg, String> {
     }
     let pose = match tail {
         [] | ["0"] => None,
-        [n, ints @ ..] if *n == crate::pose::POSE_INTS.to_string() && ints.len() == crate::pose::POSE_INTS => {
+        [n, ints @ ..] if *n == ints.len().to_string() => {
             let ints = ints
                 .iter()
                 .map(|w| w.parse::<i64>().map_err(|_| format!("pose value {:?} is not an integer", clip(w))))
@@ -2269,13 +2283,19 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["loose", ..] => parse_loose(line),
         // (firearms, slice 1)
         ["fire", ..] => parse_fire(line),
-        ["reload", body, step] => Ok(ClientMsg::Reload(
+        ["reload", body, step, hand @ ..] if hand.len() < 2 => Ok(ClientMsg::Reload(
             fighter(body)?,
             match *step {
                 "0" => WRAP_START,
                 "1" => WRAP_DONE,
                 "2" => WRAP_STOP,
-                _ => return Err("a reload line is `reload <body> <0|1|2>`".into()),
+                _ => return Err("a reload line is `reload <body> <0|1|2> [hand]`".into()),
+            },
+            match hand.first() {
+                None => None,
+                Some(&"0") => Some(crate::bodies::LEFT),
+                Some(&"1") => Some(crate::bodies::RIGHT),
+                _ => return Err("a reload's hand is 0 (the left) or 1".into()),
             },
         )),
         ["land", ..] => parse_land(line),
@@ -2303,7 +2323,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
         ["fall", ..] => parse_fall(line),
         ["swap", ..] => parse_swap(&words),
         ["put", ..] => parse_put(&words),
-        ["stow" | "draw", ..] => parse_sheathe(&words),
+        ["stow" | "draw" | "pass", ..] => parse_sheathe(&words),
         ["guard", ..] => parse_guard(&words),
         ["spawn", ..] => parse_spawn(line),
         ["fighter"] => Ok(ClientMsg::Fighter),
@@ -2624,14 +2644,14 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
             fighter(body)?,
             parse_hand(hand)?,
             target.parse().map_err(|_| format!("{target:?} is not a body id"))?,
-            part.parse().ok().filter(|p: &crate::schema::PartIx| usize::from(*p) < crate::anatomy::PARTS.len()).ok_or("a part is 0 to 15")?,
+            part.parse().ok().filter(|p: &crate::schema::PartIx| crate::anatomy::origins()[usize::from(*p)].is_some()).ok_or("there is no such part")?,
         )),
         ["letgo", body, hand] => Ok(ClientMsg::LetGo(fighter(body)?, parse_hand(hand)?)),
         // (beasts, slice 4)
         ["latch", body, target, part] => Ok(ClientMsg::Latch(
             fighter(body)?,
             target.parse().map_err(|_| format!("{target:?} is not a body id"))?,
-            part.parse().ok().filter(|p: &crate::schema::PartIx| usize::from(*p) < crate::anatomy::PARTS.len()).ok_or("a part is 0 to 15")?,
+            part.parse().ok().filter(|p: &crate::schema::PartIx| crate::anatomy::origins()[usize::from(*p)].is_some()).ok_or("there is no such part")?,
         )),
         ["unlatch", body] => Ok(ClientMsg::Unlatch(fighter(body)?)),
         ["latch" | "unlatch", ..] => Err("a latch line is `latch <body> <target> <part>` or `unlatch <body>`".into()),
@@ -5084,7 +5104,8 @@ mod tests {
             winds.join(" ")
         );
         assert!(most.len() <= MAX_STRIKE_BYTES, "{} bytes", most.len());
-        assert_eq!(most.split(' ').count(), MAX_STRIKE_WORDS);
+        // (the room for a line is a creature's, whose poses are longer than a man's)
+        assert_eq!(most.split(' ').count(), MAX_STRIKE_WORDS - 8 * (MAX_POSE_INTS - crate::pose::POSE_INTS));
         let ClientMsg::Strike(req, w) = parse(&most).unwrap() else {
             panic!()
         };

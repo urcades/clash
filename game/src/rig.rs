@@ -22,7 +22,11 @@ use crate::pose::Pose;
 use crate::schema::PartIx;
 use crate::voxels::VOXEL_MM;
 
-pub const BONES: usize = 18;
+/// A man's bones.
+pub const MAN_BONES: usize = 18;
+/// The most bones a body may have (a creature's parts, `plan.rs`): a man's
+/// matrices past his own are zero.
+pub const BONES: usize = crate::creature_lab::MAX_PARTS;
 pub const DOFS: usize = 35;
 pub const LEFT_SHIN: usize = 16;
 pub const RIGHT_SHIN: usize = 17;
@@ -244,25 +248,52 @@ fn rotate_joint(m: &mut [f32; 16], key: &str, dofs: &[Dof], angles: &[i32]) {
     }
 }
 
+/// Where a pose's root puts the body frame.
+pub(crate) fn root(pose: &Pose) -> [f32; 16] {
+    let yaw = pose.yaw_mrad as f64 / 1000.0 + std::f64::consts::PI;
+    let (c, s) = (yaw.cos() as f32, yaw.sin() as f32);
+    let mut m = [0.0f32; 16];
+    (m[0], m[2], m[5], m[8], m[10], m[15]) = (c, -s, 1.0, s, c, 1.0);
+    m[12] = pose.pos_mm[0] as f32;
+    m[13] = (pose.pos_mm[1] as f64 + pose.lift_mm as f64) as f32;
+    m[14] = pose.pos_mm[2] as f32;
+    post_rotate(&mut m, Axis::X, pose.pitch_mrad as f64 / 1000.0);
+    post_rotate(&mut m, Axis::Z, pose.roll_mrad as f64 / 1000.0);
+    m
+}
+
+/// `m` moved to a joint `at` (mm) and turned there by x, y, z angles
+/// (centidegrees), in that order (a creature's part: `plan.rs`).
+pub(crate) fn hinge(m: &mut [f32; 16], at: [f64; 3], cdeg: [i16; 3]) {
+    post_translate(m, at);
+    for (axis, a) in [Axis::X, Axis::Y, Axis::Z].into_iter().zip(cdeg) {
+        post_rotate(m, axis, (f64::from(a) / 100.0).to_radians());
+    }
+}
+
 /// World matrices of every bone for `pose`, angles used as given (clamp
 /// first): column-major, mapping part-local millimetres (relative to the
 /// part's pivot) to world millimetres.
 pub fn matrices(pose: &Pose) -> [[f32; 16]; BONES] {
     // each bone's joint: (key, dofs, its angles)
-    let mut joint: [Option<(&str, &[Dof], &[i32])>; BONES] = [None; BONES];
+    let mut joint: [Option<(&str, &[Dof], &[i32])>; MAN_BONES] = [None; MAN_BONES];
     let mut n = 0;
     for (key, bone, dofs) in JOINTS {
         joint[bone] = Some((key, dofs, &pose.angles_cdeg[n..n + dofs.len()]));
         n += dofs.len();
     }
     let mut out = [[0.0f32; 16]; BONES];
-    let mut done = [false; BONES];
+    if let Some(plan) = crate::plan::of_kind(pose.plan) {
+        plan.bones(pose, &mut out);
+        return out;
+    }
+    let mut done = [false; MAN_BONES];
     fn visit(
         b: usize,
         pose: &Pose,
-        joint: &[Option<(&str, &[Dof], &[i32])>; BONES],
+        joint: &[Option<(&str, &[Dof], &[i32])>; MAN_BONES],
         out: &mut [[f32; 16]; BONES],
-        done: &mut [bool; BONES],
+        done: &mut [bool; MAN_BONES],
     ) {
         if done[b] {
             return;
@@ -273,18 +304,7 @@ pub fn matrices(pose: &Pose) -> [[f32; 16]; BONES] {
                 visit(p, pose, joint, out, done);
                 out[p]
             }
-            None => {
-                let yaw = pose.yaw_mrad as f64 / 1000.0 + std::f64::consts::PI;
-                let (c, s) = (yaw.cos() as f32, yaw.sin() as f32);
-                let mut m = [0.0f32; 16];
-                (m[0], m[2], m[5], m[8], m[10], m[15]) = (c, -s, 1.0, s, c, 1.0);
-                m[12] = pose.pos_mm[0] as f32;
-                m[13] = (pose.pos_mm[1] as f64 + pose.lift_mm as f64) as f32;
-                m[14] = pose.pos_mm[2] as f32;
-                post_rotate(&mut m, Axis::X, pose.pitch_mrad as f64 / 1000.0);
-                post_rotate(&mut m, Axis::Z, pose.roll_mrad as f64 / 1000.0);
-                m
-            }
+            None => root(pose),
         };
         let leg = match b {
             LEFT_SHIN => Some(LEFT_LEG),
@@ -310,7 +330,7 @@ pub fn matrices(pose: &Pose) -> [[f32; 16]; BONES] {
         }
         out[b] = m;
     }
-    for b in 0..BONES {
+    for b in 0..MAN_BONES {
         visit(b, pose, &joint, &mut out, &mut done);
     }
     out
@@ -364,7 +384,7 @@ pub fn bone_of(part: PartIx, local_y: i16) -> usize {
     match part {
         LEFT_LEG if (local_y as f64) < knee_cells(LEFT_LEG) => LEFT_SHIN,
         RIGHT_LEG if (local_y as f64) < knee_cells(RIGHT_LEG) => RIGHT_SHIN,
-        _ => part as usize,
+        _ => crate::plan::of_part(part).map_or(usize::from(part), |p| usize::from(part - p.first)),
     }
 }
 

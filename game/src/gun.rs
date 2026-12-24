@@ -698,8 +698,7 @@ pub const KIT_FIRST: ItemId = FIRST + (1 << 20);
 /// given: a dead body's gun lies where it fell). Returns the gun's id.
 pub fn arm(tx: &mut ArenaWrite<'_>, body: BodyId, weapon: &str, hand: u8) -> fold3::Result<ItemId> {
     let Some(g) = row(weapon) else { return refuse(format!("{weapon} is not a gun")) };
-    let last = tx.read().items.range(KIT_FIRST..crate::hurl::FIRST).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<Vec<_>>>()?.into_iter().max();
-    let gun = last.map_or(KIT_FIRST, |l| l + 1);
+    let gun = free_kit(tx)?;
     let n = ItemId::from(g.mag) + ItemId::from(g.spare);
     if gun + n >= crate::hurl::FIRST {
         return refuse("no ids left for a kit's gun".into());
@@ -733,9 +732,9 @@ pub fn top_up(tx: &mut ArenaWrite<'_>, gun: ItemId) -> fold3::Result<usize> {
     if g.battery {
         return Ok(0);
     }
+    let mut next = free_kit(tx)?;
     let r = tx.read();
     let have = rounds(&r, gun)?;
-    let mut next = next_kit(&r, KIT_FIRST)?;
     drop(r);
     let mut n = 0;
     for slot in g.mag..g.mag + g.spare {
@@ -797,6 +796,36 @@ pub fn held(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Option<(ItemId, 
         }
     }
     Ok(None)
+}
+
+/// The guns `body` holds, the right hand's first: one, or (two guns at
+/// once, 2026-12-24) a one-handed gun in each hand.
+pub fn both(tx: &ArenaWrite<'_>, body: BodyId) -> fold3::Result<Vec<(ItemId, u8, GunRow)>> {
+    let mut out: Vec<(ItemId, u8, GunRow)> = Vec::new();
+    for hand in [RIGHT, LEFT] {
+        if let Some(item) = tx.holds.get(&(body, hand))?
+            && let Some(it) = tx.items.get(&item)?
+            && let Some(g) = row(&it.weapon)
+            && !out.iter().any(|(i, ..)| *i == item)
+        {
+            out.push((item, hand, g));
+        }
+    }
+    Ok(out)
+}
+
+/// Of the guns `body` holds, the one in `hand`, else (none said, or no
+/// gun there) [`held`]'s.
+fn held_in(tx: &ArenaWrite<'_>, body: BodyId, hand: Option<u8>) -> fold3::Result<Option<(ItemId, u8, GunRow)>> {
+    let guns = both(tx, body)?;
+    Ok(guns.iter().find(|(_, h, _)| Some(*h) == hand).or(guns.first()).copied())
+}
+
+/// The `draws` row that times the shots of `body`'s left hand while the
+/// other holds a gun too, so that each fires at its own cycle: a key no
+/// body has. (A reload, a draw or a wind-up is the body's own row.)
+pub const fn left_key(body: BodyId) -> BodyId {
+    body | 1 << 31
 }
 
 fn round_slot(gun: ItemId, id: ItemId, at: &Place) -> Option<u8> {
@@ -954,10 +983,14 @@ pub(crate) fn fire_observed(
         return Err("a shot is from inside the room".into());
     }
     db.write(|tx| {
-        let Some((gun, hand, g)) = held(tx, f.body)? else {
+        // (two guns at once: the one the round is in)
+        let guns = both(tx, f.body)?;
+        let r = tx.read();
+        let within = r.items.get(&f.round)?.map(|i| i.at);
+        let Some(&(gun, hand, g)) = guns.iter().find(|(gun, ..)| matches!(within, Some(Place::Quiver { bow, .. }) if bow == *gun)).or(guns.first()) else {
             return refuse("not holding a gun".into());
         };
-        let r = tx.read();
+        let timed = if guns.len() > 1 && hand == LEFT { left_key(f.body) } else { f.body };
         if let Some(why) = unable(&r, f.body, hand, now_ms)? {
             return refuse(why);
         }
@@ -972,6 +1005,7 @@ pub(crate) fn fire_observed(
         if had.since_ms != 0 {
             return refuse("reloading".into());
         }
+        let had = if timed == f.body { had } else { r.draws.get(&timed)?.unwrap_or(Draw { since_ms: 0, ready_ms: 0 }) };
         if let Some(slot) = deadline {
             *slot = Some(had.ready_ms);
         }
@@ -1028,7 +1062,7 @@ pub(crate) fn fire_observed(
         tx.loosed.upsert(f.round, Loosed { by: f.body, at_ms: now_ms, speed_mm_s: total, from: f.from, vel })?;
         bodies::move_item(tx, f.round, Place::Flying { by: f.body })?;
         if shell_done {
-            tx.draws.upsert(f.body, Draw { since_ms: 0, ready_ms })?;
+            tx.draws.upsert(timed, Draw { since_ms: 0, ready_ms })?;
         }
         Ok(total)
     })
@@ -1037,10 +1071,11 @@ pub(crate) fn fire_observed(
 
 /// `body` begins to reload the gun it holds at `now_ms`: it is able, has
 /// spare rounds and room for them, and is not already drawing, winding up
-/// or reloading.
-pub fn reload_start(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
+/// or reloading. `which`: with a gun in each hand, the hand whose gun it
+/// is (the done and the stop name it again).
+pub fn reload_start(db: &Db<Arena>, body: BodyId, which: Option<u8>, now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
-        let Some((gun, hand, g)) = held(tx, body)? else {
+        let Some((gun, hand, g)) = held_in(tx, body, which)? else {
             return refuse("not holding a gun".into());
         };
         let r = tx.read();
@@ -1077,9 +1112,9 @@ const RELOAD_GRACE_MS: i64 = 250;
 /// its spare rounds, by slot, fill the gun's empty loaded slots. (Slice 3)
 /// A gun loaded a round at a time (`round_ms`, the revolver) takes a round
 /// for each `round_ms` gone, at least one.
-pub fn reload_done(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
+pub fn reload_done(db: &Db<Arena>, body: BodyId, which: Option<u8>, now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
-        let Some((gun, _, g)) = held(tx, body)? else {
+        let Some((gun, _, g)) = held_in(tx, body, which)? else {
             return refuse("not holding a gun".into());
         };
         let r = tx.read();
@@ -1133,9 +1168,9 @@ fn load(tx: &mut ArenaWrite<'_>, gun: ItemId, g: GunRow, most: usize) -> fold3::
 /// `body` stops reloading (a blow, a press, letting E go) at `now_ms`.
 /// Nothing to stop writes nothing. (Slice 3) A gun loaded a round at a
 /// time keeps the rounds it had in by then.
-pub fn reload_stop(db: &Db<Arena>, body: BodyId, now_ms: u64) -> Result<(), String> {
+pub fn reload_stop(db: &Db<Arena>, body: BodyId, which: Option<u8>, now_ms: u64) -> Result<(), String> {
     db.write(|tx| {
-        let Some((gun, _, g)) = held(tx, body)? else {
+        let Some((gun, _, g)) = held_in(tx, body, which)? else {
             return Ok(());
         };
         if let Some(d) = tx.read().draws.get(&body)?
@@ -1207,6 +1242,16 @@ pub fn rig_of(r: &ArenaRead<'_>, body: BodyId) -> fold3::Result<Vec<(u8, ItemId,
 }
 
 /// The first kit id past every committed one (and past `after`).
+/// [`next_kit`], past what this transaction has written too (each writes
+/// its ids in one run, so the first free is the end of them).
+fn free_kit(tx: &mut ArenaWrite<'_>) -> fold3::Result<ItemId> {
+    let mut id = next_kit(&tx.read(), KIT_FIRST)?;
+    while tx.items.get(&id)?.is_some() {
+        id += 1;
+    }
+    Ok(id)
+}
+
 fn next_kit(r: &ArenaRead<'_>, after: ItemId) -> fold3::Result<ItemId> {
     let last = r.items.range(KIT_FIRST..crate::hurl::FIRST).map(|row| row.map(|(k, _)| k)).collect::<fold3::Result<Vec<_>>>()?.into_iter().max();
     Ok(last.map_or(KIT_FIRST, |l| l + 1).max(after))
@@ -1221,8 +1266,8 @@ fn next_kit(r: &ArenaRead<'_>, after: ItemId) -> fold3::Result<ItemId> {
 /// the one that made the gun.
 pub fn stock_rig(tx: &mut ArenaWrite<'_>, body: BodyId, gun: &str, held: Option<ItemId>, n: u8) -> fold3::Result<()> {
     let Some(g) = row(gun) else { return Ok(()) };
+    let mut next = free_kit(tx)?;
     let r = tx.read();
-    let mut next = next_kit(&r, KIT_FIRST)?;
     let Some(mag) = mag_of(gun) else {
         // (the revolver, the shotgun: the gun's own spares made whole)
         if let Some(item) = held {
@@ -1300,21 +1345,33 @@ pub fn stock_rig(tx: &mut ArenaWrite<'_>, body: BodyId, gun: &str, held: Option<
 /// pouch a full magazine of its kind ([`RIG`]); a gun with no magazine
 /// has its spares made whole. Refused holding no gun.
 pub fn restock(tx: &mut ArenaWrite<'_>, body: BodyId) -> fold3::Result<()> {
-    let Some((gun, _, _)) = held(tx, body)? else {
+    if held(tx, body)?.is_none() {
         return refuse("hold a gun to take rounds for it".into());
-    };
-    let weapon = tx.items.get(&gun)?.map(|i| i.weapon).unwrap_or_default();
-    stock_rig(tx, body, &weapon, Some(gun), RIG)
+    }
+    stock_guns(tx, body, RIG)
+}
+
+/// [`stock_rig`] for each gun `body` holds. (The rig carries one kind of
+/// magazine: a second gun with a magazine has its own spares made whole.)
+fn stock_guns(tx: &mut ArenaWrite<'_>, body: BodyId, n: u8) -> fold3::Result<()> {
+    let mut fed = false;
+    for (gun, ..) in both(tx, body)? {
+        let weapon = tx.items.get(&gun)?.map(|i| i.weapon).unwrap_or_default();
+        let mag = mag_of(&weapon).is_some();
+        if fed && mag {
+            top_up(tx, gun)?;
+            continue;
+        }
+        fed |= mag;
+        stock_rig(tx, body, &weapon, Some(gun), n)?;
+    }
+    Ok(())
 }
 
 /// [`stock_rig`] for whatever gun `body` holds, [`RIG_START`] magazines,
 /// in a transaction of its own (the range's guns, as they are given).
 pub fn stock_held(db: &Db<Arena>, body: BodyId) -> fold3::Result<()> {
-    db.write(|tx| {
-        let Some((gun, _, _)) = held(tx, body)? else { return Ok(()) };
-        let weapon = tx.items.get(&gun)?.map(|i| i.weapon).unwrap_or_default();
-        stock_rig(tx, body, &weapon, Some(gun), RIG_START)
-    })
+    db.write(|tx| stock_guns(tx, body, RIG_START))
 }
 
 /// The fullest magazine for gun `gun` in `body`'s rig, with a round in

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "../client/test/load.mjs";
 
-export const FILES = ["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "overhead.js", "voxels.js", "net.js", "cut.js", "weapons.js", "pieces.js", "clone.js", "hands.js", "guard.js", "crouch.js", "ragdoll.js", "gun.js"];
+export const FILES = ["movement.js", "mat.js", "rig.js", "ik.js", "motion.js", "attack.js", "overhead.js", "voxels.js", "net.js", "cut.js", "weapons.js", "pieces.js", "clone.js", "hands.js", "guard.js", "crouch.js", "ragdoll.js", "bow.js", "camera.js", "grips.js", "gun.js", "handling.js"];
 export function bench(file) {
   load(FILES);
   vm.runInThisContext(fs.readFileSync(new URL("clips.js", import.meta.url), "utf8"), { filename: "clips.js" });

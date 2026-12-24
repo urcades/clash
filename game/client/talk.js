@@ -62,6 +62,9 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Sit, if you like. The stew's yesterday's and the ale's last month's, but the fire's tonight's.", when: [
+          ["pellGoneDay", "Sit. If you see Pell, he's wanted. That's all. He's not in trouble. You can tell him he's not in trouble."],
+          ["cellarHaskDay", "Sit. Mind the mud, there's been nine Wardens through my kitchen. I've lived thirty-one years over that cellar and I had to be shown it by a man with a lantern."],
+          ["ringTrueDay", "Sit by the window, if you like. It's free. She took the thick stockings and Marta's good knife, and she thanked me for the draught."],
           ["sevenNamedDay", "Sit where you like. There's a Vessaly by my window in broad day, eating my stew, and nobody's come for her. I keep going to the door to look."],
           ["sevenSoldDay", "What'll you have. ... No. No news. I've a room to strip, that's all, and I can't seem to get up the stair."],
           ["pageWennaDay", "Sit by the fire, love. The scholar's gone back where he came from. He left his ink. I've had worse left."],
@@ -158,12 +161,17 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "What'll it be? No, don't tell me. You've the look of someone who asks questions first.", when: [
+          ["cellarHaskDay", "What'll it be? I'm allowed to pour. I'm not allowed to leave town. Funny, I'd never wanted to before."],
+          ["ringJossDay", "What'll it be? First one's mine. I owe nobody anything this morning. It's a queer feeling. Like a stair that isn't there."],
+          ["ringStolenDay", "What'll it be? This? I walked into a door. It had a ring missing, the door, and it seemed to think I'd know."],
           ["sevenNamedDay", "What'll it be? She's paid Orrin's tab. The Vessaly girl. Walked up, asked what was owing, put it on the wood. I said I'd leave the name up. She said she'd want that too."],
           ["sevenSoldDay", "What'll it be? Somebody left a purse on the end of the bar for you. No name. I threw it in the canal, so don't ask me for it."],
           ["pageCorvinDay", "What'll it be? You'll want to be quick, they're reading it aloud at noon again."],
         ], choices: [
           { say: "What have you got?", to: "order" },
           { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
+          { say: "What do you keep in the cellar?", to: "cellar", if: "innCellar", unless: ["cellarSeen", "cellarHaskDay", "ringJoss"] },
+          { say: "I've been down in your cellar.", to: "seen", if: "cellarSeen", unless: ["cellarHask", "cellarHaskDay", "ringJoss"] },
           { say: "Whose tab is the longest?", to: "tab" },
           { say: "What's upstairs?", to: "up" },
           { say: "This place is bigger than it looks.", to: "big" },
@@ -180,7 +188,31 @@ window.Talk = (() => {
           { say: "Not tonight.", to: "hi" } ] },
         room: { say: "Three. First floor, far end of the passage. There's a warming pan if you ask the bed nicely.", choices: [ BYE ] },
         bunk: { say: "First floor, straight off the stairs. The upper ones creak, the lower ones get creaked at.", choices: [ BYE ] },
-        tab: { say: "Fellow named Orrin. Went up in the spring, owes for eleven suppers. I've not rubbed it out. You rub it out, that's you saying it.", choices: [
+        cellar: { say: "Wine. Onions. A smell. The lock's for the smell.", choices: [
+          { say: "Is there a key?", to: "key" },
+          BYE ] },
+        key: { say: "There's one on Wenna's ring, and she's never asked what it's for, and Odo counts it every night and he's never asked either. It's a very good house to work in.", choices: [ BYE ] },
+        seen: { say: "Keep your voice down. ... I borrowed, all right? To buy this place. Wenna's seventy-four, she's got nobody, I'd have it off her fair and she'd keep her chair by the fire. The people who lend that kind of money wanted a room for the nights. So they've a room for the nights. Then she wouldn't sell.", set: "jossDebt", choices: [
+          { say: "What would clear it?", to: "clear" },
+          { say: "Does she know?", to: "know" },
+          BYE ] },
+        know: { say: "She knows the floor's warm in one spot. She's put a stool on it.", choices: [
+          { say: "What would clear it?", to: "clear" },
+          BYE ] },
+        clear: { say: "Gold. One good piece. They don't mind whose, they've a buyer who'll take a name off a thing as easy as you'd wipe a glass. I had a look in their crates once, for an idea, and I didn't sleep.", choices: [
+          { say: "This is gold.", to: "gold", if: "ringHeld" },
+          BYE ] },
+        gold: { say: "Where did ... no. I know that ring. He'd turn it when he was adding up. Eleven suppers and he added it up right every time. ... It'd do it. It'd do the whole page. You're sure? Say you're sure, and don't say anything else.", when: [
+          ["ringStolen", "That's theirs already. You want me to pay them with their own ... Ha. No, they'd take it. They'd take it twice and laugh. And I know that ring. He'd turn it when he was adding up. You're sure? Say you're sure, and don't say anything else."],
+        ], choices: [
+          { say: "I'm sure.", to: "paid", set: "ringJoss", drop: "ringHeld" },
+          { say: "No. It's his wife's.", end: true } ] },
+        paid: { say: "They'll be out by morning. I'll scrub the floor down there myself. ... Go out by the kitchen, would you? She's in the window.", choices: [ BYE ] },
+        tab: { say: "Fellow named Orrin. Went up in the spring, owes for eleven suppers. I've not rubbed it out. You rub it out, that's you saying it.", when: [
+          ["ringTrueDay", "Orrin's. She said leave it, he'll want to argue about the ninth one. So it's two of them owing me now."],
+          ["ringAldisDay", "There isn't one, now. There's a name with nothing after it."],
+          ["ringJossDay", "Orrin's. I went to rub it out. I'd the cloth in my hand."],
+        ], choices: [
           { say: "Saying what?", to: "saying" },
           BYE ] },
         saying: { say: "You know what. Drink up.", choices: [ BYE ] },
@@ -202,6 +234,7 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Out. Unless you're carrying onions.", when: [
+          ["pellGoneDay", "Out. ... No, wait. You go up there, don't you? He's this high. He's got my second-best rope. Tell him it doesn't matter about the pots."],
           ["sevenSoldDay", "Out. ... I made the plate up last night. I'd the cloth over it before I remembered."],
           ["sevenNamedDay", "Out. Unless you're carrying onions. She came in here! By the front! She said it was better hot."],
         ], choices: [
@@ -223,12 +256,14 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Mind the third stair. It isn't loose. It just doesn't like being surprised.", when: [
+          ["cellarHaskDay", "Mind the third stair. A Warden didn't. Six keys and one I needn't count, they've taken the lock off it. I keep looking at the hook."],
           ["sevenSoldDay", "There's one key she doesn't count any more. I still do. Six hundred and four. Sorry."],
           ["sevenNamedDay", "Mind the third stair. She came down it last night with a candle, in shoes. In shoes. I lost count. I sat there and I'd lost count."],
           ["innKeysBack", "They were on the hook at dawn. I counted. Then I counted them again, for the pleasure of it."],
         ], choices: [
           { say: "You rang the bell in the gate.", to: "bell", if: "innBell", unless: "odoBell" },
-          { say: "Lend me the keys. Just tonight.", to: "lend", if: ["odoBell", "innSeventh"], unless: ["innKeys", "sevenSoldDay", "sevenNamedDay"] },
+          { say: "Lend me the keys. Just tonight.", to: "lend", if: ["odoBell", "innSeventh"], unless: ["innKeys", "innCellarKey", "sevenSoldDay", "sevenNamedDay"] },
+          { say: "Lend me the cellar key. Just tonight.", to: "lendCellar", if: ["odoBell", "innCellar"], unless: ["innKeys", "innCellarKey", "cellarQuiet", "cellarHask", "cellarHaskDay", "ringJoss"] },
           { say: "Anything left to eat?", to: "order" },
           { say: "I'd like to stay the night.", to: "stay", unless: "innRoom" },
           { say: "Quiet night?", to: "quiet" },
@@ -258,13 +293,18 @@ window.Talk = (() => {
           { say: "Did you ring it?", to: "rang" },
           BYE ] },
         rang: { say: "Once. Twice. You're meant to give it three. I stood there with the rope in my hand and I let go of the rope. And the word never came down again, for anyone, so you tell me what I stopped. I've been counting to three ever since. I go straight past it.", set: "odoBell", choices: [
-          { say: "Lend me the keys. Just tonight.", to: "lend", if: "innSeventh", unless: "innKeys" },
+          { say: "Lend me the keys. Just tonight.", to: "lend", if: "innSeventh", unless: ["innKeys", "innCellarKey"] },
+          { say: "Lend me the cellar key. Just tonight.", to: "lendCellar", if: "innCellar", unless: ["innKeys", "innCellarKey", "cellarQuiet", "cellarHask", "cellarHaskDay", "ringJoss"] },
           { say: "You did right.", to: "right", calm: 0.2 },
           BYE ] },
         right: { say: "That's kind. I'd like it to be a number.", choices: [ BYE ] },
         lend: { say: "She counts them at dawn. I count them at dawn. If there's one short at dawn I'll have to say why, and I'm no good at why. ... Till dawn. That one sticks. Lift, then turn.", choices: [
           { say: "Till dawn.", to: "lent", set: "innKeys", drop: "innKeysBack" },
           { say: "Keep them.", end: true } ] },
+        lendCellar: { say: "That one. I put it on the hook at night and in the morning it's warm. I've not said so to anyone. I'm saying it to you as a number: one key, warm, every morning. ... It's one door a night I can lie about. It'd be that one, then, and not another.", choices: [
+          { say: "That one. Till dawn.", to: "lentCellar", set: "innCellarKey", drop: "innKeysBack" },
+          { say: "Keep it.", end: true } ] },
+        lentCellar: { say: "Under the stairs, past the foot. Fifteen steps, and the last is short. If there's a light down there, it's before four. After four it's only a cellar.", choices: [ BYE ] },
         lent: { say: "If she's in, knock anyway. It's her door. It's the only thing that is.", choices: [ BYE ] },
       },
     },
@@ -272,13 +312,23 @@ window.Talk = (() => {
       name: "Pell, with the pots",
       start: "hi",
       nodes: {
-        hi: { say: "Are you a climber? You are. You've got the boots. How far up have you been?", choices: [
+        hi: { say: "Are you a climber? You are. You've got the boots. How far up have you been?", when: [
+          ["pellSpared", "They took me off it. I was on it, I was first on it, and somebody talked to somebody. Was it you? It was you. Don't talk to me, I've pots."],
+          ["cellarHaskDay", "They took my rope! For evidence! It's half a rope! What's half a rope evidence of?"],
+        ], choices: [
+          { say: "You know the people under the stairs.", to: "crews", if: "cellarSeen", unless: ["cellarHaskDay", "ringJossDay", "pellSpared"] },
           { say: "Not far yet.", to: "far" },
           { say: "Would you go?", to: "go" },
           BYE ] },
         far: { say: "It gets quiet past the second landing. That's, I mean, people say. It gets so quiet you hear your own teeth.", choices: [
           { say: "Which people?", to: "people" },
           BYE ] },
+        crews: { say: "I carry their lamps. A copper a lamp. They say I'm the best they've seen on a line, and I've been up past the second landing, and I came down, and they never told Marta. They'd take me. If somebody didn't come. ... Do you think somebody mightn't come?", set: "innPell", choices: [
+          { say: "Whose boots are those, along the wall?", to: "boots" },
+          { say: "You've a good job here.", to: "job" },
+          BYE ] },
+        boots: { say: "People who left them. ... I never thought how. You'd want your boots.", choices: [ BYE ] },
+        job: { say: "I wash the same cup every day. The same one. I've put a mark on it to be sure.", choices: [ BYE ] },
         people: { say: "Just people. I've pots to do.", set: ["innPell"], choices: [ BYE ] },
         go: { say: "Tomorrow, if she'd let me. I've a rope. I've half a rope. Don't tell Marta about the rope.", choices: [ BYE ] },
       },
@@ -324,8 +374,15 @@ window.Talk = (() => {
       name: "Aldis",
       start: "hi",
       nodes: {
-        hi: { say: "You're letting the draught at me. No, stay. You can see the Tower door from here, if you sit straight.", choices: [
-          { say: "Are you waiting for someone?", to: "wait" },
+        hi: { say: "You're letting the draught at me. No, stay. You can see the Tower door from here, if you sit straight.", when: [
+          ["ringJossDay", "Third seat along. The big man. It's on his right hand and he's left-handed, so he's always putting it down on the table for me to look at."],
+          ["ringAldisDay", "Sit down, there's room. I've moved. It turns out there's a fire in this house. Seven months, and nobody said."],
+          ["cellarHaskDay", "They carried boxes out, before it was light. One of them chinked. I asked the sergeant might I look, and he said I could apply."],
+        ], choices: [
+          { say: "I found this.", to: "ring", if: "ringHeld" },
+          { say: "Somebody saw him. After the ring came off.", to: "word", if: "orrinAlive", unless: ["ringHeld", "ringAldis", "ringJossDay", "ringAldisDay"] },
+          { say: "I put it there.", to: "sold", if: "ringJossDay" },
+          { say: "Are you waiting for someone?", to: "wait", unless: ["ringAldisDay", "ringJossDay"] },
           { say: "Do you stay here?", to: "stay" },
           BYE ] },
         wait: { say: "My husband. Orrin. He went up in the spring. They call me the widow, and I let them, it saves an argument.", choices: [
@@ -333,6 +390,21 @@ window.Talk = (() => {
           { say: "Joss still keeps his tab.", to: "tab" },
           BYE ] },
         alive: { say: "He'd a ring that never came off, not for soap, not for the healer. If he were dead, somebody would be selling it by now. I look at a great many hands.", set: ["innRing"], choices: [ BYE ] },
+        word: { say: "People do see him. A pilgrim saw him in a window. A boy saw him for a penny. I'm not hard, I pay the penny. But I'd want the ring, love. I'd know it in the dark.", choices: [ BYE ] },
+        sold: { say: "Then you've held it. It's lighter than you'd think, isn't it. ... No, I don't want you to get it back. I want you to go and sit somewhere else.", choices: [ BYE ] },
+        ring: { say: "... Yes. That's thin where he turned it. Give it here. Give it here, I'm not going to do anything. Where was it?", choices: [
+          { say: "In a crate, with other people's.", to: "crate" , set: "ringAldis", drop: "ringHeld" },
+          { say: "He took it off himself. He was alive when he did.", to: "alive2", if: "orrinAlive", set: ["ringAldis", "ringTrue"], drop: "ringHeld" },
+          { say: "I'd rather not say yet.", end: true } ] },
+        crate: { say: "With other people's. Well. ... You know what I thought, when you put it down? I thought, now I can move out of this draught. Isn't that a terrible thing. Leave me the lamp.", when: [
+          ["orrinAlive", "With other people's. ... You looked at the floor when you said that. No, don't. I've had seven months of people looking at the floor, I know what they've got down there. I'll take the one you've given me. Leave me the lamp."],
+        ], choices: [ BYE ] },
+        alive2: { say: "Himself. With soap? ... He'd have had to use oil. He'd have sat there an hour, swearing, and then he'd have asked what it would fetch and got more. For rope? He bought rope with it. He's still going up. The idiot. He's still going up, and he's got no supper.", choices: [
+          { say: "He said not to tell you.", to: "told" },
+          { say: "What will you do?", to: "do" } ] },
+        told: { say: "Of course he did. He knows what I'm like on stairs.", choices: [
+          { say: "What will you do?", to: "do" } ] },
+        do: { say: "I shall have the stew. Then I'll ask Wenna for a pair of thick stockings. I've sat in this window seven months looking at that door, and do you know, it's never once been locked.", choices: [ BYE ] },
         tab: { say: "Eleven suppers. I could pay it. I'd rather he did.", choices: [ BYE ] },
         stay: { say: "The fourth room. It has the window. I asked for the window.", choices: [ BYE ] },
       },
@@ -342,9 +414,12 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "I'm not on watch. If something's on fire, tell the man in the square. If it's a small fire, tell him slowly.", when: [
+          ["cellarHaskDay", "I'm on watch. I'm always on watch now, they've given me a sash. Nobody's sat down across from me since. I'd not noticed how much they used to."],
+          ["ringJossDay", "I'm not on watch. Somebody's left a very clean cellar under here. I went and stood in it. You could hold a christening."],
           ["pageCorvinDay", "I'm not on watch. If I were, I'd be outside the Vessalys' house, keeping people from throwing cabbages at it. Good arm, some of them."],
           ["sevenSoldDay", "I'm not on watch. A carriage came round to the yard before light, blinds down. Papers all in order. I looked at them a long time and they went on being in order."],
         ], choices: [
+          { say: "There are people in the cellar.", to: "tell", if: "cellarSeen", unless: ["cellarHask", "cellarHaskDay", "ringJoss"] },
           { say: "Is the town safe at night?", to: "night" },
           { say: "What do you make of this place?", to: "inn" },
           BYE ] },
@@ -352,6 +427,11 @@ window.Talk = (() => {
         inn: { say: "Good chair, good stew. Deep cellar, for a house that says it hasn't got one. But I sit up here, don't I, so what would I know.", choices: [
           { say: "What's in the cellar?", to: "cellar" },
           BYE ] },
+        tell: { say: "Are there. ... See, I sit on this stool so that I can say I never went down there. It's a good stool. If you tell me it as a thing you've seen, I have to get off it. I'd have to do it properly. Nine men and a cart. Joss would lose his keys, and whatever else they know down there goes out by the drain with them.", choices: [
+          { say: "I've seen it. Forty crates, and dead people's boots.", to: "told", set: "cellarHask", drop: ["innCellarKey", "cellarQuiet"] },
+          { say: "Then I've seen nothing.", to: "nothing" } ] },
+        told: { say: "Boots. ... No. No, nobody said boots. Before light, then. Don't be down there. And don't sit with me when it's done, it won't do you any good in here.", choices: [ BYE ] },
+        nothing: { say: "That makes two of us. Shove the salt over.", choices: [ BYE ] },
         cellar: { say: "Cellar? You've had enough. Or I have.", set: ["innCellar"], choices: [ BYE ] },
       },
     },
@@ -360,6 +440,9 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Give me a name that rhymes with stair. I've used up all the honest ones.", when: [
+          ["pellGoneDay", "I had to put a verse back. I've never had to put one back. I'd forgotten it was the funny one."],
+          ["ringTrueDay", "Verse forty has two people in it now, and it doesn't scan at all, and I'm not touching it. She stood there and beat the time for me. Then she got ahead, like always."],
+          ["ringAldisDay", "She asked me for verse forty out loud last night. Out loud, at the front. She was only a little ahead of me."],
           ["sevenNamedDay", "I took a verse out last night. The second one ever. She asked if she could have the tune anyway, so now it's just her walking down a stair, and no words. It's the best thing in the song."],
           ["sevenSoldDay", "I'd a verse for someone going up. I haven't got one for someone being fetched."],
         ], choices: [
@@ -371,7 +454,10 @@ window.Talk = (() => {
           { say: "Is Orrin in it?", to: "orrin", if: "innRing" },
           BYE ] },
         out: { say: "One. A boy. He asked me not to say, so don't you ask me who washes your cup.", set: ["innPell"], choices: [ BYE ] },
-        orrin: { say: "Verse forty. I sing it quiet when she's in the room. She taps the time with one finger. She's always a little ahead of me.", choices: [ BYE ] },
+        orrin: { say: "Verse forty. I sing it quiet when she's in the room. She taps the time with one finger. She's always a little ahead of me.", when: [
+          ["ringTrueDay", "He is. So's she. He's got a rope, and she's got his supper."],
+          ["ringAldisDay", "He is. I sing it at the front now. She asked."],
+        ], choices: [ BYE ] },
         when: { say: "After supper, till they stop throwing pennies, and then a bit more, for spite.", choices: [ BYE ] },
       },
     },
@@ -476,6 +562,7 @@ window.Talk = (() => {
       start: "hi",
       nodes: {
         hi: { say: "Thirty-one years back, by the date. It lies open where the scholar left it. A ruler marks the place.", choices: [
+          { say: "Look for Orrin's name.", to: "orrin", if: "innRing" },
           { say: "Look where the ruler is.", to: "gap" },
           { say: "Turn back a page.", to: "before" },
           { say: "Leave it.", end: true } ] },
@@ -483,6 +570,8 @@ window.Talk = (() => {
           ["sevenNamedDay", "The page is back. It has been pasted in along the stub, a little crooked, by someone who had never pasted anything."],
         ], choices: [
           { say: "Turn back a page.", to: "before" },
+          { say: "Leave it.", end: true } ] },
+        orrin: { say: "The new book's leaves are laid in at the back. This spring: 'Orrin and Aldis, the fourth, two nights.' Then 'Aldis, the fourth, one night.' That line has been written again under itself, every week, in the same words.", choices: [
           { say: "Leave it.", end: true } ] },
         before: { say: "Paydays. 'O. Tarn, ringer, ale and a bed.' Every month, a great looped O. After the gap the same O is in the wages, with the other word gone: 'O. Tarn, nights.'", set: "innBell", choices: [
           { say: "Look where the ruler is.", to: "gap" },
@@ -515,6 +604,151 @@ window.Talk = (() => {
         page: { say: "A page, cut dead straight. 'The seventh. Oriel Vessaly, and a daughter, nine days old. A year paid ahead, in rings. Called once by the bell: not gone. Called twice: not gone.' And under that, in Wenna's hand: 'The house on the steps says she went. We have agreed not to correct them.'", set: ["innPage", "sevenKnown"], choices: [
           { say: "Take it.", end: true, set: "pageHeld" },
           { say: "Put it back.", end: true } ] },
+      },
+    },
+    // (the cellar, 2026-12-24: the crews who go up the Tower for what the
+    // ones before them left, and have the night room under the inn)
+    "keeper-inn-rusk": {
+      name: "Rusk, who keeps the book",
+      start: "hi",
+      nodes: {
+        hi: { say: "You came down the stairs. People come up the drain, here. I've never had to think what to say to stairs.", when: [
+          ["ringJossDay", "I'm a customer. Look, I've got a bowl. Ask him, I'm paid up, he's paid up, everybody's paid up. It pinches a bit."],
+          ["ringStolenDay", "Something went out of a crate, and it didn't go out by the drain. I'm not asking. I put it on Joss's page. That's what a page is for."],
+          ["pellGoneDay", "Your boy's quick. He was past the third door before the rest had their gloves on. We've not seen him since, but that's what quick is."],
+          ["cellarQuietDay", "Stairs again. You've a tread like a bailiff. Sit, if you're sitting."],
+        ], choices: [
+          { say: "What is all this?", to: "what", unless: "ringJossDay" },
+          { say: "What does Joss owe you?", to: "owe", unless: "ringJossDay" },
+          { say: "I won't say anything.", to: "quiet", unless: ["cellarQuiet", "ringJoss", "cellarHask"], set: "cellarQuiet" },
+          { say: "About that one thing you owe me.", to: "favour", if: "cellarQuiet", unless: ["favourTaken", "ringJoss", "cellarHask"] },
+          { say: "Whose ring is that?", to: "whose", if: "ringJossDay" },
+          BYE ] },
+        what: { say: "It's what's lying about up there. A person stops needing a buckle, the buckle's still a buckle. We go up, we bring it down, there's a buyer in the Row who doesn't ask it for its name. It's honest. It's only not legal.", choices: [
+          { say: "And the boots?", to: "boots" },
+          BYE ] },
+        boots: { say: "Oh, the boots we don't sell. You couldn't sell those. ... I don't know. Somebody'd set them in pairs before I ever came, and you can't be the one who stops.", choices: [ BYE ] },
+        owe: { say: "Forty in gold, at the start. Now it's a room, every night, till he dies or he pays. He'd got it in his head he was going to own the place. I've a page for him. There's a lot of nights on it.", set: "jossDebt", choices: [ BYE ] },
+        quiet: { say: "No. You don't get to do me a kindness, I'd never sleep. You keep quiet, you're owed one thing. That's how it's done. One. Think what it is before you say it.", choices: [
+          { say: "I know what it is.", to: "favour" },
+          { say: "I'll think about it.", end: true } ] },
+        favour: { say: "Go on, then. One. And be quick, we're up at first light, and I've a new boy to put on the front of the rope. Him who washes the pots.", set: "pellRota", when: [
+          ["pellGoneDay", "Go on, then. One. Not a big one, we're a boy short."],
+        ], choices: [
+          { say: "A ring. A man's, plain, worn thin.", to: "ring", if: "innRing", unless: ["ringHeld", "ringStolen", "ringAldis"], set: ["ringHeld", "favourTaken"] },
+          { say: "Take the pot-boy off your rope.", to: "boy", unless: "pellGoneDay", set: ["pellSpared", "favourTaken"] },
+          { say: "I'm still thinking.", end: true } ] },
+        ring: { say: "Out of the straw. You've an eye, there's a chalice in there. ... Don't thank me. It came off a live man, if it helps. Ask Maren, she did the trade. I'd have given less.", choices: [ BYE ] },
+        boy: { say: "Him? He asked us! He's asked us every night since he could reach the latch. ... It's your one thing. You want to spend it on that. All right. He'll hate you, you know. I would have.", choices: [ BYE ] },
+        whose: { say: "Mine. That's the whole beauty of a ring.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-maren": {
+      name: "Maren, by the coals",
+      start: "hi",
+      nodes: {
+        hi: { say: "Don't mind the hand. The other two fingers are up on the fourth deck, keeping warm for all I know.", choices: [
+          { say: "Did you ever meet a man called Orrin up there?", to: "orrin", if: "innRing", unless: "orrinAlive" },
+          { say: "Tell me again about Orrin.", to: "orrin", if: "orrinAlive" },
+          { say: "Why do you go up?", to: "why" },
+          BYE ] },
+        why: { say: "You go up the first time for money. Then you're down here, and everything's so near your face.", choices: [ BYE ] },
+        orrin: { say: "The one with the ring. ... He wouldn't sell it. We'd line, and he'd none, and he sat across from me at the third door and said no, very nicely, for two days. Then he asked had I any lamp oil. It took him an hour to get it off. Forty fathom of line, and the lamp the oil came out of. That was midsummer.", choices: [
+          { say: "He was alive?", to: "alive", set: "orrinAlive" } ] },
+        alive: { say: "He was whistling. He went on up. I looked back, and there was the lamp, and then there was the turn of the stair.", choices: [
+          { say: "His wife's upstairs. Over your head.", to: "wife" },
+          BYE ] },
+        wife: { say: "I know. I hear her chair. He said to me, if anyone asks for me, I'm dead, because if I'm not she'll come up after me, and she's no good on stairs. ... So I've not said. I've sat under that chair since the leaves turned, not saying. You can have it. See how you like it.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-teck": {
+      name: "Teck, by the drain",
+      start: "hi",
+      nodes: {
+        hi: { say: "I'm the lookout. I look out. You came from behind, that isn't fair, that's not where out is.", when: [
+          ["pellGoneDay", "Have you seen Pell? He was meant to wait at the third door. I told him, you wait at the third door."],
+        ], choices: [
+          { say: "What do you look out for?", to: "for" },
+          { say: "Where does it go?", to: "where" },
+          BYE ] },
+        for: { say: "Wardens, mostly. There's one upstairs who knows. He sends down for the good candles, sometimes. I'm not to say which one.", choices: [ BYE ] },
+        where: { say: "Under the square, along by the canal, and there's a grating with a trick to it. You can hear the bridge go over. In the rain you can hear the whole town coming to see you.", choices: [ BYE ] },
+      },
+    },
+    "keeper-inn-crew": {
+      name: "One of the crews",
+      start: "hi",
+      nodes: {
+        hi: { say: "If Rusk hasn't thrown you out, sit. If he's about to, sit further off.", when: [
+          ["sevenSoldDay", "They paid us double to leave the yard lane empty, the night that carriage came. I took it. I didn't know it was for her. ... I'd have taken it."],
+        ], choices: [
+          { say: "How far up do you go?", to: "far" },
+          { say: "Is someone in the house at night? Upstairs?", to: "girl", if: "innSeventh", unless: ["sevenSoldDay", "sevenNamedDay", "pageCorvinDay"] },
+          BYE ] },
+        far: { say: "Till it's worth coming down. Some don't find it's worth coming down.", choices: [ BYE ] },
+        girl: { say: "The one on the back stair? We go by each other in the yard, some nights. She looks at the ground and we look at the ground. It's the politest thing I do all day.", choices: [ BYE ] },
+      },
+    },
+    "thing-crate": {
+      name: "An open crate",
+      start: "hi",
+      nodes: {
+        hi: { say: "Straw, and in the straw: buckles, a thimble, eleven odd earrings, a cup with a bishop on it, a child's whistle. Rings, on a loop of string, the way you'd keep keys.", when: [
+          ["cellarHaskDay", "Straw. There is a square of wax on the lid, with the Hall's seal in it, and under the seal, in a careful hand: 'Contents, various.'"],
+          ["ringJossDay", "Straw. They have even taken the string."],
+        ], choices: [
+          { say: "Look through the rings.", to: "rings", if: "innRing", unless: ["ringHeld", "ringAldis", "ringJoss", "cellarHaskDay"] },
+          { say: "Leave it.", end: true } ] },
+        rings: { say: "One is a man's, plain, thinner on the palm side than the back. Somebody has turned that ring a great deal. There is lamp oil in the scratches.", choices: [
+          { say: "Take it off the string.", end: true, set: ["ringHeld", "ringStolen"] },
+          { say: "Leave it.", end: true } ] },
+      },
+    },
+    "thing-crate-watched": {
+      name: "An open crate",
+      start: "hi",
+      nodes: {
+        hi: { say: "Straw, and small bright things in the straw. Behind you the cards have stopped going down. Nobody says anything. After a while you put your hands back in your pockets, and the cards start again.", choices: [
+          { say: "Leave it.", end: true } ] },
+      },
+    },
+    "thing-tally": {
+      name: "The reckoning",
+      start: "hi",
+      nodes: {
+        hi: { say: "Columns: what came down, who carried it, what it fetched. Down the side, a second column, much shorter: who didn't.", when: [
+          ["cellarHaskDay", "The Wardens have taken the book. There is a clean square on the barrel where it was."],
+          ["ringJossDay", "A new book. Nothing in it yet. Joss has written 'Onions' at the top of the first page."],
+        ], choices: [
+          { say: "Look for Joss.", to: "joss", unless: ["cellarHaskDay", "ringJossDay"] },
+          { say: "Look for Orrin.", to: "orrin", if: "innRing", unless: ["cellarHaskDay", "ringJossDay"] },
+          { say: "Leave it.", end: true } ] },
+        joss: { say: "'J., the bar. Forty, gold.' Then a stroke for every night since. Somebody has ruled them off in sevens. It goes over the page. It goes over the next page.", set: "jossDebt", when: [
+          ["ringStolenDay", "'J., the bar. Forty, gold.' Pages of strokes, in sevens. At the foot, fresh: 'And one ring. He says he never.'"],
+        ], choices: [
+          { say: "Look for Orrin.", to: "orrin", if: "innRing" },
+          { say: "Leave it.", end: true } ] },
+        orrin: { say: "He isn't in the short column. You go down it twice, to be sure. He is in the long one, once, midsummer: 'Ring, one. Forty fathom and a lamp. (M.)'", choices: [
+          { say: "Leave it.", end: true } ] },
+      },
+    },
+    "thing-boots": {
+      name: "Boots",
+      start: "hi",
+      nodes: {
+        hi: { say: "Eleven pairs, toes out, each with its strokes of chalk on the wall behind. They have been brushed.", when: [
+          ["cellarHaskDay", "Eleven pairs. The Wardens took the crates, the ledger, the lamps and the playing cards. They have left the boots exactly where they were."],
+          ["pellGoneDay", "Eleven pairs, toes out. There is room at the end of the board, and somebody has already chalked a stroke over it."],
+        ], choices: [
+          { say: "Leave them.", end: true } ] },
+      },
+    },
+    "thing-drain": {
+      name: "The grating",
+      start: "hi",
+      nodes: {
+        hi: { say: "Dark, and water going somewhere in it. One bar has been worn bright at the height of a hand. You can find the bright bar. You can't find the trick.", choices: [
+          { say: "Leave it.", end: true } ] },
       },
     },
     // (the Shooting Gallery, Ed 2026-12-20: the crews' night gun yard in

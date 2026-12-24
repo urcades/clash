@@ -13,7 +13,7 @@ window.Bench = (() => {
   const ME = 1;
 
   function make(data) {
-    const { Rig, Motion, Attack, Weapons, Voxels, Cut, Crouch, Hands, Guard, Overhead, Ragdoll, Pieces, Clone, Gun } = window;
+    const { Rig, Motion, Attack, Weapons, Voxels, Cut, Crouch, Hands, Guard, Overhead, Ragdoll, Pieces, Clone, Gun, Handling } = window;
     const mm = data.voxel_mm, metre = mm / 1000, arms = data.arms;
     const rig = Rig.build(data.anatomy, mm), skin = Rig.skin(rig, mm), rest = Rig.rest(rig);
     const set = Voxels.create();
@@ -56,6 +56,14 @@ window.Bench = (() => {
         } else if (o.guard) Attack.guard(rig, a, null, "right", undefined, o.guard, 1);
         else if (swing) Attack.apply(rig, a, swing, now, row, h ? h.hand : undefined, h ? h.grip : undefined);
         Rig.clamp(rig, a);
+        // (a gun: its own hold in place of the blade's, as main.js's gunPose)
+        let shown = null;
+        if (o.gun && !crumpled) {
+          shown = o.gun(rig, a, s, t);
+          Motion.floor(rig, s, a);
+          const root = Motion.root(s, a);
+          return { bones: Rig.matrices(rig, root, a), angles: a, root, held: h ? { ...item(h), gun: shown } : null, s, look: { pitch: s.aimPitch || 0 } };
+        }
         if (!crumpled && row) {
           const sw = swing || null, second = Hands.secondHand(sw ? sw.style : Attack.style(row, h.grip));
           if (second === "twoHands") Attack.twoHands(rig, a, row, two, now);
@@ -120,6 +128,49 @@ window.Bench = (() => {
     for (const [name, h] of HOLDS) for (const kind of ["light", "heavy"]) for (const [how, mv] of MOVES) stroke(name, `${kind}, ${how}`, h, kind, mv, 0);
     for (const [way, p] of [["up", 0.6], ["down", -0.6]]) for (const [name, h] of HOLDS) for (const how of [MOVES[0], MOVES[1]]) stroke(name, `light, ${how[0]}, looking ${way}`, h, "light", how[1], p);
 
+    // (the middle of a part from its joint, as main.js's partMid)
+    const middle = (part) => { const next = rig.parts.filter((p) => p.parent === part).map((p) => p.pivot)[0]; return next ? [0, next[1] / 2, 0] : [0, rig.parts[part] && rig.parts[part].id === "head" ? 0.08 : 0, 0]; };
+
+    // ---- guns ----
+    // Every gun as it is held: level, swept up and down, aimed, walking,
+    // and a one-handed one in either hand
+    const Guns = arms.guns || {}, SWEEP = (t) => 0.6 * Math.sin((t / 3) * 2 * Math.PI);
+    const gun = (group, name, id, hand, hands, seconds, o = {}) => {
+      const row = Guns[id], weapon = arms.weapons[id];
+      if (!row || !weapon) return;
+      add(group, name, seconds, () => run({
+        held: { id, grip: hands, hand }, state: { speed: o.speed || 0, crouch: o.crouch || 0 },
+        drive: (s, t) => { s.aimPitch = o.sweep ? SWEEP(t) : o.pitch || 0; s.look.pitch = s.aimPitch; },
+        gun: (rig, a, s, t) => {
+          o.t = 1000 * t;
+          const p = s.aimPitch, look = [0, Math.sin(p), -Math.cos(p)], aim = o.aim || 0;
+          const kind = Gun.kindOf(id, hands), g = Gun.pose(rig, a, look, hand, 0, 1, kind, id, metre, aim, o.reload && Handling ? Handling.reload(id, Math.min(1, o.t / o.reload), o.rounds || 0, hand, hands === 2 || o.free !== false) : null);
+          return { side: hand, look, barrel: g && g.barrel, cant: g && g.cant, kick: 0, weapon: id, kind, miss: g && [g.miss, g.support] };
+        },
+      }), { gun: true });
+    };
+    for (const id of Object.keys(Guns)) {
+      const two = Number(arms.weapons[id].hands) >= 2, hands = two || Guns[id].two_hand ? 2 : 1;
+      const label = id[0].toUpperCase() + id.slice(1).replace(/-/g, " ");
+      gun(label, "held", id, "right", hands, 3); gun(label, "looking up and down", id, "right", hands, 3, { sweep: true });
+      gun(label, "aimed", id, "right", hands, 3, { aim: 1, sweep: true });
+      gun(label, "walking", id, "right", hands, 2 * Motion.cycle(1.5) / 1.5, { speed: 1.5 }); gun(label, "crouched", id, "right", hands, 3, { crouch: 0.35, sweep: true });
+      if (hands === 1) { gun(label, "in the left hand", id, "left", 1, 3, { sweep: true }); gun(label, "in both hands", id, "right", 2, 3, { sweep: true }); }
+      const row = Guns[id], per = Number(row.round_ms) || 0, rounds = per ? 3 : 0, ms = per ? 3 * per : Number(row.reload_ms) || 2000;
+      gun(label, "reloading", id, "right", hands, ms / 1000, { reload: ms, rounds });
+      if (hands === 1) gun(label, "reloading in the left hand", id, "left", 1, ms / 1000, { reload: ms, rounds });
+    }
+
+    // ---- the hands at other work ----
+    const work = (group, name, seconds, pose, o = {}) => { if (Handling) add(group, name, seconds, () => run({ state: { crouch: o.crouch || 0, speed: o.speed || 0 }, gun: (rig, a, s, t) => { pose(a, t); return null; } })); };
+    const lob = (side, o = {}) => (a, t) => Handling.toss(rig, a, side, { pin: (t - 0.3) / 0.25, cock: (t - 0.55) / 0.2, swing: t < 1.2 ? null : (1000 * (t - 1.2)) / Handling.SWING_MS, ...o });
+    work("Throwing", "A grenade", 1.8, lob("right")); work("Throwing", "A grenade, left hand", 1.8, lob("left"));
+    work("Throwing", "A grenade, upward", 1.8, lob("right", { pitch: 0.7 })); work("Throwing", "A grenade, walking", 1.8, lob("right"), { speed: 1.5 }); work("Throwing", "A spear", 1.8, lob("right", { spear: true }));
+    for (const [id, name] of [["torso", "the chest"], ["hips", "the hips"], ["upper-left-arm", "the left arm"], ["lower-right-arm", "the right forearm"], ["upper-left-leg", "the left thigh"], ["lower-right-leg", "the right shin"], ["head", "the head"]]) {
+      const part = rig.parts.findIndex((p) => p.id === id), mid = middle(part);
+      if (part >= 0) work("Tending", `Wrapping ${name}`, 1.8, (a, t) => Handling.tend(rig, a, part, mid, [true, true], 1000 * t, "wrap", t / 1.8, Math.min(1, t / 0.2)), { crouch: 0.35 });
+    }
+
     // ---- on the ground ----
     const WAYS = ["forward", "back", "left", "right"], LYING = ["face down", "on the back", "on the left side", "on the right side"];
     const settled = (name, which, fall, state, seconds = 2) => add("On the ground", name, seconds, () => run({ settle: [which, fall], posture: () => which, state: { ...state } }));
@@ -166,7 +217,7 @@ window.Bench = (() => {
   // A clip from its start to its end: frames STEP apart.
   function record(clip) {
     const step = clip.make(), out = [];
-    for (let t = 0; t <= clip.seconds + 1e-9; t += STEP) { const f = step(t); out.push({ bones: Float32Array.from(f.bones), held: f.held, root: { ...f.root, pos: f.root.pos.slice() } }); }
+    for (let t = 0; t <= clip.seconds + 1e-9; t += STEP) { const f = step(t); out.push({ bones: Float32Array.from(f.bones), held: f.held && { ...f.held }, look: f.look, root: { ...f.root, pos: f.root.pos.slice() } }); }
     return out;
   }
 
@@ -250,9 +301,24 @@ window.Bench = (() => {
   function pierced(B) {
     const { rig, rigid, metre } = B, cells = rig.bones.map(() => new Set()), key = (x, y, z) => (x + 64) * 65536 + (y + 64) * 256 + z + 64;
     for (let i = 0; i < rigid.count; i++) cells[rigid.bone[i]].add(key(...[0, 1, 2].map((k) => Math.round(rigid.local[3 * i + k] / metre))));
+    const gunAt = (bones, item) => {
+      const m = new Float32Array(16);
+      window.Gun.matrix(rig, bones, item.gun, metre, m);
+      return window.Weapons.model(item.row, B.mm, item.id).map((c) => [0, 1, 2].map((r) => m[12 + r] + (m[r] * c.x + m[4 + r] * c.y + m[8 + r] * c.z) * metre));
+    };
     return (bones, item) => {
       const out = { count: 0, parts: {} };
       if (!item || !item.row || !item.row.length_mm) return out;
+      if (item.gun) {
+        // (a gun: its cells inside the trunk, the head or a leg)
+        const g = gunAt(bones, item);
+        for (const p of g) for (let b = 0; b < rig.bones.length; b++) {
+          if (!cells[b].size || /arm|hand|fingers/.test(rig.bones[b].id)) continue;
+          const o = 16 * b, d = [0, 1, 2].map((k) => p[k] - bones[o + 12 + k]);
+          if (cells[b].has(key(...[0, 1, 2].map((k) => Math.round((bones[o + 4 * k] * d[0] + bones[o + 4 * k + 1] * d[1] + bones[o + 4 * k + 2] * d[2]) / metre))))) { out.count++; out.parts[rig.bones[b].id] = (out.parts[rig.bones[b].id] || 0) + 1; break; }
+        }
+        return out;
+      }
       const l = window.Attack.blade(rig, bones, item.row, item.hand), n = Math.ceil(Math.hypot(...[0, 1, 2].map((k) => l.tip[k] - l.base[k])) / 0.01);
       for (let i = 0; i <= n; i++) {
         const p = [0, 1, 2].map((k) => l.base[k] + ((l.tip[k] - l.base[k]) * i) / n);

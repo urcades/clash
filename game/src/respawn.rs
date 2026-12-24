@@ -516,7 +516,7 @@ pub(crate) fn lay_corpse(tx: &mut ArenaWrite<'_>, body: BodyId, id: BodyId, froz
         }
         None => {}
     }
-    let mut count = [0u32; 16];
+    let mut count = [0u32; crate::plan::PART_IDS];
     for (k, row) in voxels {
         if let Some(n) = count.get_mut(k.part as usize) {
             *n += 1;

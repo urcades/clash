@@ -1014,7 +1014,7 @@ pub(crate) fn remake(
 pub(crate) fn rewrite_elements(
     tx: &mut ArenaWrite<'_>,
     body: BodyId,
-    fills: &[voxels::Fill; 16],
+    fills: &[voxels::Fill],
 ) -> fold3::Result<()> {
     let old: Vec<_> = tx
         .read()
@@ -1116,7 +1116,8 @@ fn fill_body(
         .range(lo..=hi)
         .collect::<fold3::Result<_>>()?;
     let doll = anatomy::body_of(fills);
-    let root = anatomy::part_ix(&doll.root).expect("the root is a part");
+    // (its trunk; a creature made from a file hangs from its own)
+    let root = crate::plan::of_kind(build.kind).map_or(anatomy::part_ix(&doll.root).expect("the root is a part"), |p| p.first);
     // (creatures, slice 2) its spawn Brain and Heart, for its `vitals`
     let mut organs = [0u32; 2];
     tx.bodies.upsert(
@@ -1126,14 +1127,15 @@ fn fill_body(
             root,
         },
     )?;
-    for (ix, (p, fill)) in PARTS.iter().zip(fills).enumerate() {
+    for (ix, fill) in fills.iter().enumerate() {
+        // (the paper doll is a man's: a creature's own parts are not on it)
+        let vessel = PARTS.get(ix).map(|p| &doll.vessels[p.id]);
         let ix = ix as PartIx;
-        let vessel = &doll.vessels[p.id];
-        for (side, to) in &vessel.ports {
+        for (side, to) in vessel.iter().flat_map(|v| &v.ports) {
             let neighbour = anatomy::part_ix(&to.vessel).expect("ports join parts");
             tx.ports.upsert((body, ix, side_index(*side)), neighbour)?;
         }
-        for (pos, e) in vessel.contains.iter().enumerate() {
+        for (pos, e) in vessel.iter().flat_map(|v| &v.contains).enumerate() {
             let row = ElementRow {
                 kind: e.kind.clone(),
                 ty: e.ty.clone().unwrap_or_default(),
@@ -1178,7 +1180,7 @@ fn fill_body(
     } else {
         crate::blood::none(tx, body)?;
     }
-    strike::write_signal(tx, body, [true; 16])
+    strike::write_signal(tx, body, vec![true; crate::plan::PART_IDS])
 }
 
 /// (Deathmatch, slice 2) [`remove_body`] keeping nothing: every row of
@@ -1321,6 +1323,9 @@ fn remove_body(
     // (and whatever it was doing with its hands: a draw, a wrap, a pull)
     if r.draws.get(&body)?.is_some() {
         tx.draws.remove(&body)?;
+    }
+    if r.draws.get(&crate::gun::left_key(body))?.is_some() {
+        tx.draws.remove(&crate::gun::left_key(body))?;
     }
     if r.wraps.get(&body)?.is_some() {
         tx.wraps.remove(&body)?;
