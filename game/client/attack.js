@@ -388,16 +388,103 @@ window.Attack = (() => {
   }
   SPANS_2H.heavy.cleave = { ...SPANS_2H.heavy.cleave, via: -1.4, viaWaist: [-35, -12], follow: 0.3 };
   SPANS_2H.heavy.chop = { ...SPANS_2H.heavy.chop, via: -1.4, viaWaist: [-35, -12], follow: 0.3 };
-  // the slam is the cleave driven on to the floor, and the low cuts the
-  // sweep and the backhand, as they are in one hand
-  ARM_KEYS_2H.slam = ARM_KEYS_2H.cleave;
-  const SLAM_WAIST_2H = [[-12.7, -4], [-5.4, 10], [4.6, 26]];
-  SPANS_2H.light.slam = { a: [-1, 1.1], w: [-1, 1], waist: SLAM_WAIST_2H };
-  SPANS_2H.heavy.slam = { a: [-1.1, 1.2], w: [-1, 1], waist: SLAM_WAIST_2H, via: -1.4, viaWaist: [-30, -12] };
+  // The slam and the low cuts, from a crouch: keys of their own, which take
+  // the blade's tip where the cleave, the sweep and the backhand turned down
+  // at the floor and the legs took it, from arms held out clear of the hips
+  // and the bent thighs (tools/swing-keys.mjs `retarget`; found from those
+  // three's keys).
+  Object.assign(ARM_KEYS_2H, {
+    slam: [
+      [100.1, -24.6, -19.8, 50.9, -9.4, -11.9],
+      [89.4, -28.9, -10.6, 31.1, -22.2, 0.3],
+      [70.9, -28.4, -4.2, 23.6, -32.7, 5.6],
+      [58.8, -28.9, 7.5, 23, -44, 13.5],
+      [67.2, -25.2, 28.4, 2.3, -44.5, -1.7],
+      [66.5, -24.2, 44.7, 1, -49, -11.7],
+    ],
+    "low-sweep": [
+      [92.7, -28, 39.8, 8, 0.3, -11.8],
+      [77, -26.3, 57.9, 11, -10.7, -1.9],
+      [67.3, -23.1, 36, 12.4, -35.4, -18],
+      [57.8, -26.8, 9.4, 7.1, -48.8, -17.3],
+      [53.1, -28.1, -8.1, -0.7, -50.4, -19.1],
+      [57.1, -25.5, -13.8, 14.7, -49.5, -14.1],
+    ],
+    "low-backhand": [
+      [65.5, -27.1, 30.3, 2.3, -42.7, -17.5],
+      [69.5, -28.8, 29.4, 7, -46.2, -9.2],
+      [59.2, -29, 13.6, 0.2, -50.9, 6.4],
+      [68.8, -28.6, 30.6, 1.5, -32.7, -16.3],
+      [73.8, -27.9, 57.9, 12.7, -17.4, -11.6],
+      [61.6, -27.3, 55, 11.6, -8, 2.9],
+    ],
+  });
+  const LOW_WAIST_2H = {
+    slam: [[-18.6, -10.3], [-3.7, -12.5], [6.5, 29]],
+    "low-sweep": [[-33.6, 1.7], [19.6, 8.9], [30.4, 17.3]],
+    "low-backhand": [[32.7, 15.8], [32.5, 13.8], [-33.8, 3]],
+  };
+  SPANS_2H.light.slam = { a: [-1, 1.1], w: [-1, 1], waist: LOW_WAIST_2H.slam };
+  SPANS_2H.heavy.slam = { a: [-1.1, 1.2], w: [-1, 1], waist: LOW_WAIST_2H.slam, via: -1.4, viaWaist: [-30, -12] };
   for (const [low, high] of [["low-sweep", "sweep"], ["low-backhand", "backhand"]]) {
-    ARM_KEYS_2H[low] = ARM_KEYS_2H[high];
-    for (const kind of ["light", "heavy"]) SPANS_2H[kind][low] = SPANS_2H[kind][high];
+    const waist = LOW_WAIST_2H[low], heavy = SPANS_2H.heavy[high];
+    SPANS_2H.light[low] = { ...SPANS_2H.light[high], waist };
+    SPANS_2H.heavy[low] = { ...heavy, waist, viaWaist: [heavy.viaWaist[0], waist[0][1]] };
   }
+  // Aimed down, the level keys turned at the shoulder run both arms into the
+  // chest, the hips and the thighs. Each swing has a second set for the
+  // lowest aim, the blade's tip on the same path from a body bent over it
+  // (`retarget`, at pitch -0.6), and is posed by the blend of the two as far
+  // down as it is aimed (`downOf`); aimed level or up by the first alone.
+  const DOWN_KEYS_2H = {
+    slash: [
+      [96.3, -29, 40.5, 2.1, -8.3, 3.6],
+      [96.5, -30.3, 16.2, 46.7, -30.9, -3.2],
+      [71.4, -28.7, 23, 36.9, -44.7, -6.5],
+      [70.4, -29.3, 22.6, 26.9, -42.3, -18.2],
+      [65.6, -27, 27, -2, -50.5, -18],
+      [75, -23.6, 45.4, 3.1, -48.6, -3.2],
+    ],
+    sweep: [
+      [90.6, -28.9, 36.5, 16.8, -12.3, 2],
+      [82.9, -26.9, 52.9, 7.9, 0, -18.7],
+      [85.6, -24.7, 32, 3, -20.6, -16.4],
+      [65.9, -28.3, 6, 12, -41.9, -18.8],
+      [62.3, -29.5, -6.6, 0.9, -50.2, -19],
+      [82.5, -27.1, 28.3, 1.3, -47.5, -13.7],
+    ],
+    backhand: [
+      [71.4, -28.9, 7, 1.2, -36.6, -7.5],
+      [71, -28.5, 16.7, 6.1, -36.5, -4.9],
+      [66.9, -29.3, -0.7, 1.5, -47.9, -17.8],
+      [71.1, -28.7, 20, 12, -34.2, -16.8],
+      [75.5, -25.7, 48, 13.4, -11.6, -18.8],
+      [78.5, -26.7, 58.5, 15.2, -9.9, -5.2],
+    ],
+    cleave: [
+      [81.7, -23.1, -31.1, 41, 1.6, -7.7],
+      [67.2, -27.9, -15.8, 39.5, -24.9, 2.6],
+      [58.5, -27.6, -13.3, 32.4, -35.4, -2.2],
+      [57, -29.8, -6.1, 28.1, -48.9, 8.3],
+      [63.7, -29, 22, 5.2, -48.9, 1.5],
+      [64, -28.4, 30.2, 1.5, -20.7, -18.9],
+    ],
+    chop: [
+      [57.2, 13.4, -49.8, 96.1, 14, 9.5],
+      [93.5, -23.7, -27.1, 61, 1.9, -10.7],
+      [92.9, -29, -33.3, 34.1, -34.8, -2.9],
+      [70.7, -27.3, -42, 25.8, -39.4, -8.2],
+      [58.5, -29, -37.5, 1.6, -49, -19.4],
+      [55.5, -23.9, -19.3, 25.9, -40.9, -18.6],
+    ],
+  };
+  const DOWN_WAIST_2H = {
+    slash: [[-33.9, -10.4], [6.8, 22.5], [34, 30]],
+    sweep: [[-33.9, 10.6], [17.1, 28.9], [33.5, 29]],
+    backhand: [[26.9, 29], [29.3, 28.9], [-34, 14.1]],
+    cleave: [[-4.3, -10.2], [-10.3, -9.6], [9.9, 29]],
+    chop: [[28.9, -13.5], [-22.7, -9.8], [-30.5, 29.1]],
+  };
   // The spear (style "spear": two hands, a pointed head; see `style`):
   // thrusts only. The right hand is the rear hand, a third of the way up
   // the shaft: the weapon's base (`blade`) is its palm, `length_mm` of
@@ -434,7 +521,7 @@ window.Attack = (() => {
   // blend about its middle by what is left (`strokeAimOf`). Found by
   // tools/swing-keys.mjs `spear-path`.
   const SPEAR_PATHS = {
-    low: { from: [-0.194, 0.944, -0.485], to: [0.036, 0.888, 0.371], pitch: 2.6, yaw: 0, waist: [[-35, -12], [16, 28.1]] },
+    low: { from: [-0.25, 1.094, -0.574], to: [-0.175, 0.839, 0.347], pitch: 2.6, yaw: 8.4, waist: [[-34, 11.3], [-5.8, 29]] },
     level: { from: [-0.221, 0.998, -0.473], to: [-0.138, 0.896, 0.373], pitch: 14, yaw: 5.4, waist: [[-35, -2.6], [-1.7, 28.1]] },
     high: { from: [-0.206, 0.894, -0.35], to: [-0.112, 1.017, 0.46], pitch: 28.4, yaw: 4.4, waist: [[-35, -15.9], [-6.5, 16.7]] },
   };
@@ -444,17 +531,17 @@ window.Attack = (() => {
   // `spearArm` starts its solve (blended as the paths are).
   const SPEAR_REF = {
     low: [
-      [-52.6, 22.1, -30.5, 15.9, 17, -6],
-      [-55, 14.2, -26.5, 34.5, 0.7, 8.1],
-      [-51.3, 4.5, -25.4, 42.3, -9.7, 17.5],
-      [-45.2, -4.5, -24.9, 46.2, -18, 19.9],
-      [-37, -13.1, -23.2, 47.3, -24.8, 20],
-      [-27.2, -19.9, -20.8, 47.5, -31.1, 13.6],
-      [-15.7, -23.6, -18.4, 46.9, -36.4, -2.8],
-      [-1.8, -25.9, -14, 43.5, -38.9, -19.9],
-      [14, -28.9, -4.2, 38.3, -42, -20],
-      [31.6, -28.9, 6.8, 31, -44.1, -20],
-      [50.5, -24.9, 17.9, 19.8, -44.3, -20],
+      [-60, 33.5, -31.5, 7.4, 50, 14.5],
+      [-60, 31, -34.9, 26.4, 34, 5.6],
+      [-60, 28.5, -30.8, 48.8, 13.3, 9.8],
+      [-55.6, 22.3, -28.9, 62.5, -3.7, 18.5],
+      [-43.4, 14.3, -29.8, 64.3, -16, 20],
+      [-30.1, 6, -29.4, 61.6, -25.7, 20],
+      [-20.2, -0.4, -27.7, 63.9, -37.7, 20],
+      [-9, -6.5, -24.9, 63.9, -48.6, 19.2],
+      [8.4, -12, -20.7, 50.1, -50, 12.9],
+      [26.5, -11.6, -21.4, 35.6, -50, -16.4],
+      [44.7, -13.4, -17, 19.9, -50, -20],
     ],
     level: [
       [-56.2, 29.7, -34.8, 26.1, 31.2, 2],
@@ -493,8 +580,8 @@ window.Attack = (() => {
     "jab-left": { yaw: 8, start: { light: 0.52, heavy: 0.45 }, full: 0.2, drop: 0 },
     "jab-right": { yaw: -8, start: { light: 0.52, heavy: 0.45 }, full: 0.2, drop: 0 },
     "draw-thrust": { start: { light: 0.3, heavy: 0.22 }, full: 0, drop: 0 },
-    "plunge": { start: { light: 0.49, heavy: 0.4 }, full: 0.3, drop: 0.45 },
-    "crouch-plunge": { family: "drive", start: { light: 0.45, heavy: 0.4 }, full: 0.3, drop: 0, aim: 0 },
+    "plunge": { start: { light: 0.49, heavy: 0.47 }, full: 0.3, drop: 0.45 },
+    "crouch-plunge": { family: "drive", start: { light: 0.48, heavy: 0.48 }, full: 0.3, drop: 0, aim: 0 },
   };
 
   // The finishing blow crouched (`crouch-plunge`, SPEAR_VARIANTS family
@@ -558,20 +645,20 @@ window.Attack = (() => {
   // its end. Found by tools/swing-keys.mjs `spear-drive` (the arm's miss
   // along it, the lead hand's hold, the point's end); its reference arm by
   // `spear-drive-refs`.
-  const SPEAR_DRIVE_PATHS = { drive: { from: [-0.061, 1.133, -0.509], to: [-0.027, 0.834, 0.296], pitch: -20.373, yaw: 2.431, waist: [[-34, 15.9], [23.2, 25.8]] } };
+  const SPEAR_DRIVE_PATHS = { drive: { from: [-0.266, 1.364, -0.759], to: [-0.228, 0.78, 0.101], pitch: -16.7, yaw: 2.7, waist: [[-32.2, 29], [-30.9, 29]] } };
   const SPEAR_DRIVE_REF = {
-    drive: [ // the palm and point miss at most 29 mm
-      [-60, 12.7, -41.3, 13.9, 20, -9.6],
-      [-60, 8.6, -39.3, 32, 3.8, -9.7],
-      [-60, 1.5, -35.8, 47, -11.8, 0.2],
-      [-56, -6.2, -33.5, 55.5, -24.1, 2.7],
-      [-48.6, -12.9, -31.3, 59.7, -33.9, -5],
-      [-37.5, -18, -27.6, 58.9, -40.1, -20],
-      [-26.9, -24.2, -20, 60.3, -49.6, -19.9],
-      [-8.4, -28.4, -7.6, 47.8, -50, -20],
-      [11, -27.8, 6, 34.2, -50, -20],
-      [29.6, -22.3, 18.3, 19.1, -50, -20],
-      [47.3, -12.1, 27.6, 1.2, -50, -20],
+    drive: [
+      [-60, 14.3, 2.1, 3.3, 50, 20],
+      [-60, 22.7, -3.5, 3.3, 50, 20],
+      [-60, 25.7, -12.6, 3.5, 50, 19.2],
+      [-60, 24.4, -18.1, 18.1, 36.8, 14.9],
+      [-60, 24.8, -15.9, 46.4, 10, 17],
+      [-55.8, 22.6, -17.3, 64.3, -12.2, 20],
+      [-41.3, 18, -21.9, 67, -28.7, 20],
+      [-27.4, 11.8, -25.5, 67.2, -43.9, 20],
+      [-9.9, 2.4, -27.6, 54.2, -50, 20],
+      [10.2, -8.3, -26.4, 31.2, -50, 20],
+      [31.3, -17.2, -28.1, 6.6, -50, -3.9],
     ],
   };
   // In one hand: held as the dagger's plunge holds the dagger, steeper, the
@@ -621,37 +708,37 @@ window.Attack = (() => {
   // weapon: `apply`).
   const SPEAR1_REACH = 0.75, SPEAR1_LENGTH = 1.2; // (the length ahead of the hand of a row without one: metres)
   const SPEAR1_PATHS = {
-    low: { from: [-0.156, 0.83, -0.24], to: [-0.101, 0.888, 0.421], pitch: 5.025, yaw: 4.793, waist: [[-30.2, -14], [26.4, 22.1]] },
-    level: { from: [-0.129, 0.846, -0.169], to: [-0.089, 1.02, 0.448], pitch: 15.732, yaw: 3.754, waist: [[-29.2, -13.2], [14, 4.8]] },
+    low: { from: [-0.45, 0.845, -0.25], to: [-0.25, 0.871, 0.43], pitch: 5.6, yaw: 14, waist: [[-34, -14], [30, 20]] },
+    level: { from: [-0.506, 0.845, -0.087], to: [-0.312, 0.993, 0.506], pitch: 16.9, yaw: 18.3, waist: [[-34, -8.1], [31.4, 12.1]] },
     high: { from: [-0.239, 0.841, 0.005], to: [-0.159, 1.179, 0.516], pitch: 33.171, yaw: 8.942, waist: [[-26.2, -13.5], [-2.7, 8]] },
   };
   // The arm along each path, as SPEAR_REF (tools/swing-keys.mjs `spear1-refs`).
   const SPEAR1_REF = {
-    "low": [ // the palm and point miss at most 5 mm
-      [-25.5, -3.4, -35.2, 2.1, -4.9, 6],
-      [-20.3, -8.8, -28.7, 4.6, -10.3, 11.2],
-      [-14.5, -13, -23, 7.2, -15.5, 11.8],
-      [-8.3, -15.7, -18, 10.3, -20.6, 8],
-      [-1.8, -16.6, -14.6, 13.5, -25.2, -2.7],
-      [4.9, -15.6, -12.6, 16.5, -28.4, -19.9],
-      [12.7, -15.6, -6.1, 17.9, -32.4, -20],
-      [20.4, -14.2, 0.4, 19.6, -36.6, -20],
-      [28.1, -11.6, 6.6, 20.9, -40.9, -20],
-      [35.8, -7.5, 12.4, 21.3, -45, -20],
-      [43.8, -1.8, 17.6, 19.8, -48.6, -20],
+    "low": [
+      [-12.2, 24.7, -43.8, 3.6, -0.1, -3.4],
+      [-10.4, 19.4, -37.2, 6.1, -5.8, 2.4],
+      [-7.6, 14.4, -30.6, 8.3, -11, 7.7],
+      [-4, 10.3, -24.6, 10.3, -15.8, 9.8],
+      [0.2, 7.6, -19.6, 12.3, -20.3, 6.5],
+      [4.8, 6.5, -16.2, 14.3, -24.4, -3.4],
+      [10.4, 7.2, -14.2, 14.5, -26.4, -19.7],
+      [16.5, 7.2, -8.3, 14.3, -29.8, -20],
+      [22.9, 8.5, -2.5, 13.9, -33.3, -20],
+      [29.4, 11.2, 3, 13, -37, -20],
+      [36.2, 15.3, 8, 11.3, -40.9, -20],
     ],
-    "level": [ // the palm and point miss at most 13 mm
-      [-30.7, -1.9, -37.8, 27.2, -13.5, 0.7],
-      [-27.9, -7, -33.1, 33.3, -22.2, 7.3],
-      [-23.5, -11.9, -28.7, 37.4, -29.7, 10.6],
-      [-17.8, -15.6, -24.9, 40.4, -36.6, 8],
-      [-10.7, -17.2, -22.1, 42, -42.2, -3.2],
-      [-2.3, -17.1, -20, 41.7, -45.8, -20],
-      [6.9, -18.8, -13.6, 39.9, -50, -20],
-      [18.9, -19.2, -6.4, 31.8, -50, -20],
-      [31.3, -17.6, 0.5, 23.3, -50, -20],
-      [43.6, -14, 6.7, 13.8, -50, -20],
-      [56.2, -8.7, 11.6, 3, -50, -20],
+    "level": [
+      [5.2, 21.2, -46.5, 6.2, -1.9, -7.1],
+      [5.4, 19.2, -40.1, 11.3, -8.5, -3.4],
+      [6.2, 17.2, -33.5, 15.9, -14.7, 0.2],
+      [7.6, 15.6, -27.5, 19.8, -20.4, 1.8],
+      [9.7, 15.1, -22.6, 23.2, -25.5, -1.7],
+      [12.2, 16.1, -19.3, 26.2, -29.8, -12.4],
+      [16.7, 17, -15.7, 24.6, -31.5, -19.8],
+      [21.3, 18, -10.4, 23.4, -34.3, -20],
+      [25.7, 20.2, -5.3, 22.2, -37.5, -20],
+      [30.2, 23.4, -0.5, 20.7, -40.8, -20],
+      [34.9, 27.7, 3.6, 18.5, -44.2, -20],
     ],
     "high": [ // the palm and point miss at most 36 mm
       [-2.6, -4.6, -36.6, 6.7, -0.7, -11.8],
@@ -697,13 +784,13 @@ window.Attack = (() => {
   // (CARRIES.short).
   const DAGGER_PATHS = {
     stab: {
-      low: { from: [-0.156, 0.953, -0.295], to: [0.018, 0.876, 0.279], pitch: -7.1, yaw: 2.4, waist: [[-15.5, -4.3], [29, 15.1]] },
-      level: { from: [-0.134, 0.851, -0.243], to: [-0.026, 1.096, 0.437], pitch: 34.6, yaw: 6.2, waist: [[-12, -9.1], [4.5, 1.3]] },
+      low: { from: [-0.68, 1.02, -0.325], to: [-0.207, 0.8, 0.472], pitch: -2.4, yaw: 46.1, waist: [[-33.4, 15.5], [33, 28.6]] },
+      level: { from: [-0.465, 0.865, 0.032], to: [-0.065, 1.093, 0.58], pitch: 36.2, yaw: 21, waist: [[-25.9, -7.2], [16, 1.4]] },
       mid: { from: [-0.114, 0.853, -0.193], to: [0.028, 1.215, 0.47], pitch: 47.5, yaw: 10.4, waist: [[-19.5, -6.7], [12.7, -5.1]] },
       high: { from: [-0.126, 0.941, 0.199], to: [-0.014, 1.363, 0.56], pitch: 65.7, yaw: 26, waist: [[-16.8, -1.1], [2.2, 9]] },
     },
     "hook-right": { level: { from: [-0.66, 1.176, 0.104], via: [-0.516, 1.167, 0.325], to: [-0.328, 1.165, 0.384], pitch0: 2.3, yaw0: 7.8, pitch: 12, yaw: 60.9, turn: 0.6, waist: [[-25.8, 10.8], [25, 15]] } },
-    "hook-left": { level: { from: [-0.05, 0.935, 0.185], via: [0.156, 0.784, 0.226], to: [0.067, 1.162, 0.64], pitch0: 37.4, yaw0: 25.4, pitch: 39.8, yaw: -13.3, turn: 0.2, waist: [[34, 5.3], [17.1, 24.2]] } },
+    "hook-left": { level: { from: [-0.087, 0.781, 0.236], via: [0.05, 0.86, 0.531], to: [0.039, 1.099, 0.614], pitch0: 16.6, yaw0: 27.2, pitch: 43.8, yaw: -2.2, turn: 0.2, waist: [[6, 22.2], [30.3, 20.2]] } },
     plunge: { level: { from: [-0.371, 1.856, 0.256], to: [-0.198, 1.47, 0.722], pitch: -54.3, yaw: 13.8, waist: [[3.8, 2], [30, 20]] } },
     // (the finishing blow, crouched: from beside the right shoulder down and
     // in across the body to a point some 0.4 m ahead of the feet, the waist
@@ -718,30 +805,30 @@ window.Attack = (() => {
   const DAGGER_REF = {
     "stab": {
       "low": [
-        [-56.3, -2.1, -19.7, 49, -22.1, 18.5],
-        [-51.3, -9.2, -18.2, 50.1, -27.1, 20],
-        [-45.1, -15.7, -15.7, 50, -31.5, 20],
-        [-37.6, -21.7, -11.9, 48.7, -35.1, 20],
-        [-28.7, -26.7, -6.5, 46.3, -38.1, 20],
-        [-19.9, -28.9, -2.4, 45.2, -41.9, 9.9],
-        [-11.3, -27.2, -1.4, 43.4, -43.8, -15.3],
-        [-0.2, -27.5, 5.6, 38.6, -44.8, -20],
-        [11.8, -26.6, 14.2, 32.5, -45.8, -20],
-        [24, -23.4, 22.5, 24.4, -45.7, -20],
-        [36.5, -17.5, 30.1, 13.2, -44.1, -19.9],
+        [-21.3, 67.2, -54.5, 0, 47.3, -2.6],
+        [-19.5, 60.2, -50.4, 14.1, 30.5, -0.3],
+        [-20.4, 53.9, -44.4, 27.1, 15.5, 1.8],
+        [-18.7, 46.3, -40.2, 35.1, 3.3, 4.4],
+        [-14.5, 38.7, -37.6, 39, -6.8, 4.5],
+        [-8.6, 32.3, -36.1, 40.5, -15.1, -1.5],
+        [-1, 27.3, -35.3, 38.8, -21, -12.8],
+        [6.8, 22.8, -32.5, 36.2, -26.6, -19.4],
+        [15.2, 18.5, -28, 31.8, -32.2, -19],
+        [24.6, 15.9, -23.4, 26, -37.2, -18.8],
+        [35.1, 14.9, -19.3, 18.7, -41.9, -18.9],
       ],
       "level": [
-        [-34.6, -7.5, -41.2, 0.5, 38.2, -6.8],
-        [-39.7, -3.4, -38.9, 31.8, 15.1, -2.6],
-        [-39.4, -4.2, -37.1, 48.3, -0.8, -0.2],
-        [-35.8, -6.8, -35.5, 58.6, -14, -0.3],
-        [-29.5, -9.4, -34.2, 64.9, -25.4, -6.7],
-        [-20.3, -11.3, -32.7, 67.1, -34, -20],
-        [-10.1, -16.1, -28.4, 65.8, -42.5, -19.8],
-        [2.2, -20.4, -22.9, 60.9, -48.7, -19.6],
-        [17.5, -23.4, -16, 49.8, -50, -20],
-        [34.3, -24.9, -7.9, 35.6, -50, -20],
-        [53.8, -24.2, 0.9, 15.7, -47, -20],
+        [3.7, 17.7, -33.9, 17.2, 3.1, -7.5],
+        [4.2, 14.8, -31.6, 25.4, -6.6, -5.3],
+        [5.8, 11.2, -29.3, 31.8, -15.9, -3.2],
+        [8.4, 7.5, -27.1, 36.7, -24.6, -2.3],
+        [11.8, 4.1, -25.3, 40.7, -33, -4.4],
+        [15.8, 1.9, -24.1, 44.9, -41.7, -11.4],
+        [24.3, -1.1, -22.5, 39.7, -44.5, -18.5],
+        [33, -4.2, -19, 34.4, -48.2, -19.5],
+        [43.6, -6.4, -15, 25.5, -49.9, -20],
+        [56.1, -7.5, -10.6, 13.4, -50, -20],
+        [70, -7.3, -6.5, 0, -50, -20],
       ],
       "mid": [
         [-30.9, -1.8, -59.1, 10.1, 39.1, -2.7],
@@ -787,17 +874,17 @@ window.Attack = (() => {
     },
     "hook-left": {
       "level": [
-        [-11.4, -19.9, -7.3, 58.6, -19.3, 20],
-        [3.5, -27, 8.2, 42.9, -7.9, 20],
-        [18.4, -29.4, 24.6, 28.8, 4.6, 20],
-        [24.7, -27.9, 20.9, 21.7, 5.7, 8.5],
-        [30.4, -27.2, 17.8, 19.1, 3.8, -0.8],
-        [35.9, -27.6, 16.8, 21.1, -1.9, -2.5],
-        [41.6, -28.1, 16.3, 25.8, -10.6, -3.5],
-        [48.1, -27.7, 15.4, 31.4, -20.9, -9.3],
-        [57.7, -25.6, 15.1, 33.6, -30.5, -20],
-        [73.4, -22.9, 19.6, 28.7, -39.3, -20],
-        [95.9, -16.3, 25.9, 10, -42.2, -19.9],
+        [30.4, -20.1, -18.9, 0, -15.6, 10.7],
+        [36.7, -19.9, -7.9, 0, -3.7, 1.8],
+        [39.9, -19.9, 0.4, 3.5, 7.3, -1.2],
+        [45, -19.5, 3.8, 6.4, 0.3, -2],
+        [49.7, -18.4, 6.4, 9.4, -6.4, -5.2],
+        [53.7, -16.3, 7.7, 12.3, -12.4, -12.7],
+        [59.6, -13.4, 9.4, 10.9, -15.6, -20],
+        [65.3, -10.8, 12.3, 10, -19.7, -20],
+        [70.4, -7.7, 14.7, 9.7, -24, -20],
+        [75, -4.3, 16.5, 9.9, -28.5, -20],
+        [79.2, -0.7, 17.9, 10.9, -33.3, -20],
       ],
     },
     "plunge": {
@@ -1074,9 +1161,19 @@ window.Attack = (() => {
   // A swing's span: SPANS's, with its follow-through scaled by the swing's
   // `followScale` (`wield`: longer for a blunt weapon) when it has one; the
   // SPANS objects themselves never change.
+  // How far toward its down keys a two-handed blade's swing is posed: 0
+  // aimed level or up, 1 at the lowest height there is to aim at.
+  const downOf = (swing) => (swing.style === "blade2" && Object.prototype.hasOwnProperty.call(DOWN_KEYS_2H, swing.variant) ? clamp01((SLASH_LEVEL - aimedHeight(swing)) / (SLASH_LEVEL - SLASH_LOW)) : 0);
+  // its span with the waist's keys blended as the arm's are
+  function downSpan(swing, span) {
+    const k = span ? downOf(swing) : 0;
+    if (!(k > 0)) return span;
+    const low = DOWN_WAIST_2H[swing.variant], waist = span.waist.map((w, i) => [lerp(w[0], low[i][0], k), lerp(w[1], low[i][1], k)]);
+    return { ...span, waist };
+  }
   const spanOf = (swing) => {
     const spans = styleOf(swing).spans, kind = swing.kind in spans ? swing.kind : "light";
-    const span = spans[kind][swing.variant] || null, k = swing.followScale;
+    const span = downSpan(swing, spans[kind][swing.variant] || null), k = swing.followScale;
     if (!(span && span.follow && Number.isFinite(k) && k !== 1)) return span;
     // made once per span and scale (not per frame)
     let by = SCALED.get(span);
@@ -1640,9 +1737,15 @@ window.Attack = (() => {
   // A stab's turn is about the body's left-right axis instead (the chest's
   // is turned with its twist, and would swing the point off the aim line):
   // the shoulder's whole rotation is turned, its three dofs found again.
-  const STAB_Q = [0, 0, 0];
+  const STAB_Q = [0, 0, 0], DOWN_Q = new Array(6);
   function keyedArm(c, swing, span, sig, q) {
-    alongPast(keysOf(swing), (sig + ARM_SPAN) / (2 * ARM_SPAN), q);
+    const at = (sig + ARM_SPAN) / (2 * ARM_SPAN), down = downOf(swing);
+    alongPast(keysOf(swing), at, q);
+    if (down > 0) {
+      alongPast(DOWN_KEYS_2H[swing.variant], at, DOWN_Q);
+      const { shoulder, elbow, wrist } = c.joint, d = [...shoulder.dofs, ...elbow.dofs, ...wrist.dofs];
+      for (let k = 0; k < 6; k++) q[k] = clamp(lerp(q[k], DOWN_Q[k], down), d[k].lo, d[k].hi);
+    }
     const J = c.joint.shoulder, turn = aimTurn(c, swing, span, sig);
     if (isStab(swing)) {
       const w = waistAt(span, sig, [0, 0]), Rw = Ik.rotation(c.joint.torso, [w[0], w[1], 0]);
@@ -2188,7 +2291,25 @@ window.Attack = (() => {
   // without it.
   function apply(rig, angles, swing, t, weapon, hand, grip, paired) {
     posedArm(rig, angles, swing, t, weapon, hand, grip, paired);
+    if (swing && isStroke(swing)) return clearStroke(rig, angles, swing, t, weapon);
     return isGround(swing) ? angles : clear(rig, angles, weapon, swing && swing.style, swing ? firmness(swing, t) : 1);
+  }
+  // A stroke's arm (the spear's, the dagger's) and what it holds moved out
+  // of the body on the way to its path and back from it, where the arm eases
+  // from joint to joint past the hip and the thigh. The path itself, drawn
+  // and driven, is never touched: it is found clear of the body
+  // (tools/swing-keys.mjs `stroke-clear`), and a push would take the point
+  // off the line it pierces along.
+  const isStroke = (swing) => swing.style === "spear" || swing.style === "spear1" || swing.style === "dagger";
+  function clearStroke(rig, angles, swing, t, weapon) {
+    const Core = window.Core, arm = swing.hand === "left" && swing.style !== "spear" ? LEFT : ARM, ph = phase(swing, t);
+    if (!Core || !Core.clearArm || !weapon || !arm.every((id) => angles[id])) return angles;
+    const u = ph.stage === "windup" ? clamp01(ph.u) : ph.stage === "recover" ? clamp01(1 - (ph.u * swing.recover) / FIRM_OUT) : -1;
+    if (u < 0) return angles;
+    const v = u * u * (3 - 2 * u), m = (x) => (Number(x) || 0) / 1000, dagger = swing.style === "dagger";
+    // (the one-handed spear: the arm alone, its butt goes by the ribs)
+    const one = swing.style === "spear1", back = dagger || one ? 0 : m(weapon.grip_mm), ahead = one ? 0 : m(weapon.length_mm ?? weapon.blade_mm) + (dagger ? m(weapon.grip_mm) : 0);
+    return Core.clearArm(window.Motion.coreRig(rig), angles, arm, arm === LEFT, back, ahead, false, 1 + (FIRM - 1) * v * v * v);
   }
   // How hard a two-handed swing keeps its line against the body's push at
   // `t`: its strokes are keyed clear of the body, so it firms as the swing
@@ -3706,6 +3827,7 @@ window.Attack = (() => {
   const GRIP_L = [-GRIP[0], GRIP[1], GRIP[2]], EDGE_L = [-EDGE[0], EDGE[1], EDGE[2]], ACROSS_L = [1, 0, 0];
   const LEFT_POLE = (() => { const v = [0.55, -0.8, -0.25], l = Math.hypot(...v); return v.map((x) => x / l); })();
   const HOLDS = 0.02; // metres: a palm this near its point holds the shaft
+  const STILL_HOLDS = 0.03; // (and where none is, the nearest well up the shaft holds from this far, as the off hand does)
   const HAND_ROOT = { pos: [0, 0, 0], yaw: 0 }, ORIGIN = [0, 0, 0];
   function leftCache(rig) {
     if (rig.leftHand) return rig.leftHand;
@@ -3827,7 +3949,7 @@ window.Attack = (() => {
     // the shaft itself slid through the hand since the last frame is lost:
     // it lets go rather than jump)
     const leap = state && state.on && Number.isFinite(state.place) && Number.isFinite(state.own) ? Math.abs(t - state.place - (own - state.own)) : 0;
-    const T = point(t).slice(), s = t, reach = miss <= HOLDS && near >= PLACE_MIN && leap <= PLACE_LEAP;
+    const T = point(t).slice(), s = t, reach = miss <= (near > PLACE_MIN + 0.12 ? STILL_HOLDS : HOLDS) && near >= PLACE_MIN && leap <= PLACE_LEAP;
     // Holding, letting go and taking hold again. Without `state` the arm
     // holds where it reaches, else it is relaxed (RELAXED_LEFT) at once.
     // With it, the arm shown moves at most EASE_RATE per joint toward its
@@ -4178,7 +4300,7 @@ window.Attack = (() => {
     cache, armSword, shoulderOf, along, keysAt, ARM_KEYS, WAIST_KEYS, ARM_SPAN, SPANS, PALM, PALM_L, GRIP,
     SPEAR_PATHS, SPEAR_REF, SPEAR_VARIANTS, SPEAR_DRIVE_PATHS, SPEAR_DRIVE_REF, SPEAR1_DRIVE_PATHS, SPEAR1_DRIVE_REF, SPEAR_GUARD, SPEAR1_PATHS, SPEAR1_REF, SPEAR1_GUARD, SPEAR1_REACH, spear1Guard, strokeArm, strokeTarget, strokeStart, pathPalm, pathPoint, pathDir, strokeDir, spearGuard, strokeMid, STROKES, DAGGER_PATHS, DAGGER_REF, DAGGER_VARIANTS, strokeSpot, daggerLever,
     slashCrossing, MEASURED, measuredTable, stabPitches,
-    ARM_KEYS_2H, WAIST_KEYS_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
+    ARM_KEYS_2H, WAIST_KEYS_2H, DOWN_KEYS_2H, DOWN_WAIST_2H, SPANS_2H, CARRIES, keysOf, spanOf, OFF_HAND_HOLDS,
     SHIELD_KEYS, SHIELD_KEYS_MIDDLE, SHIELD_KEYS_LONG, plateLong, heldAtMiddle, SHIELD_VARIANTS, SHIELD_SPANS,
     FIST_KEYS, FIST_WAIST, FIST_GUARD, FIST_GUARD_TWIST, FIST_VARIANTS, fistPath,
     guardAt, guardKeys, guardArm, carriedArm, GUARD_LEVELS, GUARD_SIDES, shieldFloor, kiteCrouch,

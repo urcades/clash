@@ -57,6 +57,12 @@
 //     limits, and the spot's height (as spear-path's) on the centre line.
 //   node game/client/tools/swing-keys.mjs dagger-refs
 //     prints DAGGER_REF for the committed DAGGER_PATHS, as spear-refs does.
+//   node game/client/tools/swing-keys.mjs stroke-clear <spear|spear1|dagger> <family> <path> [iterations] [seed.json]
+//     a stroke's path searched clear of the body (strokeClear), with its
+//     reference arm; 0 iterations scores the committed one.
+//   node game/client/tools/swing-keys.mjs retarget <two-handed variant> <pitch> [iterations] [seed.json]
+//     a two-handed swing's keys searched clear of the body aimed at
+//     `pitch`, the blade kept where the committed ones take it (retarget).
 //   node game/client/tools/swing-keys.mjs spear-refs
 //     prints SPEAR_REF for the committed SPEAR_PATHS: the arm solved
 //     along each path from s = 0.5 both ways (the start the best of random
@@ -127,7 +133,7 @@ import path from "node:path";
 import {
   LIMITS, TARGET, segmentGap, slashFigures, slashMisses, slashText, stabFigures, stabMisses, stabText,
   SPEAR_VARIANTS, strokeRun, thrustFigures, thrustMisses, thrustText, serverCos,
-  DAGGER_VARIANTS, daggerRun, stabFiguresOf, stabMissesOf, stabTextOf, BLOW_DROP,
+  SPEAR_JAB, SPEAR_LIMITS, DAGGER_VARIANTS, DAGGER_STRAIGHT, daggerRun, stabFiguresOf, stabMissesOf, stabTextOf, BLOW_DROP,
   fistRun, fistFigures, fistMisses, fistText,
   MEET, meetFigures, meetMisses, meetText,
   TWO_LIMITS, TWO_VARIANTS, TWO_PLAYED, TWO_THRUSTS, TWO_CUTS, TWO_CENTRED, twoFloor, edgeFigures, edgeMisses, centreFigure, twoSwing, twoHold, twoStage, twoArc, cleaveFigures, cleaveMisses, cleaveText,
@@ -740,13 +746,14 @@ const ONE = {};
 const oneOf = (id, kind, v) => ONE[`${id}|${kind}|${v}`] || (ONE[`${id}|${kind}|${v}`] = twoArc(twoStage(ENV2, id, twoSwing(ENV2, id, kind, v, 0, 1), 60)));
 // A two-handed swing's parameters, flat: 36 arm angles, the 3 waist
 // twists, the 3 waist leans; written into attack.js's tables in place.
-const flat2 = (v) => [...I.ARM_KEYS_2H[v].flat(), ...I.WAIST_KEYS_2H[v].map((k) => k[0]), ...I.WAIST_KEYS_2H[v].map((k) => k[1])];
+const waist2 = (v) => I.SPANS_2H.light[v].waist; // (the heavy's too)
+const flat2 = (v) => [...I.ARM_KEYS_2H[v].flat(), ...waist2(v).map((k) => k[0]), ...waist2(v).map((k) => k[1])];
 function install2(v, x) {
-  const K = I.ARM_KEYS_2H[v], W = I.WAIST_KEYS_2H[v];
+  const K = I.ARM_KEYS_2H[v], W = waist2(v);
   for (let i = 0; i < NK; i++) for (let k = 0; k < 6; k++) K[i][k] = x[6 * i + k];
   for (let k = 0; k < 3; k++) { W[k][0] = x[6 * NK + k]; W[k][1] = x[6 * NK + 3 + k]; }
   const h = I.SPANS_2H.heavy[v];
-  if (h.viaWaist && !(v === "cleave" || v === "chop")) h.viaWaist[1] = W[0][1];
+  if (h.viaWaist && !(v === "cleave" || v === "chop" || v === "slam")) h.viaWaist[1] = W[0][1];
 }
 // How much of both arms and the blade is in the body over a whole swing
 // (Core.armDepth, m²; the keys as they are, not moved out by Attack.clear):
@@ -874,30 +881,30 @@ function scoreKeys2(v, x, report) {
   mark("smooth");
   return report ? { cost, figures, parts } : cost;
 }
-// The two-handed search: CMA-ES (Hansen's, its standard constants), which
-// learns which angles go together: `iters` scorings, from the seed with
-// steps of SWING_SIGMA degrees (default 3).
-function search2(v, x0, iters) {
-  const n = x0.length, lam = 4 + Math.floor(3 * Math.log(n)), mu = lam >> 1;
+// CMA-ES (Hansen's, its standard constants), which learns which numbers go
+// together: `iters` scorings by `score` (less is better) from `x0`, with
+// first steps of `sigma` times each number's `scale` (1 when not given),
+// the kept ones rounded by `round`. Returns the best it found.
+function cma(x0, iters, sigma, score, round, scale) {
+  const n = x0.length, lam = 4 + Math.floor(3 * Math.log(n)), mu = lam >> 1, by = scale || x0.map(() => 1);
   const w = Array.from({ length: mu }, (_, i) => Math.log(mu + 0.5) - Math.log(i + 1)), ws = w.reduce((a, b) => a + b, 0);
   for (let i = 0; i < mu; i++) w[i] /= ws;
   const mueff = 1 / w.reduce((a, b) => a + b * b, 0), cc = (4 + mueff / n) / (n + 4 + (2 * mueff) / n), cs = (mueff + 2) / (n + mueff + 5);
   const c1 = 2 / ((n + 1.3) ** 2 + mueff), cmu = Math.min(1 - c1, (2 * (mueff - 2 + 1 / mueff)) / ((n + 2) ** 2 + mueff)), damps = 1 + 2 * Math.max(0, Math.sqrt((mueff - 1) / (n + 1)) - 1) + cs;
   const chiN = Math.sqrt(n) * (1 - 1 / (4 * n) + 1 / (21 * n * n)), eye = () => Array.from({ length: n }, (_, i) => Float64Array.from({ length: n }, (_, k) => (i === k ? 1 : 0)));
-  let mean = x0.slice(), sigma = Number(process.env.SWING_SIGMA) || 3, C = eye(), L = eye(), pc = new Float64Array(n), ps = new Float64Array(n), best = x0.slice(), fbest = score2(v, best);
-  const round = (x) => x.map((val) => Math.round(val * 10) / 10);
+  let mean = x0.slice(), C = eye(), L = eye(), pc = new Float64Array(n), ps = new Float64Array(n), best = x0.slice(), fbest = score(best);
   for (let g = 0, evals = 0; evals < iters; g++) {
     const pop = [];
     for (let k = 0; k < lam; k++, evals++) {
-      const z = Float64Array.from({ length: n }, gauss), y = L.map((r, i) => { let t = 0; for (let j = 0; j <= i; j++) t += r[j] * z[j]; return t; }), x = mean.map((m, i) => m + sigma * y[i]);
-      pop.push({ z, y, x, f: score2(v, x) });
+      const z = Float64Array.from({ length: n }, gauss), y = L.map((r, i) => { let t = 0; for (let j = 0; j <= i; j++) t += r[j] * z[j]; return t; }), x = mean.map((m, i) => m + sigma * by[i] * y[i]);
+      pop.push({ z, y, x, f: score(x) });
     }
     pop.sort((a, b) => a.f - b.f);
-    const kept = round(pop[0].x), f = score2(v, kept);
+    const kept = round(pop[0].x), f = score(kept);
     if (f < fbest) { fbest = f; best = kept; }
     // (the path of steps in the drawn numbers' own frame: L's inverse in place of the root's)
     const y = Array.from({ length: n }, (_, i) => w.reduce((t, wi, k) => t + wi * pop[k].y[i], 0)), z = Array.from({ length: n }, (_, i) => w.reduce((t, wi, k) => t + wi * pop[k].z[i], 0));
-    mean = mean.map((m, i) => m + sigma * y[i]);
+    mean = mean.map((m, i) => m + sigma * by[i] * y[i]);
     for (let i = 0; i < n; i++) ps[i] = (1 - cs) * ps[i] + Math.sqrt(cs * (2 - cs) * mueff) * z[i];
     const pn = Math.hypot(...ps), hs = pn / Math.sqrt(1 - (1 - cs) ** (2 * (g + 1))) / chiN < 1.4 + 2 / (n + 1) ? 1 : 0;
     for (let i = 0; i < n; i++) pc[i] = (1 - cc) * pc[i] + hs * Math.sqrt(cc * (2 - cc) * mueff) * y[i];
@@ -915,8 +922,235 @@ function search2(v, x0, iters) {
     }
     if (process.env.SWING_LOG && g % 40 === 0) console.log(`  ${evals}: ${fbest.toFixed(3)} (σ ${sigma.toFixed(2)})`);
   }
+  return best;
+}
+// The two-handed search: `iters` scorings from the seed, with steps of
+// SWING_SIGMA degrees (default 3).
+function search2(v, x0, iters) {
+  const best = cma(x0, iters, Number(process.env.SWING_SIGMA) || 3, (x) => score2(v, x), (x) => x.map((val) => Math.round(val * 10) / 10));
   install2(v, best);
   return best;
+}
+// ---- a stroke's path clear of the body (`stroke-clear`) ----
+// The search for one path of a stroke style (STROKES: "spear", "spear1" or
+// "dagger"; its family, its name) that keeps the arms and the weapon out
+// of the body: CMA-ES over the palm's two ends, the weapon's pitch and yaw
+// (and a turning path's first ones), the waist's twist and lean at each
+// end, and its side bend where the path has one. Every candidate is put
+// into attack.js's tables with its own reference arm and played by the real
+// pose (Attack.apply, Attack.twoHands) in each variant of the family (not
+// the jabs and the lunge, which draw the thrust's path less), light and heavy, at the aims that use the path. Scored by how much of both arms
+// and the weapon is in the body (Core.armDepth, `legDepth`) over the windup
+// and the active stage; the thrust's own figures (its limits, with a margin); the
+// lead hand's hold; the point's height at its middle and its travel, which
+// stay the committed path's; for a crouched plunge the point's lowest.
+// Prints the path and its reference arm to paste.
+const CLEAR_ROWS = { spear: () => SPEAR_ROW, spear1: () => SPEAR1_ROW, dagger: () => DAGGER_ROW }, CLEAR_DEFS = { spear: () => SPEAR_DEFS, spear1: () => SPEAR1_DEFS, dagger: () => DAGGER_DEFS };
+// What Core.armDepth leaves out: how much of the held weapon (from `back` m
+// behind the palm to `ahead` m ahead) and of the hands is in the
+// thighs and shins (m², summed the same way), the legs rods as clear.rs has
+// them, a little stouter
+// (a thin shaft weighed the more: a few balls of it are all there is).
+const LEG_RODS = [["left-leg", 0, -0.4, 0.095, 0.065], ["right-leg", 0, -0.4, 0.095, 0.065], ["left-shin", -0.44, -0.8, 0.065, 0.045], ["right-shin", -0.44, -0.8, 0.065, 0.045]];
+const BONES = new Float32Array(16 * rig.bones.length), partOf = (id) => rig.bones.findIndex((p) => p.id === id);
+function legDepth(a, back, ahead, left) {
+  Rig.matrices(rig, { pos: [0, 0, 0], yaw: Math.PI }, a, BONES);
+  const at = (b, p, w = 1) => [0, 1, 2].map((r) => BONES[16 * b + r] * p[0] + BONES[16 * b + 4 + r] * p[1] + BONES[16 * b + 8 + r] * p[2] + w * BONES[16 * b + 12 + r]);
+  const hand = partOf("right-hand"), palm = at(hand, I.PALM), grip = at(hand, I.GRIP, 0), n = Math.ceil((back + ahead) / 0.07), pts = [[palm, 0.045]];
+  for (let i = 0; i <= n; i++) { const t = -back + ((ahead + back) * i) / n; pts.push([palm.map((v, k) => v + t * grip[k]), 0.03, 4]); }
+  if (left) pts.push([at(partOf("left-hand"), I.PALM_L), 0.045], [at(partOf("left-hand"), [0, 0, 0]), 0.04]);
+  let sum = 0;
+  for (const [id, y0, y1, ra, rb] of LEG_RODS) {
+    const b = partOf(id), A = at(b, [0, y0, -0.01]), B = at(b, [0, y1, 0]), ab = B.map((v, k) => v - A[k]), l2 = ab.reduce((t, v) => t + v * v, 0);
+    for (const [p, r, w = 1] of pts) {
+      const u = Math.max(0, Math.min(1, p.reduce((t, v, k) => t + (v - A[k]) * ab[k], 0) / l2)), d = hinge(ra + (rb - ra) * u + r - Math.hypot(...p.map((v, k) => v - A[k] - u * ab[k])));
+      sum += w * d * d;
+    }
+  }
+  return sum;
+}
+const CLEAR_DEPTH = Number(process.env.CLEAR_DEPTH) || 1500;
+const crouched = (drop) => globalThis.Motion.angles(rig, { speed: 0, stride: 0, air: 0, boost: 0, t: 3, crouch: drop });
+function strokeClear(style, fam, name, iters, seed) {
+  const stroke = I.STROKES[style], row = CLEAR_ROWS[style](), defs = CLEAR_DEFS[style](), L = stroke.lever(row), two = style === "spear";
+  const paths = stroke.families[fam], refs = stroke.refs[fam], P0 = paths[name], R0 = refs[name], down = /drive|crouch/.test(fam);
+  const lerp = (a, b, t) => a + (b - a) * t, td = J.torso.dofs, cl = (x, d) => Math.max(d.lo + 1, Math.min(d.hi - 1, x));
+  const flat = (P) => [...P.from, ...P.to, P.pitch, P.yaw, ...P.waist[0], ...P.waist[1], ...(P.side || []), ...(P.turn ? [P.pitch0, P.yaw0] : []), ...(P.via || [])];
+  const scale = [...new Array(6).fill(0.01), ...new Array(6 + (P0.side ? 2 : 0) + (P0.turn ? 2 : 0)).fill(1), ...new Array(P0.via ? 3 : 0).fill(0.01)];
+  const round = (x) => x.map((v, i) => Math.round(v * 10000 * 0.1 ** (scale[i] < 1 ? 1 : 3)) / (scale[i] < 1 ? 1000 : 10));
+  const make = (x) => {
+    let i = 12;
+    const P = { from: x.slice(0, 3), to: x.slice(3, 6), pitch: x[6], yaw: x[7], waist: [[cl(x[8], td[0]), cl(x[9], td[1])], [cl(x[10], td[0]), cl(x[11], td[1])]] };
+    if (P0.side) { P.side = [cl(x[i], td[2]), cl(x[i + 1], td[2])]; i += 2; }
+    if (P0.turn) { P.pitch0 = x[i]; P.yaw0 = x[i + 1]; P.turn = P0.turn; i += 2; }
+    if (P0.via) P.via = x.slice(i, i + 3);
+    return P;
+  };
+  const W = (P, s) => [lerp(P.waist[0][0], P.waist[1][0], s), lerp(P.waist[0][1], P.waist[1][1], s), P.side ? lerp(P.side[0], P.side[1], s) : 0];
+  // the arm along the path from the middle out, each from the last
+  let start = R0[5].slice();
+  const arms = (P, steps, its) => {
+    const r = new Array(11), mid = I.strokeArm(c, W(P, 0.5), I.pathPalm(P, 0.5), I.pathDir(P, 0.5), L, start, new Array(6), 40);
+    for (const dir of [1, -1]) {
+      let q = mid.slice();
+      for (let i = 0; i <= steps; i++) {
+        const s = 0.5 + (dir * i) / (2 * steps);
+        q = I.strokeArm(c, W(P, s), I.pathPalm(P, s), I.pathDir(P, s), L, q, new Array(6), its);
+        if ((i * 5) % steps === 0) r[5 + (dir * i * 5) / steps] = q.map((v) => Math.round(v * 10) / 10);
+      }
+    }
+    return r;
+  };
+  const height = (P) => I.pathPoint(P, 0.745, L)[1], tip0 = I.pathPoint(P0, 1, L), h0 = height(P0), len = (P) => Math.hypot(...P.to.map((v, k) => v - P.from[k])), len0 = len(P0), yaw0 = P0.yaw, x1 = Math.max(down ? 0.18 : 0.05, Math.abs(I.pathPoint(P0, 0.745, L)[0] + 0.01));
+  const pitches = down ? [0] : /hook/.test(fam) ? [-0.6, 0, 0.35] : { low: style === "dagger" ? [-1.2, -0.9, -0.6, -0.3] : [-0.6, -0.4, -0.15, 0], level: [-0.15, 0, 0.15], mid: [0.15, 0.3], high: [0.35, 0.6] }[name] || [-0.6, 0, 0.35];
+  const plays = [];
+  for (const [v, o] of Object.entries(stroke.variants)) if ((o.family || stroke.fallback) === fam && !/^(jab|lunge)/.test(v)) for (const kind of ["light", "heavy"]) for (const pitch of pitches) plays.push({ v, kind, pitch });
+  const bases = [STAND, crouched(0.35), crouched(BLOW_DROP)], palm2 = {};
+  const score = (x, report) => {
+    const P = make(x);
+    Object.assign(P0, P);
+    const r = arms(P, 10, 12);
+    for (let i = 0; i < 11; i++) R0[i] = r[i];
+    const parts = { limits: 0, depth: 0, figures: 0, lead: 0, place: 0 };
+    for (let i = 8; i < 12; i++) parts.limits += 0.3 * Math.abs(x[i] - P.waist[(i - 8) >> 1][i & 1]);
+    parts.limits += 0.5 * hinge(Math.abs(P.yaw - yaw0) - 12) + (down && style === "spear" ? 20 * hinge(P.pitch + 20) : 0);
+    // (a thrust that leans in as it goes: never bent double in the draw)
+    if (style === "spear1") parts.limits += hinge(P.waist[0][1] - 0) + hinge(-12 - P.waist[1][1] + P.waist[0][1]);
+    parts.place = 300 * hinge(Math.abs(height(P) - h0) - 0.01) + 200 * hinge(0.97 * len0 - len(P)) + 200 * hinge(Math.abs(I.pathPoint(P, 0.745, L)[0] + 0.01) - x1);
+    // (and as far, straight ahead: a point drawn aside or short misses its foe)
+    { const t = I.pathPoint(P, 1, L); parts.place += 200 * hinge(tip0[2] - (down ? 0.12 : 0.04) - t[2]) + 200 * hinge(Math.abs(t[0]) - Math.max(down ? 0.15 : 0.08, Math.abs(tip0[0]))); }
+    // (the palm itself on its path, as near as the committed paths are: the
+    // point alone could be led along it from anywhere)
+    for (let i = 2; i < 11; i++) {
+      const sh = I.shoulderOf(c, { torso: W(P, i / 10), lift: 0 }), o = I.armSword(c, r[i], {}), palm = Ik.apply(sh.Rw, o.p);
+      parts.place += 20 * hinge(Math.hypot(...palm.map((v, k) => v + sh.at[k] - I.pathPalm(P, i / 10)[k])) - (down ? 0.25 : 0.1));
+    }
+    let worst = 0;
+    for (const { v, kind, pitch } of plays) {
+      const s = Attack.wield(Attack.start(defs[kind], kind, v, 0, { pitch }, { chargeMs: 1000, quicken: 0.25 }), row);
+      Attack.release(s, s.windup + (kind === "heavy" ? 250 : 0));
+      const n = 10, total = s.windup + s.holdMs + s.active;
+      let sum = 0, last = null;
+      for (let i = 1; i <= n; i++) {
+        const base = v === "crouch-plunge" ? bases[2] : bases[/^jab/.test(v) ? i & 1 : 0], t = (total * i) / n;
+        const a = Rig.clamp(rig, Attack.apply(rig, copyAngles(base), s, t, row));
+        const d = globalThis.Core.armDepth(CORE_RIG, a, false, row.grip_mm / 1000, row.length_mm / 1000, false) + (two ? 0 : legDepth(a, style === "dagger" ? 0 : row.grip_mm / 1000, L));
+        let e = 0;
+        if (two) { const h = Attack.twoHands(rig, a, row); parts.lead += ((t < s.windup + s.holdMs + 0.2 * s.active ? 8000 : 60) * hinge(h.miss - 0.0185)) / n; e = globalThis.Core.armDepth(CORE_RIG, a, true, 0, 0, true) + legDepth(a, row.grip_mm / 1000, L, true); }
+        sum += d + e; worst = Math.max(worst, d + e);
+        const q = [...a["upper-right-arm"], a["lower-right-arm"][0], ...a["right-hand"]];
+        if (last && i > 2) for (let k = 0; k < 6; k++) parts.limits += 0.02 * hinge(Math.abs(q[k] - last[k]) - 25);
+        last = q;
+      }
+      parts.depth += (CLEAR_DEPTH * sum) / n;
+      if (style === "dagger") for (const charge of [0, 1]) {
+        const f = stabFiguresOf(v, daggerRun({ rig, Attack, row, defs, base: STAND }, kind, v, { pitch, charge }));
+        parts.figures += 50 * hinge(0.93 - f.server) + 100 * hinge(f.near - 0.04) + (DAGGER_STRAIGHT.has(v) ? 30 * hinge(0.47 - f.travel) : 0) + (v.startsWith("hook") ? 15 * hinge(0.55 - f.lateral) : 0) + (v.includes("plunge") ? 30 * hinge(0.53 - f.down) : 0) + (v === "crouch-plunge" ? 150 * hinge(f.low - 0.1) : 0);
+      } else {
+        const charge = kind === "heavy" ? 1 : 0, run = strokeRun({ rig, Attack, row, defs, base: STAND }, kind, v, { pitch, charge, n: 41 }), f = thrustFigures(run.st, run.spot), M = SPEAR_LIMITS, plunge = v.includes("plunge");
+        const server = serverCos(Attack.path(rig, { pos: [0, 0, 0], yaw: Math.PI }, STAND, row, run.swing, 0, 12), SPEAR_TS);
+        parts.figures += 200 * hinge(M.cos + 0.02 - f.cos) + 100 * hinge(M.server + 0.03 - server) + 100 * hinge(M.share + 0.01 - f.share) + 200 * hinge(f.off - (plunge ? M.plungeOff : M.off) + 0.005) + (pitch <= 0 ? 200 * hinge(f.near - (plunge ? M.plungeNear : M.near) + 0.008) : 0);
+        // (the one-handed spear's shaft along its point's own line)
+        if (style === "spear1" && !down) { const l = run.st.at(-1).tip.map((t, k) => t - run.st[0].tip[k]), m = Math.hypot(...l); for (const o of run.st) parts.figures += (2 * hinge(Math.acos(Math.min(1, l.reduce((t, q, k) => t + q * o.y[k], 0) / m)) / DEG - 4)) / run.st.length; }
+        if (v === "crouch-plunge") parts.figures += 300 * hinge(Math.min(...run.st.map((o) => o.tip[1])) - BLOW_DROP - 0.05);
+        // (and as straight with the butt of the longer spear it was drawn for)
+        if (style === "spear") {
+          const old = { ...row, grip_mm: 300, length_mm: 2100 }, o = strokeRun({ rig, Attack, row: old, defs, base: STAND }, kind, v, { pitch, charge: 1, n: 41 });
+          parts.figures += 200 * hinge(M.cos + 0.01 - thrustFigures(o.st, o.spot).cos) + 100 * hinge(M.server + 0.01 - serverCos(Attack.path(rig, { pos: [0, 0, 0], yaw: Math.PI }, STAND, old, o.swing, 0, 12), SPEAR_TS));
+        }
+        if (style === "spear" && charge === 0 && SPEAR_JAB.has(v)) parts.figures += (plunge ? 400 : 60) * (hinge(0.41 - f.travel) + hinge(f.travel - (plunge ? 0.52 : 0.54)));
+      }
+    }
+    for (const k of ["limits", "depth", "figures", "lead"]) parts[k] /= plays.length;
+    // (the one-handed spear's own bounds in every direction it is thrust)
+    if (style === "spear1" && !down) for (const v of ["thrust", "jab-left", "jab-right", "plunge", "draw-thrust"]) for (const pitch of [-0.4, 0, 0.4]) {
+      const { s, st } = spear1Run(row, SPEAR1_DEFS, "light", v, pitch, 1), l = st.at(-1).tip.map((t, k) => t - st[0].tip[k]), m = Math.hypot(...l);
+      for (const u of [0, 0.5]) parts.figures += 60 * hinge(0.985 - serverCos(Attack.path(rig, { pos: [0, 0, 0], yaw: Math.PI }, STAND, row, s, u, 12), [0.75, 0.9, 0.95, 1]));
+      parts.figures += hinge(Math.max(...st.map((o) => Math.acos(Math.min(1, Math.abs(l.reduce((t, q, k) => t + q * (o.tip[k] - o.base[k]), 0)) / m / Math.hypot(...o.tip.map((t, k) => t - o.base[k])))) / DEG)) - 4.6);
+      const palm = Math.hypot(...st.at(-1).base.map((t, k) => t - st[0].base[k])) / (palm2[v + pitch] ||= (() => { const two = spear1Run(SPEAR_ROW, SPEAR_DEFS, "light", v, pitch, 1).st; return Math.hypot(...two.at(-1).base.map((t, k) => t - two[0].base[k])); })());
+      parts.figures += 40 * hinge(Math.abs(palm - I.SPEAR1_REACH) - 0.04);
+    }
+    const cost = Object.values(parts).reduce((a, b) => a + b, 0) + 300 * worst;
+    if (report) console.log(`  ${report}: ${cost.toFixed(2)} (${Object.entries(parts).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(", ")}, deepest ${worst.toFixed(4)})`);
+    return cost;
+  };
+  const x0 = seed || flat(P0);
+  score(x0, "before");
+  if (!iters && !seed) return;
+  const x = iters ? cma(x0, iters, Number(process.env.SWING_SIGMA) || 3, score, round, scale) : x0;
+  score(x, "after");
+  const P = make(x), n = (v) => Math.round(v * 1000) / 1000, l = (v) => `[${v.map(n).join(", ")}]`;
+  console.log(`${style} ${fam} ${JSON.stringify(name)}: { from: ${l(P.from)}, ${P.via ? `via: ${l(P.via)}, ` : ""}to: ${l(P.to)}, ${P.turn ? `pitch0: ${n(P.pitch0)}, yaw0: ${n(P.yaw0)}, ` : ""}pitch: ${n(P.pitch)}, yaw: ${n(P.yaw)}, ${P.turn ? `turn: ${P.turn}, ` : ""}waist: [${l(P.waist[0])}, ${l(P.waist[1])}]${P.side ? `, side: ${l(P.side)}` : ""} }`);
+  console.log(arms(P, 10, 12).map((q) => `      [${q.join(", ")}],`).join("\n"));
+  console.log(`seed ${JSON.stringify(x)}`);
+}
+// ---- the same blow from a body clear of it (`retarget`) ----
+// The search for a two-handed variant's keys (arm and waist) that take the
+// blade's tip along the path the committed ones do, aimed at `pitch`, with
+// both arms and the blade out of the body (posed crouched for the slam and
+// the low cuts, as Crouch has it): for the aims and postures the level
+// keys, turned about the shoulder, run into the hips and thighs. Scored,
+// light and heavy, by the arms' depth over the whole swing, the tip's miss
+// off that path (0.05 m free) and the blade's middle's (0.12 m), its edge
+// leading, the left hand's hold, the joints' steps. Prints the rows.
+function retarget(v, pitch, iters, seed) {
+  const x0 = flat2(v), sunk = /^low-|slam/.test(v), row = TWO_ROWS.broadsword, base = sunk ? crouched(BLOW_DROP) : STAND, N = 14;
+  const root = { pos: [0, 0, 0], yaw: Math.PI }, stab = TWO_STABS.has(v);
+  const swings = () => ["light", "heavy"].map((kind) => { const s = twoSwing(ENV2, "broadsword", kind, v, pitch); Attack.release(s, s.t0 + s.windup + (kind === "heavy" ? 250 : 0)); return s; });
+  const pathOf = (s) => Attack.path(rig, root, base, row, s, 0, N).map((o) => ({ tip: o.tip, mid: o.tip.map((t, k) => (t + o.base[k]) / 2) }));
+  const env = { ...ENV2, base };
+  const edge = (s) => (stab ? 0 : edgeFigures(v, twoStage(env, "broadsword", s, 16)));
+  let want = swings().map(pathOf);
+  const e0 = swings().map(edge), put = (x) => install2(v, x);
+  const d3 = (a, b) => Math.hypot(...a.map((q, k) => q - b[k]));
+  const score = (x, report) => asKeyed(() => {
+    put(x);
+    const parts = { limits: 0, tip: 0, edge: 0, hold: 0, depth: 0, jolt: 0 };
+    // (a thrust's shoulder is turned for the aim first, and held to its limits there)
+    for (let i = 0; i < 6; i++) for (let k = stab ? 3 : 0; k < 6; k++) parts.limits += 0.3 * hinge(DOFS[k].lo + 1 - x[6 * i + k]) + 0.3 * hinge(x[6 * i + k] - DOFS[k].hi + 1);
+    for (let k = 0; k < 3; k++) parts.limits += hinge(Math.abs(x[36 + k]) - 34) + hinge(x[39 + k] - 29) + hinge(-14 - x[39 + k]);
+    let worst = 0, hold = 0;
+    swings().forEach((s, j) => {
+      const at = pathOf(s);
+      // (a thrust still meets what it was aimed at and is as long; its slope is
+      // free: steeper, the hands have room ahead of the chest)
+      const way = (p) => d3(p[N - 1].tip, p[0].tip), late = Math.round(0.75 * (N - 1));
+      if (stab) parts.tip += 150 * hinge(Math.min(...at.slice(1).map((q, i) => segmentGap(want[j][late].tip, at[i].tip, q.tip))) - 0.05) + 150 * hinge(way(want[j]) - 0.02 - way(at)) + 100 * hinge(Math.abs(at[N - 1].tip[0]) - 0.1);
+      else at.forEach((o, i) => { parts.tip += (150 * hinge(d3(o.tip, want[j][i].tip) - 0.05) + 60 * hinge(d3(o.mid, want[j][i].mid) - 0.12)) / N; });
+      if (stab) {
+        // (the point's travel along the blade, by the length of each step, and off its line)
+        let run = 0, off = 0;
+        for (let i = 1; i < N; i++) {
+          const step = at[i].tip.map((t, k) => t - at[i - 1].tip[k]), y = at[i].tip.map((t, k) => t - at[i].mid[k]), l = Math.hypot(...step), c = l > 0 ? step.reduce((t, q, k) => t + q * y[k], 0) / (l * Math.hypot(...y)) : 1;
+          run += l; off += l * hinge(0.93 - c);
+        }
+        parts.edge += (150 * off) / run + 200 * hinge(thrustFigures(at.map((o) => ({ tip: o.tip, y: o.mid })), null).off - 0.04);
+      }
+      else { const e = edge(s); parts.edge += 150 * hinge(Math.min(TWO_LIMITS.edgeShare + 0.03, e0[j].within) - e.within) + hinge(e.worst - Math.max(TWO_LIMITS.edgeMost - 5, e0[j].worst)); }
+      const total = s.windup + s.holdMs + s.active + 0.4 * s.recover, n = 18;
+      let last = null;
+      for (let i = 1; i <= n; i++) {
+        const t = s.t0 + (total * i) / n, a = Rig.clamp(rig, Attack.apply(rig, copyAngles(base), s, t, row));
+        let d = globalThis.Core.armDepth(CORE_RIG, a, false, HANDLE, (row.grip_mm + row.length_mm) / 1000, false) ;
+        const g = Attack.offHand(rig, a, row).gap, near = stab && t < s.t0 + s.windup + s.holdMs + s.active ? TWO_LIMITS.thrust.near : 0.015;
+        parts.hold += (600 * hinge(g - near) + 3000 * hinge(g - near - 0.009)) / n; hold = Math.max(hold, g - near);
+        d += globalThis.Core.armDepth(CORE_RIG, a, true, 0, 0, true) + legDepth(a, HANDLE, (row.grip_mm + row.length_mm) / 1000, true);
+        parts.depth += (CLEAR_DEPTH * d) / n; worst = Math.max(worst, d);
+        const q = ["upper-right-arm", "lower-right-arm", "right-hand", "upper-left-arm", "lower-left-arm", "left-hand"].flatMap((k) => [...a[k]]);
+        if (last) for (let k = 0; k < q.length; k++) parts.jolt += 0.05 * hinge(Math.abs(q[k] - last[k]) - 25);
+        last = q;
+      }
+    });
+    const cost = Object.values(parts).reduce((a, b) => a + b, 0) + 300 * worst + 300 * hold;
+    if (report) console.log(`  ${report}: ${cost.toFixed(2)} (${Object.entries(parts).map(([k, p]) => `${k} ${p.toFixed(2)}`).join(", ")}, deepest ${worst.toFixed(4)})`);
+    return cost;
+  });
+  want = asKeyed(() => swings().map(pathOf));
+  score(x0, "before");
+  if (!iters) return;
+  const x = cma(seed || x0, iters, Number(process.env.SWING_SIGMA) || 5, score, (y) => y.map((q) => Math.round(q * 10) / 10));
+  score(x, "after");
+  console.log(`    ${JSON.stringify(v)}: [\n${Array.from({ length: 6 }, (_, i) => `      [${x.slice(6 * i, 6 * i + 6).join(", ")}],`).join("\n")}\n    ],\n    waist [${[0, 1, 2].map((k) => `[${x[36 + k]}, ${x[39 + k]}]`).join(", ")}]\nseed ${JSON.stringify(x)}`);
 }
 // The check of every two-handed variant (see the header): whether all pass.
 // The stomp's check (the fists' finishing blow, crouched: attack.js
@@ -1133,6 +1367,10 @@ function checkMeet() {
 
 if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
   strokeRefs(cmd.slice(0, -5));
+} else if (cmd === "stroke-clear" && I.STROKES[variant]?.families[process.argv[4]]?.[process.argv[5]]) {
+  strokeClear(variant, process.argv[4], process.argv[5], Number(process.argv[6] ?? 2000), process.argv[7] ? JSON.parse(fs.readFileSync(process.argv[7], "utf8")) : null);
+} else if (cmd === "retarget" && I.ARM_KEYS_2H[variant]) {
+  retarget(variant, Number(process.argv[4] || 0), Number(process.argv[5] ?? 3000), process.argv[6] ? JSON.parse(fs.readFileSync(process.argv[6], "utf8")) : null);
 } else if (cmd === "spear1-path" && I.SPEAR1_PATHS[variant]) {
   spear1PathSearch(variant, Number(itersArg || 100));
 } else if (cmd === "spear-drive" && (variant === "spear" || variant === "spear1")) {
@@ -1186,6 +1424,6 @@ if (cmd === "spear-refs" || cmd === "spear1-refs" || cmd === "dagger-refs") {
   console.log(`\n    ${name}: [\n${d.keys.map((k) => `      [${k.join(", ")}],`).join("\n")}\n    ],`);
   console.log(`    ${name}: [${d.waist.map((w) => `[${w[0]}, ${w[1]}]`).join(", ")}],`);
 } else {
-  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search <${TWO_VARIANTS.join("|")}> --two [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations] | spear-refs | spear-path <low|level|high> [iterations] | spear1-refs | spear1-path <low|level|high> [iterations] | spear-drive <spear|spear1> [iterations] | spear-drive-refs <spear|spear1>`);
+  console.log(`usage: node game/client/tools/swing-keys.mjs check | search <${VARIANTS.join("|")}> [iterations] [seed.json] | search <${TWO_VARIANTS.join("|")}> --two [iterations] [seed.json] | search fists:<straight|hook|hammer> [iterations] | spear-refs | spear-path <low|level|high> [iterations] | spear1-refs | spear1-path <low|level|high> [iterations] | spear-drive <spear|spear1> [iterations] | spear-drive-refs <spear|spear1> | stroke-clear <spear|spear1|dagger> <family> <path> [iterations] [seed.json] | retarget <two-handed variant> <pitch> [iterations] [seed.json]`);
   process.exit(2);
 }

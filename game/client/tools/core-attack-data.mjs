@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, "..", "attack.js"), "utf8");
-const TABLES = ["GRIP", "PALM", "EDGE", "ELBOW_POLE", "ARM_KEYS", "ARM_KEYS_2H", "SPANS", "SPANS_2H", "CARRIES", "SPEAR_PATHS", "SPEAR_REF", "SPEAR_VARIANTS", "SPEAR_DOWN_PATHS", "SPEAR_DOWN_REF", "SPEAR1_DOWN_PATHS", "SPEAR1_DOWN_REF", "SPEAR_DRIVE_PATHS", "SPEAR_DRIVE_REF", "SPEAR1_DRIVE_PATHS", "SPEAR1_DRIVE_REF", "SPEAR_GUARD", "SPEAR1_PATHS", "SPEAR1_REF", "SPEAR1_GUARD", "DAGGER_PATHS", "DAGGER_REF", "DAGGER_VARIANTS", "FIST_KEYS", "FIST_SPANS", "FIST_GUARD", "SHIELD_KEYS", "SHIELD_KEYS_LONG", "SHIELD_KEYS_MIDDLE", "SHIELD_SPANS", "GROUND_KEYS", "STOMP_KEYS", "GUARDS"];
+const TABLES = ["GRIP", "PALM", "EDGE", "ELBOW_POLE", "ARM_KEYS", "ARM_KEYS_2H", "DOWN_KEYS_2H", "DOWN_WAIST_2H", "SPANS", "SPANS_2H", "CARRIES", "SPEAR_PATHS", "SPEAR_REF", "SPEAR_VARIANTS", "SPEAR_DOWN_PATHS", "SPEAR_DOWN_REF", "SPEAR1_DOWN_PATHS", "SPEAR1_DOWN_REF", "SPEAR_DRIVE_PATHS", "SPEAR_DRIVE_REF", "SPEAR1_DRIVE_PATHS", "SPEAR1_DRIVE_REF", "SPEAR_GUARD", "SPEAR1_PATHS", "SPEAR1_REF", "SPEAR1_GUARD", "DAGGER_PATHS", "DAGGER_REF", "DAGGER_VARIANTS", "FIST_KEYS", "FIST_SPANS", "FIST_GUARD", "SHIELD_KEYS", "SHIELD_KEYS_LONG", "SHIELD_KEYS_MIDDLE", "SHIELD_SPANS", "GROUND_KEYS", "STOMP_KEYS", "GUARDS"];
 const marked = src.replace(/\n {2}return \{ fit, fits,/, `\n  return { __data: { ${TABLES.join(", ")} }, fit, fits,`);
 if (marked === src) throw new Error("attack.js's export list moved: update the marker");
 globalThis.window = globalThis;
@@ -49,13 +49,17 @@ const keys = (name, obj) => {
 };
 keys("ARM_KEYS", D.ARM_KEYS);
 keys("ARM_KEYS_2H", D.ARM_KEYS_2H);
+keys("DOWN_KEYS_2H", D.DOWN_KEYS_2H);
+put("pub const DOWN_WAIST_2H: &[(&str, [[f64; 2]; 3])] = &[");
+for (const k of Object.keys(D.DOWN_WAIST_2H)) put(`    (${str(k)}, [${D.DOWN_WAIST_2H[k].map(v).join(", ")}]),`);
+put("];");
 keys("FIST_KEYS", D.FIST_KEYS);
 keys("SHIELD_KEYS", D.SHIELD_KEYS);
 keys("SHIELD_KEYS_LONG", D.SHIELD_KEYS_LONG);
 keys("SHIELD_KEYS_MIDDLE", D.SHIELD_KEYS_MIDDLE);
 put("");
 
-const span = (s) => `Span { a: ${v(s.a)}, w: ${opt(s.w, v)}, waist: ${rows(s.waist)}, via: ${opt(s.via)}, via_waist: ${opt(s.viaWaist, v)}, follow: ${opt(s.follow)} }`;
+const span = (s) => `Span { a: ${v(s.a)}, w: ${opt(s.w, v)}, waist: [${[0, 1, 2, 3].map((i) => v(s.waist[i] || [0, 0])).join(", ")}], keys: ${s.waist.length}, via: ${opt(s.via)}, via_waist: ${opt(s.viaWaist, v)}, follow: ${opt(s.follow)} }`;
 const spans = (name, obj) => {
   for (const kind of ["light", "heavy"]) {
     put(`pub const ${name}_${kind.toUpperCase()}: &[(&str, Span)] = &[`);
