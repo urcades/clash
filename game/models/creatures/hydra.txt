@@ -12,14 +12,18 @@ material bone holds 1900 115 130 40 80 200 #dccfae
 material tooth holds 2100 130 145 50 80 120 #e8dfc4
 material horn holds 1900 125 145 55 95 150 #6a5f4c
 material maw covers 1050 20 40 15 50 100 #7d2a33
-material gut digests 1040 15 30 20 60 150 #a8705a
+material gut digests 1040 15 30 20 60 150 #6d4640
+material lung breathes 1000 12 25 25 50 350 #c4625c
+material liver digests 1060 12 25 12 40 150 #5e2620
+material craw digests 1050 20 40 22 60 200 #b98a6a
+material bowel digests 1040 18 40 20 60 300 #cf9d86
 material nerve signals 1040 30 30 45 40 50 #f3ecc4
 material brain thinks 1040 15 30 20 60 150 #d99ab4
 material heart pumps 1060 30 55 30 70 250 #c02a2a
 material eye sees 1020 25 45 20 60 100 #f2c230
 
-layers trunk hide 24 fat 30 flesh 90 gut
-layers back scute 40 fat 20 flesh 90 gut
+layers trunk hide 24 fat 30 flesh 52 gut
+layers back scute 40 fat 20 flesh 52 gut
 layers limb hide 22 flesh 58 bone
 layers skull hide 20 bone
 layers tooth tooth
@@ -109,7 +113,8 @@ patch maw %-jaw ball 0 -70 220 60 52 170 turn 24 0 0
 swing %-jaw x -14 8
 swing %-head x -20 20
 swing %-head y -25 25
-organ %-brain brain %-head ball 0 56 40 58 46 66
+organ~ %-brain brain %-head ball 27 66 56 33 42 60
+organ %-brain brain %-head ball 0 34 -18 36 30 34
 wire nerve 20 %-brain %-*
 end
 stamp head mid neck-mid-4 0 2185 790 turn 14 0 0 scale 1.12
@@ -120,14 +125,81 @@ limb neck-mid-1 0 1230 470 50 0 1330 380 8
 limb neck-mid-2 0 1510 500 44 0 1600 400 8
 limb neck-mid-3 0 1800 480 40 0 1880 370 8
 
-organ fore-heart heart body ball 0 780 250 95 100 90
-organ hind-heart heart body ball 0 780 -220 95 100 90
+# (two lungs of three lobes, liver and stomach under them, the bowel coiled
+# behind, a heart for the necks and one for the legs)
+organ~ lung~ lung body ball 135 915 250 74 90 140
+organ~ lung~ lung body ball 140 920 60 64 70 130
+organ~ lung~ lung body ball 115 910 -110 44 48 100
+organ liver liver body ball 70 730 150 130 58 90
+organ liver liver body ball -90 720 110 110 50 80
+organ liver liver body ball -20 700 30 90 40 60
+organ stomach craw body limb 0 880 180 28 70 830 60 44 130 780 -50 72 60 740 -150 60 -50 760 -170 34
+organ bowel bowel body limb -50 760 -170 30 -140 740 -200 30 -100 690 -240 30 100 680 -250 30 150 720 -300 30 60 760 -330 30 -130 750 -330 30 -140 690 -380 30 60 680 -400 30 120 720 -450 28 0 740 -520 26 0 720 -600 24
+organ fore-heart heart body ball -14 800 285 62 80 60
+organ fore-heart heart body ball 42 770 255 46 60 48
+organ fore-heart heart body ball 10 860 270 48 36 42
+organ~ fore-heart heart body limb 10 870 280 24 60 930 370 20 130 960 440 16
+organ hind-heart heart body ball 0 850 -260 50 60 66
+organ hind-heart heart body ball 26 830 -220 38 42 40
+organ hind-heart heart body limb 0 880 -230 20 0 930 -80 17 0 930 120 15
 wire nerve 24 mid-brain *
 wire nerve 20 inner-l-brain neck-l-in*,body
 wire nerve 20 inner-r-brain neck-r-in*,body
 wire nerve 20 outer-l-brain neck-l-out*,body
 wire nerve 20 outer-r-brain neck-r-out*,body
 dies 5 *-brain
+
+# --- how it goes: one foot at a time
+walk 640 1500 150 700
+step hind-l-paw 0
+step fore-l-paw 250
+step hind-r-paw 500
+step fore-r-paw 750
+
+attack bite 2100 Bite with the middle head
+at 480 body 0 -30 -130 turn -3 0 0
+at 480 reach mid-head 0 2020 480 turn -8 0 0
+at 480 turn mid-jaw x 12
+at 700 body 0 -70 230 turn 3 0 0
+at 700 reach mid-head 0 1400 1600 turn 22 0 0
+at 700 turn mid-jaw x 30
+at 790 turn mid-jaw x -4
+at 790 reach mid-head 0 1330 1660 turn 20 0 0
+at 790 hit 0 1250 2060 360
+at 980 reach mid-head 190 1500 1500 turn 6 26 14
+at 1160 reach mid-head -190 1520 1480 turn 6 -26 -14
+at 1340 reach mid-head 130 1620 1420 turn 0 16 8
+at 1340 turn mid-jaw x -4
+at 1340 body 0 -40 120
+attack all 2900 Every head at once
+at 500 body 0 -40 -150 turn -4 0 0
+at 500 reach mid-head 0 2050 480 turn -10 0 0
+at 500 reach inner~-head 560 1850 640 turn -10 -8 0
+at 500 reach outer~-head 900 1360 900 turn -8 -14 0
+at 500 turn *-jaw x 14
+at 720 body 0 -90 230 turn 4 0 0
+at 720 reach mid-head 0 1420 1560 turn 22 0 0
+at 720 turn mid-jaw x -4
+at 900 reach inner-l-head 330 1330 1800 turn 14 -22 0
+at 900 turn inner-l-jaw x -4
+at 1040 reach inner-r-head -330 1280 1800 turn 14 22 0
+at 1040 turn inner-r-jaw x -4
+at 1180 reach outer-l-head 620 900 1800 turn 4 -34 0
+at 1180 turn outer-l-jaw x -4
+at 1300 reach outer-r-head -620 900 1780 turn 4 34 0
+at 1300 turn outer-r-jaw x -4
+at 720 hit 0 1100 2160 420
+at 1500 body 0 -110 240 turn 4 0 0
+at 1500 reach mid-head 0 1600 1420 turn 10 0 0
+at 1800 body 0 -60 60 turn 0 0 0
+attack lash 2000 Lash with the tail
+at 520 body 60 -30 0 turn 0 -22 0
+at 520 turn tail* y -12
+at 860 body -60 -50 40 turn 0 26 0
+at 860 turn tail* y 6
+at 1000 turn tail* y 17
+at 1000 body -60 -50 40 turn 0 28 0
+at 1000 hit -1250 500 -1250 520
 
 rough body,neck*,tail*,fore*,hind* 6 55
 paint #59684a * blots 420 120

@@ -13,8 +13,8 @@ The checker prints what is so (size, weight, what each brain moves, how
 well each organ is covered) and a line beginning `WRONG` for each fault. It
 ends "sound" when there is nothing to mend.
 
-**Where this stands.** This is the first slice: sculpt, check and look. A
-creature made here cannot fight yet: the game's bodies are still a man's 16
+**Where this stands.** This is the first slice: sculpt, check, move and look. A
+creature made here plays its attacks on the page but cannot fight yet: the game's bodies are still a man's 16
 parts (`anatomy.rs`). The code is `game/src/creature_lab.rs`; the page is
 `game/client/creatures.js`; the game's own creatures are in
 `game/models/creatures/`, and a new one is added to `FILES`.
@@ -47,13 +47,14 @@ line after ` # `, is a remark.
 | `leg` or `arm <name> <parent> <layers> <x y z r> <x y z r> ...` | a jointed limb: a part for each straight piece, `name-1`, `name-2`, ... |
 | `chain <name> <job> <parent> <layers> <n> <x y z r> ...` | a bending limb (a neck, a tail, a tentacle): `n` parts along a smooth curve through the points |
 | `ball <part> <x y z> <rx ry rz> [turn <x y z>]` | an ellipsoid, turned by degrees round each axis |
+| `gem ...` for `ball ...` | the same, cut flat like a stone; anywhere a ball may stand |
 | `limb <part> <x y z r> <x y z r> ...` | a string of tapering rods; a last radius near 0 is a spike |
 | `carve <parts> ball ...` or `limb ...` | takes the shape away (a socket, a crack, a hollow) |
 | `patch <layers> <parts> ball ...` or `limb ...` | other layers inside the shape: a soft belly, a weak forehead, a stone plate |
 | `gap <layers> <mm> <parts>` | other layers round those parts' joints: the soft film between plates |
 | `rough <parts> <mm> <mm across>` | an uneven surface |
-| `organ <name> <material> <part> ball ...` | a brain, a gem, a heart, an eye. It is there even where no shape is, so an eye stands out |
-| `wire <material> <mm> <organ> <parts>` | a nerve from the organ to each part, the shortest way through the flesh |
+| `organ <name> <material> <part> ball ...` | a brain, a gem, a heart, a gill, an eye. More lines of the same name add to it, and its shapes run together: a lung is three lobes, a bowel one long `limb`. What thinks or sees is there even where no shape is, so an eye stands out; the rest keeps under the skin, and is a little uneven |
+| `wire <material> <mm> <organ> <parts>` | a nerve from the organ to each part, the shortest way through the flesh and round the other organs |
 | `signal <jobs>` | what carries a brain's signal (`signals`). `signal signals holds` lets it run through bone |
 | `dies <n> <organs>` | it dies when `n` of them are lost: `dies 5 *-brain` |
 | `swing <parts> <x, y, z or bend> <least> <most>` | how far a joint turns, in degrees from the sculpted pose. `bend` is the way a `leg` or `arm` already bends, more being tighter |
@@ -86,6 +87,45 @@ cover.
 So a creature with no blood, muscle or skin is one whose file names none.
 The giant is bone and gems. The crab has a shell that `holds`, and inside
 it only what is soft.
+
+## Moving
+
+`game/client/creature-motion.js` moves any creature by what its file says.
+Feet are put down and stay there while the body passes over them; each leg
+is worked out from its foot back to the hip (inverse kinematics). A leg or
+an arm that is to reach has three parts; a neck may have any number.
+
+| Line | What it does |
+|---|---|
+| `walk <mm a second> <ms a stride> <lift mm> <per mille of a stride a foot is down> [sideways]` | how it goes |
+| `step <feet> <per mille>` | where in the stride those feet come down |
+| `holds <item> <part> <x y z> [turn <x y z>]` | a thing from `game/models/creatures/held/`, its grip (its trunk's joint) put there |
+| `stance` | the `at 0` lines after it are how it holds itself, walking or standing |
+| `attack <key> <ms> <title>` | the `at` lines after it are this attack |
+
+An attack is a handful of moments, joined by curves that do not overshoot.
+Whatever a line leaves out starts and ends in the stance:
+
+| Line | At that moment |
+|---|---|
+| `at <ms> body <x y z> [turn <x y z>]` | the trunk is so far from where it stands. The feet stay planted |
+| `at <ms> reach <part> <x y z> [turn <x y z>]` | the joint of a limb's last part (a hand, a claw's palm, a head) is at that place, and the part is turned so from how it was sculpted |
+| `at <ms> turn <parts> <x, y, z or bend> <degrees>` | a joint is turned, on top of the rest |
+| `at <ms> foot <feet> <x y z>` | a foot is so far from where it stands: up, for a step or a stomp |
+| `at <ms> hit <x y z> <mm across>` | the blow lands there. The page puts a person on that spot |
+
+Turns are in degrees: roll (`z`) first, then pitch (`x`, up is less than
+0), then heading (`y`, to its left is more than 0). Breathing, a swaying
+neck, a trailing tail, swinging arms and a head that keeps level come by
+themselves, from what the parts are for.
+
+To see what is wrong with a move without looking at it:
+
+    cargo run --release -p duel --example creature -- <file.txt> out.json
+    node game/bench/creature-motion.mjs out.json [held.json]
+
+It says how far feet slip, what cannot be reached and by how much, what
+goes under the floor, and which part goes into which, and when.
 
 ## What the checker looks at
 

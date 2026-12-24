@@ -103,15 +103,16 @@ impl<'a> Words<'a> {
     /// `x y z rx ry rz [turn ax ay az]`, or a string of points.
     fn forms(&mut self, kind: &str) -> Result<Vec<Form>, String> {
         match kind {
-            "ball" => {
+            "ball" | "gem" => {
                 let c = self.place("the ball's middle")?;
                 let r = [self.size("rx")?, self.size("ry")?, self.size("rz")?];
                 let t = self.turn()?;
                 let axes = self.frame.inner([0.0; 3], t, 1.0).axes;
-                Ok(vec![Form::Ball(c, scale(r, self.frame.scale), axes)])
+                let r = scale(r, self.frame.scale);
+                Ok(vec![if kind == "gem" { Form::Gem(c, r, axes) } else { Form::Ball(c, r, axes) }])
             }
             "limb" => Ok(self.string()?.windows(2).map(|w| Form::Limb(w[0].0, w[1].0, w[0].1, w[1].1)).collect()),
-            _ => Err(format!("\"{kind}\" is no shape: ball or limb")),
+            _ => Err(format!("\"{kind}\" is no shape: ball, gem or limb")),
         }
     }
 }
@@ -374,7 +375,7 @@ fn read(c: &mut Creature, w: &mut Words, line: &str) -> Result<(), String> {
                 }
             }
         }
-        "ball" | "limb" => {
+        "ball" | "gem" | "limb" => {
             let part = c.part(w.next("a part")?)?;
             for f in w.forms(key)? {
                 c.forms.push((part, f));
@@ -452,11 +453,15 @@ fn read(c: &mut Creature, w: &mut Words, line: &str) -> Result<(), String> {
             let matter = c.matter(w.next("its material")?)?;
             let part = c.part(w.next("the part it is in")?)?;
             let kind = w.next("a shape")?;
-            let [form] = w.forms(kind)?[..] else { return Err("an organ is one ball, or a limb of two points".into()) };
-            if c.organs.iter().any(|o| o.name == name) {
-                return Err(format!("there is already an organ \"{name}\""));
+            let forms = w.forms(kind)?;
+            // (a line more of the same organ adds to it)
+            let full = c.organs.len() == 100;
+            match c.organs.iter_mut().find(|o| o.name == name) {
+                Some(o) if (o.matter, o.part) == (matter, part) => o.forms.extend(forms),
+                Some(_) => return Err(format!("there is already an organ \"{name}\" of another material or part")),
+                None if full => return Err("a creature has at most 100 organs".into()),
+                None => c.organs.push(Organ { name, matter, part, forms }),
             }
-            c.organs.push(Organ { name, matter, part, form });
         }
         "wire" => {
             let matter = c.matter(w.next("its material")?)?;
@@ -495,6 +500,101 @@ fn read(c: &mut Creature, w: &mut Words, line: &str) -> Result<(), String> {
                 return Err(format!("dies when {n} organs are lost, but names {}", of.len()));
             }
             c.dies = Some((n, of));
+        }
+        "walk" => {
+            let mut k = Walk {
+                speed: w.size("how fast, mm a second")?,
+                stride_ms: w.size("how long a stride takes, ms")?,
+                lift: w.size("how high a foot is lifted, mm")?,
+                down: w.size("the share of a stride a foot is down, per mille")?,
+                side: false,
+            };
+            if !(200.0..=950.0).contains(&k.down) {
+                return Err("a foot is down for 200 to 950 per mille of a stride".into());
+            }
+            if w.more() {
+                match w.next("sideways")? {
+                    "sideways" => k.side = true,
+                    x => return Err(format!("sideways, or nothing, not \"{x}\"")),
+                }
+            }
+            c.walk = Some(k);
+        }
+        "step" => {
+            let on = c.on(w.next("a foot")?)?;
+            let at = w.num("where in the stride it comes down, per mille")?;
+            for i in (0..c.parts.len()).filter(|&i| on.has(i)) {
+                if c.parts[i].job != "foot" {
+                    return Err(format!("{} is no foot", c.parts[i].name));
+                }
+                c.steps.push((i, at));
+            }
+        }
+        "holds" => {
+            let item = w.next("what it holds")?.to_string();
+            if !HELD.iter().any(|(n, _)| *n == item) {
+                return Err(format!("nothing called \"{item}\" to hold: {}", HELD.map(|h| h.0).join(", ")));
+            }
+            let part = c.part(w.next("the part that holds it")?)?;
+            let at = w.place("where the grip is")?;
+            let t = w.turn()?;
+            c.holds = Some((item, part, at, w.frame.inner([0.0; 3], t, 1.0).axes));
+        }
+        "stance" => c.moves.push(Move { name: "stance".into(), title: "Stance".into(), ms: 0.0, sets: Vec::new() }),
+        "attack" => {
+            let name = w.next("its name")?.to_string();
+            let ms = w.size("how long it takes, ms")?;
+            let title = w.of[w.at..].join(" ");
+            w.at = w.of.len();
+            c.moves.push(Move { title: if title.is_empty() { name.clone() } else { title }, name, ms, sets: Vec::new() });
+        }
+        // at <ms> body|reach|turn|foot|hit ...: of the attack above it
+        "at" => {
+            let ms = w.num("when, ms")?;
+            let kind = w.next("body, reach, turn, foot or hit")?;
+            let long = c.moves.last().ok_or("an \"at\" follows an attack, or the stance")?.ms;
+            if !(0.0..=long).contains(&ms) {
+                return Err(format!("the move above lasts {long:.0} ms, so nothing is at {ms:.0}"));
+            }
+            let k = w.frame.scale;
+            let mut sets = Vec::new();
+            match kind {
+                "body" => {
+                    let by = w.three("how far")?;
+                    let t = w.turn()?;
+                    sets.push(Set::Body(scale(w.frame.way(by), k), w.frame.axis(t)));
+                }
+                "reach" => {
+                    let part = c.part(w.next("the part whose joint goes there")?)?;
+                    let to = w.place("where")?;
+                    let t = w.turn()?;
+                    sets.push(Set::Reach(part, to, w.frame.axis(t)));
+                }
+                "turn" => {
+                    let on = c.on(w.next("the parts")?)?;
+                    let word = w.next("an axis (x, y, z or bend)")?;
+                    let axis = if word == "bend" { None } else { Some(w.frame.axis(WORLD.axes[axis_of(word)?])) };
+                    let deg = w.num("degrees")?;
+                    sets.extend((0..c.parts.len()).filter(|&i| on.has(i)).map(|i| Set::Turn(i, axis.unwrap_or(c.parts[i].bend), deg)));
+                }
+                "foot" => {
+                    let on = c.on(w.next("the feet")?)?;
+                    let by = w.three("how far")?;
+                    let by = scale(w.frame.way(by), k);
+                    for i in (0..c.parts.len()).filter(|&i| on.has(i)) {
+                        if c.parts[i].job != "foot" {
+                            return Err(format!("{} is no foot", c.parts[i].name));
+                        }
+                        sets.push(Set::Foot(i, by));
+                    }
+                }
+                "hit" => {
+                    let at = w.place("where")?;
+                    sets.push(Set::Hit(at, w.size("how far across, mm")? * k));
+                }
+                x => return Err(format!("\"{x}\" is nothing a move sets: body, reach, turn, foot, hit")),
+            }
+            c.moves.last_mut().expect("checked above").sets.extend(sets.into_iter().map(|s| (ms, s)));
         }
         "expect" => {
             let e = match w.next("what is expected")? {

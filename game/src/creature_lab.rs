@@ -35,6 +35,10 @@ pub const FILES: [(&str, &str); 3] = [
     ("hydra", include_str!("../models/creatures/hydra.txt")),
 ];
 
+/// What a creature may hold: the same format, its first part's joint the
+/// place it is gripped.
+pub const HELD: [(&str, &str); 1] = [("old-cleaver", include_str!("../models/creatures/held/old-cleaver.txt"))];
+
 /// The most voxels a creature may have, and the most parts.
 pub const MAX_VOXELS: usize = 200_000;
 pub const MAX_PARTS: usize = 64;
@@ -58,7 +62,7 @@ pub const JOBS: [(&str, Tissue); 11] = [
 ];
 
 /// What a part is for.
-pub const PART_JOBS: [&str; 9] = ["trunk", "head", "jaw", "neck", "arm", "claw", "leg", "foot", "tail"];
+pub const PART_JOBS: [&str; 10] = ["trunk", "back", "head", "jaw", "neck", "arm", "claw", "leg", "foot", "tail"];
 
 #[derive(Clone, Debug)]
 pub struct Matter {
@@ -103,6 +107,8 @@ pub struct Part {
 pub enum Form {
     /// middle, radii, and the turn that takes the world to its own axes
     Ball(P, P, [P; 3]),
+    /// the same, cut flat like a stone: middle, radii, axes
+    Gem(P, P, [P; 3]),
     /// from, to, radius at each end
     Limb(P, P, f64, f64),
 }
@@ -118,6 +124,11 @@ impl Form {
                 let k1 = len([q[0] / (r[0] * r[0]), q[1] / (r[1] * r[1]), q[2] / (r[2] * r[2])]);
                 if k1 < 1e-9 { -r[0].min(r[1]).min(r[2]) } else { k0 * (k0 - 1.0) / k1 }
             }
+            Form::Gem(c, r, m) => {
+                let d = sub(p, *c);
+                let q: P = std::array::from_fn(|i| (dot(m[i], d) / r[i]).abs());
+                (((q[0] + q[1] + q[2]) * 0.72).max(q[0]).max(q[1]).max(q[2]) - 1.0) * r[0].min(r[1]).min(r[2])
+            }
             Form::Limb(a, b, ra, rb) => {
                 let (pa, ba) = (sub(p, *a), sub(*b, *a));
                 let h = (dot(pa, ba) / dot(ba, ba).max(1e-9)).clamp(0.0, 1.0);
@@ -129,7 +140,7 @@ impl Form {
     /// Its box: low and high corners.
     fn reach(&self) -> (P, P) {
         match self {
-            Form::Ball(c, r, _) => {
+            Form::Ball(c, r, _) | Form::Gem(c, r, _) => {
                 let r = r[0].max(r[1]).max(r[2]);
                 (c.map(|v| v - r), c.map(|v| v + r))
             }
@@ -142,7 +153,7 @@ impl Form {
 
     fn middle(&self) -> P {
         match self {
-            Form::Ball(c, ..) => *c,
+            Form::Ball(c, ..) | Form::Gem(c, ..) => *c,
             Form::Limb(a, b, ..) => scale(add(*a, *b), 0.5),
         }
     }
@@ -183,13 +194,63 @@ pub struct Paint {
     pub at: Where,
 }
 
-/// An organ, a gem, an eye: a named shape of one material inside a part.
+/// An organ, a gem, an eye: named shapes of one material, run together,
+/// inside a part.
 #[derive(Clone, Debug)]
 pub struct Organ {
     pub name: String,
     pub matter: usize,
     pub part: usize,
-    pub form: Form,
+    pub forms: Vec<Form>,
+}
+
+impl Organ {
+    /// The signed distance: its shapes run together, its skin a little
+    /// uneven (a gem and an eye are smooth).
+    fn far(&self, p: P, job: &str) -> f64 {
+        let soft = !["sees", "thinks"].contains(&job);
+        let d = self.forms.iter().fold(f64::INFINITY, |d, f| if d.is_finite() { smin(d, f.far(p), 24.0) } else { f.far(p) });
+        if soft { d + 14.0 * (noise(p, 65.0) - 0.5) } else { d }
+    }
+}
+
+/// Organs that stay under the skin whatever their shapes say.
+const INWARD: [&str; 4] = ["pumps", "breathes", "digests", "carries"];
+
+/// How it walks (`game/client/creature-motion.js` does the walking).
+#[derive(Clone, Debug)]
+pub struct Walk {
+    pub speed: f64,
+    pub stride_ms: f64,
+    pub lift: f64,
+    /// The share of a stride each foot is down, per mille.
+    pub down: f64,
+    /// Sideways, as a crab.
+    pub side: bool,
+}
+
+/// One thing a move sets at a moment.
+#[derive(Clone, Debug)]
+pub enum Set {
+    /// The trunk: so far from where it stands, turned so.
+    Body(P, P),
+    /// A limb's end: its joint brought there, turned so.
+    Reach(usize, P, P),
+    /// A joint turned, on top of everything else.
+    Turn(usize, P, f64),
+    /// A foot set down (or held up) so far from where it stands.
+    Foot(usize, P),
+    /// The blow lands here, this far across.
+    Hit(P, f64),
+}
+
+/// An attack; or, first and with no length, the stance it moves from.
+#[derive(Clone, Debug)]
+pub struct Move {
+    pub name: String,
+    pub title: String,
+    pub ms: f64,
+    pub sets: Vec<(f64, Set)>,
 }
 
 /// Nerve (or what serves for it) run from an organ to parts, by the joints
@@ -239,6 +300,12 @@ pub struct Creature {
     /// How many of which organs it dies without.
     pub dies: Option<(usize, Vec<String>)>,
     pub blood: String,
+    pub walk: Option<Walk>,
+    /// (the foot, where in the stride it comes down, per mille)
+    pub steps: Vec<(usize, f64)>,
+    pub moves: Vec<Move>,
+    /// (what it holds, the part, where in it, the turned axes)
+    pub holds: Option<(String, usize, P, [P; 3])>,
     pub expects: Vec<(String, Expect)>,
 }
 
@@ -370,12 +437,17 @@ pub fn build(c: &Creature) -> Result<Built, String> {
     }
     // (an organ is there whether or not a shape is: an eye stands out)
     for o in &c.organs {
-        let (lo, hi) = o.form.reach();
-        let (lo, hi) = (cell_at(lo), cell_at(hi));
+        let job = c.matters[o.matter].job;
+        if INWARD.contains(&job) {
+            continue;
+        }
+        let reach: Vec<(P, P)> = o.forms.iter().map(Form::reach).collect();
+        let lo = cell_at(std::array::from_fn(|i| reach.iter().map(|r| r.0[i]).fold(f64::MAX, f64::min)));
+        let hi = cell_at(std::array::from_fn(|i| reach.iter().map(|r| r.1[i]).fold(f64::MIN, f64::max)));
         for x in lo[0]..=hi[0] {
             for y in lo[1].max(0)..=hi[1] {
                 for z in lo[2]..=hi[2] {
-                    if o.form.far(middle_of([x, y, z])) <= 0.0 {
+                    if o.far(middle_of([x, y, z]), job) <= 0.0 {
                         inside.insert([x, y, z], o.part as u8);
                     }
                 }
@@ -421,14 +493,16 @@ pub fn build(c: &Creature) -> Result<Built, String> {
         voxels.push(Voxel { at: *cell, part, matter: matter as u8, organ: NONE, rgb: c.matters[matter].rgb, deep: deep as f32 });
     }
     let mut b = Built { voxels, index };
-    wire(c, &mut b);
     for (i, o) in c.organs.iter().enumerate() {
+        let job = c.matters[o.matter].job;
+        let inward = INWARD.contains(&job);
         for v in &mut b.voxels {
-            if usize::from(v.part) == o.part && o.form.far(middle_of(v.at)) <= 0.0 {
+            if usize::from(v.part) == o.part && !(inward && f64::from(v.deep) < 1.8 * V) && o.far(middle_of(v.at), job) <= 0.0 {
                 (v.matter, v.organ, v.rgb) = (o.matter as u8, i as u8, c.matters[o.matter].rgb);
             }
         }
     }
+    wire(c, &mut b);
     // (dust: specks the game would drop at the first blow, left by the
     // grid where a joint is thin; a bigger loose piece the checker reports)
     let all = cells(c, &b);
@@ -479,19 +553,38 @@ fn heart_of(c: &Creature, part: usize) -> P {
     if f.is_empty() { c.parts[part].at } else { scale(f.iter().fold([0.0; 3], |a, b| add(a, *b)), 1.0 / f.len() as f64) }
 }
 
-/// Runs each wire the shortest way through the flesh, across joints only,
-/// and under the surface where it can.
+/// Runs each wire the shortest way through the flesh, across joints only
+/// and deep where it can, then eases its corners into curves.
 fn wire(c: &Creature, b: &mut Built) {
     use std::cmp::Reverse;
     let kin = |a: u8, z: u8| a == z || c.parts[usize::from(a)].parent == Some(z.into()) || c.parts[usize::from(z)].parent == Some(a.into());
+    let solid = b.index.clone();
+    let mut around = Vec::new();
+    for x in -1i32..=1 {
+        for y in -1i32..=1 {
+            for z in -1i32..=1 {
+                if (x, y, z) != (0, 0, 0) {
+                    around.push(([x, y, z], [0, 10, 14, 17][(x * x + y * y + z * z) as usize]));
+                }
+            }
+        }
+    }
+    // from a cell to one beside it by way of faces, inside the body
+    let organs: std::collections::HashSet<[i32; 3]> = b.voxels.iter().filter(|v| v.organ != NONE).map(|v| v.at).collect();
+    let by_faces = |from: [i32; 3], to: [i32; 3]| {
+        [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]].into_iter().map(|order| {
+            let mut at = from;
+            order.map(|a: usize| { at[a] = to[a]; at })
+        }).find(|w| w.iter().all(|a| solid.contains_key(a) && (!organs.contains(a) || *a == from)))
+    };
     for w in &c.wires {
-        let Some(o) = c.organs.iter().find(|o| o.name == w.organ) else { continue };
+        let Some(own) = c.organs.iter().position(|o| o.name == w.organ) else { continue };
         let n = b.voxels.len();
         let mut cost = vec![u32::MAX; n];
         let mut from = vec![u32::MAX; n];
         let mut q = std::collections::BinaryHeap::new();
         for (i, v) in b.voxels.iter().enumerate() {
-            if usize::from(v.part) == o.part && o.form.far(middle_of(v.at)) <= 0.0 {
+            if usize::from(v.organ) == own {
                 cost[i] = 0;
                 q.push(Reverse((0u32, i as u32)));
             }
@@ -501,41 +594,82 @@ fn wire(c: &Creature, b: &mut Built) {
             if d > cost[i as usize] {
                 continue;
             }
-            for f in FACES {
+            for (f, long) in &around {
                 let Some(&j) = b.index.get(&[v.at[0] + f[0], v.at[1] + f[1], v.at[2] + f[2]]) else { continue };
                 let t = &b.voxels[j as usize];
                 let deep = f64::from(t.deep) / V;
-                let e = d + if deep < 1.0 { 40 } else if deep < 2.0 { 14 } else { 10 };
-                if kin(v.part, t.part) && e < cost[j as usize] {
+                let e = d + long * if deep < 1.0 { 8 } else if deep < 2.0 { 3 } else { 2 };
+                // (round the other organs, not through them)
+                if t.organ == NONE && kin(v.part, t.part) && e < cost[j as usize] && by_faces(v.at, t.at).is_some() {
                     (cost[j as usize], from[j as usize]) = (e, i);
                     q.push(Reverse((e, j)));
                 }
             }
         }
-        let mut path = std::collections::BTreeSet::new();
+        // the tree of ways, cut where it branches
+        let mut tree: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut ends = Vec::new();
         for to in (0..c.parts.len()).filter(|&p| w.to.has(p)) {
             let aim = heart_of(c, to);
             let near = (0..n).filter(|&i| usize::from(b.voxels[i].part) == to && cost[i] < u32::MAX)
                 .min_by(|&i, &j| len(sub(middle_of(b.voxels[i].at), aim)).total_cmp(&len(sub(middle_of(b.voxels[j].at), aim))));
-            let mut at = near.map_or(u32::MAX, |i| i as u32);
-            while at != u32::MAX && path.insert(at) {
+            let Some(mut at) = near.map(|i| i as u32) else { continue };
+            ends.push(at);
+            while from[at as usize] != u32::MAX && tree.insert(at, from[at as usize]).is_none() {
                 at = from[at as usize];
             }
         }
-        let r = (w.radius / V).ceil() as i32;
-        for i in path {
-            let mid = b.voxels[i as usize];
-            for x in -r..=r {
-                for y in -r..=r {
-                    for z in -r..=r {
-                        if len([x, y, z].map(f64::from)) * V > w.radius {
-                            continue;
-                        }
-                        let Some(&j) = b.index.get(&[mid.at[0] + x, mid.at[1] + y, mid.at[2] + z]) else { continue };
+        let mut sons: HashMap<u32, usize> = HashMap::new();
+        tree.values().for_each(|&f| *sons.entry(f).or_default() += 1);
+        let knot = |i: u32| sons.get(&i).copied().unwrap_or(0) != 1 || !tree.contains_key(&i) || ends.contains(&i);
+        for &top in tree.keys().filter(|&&i| knot(i)) {
+            let mut run = vec![top];
+            while let Some(&f) = tree.get(run.last().expect("begun")) {
+                run.push(f);
+                if knot(f) {
+                    break;
+                }
+            }
+            let mut way: Vec<P> = run.iter().map(|&i| middle_of(b.voxels[i as usize].at)).collect();
+            let floor: Vec<f32> = run.iter().map(|&i| b.voxels[i as usize].deep.min(1.6 * V as f32)).collect();
+            for _ in 0..60 {
+                for i in 1..way.len() - 1 {
+                    let to = scale(add(add(way[i - 1], way[i + 1]), scale(way[i], 2.0)), 0.25);
+                    let here = b.index.get(&cell_at(to)).map(|&j| b.voxels[j as usize]);
+                    if here.is_some_and(|v| v.organ == NONE && v.deep >= floor[i] && kin(v.part, b.voxels[run[i] as usize].part)) {
+                        way[i] = to;
+                    }
+                }
+            }
+            for (k, pair) in way.windows(2).enumerate() {
+                let part = b.voxels[run[k] as usize].part;
+                let steps = (len(sub(pair[1], pair[0])) / (V / 3.0)).ceil().max(1.0) as usize;
+                let mut was = cell_at(pair[0]);
+                for s in 0..=steps {
+                    let p = add(pair[0], scale(sub(pair[1], pair[0]), s as f64 / steps as f64));
+                    let (mid, r) = (cell_at(p), (w.radius / V).ceil() as i32);
+                    // its line, from cell to cell across faces, as a signal
+                    // goes; its thickness only under the surface
+                    let mut lay = |at: [i32; 3], line: bool| {
+                        let Some(&j) = b.index.get(&at) else { return };
                         let v = &mut b.voxels[j as usize];
-                        // (its thickness never shows: only its line may)
-                        if (j == i || f64::from(v.deep) > V) && kin(v.part, mid.part) {
+                        if v.organ == NONE && (line || f64::from(v.deep) > V) && kin(v.part, part) {
                             (v.matter, v.rgb) = (w.matter as u8, c.matters[w.matter].rgb);
+                        }
+                    };
+                    if was != mid {
+                        by_faces(was, mid).into_iter().flatten().for_each(|a| lay(a, true));
+                    }
+                    lay(mid, true);
+                    was = mid;
+                    for x in -r..=r {
+                        for y in -r..=r {
+                            for z in -r..=r {
+                                let at = [mid[0] + x, mid[1] + y, mid[2] + z];
+                                if len(sub(middle_of(at), p)) <= w.radius {
+                                    lay(at, false);
+                                }
+                            }
                         }
                     }
                 }
@@ -584,7 +718,8 @@ fn paint(c: &Creature, b: &mut Built) {
             }
         }
         // a little unevenness, so no face is flat colour; a gem stays clear
-        let k = if v.organ == NONE { 0.9 + 0.2 * hash(v.at) } else { 1.0 };
+        let soft = v.organ != NONE && INWARD.contains(&c.matters[usize::from(v.matter)].job);
+        let k = if soft { 0.68 + 0.5 * noise(p, 34.0) + 0.14 * hash(v.at) } else if v.organ == NONE { 0.9 + 0.2 * hash(v.at) } else { 1.0 };
         v.rgb = v.rgb.map(|x| (f64::from(x) * k).round().clamp(0.0, 255.0) as u8);
     }
 }
@@ -668,6 +803,28 @@ pub fn json(c: &Creature, b: &Built, k: &Check) -> Json {
         ("swings".into(), Json::Arr(p.swings.iter().map(|w| Json::Arr(w.axis.iter().map(|v| int(v * 1000.0)).chain([int(w.lo), int(w.hi)]).collect())).collect())),
     ])).collect();
     let matters = c.matters.iter().map(|m| Json::Obj(vec![("key".into(), s(&m.key)), ("job".into(), s(m.job)), ("rgb".into(), hex(m.rgb))])).collect();
+    let trio = |p: &P| Json::Arr(p.iter().map(|v| int(*v)).collect());
+    let walk = c.walk.as_ref().map_or(Json::Null, |w| Json::Obj(vec![
+        ("speed".into(), int(w.speed)), ("ms".into(), int(w.stride_ms)), ("lift".into(), int(w.lift)), ("down".into(), int(w.down)), ("side".into(), Json::Bool(w.side)),
+        ("steps".into(), Json::Arr(c.steps.iter().map(|(p, f)| Json::Arr(vec![Json::Int(*p as i64), int(*f)])).collect())),
+    ]));
+    let moves = c.moves.iter().map(|m| Json::Obj(vec![
+        ("name".into(), s(&m.name)), ("title".into(), s(&m.title)), ("ms".into(), int(m.ms)),
+        ("sets".into(), Json::Arr(m.sets.iter().map(|(ms, set)| {
+            let mut v = vec![int(*ms)];
+            match set {
+                Set::Body(p, t) => v.extend([s("body"), trio(p), trio(t)]),
+                Set::Reach(i, p, t) => v.extend([s("reach"), Json::Int(*i as i64), trio(p), trio(t)]),
+                Set::Turn(i, a, d) => v.extend([s("turn"), Json::Int(*i as i64), trio(&scale(*a, 1000.0)), int(*d)]),
+                Set::Foot(i, p) => v.extend([s("foot"), Json::Int(*i as i64), trio(p)]),
+                Set::Hit(p, r) => v.extend([s("hit"), trio(p), int(*r)]),
+            }
+            Json::Arr(v)
+        }).collect())),
+    ])).collect();
+    let holds = c.holds.as_ref().map_or(Json::Null, |(item, part, at, axes)| Json::Obj(vec![
+        ("item".into(), s(item)), ("part".into(), Json::Int(*part as i64)), ("at".into(), trio(at)), ("axes".into(), Json::Arr(axes.iter().map(|a| trio(&scale(*a, 1000.0))).collect())),
+    ]));
     let organs = c.organs.iter().map(|o| Json::Obj(vec![("name".into(), s(&o.name)), ("job".into(), s(c.matters[o.matter].job))])).collect();
     Json::Obj(vec![
         ("name".into(), s(&c.name)),
@@ -679,6 +836,9 @@ pub fn json(c: &Creature, b: &Built, k: &Check) -> Json {
         ("wrong".into(), Json::Arr(k.wrong.iter().map(|v| s(v)).collect())),
         ("facts".into(), Json::Arr(k.facts.iter().map(|v| s(v)).collect())),
         ("parts".into(), Json::Arr(parts)),
+        ("walk".into(), walk),
+        ("moves".into(), Json::Arr(moves)),
+        ("holds".into(), holds),
         ("matters".into(), Json::Arr(matters)),
         ("organs".into(), Json::Arr(organs)),
         ("count".into(), Json::Int(b.voxels.len() as i64)),
@@ -694,12 +854,14 @@ pub fn made(text: &str) -> Result<Json, String> {
     Ok(json(&c, &b, &k))
 }
 
-/// The game's creature `name`, made once and kept (the page asks for it).
+/// The game's creature `name`, or a thing one holds, made once and kept
+/// (the page asks for it).
 pub fn kept(name: &str) -> Option<&'static str> {
     use std::sync::OnceLock;
-    static MADE: [OnceLock<String>; FILES.len()] = [const { OnceLock::new() }; FILES.len()];
-    let i = FILES.iter().position(|(n, _)| *n == name)?;
-    Some(MADE[i].get_or_init(|| made(FILES[i].1).map_or_else(|why| Json::Obj(vec![("error".into(), Json::Str(why))]).to_string(), |j| j.to_string())))
+    const ALL: usize = FILES.len() + HELD.len();
+    static MADE: [OnceLock<String>; ALL] = [const { OnceLock::new() }; ALL];
+    let (i, (_, text)) = FILES.iter().chain(&HELD).enumerate().find(|(_, (n, _))| *n == name)?;
+    Some(MADE[i].get_or_init(|| made(text).map_or_else(|why| Json::Obj(vec![("error".into(), Json::Str(why))]).to_string(), |j| j.to_string())))
 }
 
 /// The default man's voxels as the page draws a creature's, to stand

@@ -19,7 +19,8 @@ fn main() {
         println!("REFUSED {e}");
         std::process::exit(1);
     });
-    let k = lab::check(&c, &b);
+    // (a thing to hold has no brain and does not stand)
+    let k = if file.contains("/held/") { lab::Check::default() } else { lab::check(&c, &b) };
     k.facts.iter().for_each(|f| println!("  {f}"));
     k.wrong.iter().for_each(|f| println!("WRONG {f}"));
     println!("{}: {}", c.name, if k.wrong.is_empty() { "sound".into() } else { format!("{} to mend", k.wrong.len()) });

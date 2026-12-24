@@ -14,12 +14,15 @@ material meat moves 1060 28 50 25 60 250 #e3c6bb
 material curd digests 1040 12 26 16 45 200 #b7a24a
 material nerve signals 1040 30 30 45 40 50 #f3ecc4
 material brain thinks 1040 15 30 20 60 150 #c77fa0
+material lymph digests 1030 12 26 16 45 200 #6f8791
+material gill breathes 1030 12 25 25 50 350 #b4574f
+material craw digests 1050 20 40 22 60 200 #c98a5a
 material heart pumps 1060 30 55 30 70 250 #3b6fb0
 material eye sees 1020 25 45 20 60 100 #0d0b12
 material horn holds 1900 130 150 60 100 150 #2b2020
 
-layers carapace shell 62 meat 70 curd
-layers belly plate 24 meat 60 curd
+layers carapace shell 62 meat 34 lymph
+layers belly plate 24 meat 34 lymph
 layers limb shell 26 meat
 layers claw shell 44 meat
 layers joint film 22 meat
@@ -136,11 +139,81 @@ rough body 7 110
 rough crusher*,cutter*,leg* 4 80
 
 # --- inside
-organ brain brain body ball 0 853 313 99 70 81
-organ heart heart body ball 0 1027 -151 128 93 116
+# (a small brain between the eyes, the liver filling both sides, gills in
+# blades under the shell's edge, the heart high at the back)
+organ~ liver curd body ball 200 900 130 120 66 100
+organ~ liver curd body ball 330 890 30 120 70 84
+organ~ liver curd body ball 250 860 -110 110 60 90
+organ~ liver curd body ball 430 870 110 80 46 60
+organ~ liver curd body ball 150 840 -230 80 50 80
+organ~ gill~ gill body limb 330 985 90 30 500 950 170 13
+organ~ gill~ gill body limb 350 1000 0 34 560 945 40 13
+organ~ gill~ gill body limb 350 1010 -95 34 560 945 -95 13
+organ~ gill~ gill body limb 320 1010 -190 32 500 945 -225 13
+organ~ gill~ gill body limb 270 1010 -275 28 400 940 -330 13
+organ stomach craw body ball 0 960 190 120 68 96
+organ stomach craw body ball 40 930 70 66 50 84
+organ stomach craw body limb 0 900 290 30 0 810 420 22
+organ bowel curd body limb 30 915 0 30 60 890 -110 26 -40 860 -220 28 20 820 -330 26 0 760 -430 22
+organ heart heart body ball 0 1030 -150 92 48 62
+organ~ heart heart body ball 66 1022 -110 46 34 40
+organ~ heart heart body ball 46 1018 -205 44 32 46
+organ heart heart body limb 0 1035 -110 24 0 1040 60 16
+organ~ brain brain body ball 32 860 330 38 34 50
+organ brain brain body ball 0 840 290 34 30 34
 wire nerve 24 brain *
 
 dies 1 brain heart
+
+# --- how it goes: sideways, four feet down while four move
+walk 900 950 190 620 sideways
+step leg-l-a-3,leg-l-c-3,leg-r-b-3,leg-r-d-3 0
+step leg-l-b-3,leg-l-d-3,leg-r-a-3,leg-r-c-3 500
+
+attack crush 1900 Crush with the right claw
+at 380 body 0 30 -170 turn -4 8 0
+at 380 reach crusher-palm -820 1040 820 turn -14 -12 0
+at 380 turn crusher-thumb x -34
+at 640 body 0 -40 430 turn 5 -6 0
+at 640 reach crusher-palm -400 760 1500 turn 8 6 0
+at 640 turn crusher-thumb x -40
+at 740 turn crusher-thumb x 6
+at 740 hit 0 700 1900 420
+at 1000 body 0 60 300 turn -3 -4 0
+at 1000 reach crusher-palm -430 980 1330 turn -14 8 0
+at 1000 turn crusher-thumb x 6
+attack scissor 1700 Slash with the left claw
+at 360 body 0 0 -60 turn 0 16 0
+at 360 reach cutter-palm 1010 1000 740 turn -6 55 0
+at 360 turn cutter-thumb x -40
+at 620 body 0 -20 300 turn 0 -14 0
+at 620 reach cutter-palm 330 880 1240 turn 4 -18 0
+at 620 turn cutter-thumb x -30
+at 700 turn cutter-thumb x 6
+at 700 hit 40 900 1850 420
+at 820 body 0 -10 260 turn 0 -20 0
+at 820 reach cutter-palm 140 900 1090 turn 4 -52 0
+attack slam 2600 Rear up and drop
+at 800 body 0 400 -160 turn -27 0 0
+at 800 foot leg~-a-3 90 800 -40
+at 800 foot leg~-b-3 40 260 40
+at 800 reach crusher-palm -900 1500 700 turn -45 -25 0
+at 800 reach cutter-palm 900 1550 740 turn -45 25 0
+at 800 turn crusher-thumb,cutter-thumb x -34
+at 1050 body 0 420 -170 turn -29 0 0
+at 1050 foot leg~-a-3 120 860 0
+at 1050 foot leg~-b-3 40 280 40
+at 1050 reach crusher-palm -900 1540 680 turn -48 -25 0
+at 1050 reach cutter-palm 900 1590 720 turn -48 25 0
+at 1290 body 0 -300 330 turn 7 0 0
+at 1290 foot leg~-a-3 60 0 160
+at 1290 foot leg~-b-3 0 0 60
+at 1290 reach crusher-palm -900 520 1130 turn 8 -18 0
+at 1290 reach cutter-palm 880 560 1160 turn 8 18 0
+at 1290 hit 0 0 950 1000
+at 1600 body 0 -270 300 turn 6 0 0
+at 1600 foot leg~-a-3 60 0 160
+at 1600 foot leg~-b-3 0 0 60
 
 # --- colour: dark back, pale below, sea growth where it has lain still
 paint #84503c * blots 330 190

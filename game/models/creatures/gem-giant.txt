@@ -30,10 +30,10 @@ limb~ pelvis 210 1660 -50 52 150 1530 -60 46 90 1530 30 38 60 1590 110 38
 # (fingers of bone round the gem)
 limb~ pelvis 40 1700 -120 34 105 1720 -10 30 90 1740 70 22
 limb pelvis 0 1650 100 30 0 1690 90 24
-organ hip-gem blue-gem pelvis ball 0 1770 10 92 92 92
+organ hip-gem blue-gem pelvis gem 0 1770 10 92 112 92 turn 12 20 8
 
 # --- the backbone, knuckle by knuckle
-part spine neck pelvis 0 1890 -130 bone
+part spine back pelvis 0 1890 -130 bone
 limb spine 0 1880 -130 58 0 2060 -100 56 0 2230 -130 58
 ball spine 0 1960 -115 88 34 84
 ball spine 0 2060 -102 88 34 84
@@ -44,7 +44,7 @@ limb spine 0 2160 -180 26 0 2140 -265 16
 swing spine x -12 18
 swing spine y -20 20
 
-part chest neck spine 0 2230 -130 bone
+part chest back spine 0 2230 -130 bone
 limb chest 0 2230 -130 60 0 2480 -190 62 0 2720 -170 62 0 2880 -100 60
 ball chest 0 2290 -145 92 34 86
 ball chest 0 2390 -168 92 34 86
@@ -76,7 +76,7 @@ limb chest 0 2500 -170 40 0 2490 -50 36
 limb~ chest 20 2490 -90 30 110 2480 0 26 100 2490 90 20
 limb chest 0 2560 260 34 0 2520 150 26
 limb chest 0 2420 -160 30 0 2390 -20 28 0 2400 70 20
-organ breast-gem red-gem chest ball 0 2490 40 118 128 112
+organ breast-gem red-gem chest gem 0 2490 40 122 150 112 turn 0 30 -9
 swing chest x -10 14
 swing chest y -20 20
 
@@ -100,7 +100,7 @@ carve skull ball 0 3270 -40 100 95 120
 organ~ socket~ dark skull ball 72 3222 100 40 34 14
 # (seated on the brow, with bone behind it)
 limb skull 0 3355 60 60 0 3340 130 66
-organ brow-gem gold-gem skull ball 0 3345 165 58 66 46
+organ brow-gem gold-gem skull gem 0 3345 165 60 80 52 turn 0 0 4
 # a crown of horn, one side snapped off
 limb skull 110 3370 20 56 230 3450 10 46 310 3580 40 32 320 3700 90 12
 limb skull -110 3370 20 56 -220 3440 0 46 -270 3500 10 34
@@ -124,11 +124,17 @@ swing arm~-1 z 0 45
 swing arm~-2 x -60 5
 part~ hand~ claw arm~-2 635 1700 120 bone
 ball~ hand~ 640 1620 150 52 90 88
-limb~ hand~ 650 1590 230 32 655 1470 285 28 640 1370 270 24 625 1300 220 13
-limb~ hand~ 655 1560 175 32 665 1430 205 28 650 1330 190 24 630 1255 145 13
-limb~ hand~ 655 1560 115 32 665 1435 120 28 650 1340 100 24 630 1270 60 13
-limb~ hand~ 650 1580 65 30 658 1475 45 26 645 1395 25 22 630 1340 -10 13
 limb~ hand~ 620 1640 220 32 560 1560 300 28 525 1480 310 14
+part~ fingers~ claw hand~ 655 1565 145 bone
+limb~ fingers~ 650 1580 232 32 655 1470 280 29
+limb~ fingers~ 655 1565 175 33 665 1435 205 29
+limb~ fingers~ 655 1565 115 33 665 1440 120 29
+limb~ fingers~ 650 1580 62 31 658 1475 45 27
+part~ fingertips~ claw fingers~ 662 1450 160 bone
+limb~ fingertips~ 655 1470 280 29 640 1370 270 25 625 1300 220 15
+limb~ fingertips~ 665 1435 205 29 650 1330 190 25 630 1255 145 15
+limb~ fingertips~ 665 1440 120 29 650 1340 100 25 630 1270 60 15
+limb~ fingertips~ 658 1475 45 27 645 1395 25 23 630 1340 -10 15
 swing hand~ x -30 30
 swing hand~ z -15 25
 
@@ -136,8 +142,8 @@ swing hand~ z -15 25
 leg~ leg~ pelvis bone 225 1700 -10 92 250 960 60 82 245 190 -20 68
 ball~ leg~-1 225 1690 -10 100 92 96
 limb~ leg~-1 235 1600 0 62 330 1580 -30 60
-ball~ leg~-1 250 1000 50 112 84 100
-ball~ leg~-2 250 900 60 104 74 92
+ball~ leg~-1 250 968 58 112 96 100
+ball~ leg~-2 250 862 58 100 70 88
 limb~ leg~-2 320 880 20 38 325 520 -20 32 300 170 -20 42
 ball~ leg~-1 252 965 145 58 66 38
 ball~ leg~-2 255 170 -20 92 66 82
@@ -164,8 +170,79 @@ patch bronze leg-r-1 ball -240 1395 20 150 14 150
 patch bronze leg-r-1 ball -240 1270 32 150 14 150
 rough * 5 120
 
+# --- how it goes: a long slow stride, a cleaver carried in the right hand
+walk 900 2200 210 620
+step foot-l 0
+step foot-r 500
+holds old-cleaver hand-r -566 1572 145 turn 90 0 0
+stance
+at 0 turn fingers-r z 55
+at 0 turn fingertips-r z 95
+at 0 turn fingers-l z -18
+at 0 turn fingertips-l z -26
+at 0 reach hand-r -660 1930 330 turn -32 -6 0
+
+attack smash 3000 Bring the cleaver down
+at 800 body 0 -40 -130 turn -8 0 0
+at 800 turn spine,chest x -9
+at 800 reach hand-r -430 3330 -120 turn -185 0 0
+at 800 turn arm-l-1 x -50
+at 1050 body 0 -30 -140 turn -9 0 0
+at 1050 turn spine,chest x -10
+at 1050 reach hand-r -420 3360 -150 turn -195 0 0
+at 1050 foot foot-l 0 0 0
+at 1190 foot foot-l 0 170 330
+at 1330 foot foot-l 0 0 560
+at 1200 reach hand-r -380 3050 700 turn -110 0 0
+at 1340 body 0 -260 330 turn 14 0 0
+at 1340 turn spine,chest x 14
+at 1340 turn skull x -20
+at 1340 reach hand-r -300 1400 1050 turn 38 0 0
+at 1340 turn arm-l-1 x 40
+at 1340 hit -290 0 2350 700
+at 1800 body 0 -260 330 turn 14 0 0
+at 1800 turn spine,chest x 13
+at 1800 turn skull x -20
+at 1800 reach hand-r -300 1400 1050 turn 38 0 0
+at 2200 foot foot-l 0 0 560
+at 2450 foot foot-l 0 150 280
+at 2700 foot foot-l 0 0 0
+attack sweep 2700 Sweep it across
+at 750 body -60 -90 -40 turn 0 -22 0
+at 750 turn spine,chest y -14
+at 750 reach hand-r -1080 2150 -150 turn 8 -135 90
+at 950 body -60 -100 -40 turn 0 -24 0
+at 950 turn spine,chest y -15
+at 950 reach hand-r -1090 2130 -190 turn 8 -142 90
+at 1200 body 40 -190 120 turn 6 8 0
+at 1200 turn spine,chest y 4
+at 1200 turn spine,chest x 6
+at 1200 reach hand-r -330 1700 960 turn 20 -8 90
+at 1200 hit -200 1000 2250 600
+at 1420 body 80 -170 100 turn 5 26 0
+at 1420 turn spine,chest y 14
+at 1420 reach hand-r 420 1950 800 turn 4 85 90
+at 1650 body 70 -140 70 turn 3 28 0
+at 1650 turn spine,chest y 15
+at 1650 reach hand-r 480 2100 720 turn -4 105 90
+at 2050 reach hand-r -300 2000 760 turn -25 30 40
+attack stomp 2300 Stomp
+at 700 body -170 -30 -60 turn -5 0 3
+at 700 turn spine,chest x -4
+at 700 foot foot-l -60 760 420
+at 900 body -175 -30 -70 turn -6 0 3
+at 900 foot foot-l -60 800 440
+at 1100 body 60 -190 200 turn 9 0 -2
+at 1100 turn spine,chest x 8
+at 1100 foot foot-l -40 0 640
+at 1100 hit 185 0 760 620
+at 1500 body 60 -170 190 turn 8 0 -2
+at 1500 foot foot-l -40 0 640
+at 1850 foot foot-l -20 150 320
+at 2100 foot foot-l 0 0 0
+
 wire vein 18 brow-gem neck,skull,jaw
-wire vein 18 breast-gem chest,spine,arm*,hand*
+wire vein 18 breast-gem chest,spine,arm*,hand*,finger*
 wire vein 18 hip-gem pelvis,leg*,foot*
 dies 3 brow-gem breast-gem hip-gem
 

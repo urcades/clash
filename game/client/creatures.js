@@ -5,6 +5,7 @@
 (() => {
   "use strict";
   const AT = window.CREATURES || { list: null, body: (n) => `/creatures/body?name=${encodeURIComponent(n)}`, man: "/creatures/man" };
+  const HELD = (n) => (AT.held || AT.body)(n);
   const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   // --- the page
@@ -22,7 +23,7 @@
     #size{color:var(--dim)}
     #tags span{position:fixed;left:0;top:0;padding:1px 7px;background:var(--ink);color:var(--slab);font-size:14px;border-radius:3px;pointer-events:none;white-space:nowrap}
     main{position:fixed;left:0;right:0;bottom:0;background:#e2e2cdf5;padding:10px 14px calc(12px + env(safe-area-inset-bottom));max-height:56%;overflow-y:auto}
-    .row{display:flex;gap:6px;margin-top:8px}.row:first-child{margin-top:0}
+    .row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}#act button{flex:1 1 30%}.row:first-child{margin-top:0}
     button{font:inherit;color:inherit;flex:1 1 0;min-height:44px;padding:4px 6px;border:1px solid var(--line);border-radius:4px;background:none;cursor:pointer;line-height:1.1}
     button[aria-pressed=true]{background:var(--ink);color:var(--slab);border-color:var(--ink)}
     button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid var(--mark);outline-offset:2px}
@@ -39,7 +40,7 @@
     <header><h1 id="title">Creature lab</h1><p id="about"></p><p id="size"></p></header><div id="tags"></div><div id="say">Loading the creatures</div>
     <main><div class="row" id="who"></div><div class="row" id="mode"></div>
     <label id="depth" hidden><span id="depth-is"></span><input type="range" id="slide" min="0" max="100" value="0"></label>
-    <div class="row"><button id="flex" aria-pressed="false">Work its joints</button><button id="man" aria-pressed="true">Person beside it</button></div>
+    <div class="row" id="act"></div><div class="row"><button id="man" aria-pressed="true">Person beside it</button></div>
     <details id="more"><summary>What the checker says</summary><ul id="facts"></ul></details></main>`;
   const $ = (id) => document.getElementById(id);
   const canvas = $("view");
@@ -150,15 +151,18 @@
     void main(){ P = vec3(gl_VertexID & 1, 0, gl_VertexID >> 1) * 2. * wide - vec3(wide, 0, wide); L = sun * vec4(P, 1); gl_Position = eye * vec4(P, 1); }`;
   const FLOOR_FS = `#version 300 es
     precision highp float; ${LIGHT}
-    in vec3 P; in vec4 L; uniform float wide; out vec4 o;
+    in vec3 P; in vec4 L; uniform float wide; uniform vec4 gone, blow; out vec4 o;
     float h(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
     float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1)), f.x), f.y); }
     void main(){
       // worn flags, a metre each
-      vec2 w = P.xz + (vec2(n(P.xz * 3.), n(P.zx * 3. + 9.)) - .5) * .035; vec2 c = floor(w + vec2(mod(floor(w.y), 2.) * .5, 0)), q = fract(w + vec2(mod(floor(w.y), 2.) * .5, 0));
+      vec2 G = vec2(gone.x * P.x + gone.y * P.z, -gone.y * P.x + gone.x * P.z) + gone.zw;
+      vec2 w = G + (vec2(n(G * 3.), n(G.yx * 3. + 9.)) - .5) * .035; vec2 c = floor(w + vec2(mod(floor(w.y), 2.) * .5, 0)), q = fract(w + vec2(mod(floor(w.y), 2.) * .5, 0));
       float edge = min(min(q.x, 1. - q.x), min(q.y, 1. - q.y));
-      vec3 s = vec3(.40, .40, .30) * (.82 + .3 * h(c)) * (.85 + .3 * n(P.xz * 9.));
-      s = mix(s, vec3(.27, .30, .19), smoothstep(.55, .85, n(P.xz * 1.3)) * .6); s *= mix(.55, 1., smoothstep(.0, .045, edge));
+      vec3 s = vec3(.40, .40, .30) * (.82 + .3 * h(c)) * (.85 + .3 * n(G * 9.));
+      s = mix(s, vec3(.27, .30, .19), smoothstep(.55, .85, n(G * 1.3)) * .6); s *= mix(.55, 1., smoothstep(.0, .045, edge));
+      // (a blow on the floor: a ring of dust going out)
+      float r = distance(P.xz, blow.xy) / max(.2, blow.w), a = blow.z; s = mix(s, vec3(.62, .60, .48), a < 1. ? smoothstep(.35, 0., abs(r - .25 - 1.1 * sqrt(a))) * (1. - a) * (.5 + .6 * n(G * 7.)) : 0.);
       s *= .5 + .72 * lit(L); vec3 g = pow(s, vec3(1. / 1.5));
       o = vec4(mix(g, haze, smoothstep(wide * .22, wide * .62, length(P.xz))), 1);
     }`;
@@ -182,7 +186,7 @@
     for (let i = 0; i < 4; i++) { gl.enableVertexAttribArray(i); gl.vertexAttribDivisor(i, 1); }
     return { vao, buf, n: 0, set(f) { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, f.data, gl.STATIC_DRAW); this.n = f.n; } };
   };
-  const solid = mesh(), ghost = mesh(), person = mesh();
+  const solid = mesh(), ghost = mesh(), person = mesh(), thing = mesh();
 
   // --- small matrices (rows; three rows a bone)
   const norm = (a) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
@@ -190,30 +194,11 @@
   const mul4 = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
   const look = (e, t) => { const z = norm(e.map((v, i) => v - t[i])), x = norm(cross(Math.abs(z[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0], z)), y = cross(z, x); return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, e), -dot(y, e), -dot(z, e), 1]; };
   const ID = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
-  const join = (a, b) => { const o = []; for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) o.push(a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + (c === 3 ? a[r * 4 + 3] : 0)); return o; };
-  // a turn of `t` round axis `k` at `p`
-  const turn = (k, t, p) => {
-    const s = Math.sin(t), c = Math.cos(t), i = 1 - c, [x, y, z] = k;
-    const m = [c + x * x * i, x * y * i - z * s, x * z * i + y * s, y * x * i + z * s, c + y * y * i, y * z * i - x * s, z * x * i - y * s, z * y * i + x * s, c + z * z * i];
-    return [0, 1, 2].flatMap((r) => [m[r * 3], m[r * 3 + 1], m[r * 3 + 2], p[r] - m[r * 3] * p[0] - m[r * 3 + 1] * p[1] - m[r * 3 + 2] * p[2]]);
-  };
-  const bones = (b, t) => {
-    const out = [];
-    b.parts.forEach((p, i) => {
-      let m = p.parent < 0 ? ID : out[p.parent];
-      p.swings.forEach(([x, y, z, lo, hi], k) => {
-        const s = t === null ? 0 : Math.sin(t * (0.9 + 0.13 * k) + i * 0.9 + k * 1.7), deg = s < 0 ? -s * lo : s * hi;
-        if (deg) m = join(m, turn([x / 1000, y / 1000, z / 1000], deg * Math.PI / 180 * 0.85, p.at.map((v) => v / 1000)));
-      });
-      out.push(m);
-    });
-    return out;
-  };
-
   // --- what is shown
-  const S = { name: "", mode: "whole", slide: { peel: 0, cut: 50 }, flex: false, man: true, yaw: 0.6, tilt: 0.24, near: 1, pan: [0, 0], turning: !still };
+  const S = { name: "", mode: "whole", slide: { peel: 0, cut: 50 }, act: "stand", man: true, yaw: 0.6, tilt: 0.24, near: 1, pan: [0, 0], turning: !still };
   const kept = {};
-  let now = null, man = null, dirty = true, began = 0;
+  let now = null, man = null, dirty = true, began = 0, from = null, last = null, changed = -1e9, eyed = null;
+  const does = (a) => { S.act = a; began = performance.now(); buttons(); remesh(); };
   const MODES = [["whole", "Whole"], ["peel", "Peel"], ["cut", "Cut open"], ["inside", "See inside"], ["parts", "Parts"]];
   const remesh = () => {
     const b = now;
@@ -221,7 +206,7 @@
     const R = b.rest, job = (i) => b.matters[R[i * 7 + MATTER]].job, inner = (i) => R[i * 7 + ORGAN] !== 255 || job(i) === "signals";
     const cut = b.lo[0] + (b.hi[0] - b.lo[0] + 1) * (1 - S.slide.cut / 100), peel = Math.round(S.slide.peel / 100 * b.deepest);
     const want = { whole: () => true, parts: () => true, cut: (i) => b.at[i * 3] < cut, peel: (i) => R[i * 7 + DEEP] >= peel || (peel > 0 && inner(i)), inside: inner }[S.mode];
-    solid.set(facesOf(b, want, S.flex, S.mode === "parts"));
+    solid.set(facesOf(b, want, S.act !== "still", S.mode === "parts"));
     if (S.mode === "inside") ghost.set(facesOf(b, () => true, false, false)); else ghost.n = 0;
     $("depth").hidden = S.mode !== "peel" && S.mode !== "cut";
     $("depth-is").textContent = S.mode === "peel" ? `${(peel * b.voxel_mm / 10).toFixed(0)} cm off` : "Cut from its left";
@@ -231,7 +216,7 @@
   const buttons = () => {
     for (const e of $("who").children) e.setAttribute("aria-pressed", e.value === S.name);
     for (const e of $("mode").children) e.setAttribute("aria-pressed", e.value === S.mode);
-    $("flex").setAttribute("aria-pressed", S.flex); $("man").setAttribute("aria-pressed", S.man);
+    for (const e of $("act").children) e.setAttribute("aria-pressed", e.value === S.act); $("man").setAttribute("aria-pressed", S.man);
   };
   const show = async (name) => {
     S.name = name; buttons();
@@ -245,8 +230,15 @@
         const o = b.rest[i * 7 + ORGAN], d = b.rest[i * 7 + DEEP]; if (d > b.deepest) b.deepest = d;
         if (o !== 255) { for (let a = 0; a < 3; a++) sum[o][a] += b.at[i * 3 + a]; sum[o][3]++; sum[o][4] = b.rest[i * 7 + PART]; }
       }
-      b.marks = b.organs.map((o, i) => ({ name: o.name.replace(/-l-|-l$/, " left ").replace(/-r-|-r$/, " right ").replaceAll("-", " ").trim(), job: o.job, part: sum[i][4], at: sum[i].slice(0, 3).map((v) => v / Math.max(1, sum[i][3]) * b.voxel_mm / 1000) })).filter((m) => m.job === "thinks" || m.job === "pumps");
-      now = b; S.near = 1; S.pan = [0, 0];
+      b.marks = b.organs.map((o, i) => ({ name: o.name.replace(/-l-|-l$/, " left ").replace(/-r-|-r$/, " right ").replaceAll("-", " ").trim(), job: o.job, part: sum[i][4], at: sum[i].slice(0, 3).map((v) => v / Math.max(1, sum[i][3]) * b.voxel_mm / 1000) })).filter((m) => m.job !== "sees");
+      b.motion ||= new CreatureMotion(b);
+      if (b.holds && !b.item) b.item = kept[b.holds.item] ||= unpack(await (await fetch(HELD(b.holds.item))).json());
+      if (S.name !== name) return;
+      if (b.item) thing.set(facesOf(b.item, () => true, false, false));
+      now = b; S.near = 1; S.pan = [0, 0]; last = from = eyed = null; began = performance.now();
+      $("act").replaceChildren(...[["still", "As sculpted"], ["stand", "Stand"], ...(b.walk ? [["walk", "Walk"]] : []), ...Object.values(b.motion.moves).map((m) => [m.name, m.title])].map(([v, t]) => { const e = document.createElement("button"); e.value = v; e.textContent = t; return e; }));
+      if (![...$("act").children].some((e) => e.value === S.act)) S.act = "stand";
+      buttons();
       $("title").textContent = b.title; $("about").textContent = b.about; $("say").textContent = "";
       const m = (a) => ((b.hi[a] - b.lo[a] + 1) * b.voxel_mm / 1000).toFixed(1);
       $("size").textContent = `${m(1)} m high, ${m(0)} m wide, ${m(2)} m long. ${b.parts.length} moving parts.`;
@@ -261,28 +253,55 @@
     if (canvas.width !== Math.round(w * k) || canvas.height !== Math.round(h * k)) { canvas.width = Math.round(w * k); canvas.height = Math.round(h * k); }
     if (!b) return;
     const v = b.voxel_mm / 1000, half = b.hi.map((x, a) => (x - b.lo[a] + 1) * v / 2), mid = b.hi.map((x, a) => (x + b.lo[a]) * v / 2);
-    const flank = S.mode === "cut" ? -1 : 1, beside = [mid[0] + flank * (half[0] + 0.62), 0, mid[2] + half[2] * 0.2];
+    // what it does at this moment: an attack plays, rests, plays again
+    const attack = b.motion.moves[S.act], long = attack ? attack.ms / 1000 : 0, clock = attack ? t % (long + 0.9) : t;
+    const doing = attack && clock > long ? "stand" : S.act, walks = doing === "walk", flank = S.mode === "cut" ? -1 : 1;
+    const far = walks && S.man ? Math.max(2.4, half[b.walk.side ? 2 : 0] + 1.6) : 0;
+    let pose = b.motion.pose(doing, doing === "stand" && !attack ? t : clock, far);
+    const key = b.name + doing + Math.floor(attack ? t / (long + 0.9) : 0);
+    if (last?.key !== key) { from = last?.name === b.name ? last.pose : null; changed = t; }
+    const mixed = from && !window.CREATURES_STILL && t >= changed && t - changed < 0.3 ? (t - changed) / 0.3 : 1;
+    if (mixed < 1) { const k = mixed * mixed * (3 - 2 * mixed); pose = pose.map((m, i) => m.map((x, j) => from[i][j] + (x - from[i][j]) * k)); }
+    last = { key, name: b.name, pose };
+    // the person: beside it, at the middle of its round, or where the blow lands
+    const hit = attack?.hits[0], since = hit ? clock - hit.ms / 1000 : -1;
+    const stood = hit ? [hit.at[0], 0, hit.at[2]] : walks ? (b.walk.side ? [mid[0], 0, far] : [far, 0, 0]) : [mid[0] + flank * (half[0] + 0.62), 0, mid[2] + half[2] * 0.2];
+    let stand = ID.slice();
+    if (hit) {
+      const d = norm([hit.at[0], 0, hit.at[2]]), k = Math.max(0, Math.min(1, since / 0.42)), fall = k * k * Math.PI / 2 * 0.98, c = Math.cos(fall), s2 = Math.sin(fall), a = Math.atan2(-d[0], -d[2]), ca = Math.cos(a), sa = Math.sin(a);
+      // (faces what is coming, and goes over backward from it)
+      const slide = Math.min(1, Math.max(0, since) / 0.7), go = 0.75 * slide * (2 - slide);
+      stand = [ca, sa * -s2, sa * c, d[0] * go, 0, c, s2, 0.13 * k + 0.25 * Math.sin(Math.PI * k), -sa, ca * -s2, ca * c, d[2] * go];
+    }
+    // what the camera takes in: it, the person, and room for the blow
+    const box = [mid.map((x, a) => x - half[a]), mid.map((x, a) => x + half[a])];
+    if (attack) { box[1][1] += half[1] * 0.25; box[1][2] += 0.4; }
+    if (S.man) { const k = Math.min(1, S.near ** 2); for (const a of [0, 2]) { box[0][a] = Math.min(box[0][a], box[0][a] + (stood[a] - 0.35 - box[0][a]) * k); box[1][a] = Math.max(box[1][a], box[1][a] + (stood[a] + 0.35 - box[1][a]) * k); } }
+    const want = [...box[0], ...box[1]]; eyed = eyed && !window.CREATURES_STILL ? eyed.map((x, i) => x + (want[i] - x) * 0.09) : want;
+    if (want.some((x, i) => Math.abs(x - eyed[i]) > 0.004)) dirty = true;
+    const big = [0, 1, 2].map((a) => (eyed[a + 3] - eyed[a]) / 2), at = [0, 1, 2].map((a) => (eyed[a + 3] + eyed[a]) / 2);
     // the panel covers a side of the page: aim at the middle of the rest
-    const box = document.querySelector("main").getBoundingClientRect(), side = box.width < w * 0.9;
-    const top = Math.min($("size").getBoundingClientRect().bottom * (side ? 0.9 : 1), h * 0.3), free = side ? [box.left, h - top - 10] : [w, box.top - top];
-    const extra = S.man ? 0.55 * Math.min(1, S.near ** 2) : 0, aim = [mid[0] + flank * extra, half[1] * 0.98, mid[2]];
-    const wide = Math.hypot(half[0] + extra, half[2]) * 0.93, fov = 0.5, one = h / 2 / Math.tan(fov / 2);
-    const dist = Math.max(half[1] * 2.2 / free[1], wide * 2.05 / free[0]) * one * S.near + half[2] * 0.35;
+    const panel = document.querySelector("main").getBoundingClientRect(), side = panel.width < w * 0.9;
+    const top = Math.min($("size").getBoundingClientRect().bottom * (side ? 0.9 : 1), h * 0.3), free = side ? [panel.left, h - top - 10] : [w, panel.top - top];
+    const jolt = since > 0 && !still ? Math.exp(-since * 9) * 0.02 * big[1] : 0, aim = [at[0] + Math.sin(since * 71) * jolt, big[1] * 0.98 + Math.cos(since * 83) * jolt, at[2]];
+    const wide = Math.hypot(big[0], big[2]) * 0.93, fov = 0.5, one = h / 2 / Math.tan(fov / 2);
+    const dist = Math.max(big[1] * 2.2 / free[1], wide * 2.05 / free[0]) * one * S.near + Math.min(big[0], big[2]) * 0.35;
     const e = [Math.sin(S.yaw) * Math.cos(S.tilt), Math.sin(S.tilt), Math.cos(S.yaw) * Math.cos(S.tilt)].map((x, i) => x * dist + aim[i]);
     e[1] = Math.max(e[1], 0.08);
     const f = 1 / Math.tan(fov / 2), zn = dist * 0.05, zf = dist * 12;
     const ox = (w - free[0]) / w + S.pan[0], oy = -((top + free[1] / 2) - h / 2) / (h / 2) + S.pan[1];
     const view = look(e, aim), eye = mul4([f * h / w, 0, 0, 0, 0, f, 0, 0, ox, -oy, (zf + zn) / (zn - zf), -1, 0, 0, 2 * zf * zn / (zn - zf), 0], view);
     // (the sun stays over the looker's left shoulder)
-    const a = S.yaw - 0.85, to = norm([Math.sin(a) * 0.75, 0.85, Math.cos(a) * 0.75]), r = Math.hypot(half[0] + extra * 2, half[1], half[2]) * 1.12;
+    const a = S.yaw - 0.85, to = norm([Math.sin(a) * 0.75, 0.85, Math.cos(a) * 0.75]), r = Math.hypot(...big) * 1.2;
     const sun = mul4([1 / r, 0, 0, 0, 0, 1 / r, 0, 0, 0, 0, -1 / (2 * r), 0, 0, 0, -1, 1], look(to.map((x, i) => x * r * 2 + aim[i]), aim));
-    const pose = bones(b, S.flex ? t : null), flat = new Float32Array(768);
+    const flat = new Float32Array(768);
     pose.forEach((m, i) => flat.set(m, i * 12));
-    const one1 = new Float32Array(768); one1.set(ID);
+    const one1 = new Float32Array(768); one1.set(stand);
+    const grip = b.item && b.motion.held(pose, b.item), one2 = new Float32Array(768); if (grip) one2.set(grip);
     const put = (g, parts) => {
       for (const [m, fl, sh] of parts) if (m.n) { gl.uniform4fv(g.u.bone, fl); gl.uniform3fv(g.u.shift, sh); gl.bindVertexArray(m.vao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, m.n); }
     };
-    const those = [[S.mode === "inside" ? ghost : solid, flat, [0, 0, 0]], ...(S.man && man ? [[person, one1, beside]] : [])];
+    const those = [[S.mode === "inside" ? ghost : solid, flat, [0, 0, 0]], ...(S.man && man ? [[person, one1, stood]] : []), ...(grip ? [[thing, one2, [0, 0, 0]]] : [])];
     gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.depthMask(true);
     gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(0, 0, 2048, 2048); gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.useProgram(shade.p); gl.uniformMatrix4fv(shade.u.eye, false, sun); gl.uniform1f(shade.u.v, v); if (shade.u.sun) gl.uniformMatrix4fv(shade.u.sun, false, sun);
@@ -293,7 +312,11 @@
     const floor = Math.max(12, r * 5);
     for (const g of [ground, body]) {
       gl.useProgram(g.p); gl.uniformMatrix4fv(g.u.eye, false, eye); gl.uniformMatrix4fv(g.u.sun, false, sun); gl.uniform1i(g.u.dark, 0); gl.uniform3fv(g.u.haze, haze);
-      if (g === ground) { gl.uniform1f(g.u.wide, floor); gl.bindVertexArray(none); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+      if (g === ground) {
+        // (it stays in the middle: the floor goes by under it)
+        const w2 = walks ? b.motion.path(clock, far) : null, o = w2 ? w2.p([0, 0, 0]) : [0, 0, 0], q = w2 ? w2.q : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+        gl.uniform4f(g.u.gone, q[0], q[2], o[0], o[2]); gl.uniform4f(g.u.blow, hit?.at[0] || 0, hit?.at[2] || 0, hit && hit.at[1] < 0.3 && since > 0 ? Math.min(1, since / 0.8) : 1, hit?.wide || 1);
+        gl.uniform1f(g.u.wide, floor); gl.bindVertexArray(none); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
     }
     gl.uniform3fv(body.u.to, to); gl.uniform3fv(body.u.from, e); gl.uniform1f(body.u.far, dist * 1.2); gl.uniform1f(body.u.v, v); gl.uniform1f(body.u.ghost, 0);
     put(body, [[solid, flat, [0, 0, 0]], ...those.slice(1)]);
@@ -307,14 +330,23 @@
     if (S.mode === "inside") for (const m of b.marks) {
       const q = pose[m.part], p = [0, 1, 2].map((r2) => q[r2 * 4] * m.at[0] + q[r2 * 4 + 1] * m.at[1] + q[r2 * 4 + 2] * m.at[2] + q[r2 * 4 + 3]);
       const c = [0, 1, 3].map((r2) => eye[r2] * p[0] + eye[4 + r2] * p[1] + eye[8 + r2] * p[2] + eye[12 + r2]);
-      m.tag.style.transform = `translate(${((c[0] / c[2] * 0.5 + 0.5) * w + 12).toFixed(1)}px,${((0.5 - c[1] / c[2] * 0.5) * h - 12).toFixed(1)}px)`;
+      m.xy = [(c[0] / c[2] * 0.5 + 0.5) * w + 12, (0.5 - c[1] / c[2] * 0.5) * h - 12];
+    }
+    // (no name over another)
+    if (S.mode === "inside") {
+      const laid = [];
+      for (const m of [...b.marks].sort((p, q) => p.xy[1] - q.xy[1])) {
+        const wide = m.name.length * 7.2 + 16;
+        for (const o of laid) if (m.xy[1] < o[1] + 25 && m.xy[1] > o[1] - 25 && m.xy[0] < o[0] + o[2] && o[0] < m.xy[0] + wide) m.xy[1] = o[1] + 25;
+        laid.push([...m.xy, wide]); m.tag.style.transform = `translate(${m.xy[0].toFixed(1)}px,${m.xy[1].toFixed(1)}px)`;
+      }
     }
   };
-  let last = 0;
+  let tick = 0;
   const loop = (ms) => {
-    const dt = Math.min(0.1, (ms - last) / 1000); last = ms;
+    const dt = Math.min(0.1, (ms - tick) / 1000); tick = ms;
     if (S.turning && now) { S.yaw += dt * 0.22; dirty = true; }
-    if (S.flex) dirty = true;
+    if (S.act !== "still") dirty = true;
     if (dirty && !window.CREATURES_STILL) { dirty = false; draw((ms - began) / 1000); }
     requestAnimationFrame(loop);
   };
@@ -346,7 +378,7 @@
   $("mode").append(...MODES.map(([v, t]) => { const e = document.createElement("button"); e.value = v; e.textContent = t; return e; }));
   $("mode").addEventListener("click", (e) => { if (!e.target.value) return; S.mode = e.target.value; if (S.mode === "peel" && !S.slide.peel) S.slide.peel = 25; if (S.mode === "cut") { S.yaw = 1.15; S.turning = false; } $("slide").value = S.slide[S.mode] ?? 0; buttons(); remesh(); });
   $("slide").addEventListener("input", (e) => { S.slide[S.mode] = +e.target.value; remesh(); });
-  $("flex").addEventListener("click", () => { S.flex = !S.flex; began = performance.now(); buttons(); remesh(); });
+  $("act").addEventListener("click", (e) => { if (e.target.value) does(e.target.value); });
   $("man").addEventListener("click", () => { S.man = !S.man; buttons(); dirty = true; });
   $("who").addEventListener("click", (e) => { if (e.target.value) show(e.target.value); });
 
@@ -360,5 +392,5 @@
   })().catch((e) => { $("say").textContent = `The creatures did not load: ${e.message}`; });
   requestAnimationFrame(loop);
   // (for scripts: set what is shown, then draw it now)
-  window.Creatures = { S, show, remesh, buttons, draw, get now() { return now; } };
+  window.Creatures = { S, show, remesh, does, buttons, draw, get now() { return now; } };
 })();
