@@ -134,6 +134,8 @@ window.Render = (() => {
   const EDGE = window.Noise.EDGE.toFixed(2); // a cube face's border, in its face coordinates
   const PAINT_SIDE = 3200, PAINT_UP = 300; // paint texels: a wall's length and height (Paint's)
   const ATLAS = 4096, ATLAS_ROW = 256, DIR_W = 2048; // (bodies, slice 3) the faces' paint (Paint's)
+  const PANE_UNIT = 11; // (town windows) the texture units their two textures are bound to
+  const PANE_W = 1024; // (town windows) texels a row of the two textures of them
   const MATERIALS = 56; // the most material rows the place's shader takes (the Tower: its 30, the worn town's 8 and the inn's 15)
   const THIN_FAR = 40; // m: (dotted see-through) leaves past it are drawn solid
   // (dotted see-through) is this pixel one of the dots of a thing that hides `a` (0..1)?
@@ -890,6 +892,247 @@ ${CUBE_EDGE}void main() {
   outColor = vec4(sensed(c, vWorld, cubeEdge(vCorner)), 1.0);
 }`;
 
+  // (town windows, 2026-12-24) A room behind every window of a town, with
+  // no geometry: the eye's ray goes on through the pane into a box made up
+  // from the window's own numbers (Panes.of: one row of uPanes a window, the
+  // same through all its panes), and what it meets there is coloured voxel by
+  // voxel, 50 mm to a side. By day the sky comes in at the window, and the
+  // sun where it stands before it lies on the floor; by night a lamp or a
+  // hearth lights the room, and people pass between it and the glass. The
+  // glass itself is old: small leaded quarries, none quite true, so each
+  // takes the sky a little differently. Only pixels of glass pay for it, and
+  // a window too far off to see into is one flat colour (its average).
+  // Lengths are metres: x along the wall from the window's middle, y up from
+  // its foot, z into the room.
+  const PANES_GLSL = `
+uniform highp sampler2D uPanes; // two texels a window (panes.js's rows)
+uniform highp usampler2D uPaneOf; // each block's window (0: none)
+uniform uint uPaneBlocks; // how many blocks uPaneOf has (0: no town's windows here)
+uniform highp vec2 uPaneTime; // seconds (the same on every page), the hour (0..24)
+float pH(float s, float k) { return wHash(vec2(floor(s * 65521.0), k), 77.0); } // a window's own k-th number
+int paneAt() {
+  uint b = vFace / 6u;
+  return b < uPaneBlocks ? int(texelFetch(uPaneOf, ivec2(int(b % ${PANE_W}u), int(b / ${PANE_W}u)), 0).r) : 0;
+}
+// how lit within it is (0..1): lamps go on one house after another as dusk
+// comes, and out again through the evening; some burn the night through
+float paneLamp(float s, bool lit) {
+  float r = pH(s, 1.0), hour = uPaneTime.y > 12.0 ? uPaneTime.y - 24.0 : uPaneTime.y; // (−12..12, midnight 0)
+  float dusk = smoothstep(r * 0.8, r * 0.8 + 0.12, uGlow);
+  if (!lit && r > 0.3) return 0.0;
+  if (lit && pH(s, 2.0) < 0.5) return dusk;
+  float bed = lit ? mix(-2.5, 3.0, pH(s, 3.0)) : mix(-4.0, -1.0, pH(s, 3.0));
+  return dusk * (1.0 - smoothstep(bed, bed + 0.02, hour));
+}
+// the wash on its walls, the cloths worn and hung in it
+vec3 paneWash(float r) { return r < 0.3 ? vec3(0.78, 0.7, 0.56) : r < 0.5 ? vec3(0.72, 0.5, 0.32) : r < 0.68 ? vec3(0.62, 0.34, 0.25) : r < 0.84 ? vec3(0.42, 0.5, 0.46) : vec3(0.66, 0.62, 0.42); }
+vec3 paneCloth(float r) { return r < 0.2 ? vec3(0.62, 0.2, 0.15) : r < 0.38 ? vec3(0.74, 0.54, 0.22) : r < 0.55 ? vec3(0.25, 0.33, 0.47) : r < 0.7 ? vec3(0.34, 0.42, 0.25) : r < 0.86 ? vec3(0.76, 0.7, 0.58) : vec3(0.4, 0.24, 0.34); }
+// someone at p (from between their feet, m), h tall: what is seen of them there:
+// 0 nothing, 1 cloth, 2 skin, 3 hair or hood, 4 a belt or a hem, 5 what they carry
+int paneBody(vec2 p, float h, float dir, float step_, float kind) {
+  float y = p.y / h, x = p.x * 1.65 / h, w;
+  vec2 head = vec2(x - 0.02 * dir, (y - 0.915) * 1.65);
+  if (length(head * vec2(1.12, 0.95)) < 0.115) return y > 0.955 || head.x * dir < -0.035 || (kind < 0.3 && abs(head.x) > 0.07) ? 3 : 2;
+  if (kind < 0.3 && y > 0.7 && y < 0.9 && x * dir < 0.02 && abs(x) < 0.13) return 3; // (long hair, a veil)
+  if (y > 0.82 && y < 0.88 && abs(x) < 0.05) return 2;
+  if (kind > 0.72) { // something carried before them, or on the shoulder
+    if (kind > 0.86) { if (abs(x - 0.27 * dir) < 0.13 && abs(y - 0.6) < 0.055) return 5; }
+    else if (length(vec2(x + 0.17 * dir, (y - 0.93) * 1.5)) < 0.12) return 5;
+    if (abs(y - 0.61) < 0.025 && x * dir > 0.0 && x * dir < 0.24) return 2;
+  }
+  if (y > 0.84 || y < 0.0) return 0;
+  w = y > 0.56 ? mix(0.15, 0.215, smoothstep(0.56, 0.78, y)) * (y > 0.79 ? 1.0 - (y - 0.79) * 5.0 : 1.0) : mix(0.25, 0.15, smoothstep(0.0, 0.56, y));
+  float arm = (y - 0.8) * 0.45 * step_; // the arms swing against the stride
+  if (y > 0.44 && y < 0.8 && (abs(x - 0.2 - arm) < 0.045 || abs(x + 0.2 - arm) < 0.045)) return y < 0.49 ? 2 : 1;
+  if (abs(x - step_ * 0.09 * (1.0 - smoothstep(0.0, 0.4, y))) > w) return 0;
+  if (y < 0.05) return abs(x) < 0.05 ? 0 : 4;
+  return abs(y - 0.56) < 0.018 || (y < 0.12 && y > 0.09) ? 4 : 1;
+}
+// the light at p in the room on a face looking n: the lamp's, the window's
+vec3 paneLight(vec3 p, vec3 n, vec3 lamp, vec3 lampC, vec3 sky, vec3 sun, vec3 toSun, vec4 win) {
+  vec3 l = lamp - p;
+  float d2 = dot(l, l);
+  vec3 c = lampC * (0.22 + 0.78 * max(dot(n, l) * inversesqrt(max(d2, 1e-3)), 0.0)) / (0.6 + 0.42 * d2);
+  vec3 q = vec3(clamp(p.x, -win.z, win.z), clamp(p.y, 0.0, win.w), 0.0) - p; // the nearest of the opening
+  c += sky * win.z * win.w * 2.6 * (0.3 + 0.7 * max(dot(n, normalize(q - vec3(0, 0, 1e-3))), 0.0)) / (1.3 + 0.9 * dot(q, q));
+  if (toSun.z < -0.05) { // where the sun falls through the opening
+    vec2 at = p.xy - toSun.xy * (p.z / toSun.z);
+    if (abs(at.x) < win.z && at.y > 0.0 && at.y < win.w) c += sun * max(dot(n, toSun), 0.0) * 1.5;
+  }
+  return c;
+}
+// What is seen at a pane of window id: light, not colour. ppm: how
+// many pixels a metre is here; shade: the light on the wall round it; hole:
+// shot through, so no glass
+vec3 paneSeen(int id, float ppm, vec3 shade, bool hole) {
+  ivec2 at = ivec2((id * 2) % ${PANE_W}, (id * 2) / ${PANE_W});
+  vec4 win = texelFetch(uPanes, at, 0), own = texelFetch(uPanes, at + ivec2(1, 0), 0);
+  float s = own.x, t = uPaneTime.x, r;
+  bool alongX = abs(vNormalL.x) < 0.5;
+  vec3 ua = alongX ? vec3(1, 0, 0) : vec3(0, 0, 1);
+  highp vec3 eye = normalize(vPos - uDark.xyz);
+  vec3 p0 = vec3((alongX ? vLocal.x : vLocal.z) - win.x, vLocal.y - win.y, 0.0), rd = vec3(dot(eye, ua), eye.y, max(-dot(eye, vNormalL), 0.02));
+  vec3 toSun = vec3(dot(uKey, ua), uKey.y, -dot(uKey, vNormalL));
+  float lampOn = paneLamp(s, own.y > 0.5);
+  vec3 wash = paneWash(pH(s, 4.0)), hang = paneCloth(pH(s, 5.0));
+  vec3 sky = uSkyAmb * (0.55 + 0.45 * litSky), sun = uKeyColor * litSun;
+  // the glass: which quarry, its lead, how far out of true it is
+  vec2 g = floor(p0.xy * 50.0 + 0.001), quarry;
+  float style = pH(floor(win.y * 0.2 + own.z) / 512.0 + 0.1, 6.0); // (a house's windows alike)
+  bool lead;
+  if (style < 0.4) { vec2 q = vec2(g.x + g.y, g.x - g.y); quarry = floor(q / 10.0); lead = mod(q.x, 10.0) < 1.0 || mod(q.y, 10.0) < 1.0; }
+  else { vec2 n = style < 0.75 ? vec2(7.0, 9.0) : vec2(10.0, 7.0); quarry = floor(g / n); lead = mod(g.x, n.x) < 1.0 || mod(g.y, n.y) < 1.0; }
+  float near = smoothstep(9.0, 26.0, ppm), fine = smoothstep(40.0, 110.0, ppm);
+  float q1 = wHash(quarry, s * 991.0), q2 = wHash(quarry, s * 991.0 + 7.0);
+  vec2 tilt = (vec2(q1, q2) - 0.5) * 0.055 * fine;
+  vec3 tint = mix(vec3(0.86, 0.9, 0.78), mix(vec3(0.95, 0.88, 0.62), vec3(0.72, 0.88, 0.74), q1), fine * 0.7);
+  if (hole) { tilt = vec2(0.0); tint = vec3(1.0); lead = false; }
+  // the room's average, for one too far off to see into
+  float flick = 1.0 + 0.05 * sin(t * 9.1 + s * 40.0) + 0.04 * sin(t * 21.7 + s * 90.0);
+  vec3 warm = mix(vec3(1.0, 0.66, 0.34), vec3(1.0, 0.54, 0.22), pH(s, 7.0));
+  vec3 room = warm * lampOn * 0.5 * (0.7 + 0.5 * pH(s, 8.0)) + wash * sky * 0.3;
+  if (near > 0.0) {
+    bool great = win.w > 3.4;
+    float hw = win.z + mix(0.3, 1.3, pH(s, 9.0)), D = great ? mix(5.0, 8.0, pH(s, 10.0)) : mix(2.3, 4.4, pH(s, 10.0));
+    float lo = win.w < 1.0 ? -1.3 : great ? -0.2 : -0.42, hi = win.w + mix(0.25, 0.7, pH(s, 11.0));
+    vec3 dir = normalize(vec3(rd.xy + tilt * rd.z, rd.z));
+    // who is there: a while at a time, someone crosses the room, or comes to
+    // the window and stands a little, or there is nobody
+    float T = 9.0 + 9.0 * pH(s, 12.0), beat = t / T + s * 61.0, turn = mod(floor(beat), 4096.0), f = fract(beat) * T;
+    float hour = uPaneTime.y, awake = hour < 5.0 || hour > 23.0 ? 0.35 : 1.0;
+    r = pH(s, 100.0 + turn);
+    float way = pH(s, 9000.0 + turn) < 0.5 ? -1.0 : 1.0, kind = pH(s, 17000.0 + turn), h = great ? 1.7 : mix(1.45, 1.75, pH(s, 25000.0 + turn));
+    float edge = hw + 0.35, px = 1e3, pz = mix(0.45, min(D - 0.7, 2.2), pH(s, 33000.0 + turn)), stride = 0.0, facing = way;
+    bool someone = false;
+    if (r < 0.34 * awake) { // across
+      float k = f / (2.0 * edge / 0.95);
+      someone = k < 1.0; px = way * mix(-edge, edge, k); stride = sin(f * 6.0);
+    } else if (r < 0.46 * awake) { // to the window, and back
+      float in_ = clamp(f / 2.2, 0.0, 1.0), out_ = clamp((f - T + 2.4) / 2.2, 0.0, 1.0);
+      someone = out_ < 1.0; pz = 0.42; px = way * mix(mix(-edge, (kind - 0.5) * win.z, in_), -edge, out_);
+      stride = in_ < 1.0 || out_ > 0.0 ? sin(f * 6.0) : 0.0; facing = out_ > 0.0 ? -way : way;
+    }
+    // the lamp: hung in the room, or the hearth in its back wall; in a dark
+    // house at night, now and then the candle someone carries through it
+    bool hearth = !great && pH(s, 13.0) < 0.24;
+    vec3 lamp = hearth ? vec3((pH(s, 14.0) - 0.5) * hw, lo + 0.5, D - 0.12) : vec3((pH(s, 14.0) - 0.5) * hw * 1.2, min(lo + 1.95, hi - 0.35), D * mix(0.45, 0.75, pH(s, 15.0)));
+    if (hearth) { flick = 1.0 + 0.12 * sin(t * 8.3 + s * 40.0) + 0.09 * sin(t * 19.1 + s * 70.0); warm = vec3(1.0, 0.5, 0.2); }
+    float power = lampOn * (great ? 5.0 : 2.7);
+    bool candle = lampOn < 0.02 && uGlow > 0.6 && someone && kind < 0.75;
+    if (candle) { lamp = vec3(px + facing * 0.3, lo + h * 0.66, pz - 0.1); power = 0.8; warm = vec3(1.0, 0.62, 0.3); kind = 0.8; }
+    vec3 lampC = warm * power * flick;
+    // the walls, the floor and the ceiling: the nearest the ray leaves by
+    vec3 lim = vec3(dir.x > 0.0 ? hw : -hw, dir.y > 0.0 ? hi : lo, D), tt = (lim - p0) / (sign(dir) * max(abs(dir), vec3(1e-4)));
+    float far = min(tt.x, min(tt.y, tt.z));
+    vec3 n = far == tt.z ? vec3(0, 0, -1) : far == tt.x ? vec3(-sign(dir.x), 0, 0) : vec3(0, -sign(dir.y), 0);
+    vec3 p = p0 + dir * far, v = (floor(p * 20.0 + n * 0.5) + 0.5) / 20.0, col = wash;
+    float up = v.y - lo, ember = 0.0;
+    if (n.y > 0.5) col = vec3(0.44, 0.3, 0.2) * (mod(floor(v.x / 0.3) + floor(v.z / 0.3), 2.0) < 0.5 ? 1.0 : 0.72); // tiles
+    else if (n.y < -0.5) col = mod(v.z + 0.1, 0.6) < 0.18 ? vec3(0.24, 0.15, 0.1) : vec3(0.5, 0.42, 0.32); // beams
+    else {
+      if (up < 0.75) col *= vec3(0.62, 0.5, 0.44); // the dado, and a painted line over it
+      else if (up < 0.82) col = hang * 0.8;
+      else if (up > hi - lo - 0.3 && mod(floor(v.x * 5.0) + floor(v.z * 5.0), 2.0) < 0.5) col = mix(col, hang, 0.6);
+      if (n.z < -0.5) {
+        float bx = v.x - (pH(s, 16.0) - 0.5) * hw;
+        r = pH(s, 18.0);
+        if (hearth && abs(v.x - lamp.x) < 0.65 && up < 1.35) {
+          col = vec3(0.5, 0.45, 0.4);
+          if (abs(v.x - lamp.x) < 0.42 && up < 0.95) { col = vec3(0.07, 0.05, 0.04); ember = step(up, 0.12 + 0.45 * wHash(vec2(floor(v.x * 20.0), floor(t * 7.0)), s * 77.0) * (1.0 - abs(v.x - lamp.x) * 2.2)); }
+        } else if (r < 0.5 && abs(bx) < 0.8 && up > 1.3 && up < 1.95) { // shelves, and what is on them
+          float sh = mod(up - 1.3, 0.325), slot = floor(bx / 0.15), k = pH(s, 40.0 + slot + 30.0 * floor((up - 1.3) / 0.325));
+          col *= 0.6;
+          if (sh < 0.05) col = vec3(0.3, 0.19, 0.12);
+          else if (k > 0.25 && sh < 0.05 + 0.22 * k && abs(fract(bx / 0.15) - 0.5) < 0.2 + 0.2 * step(sh, 0.15)) col = paneCloth(fract(k * 7.3)) * 0.9;
+        } else if (r >= 0.5 && r < 0.8 && abs(bx) < 0.55 && up > 0.95 && up < 2.0) { // a hanging
+          float e = min(0.55 - abs(bx), min(up - 0.95, 2.0 - up));
+          col = e < 0.06 ? hang * 0.5 : mod(floor(abs(bx) * 20.0) + floor(up * 20.0), 8.0) < 3.0 ? hang : mix(hang, vec3(0.8, 0.72, 0.5), 0.6);
+        } else if (r >= 0.8 && abs(bx) < 0.45 && up < 1.95 - bx * bx) col = vec3(0.1, 0.07, 0.05); // a way through
+      }
+    }
+    col *= 0.92 + 0.16 * wHash(v.xy * 20.0 + v.z * 260.0, 5.0);
+    vec3 seen = col * paneLight(v, n, lamp, lampC, sky, sun, toSun, win) + ember * warm * lampOn * 1.3;
+    // a table, a bed or a chest: one box on the floor
+    if (!great) {
+      vec3 c = vec3((pH(s, 19.0) - 0.5) * hw * 1.2, lo, D * mix(0.4, 0.7, pH(s, 20.0))), half_ = vec3(mix(0.35, 0.75, pH(s, 21.0)), mix(0.45, 0.95, pH(s, 22.0)), 0.35);
+      vec3 inv = 1.0 / (sign(dir) * max(abs(dir), vec3(1e-4))), a = (c - half_ - p0) * inv, b = (c + half_ - p0) * inv, mn = min(a, b), mx = max(a, b);
+      float in_ = max(mn.x, max(mn.y, mn.z)), out_ = min(mx.x, min(mx.y, mx.z));
+      if (in_ < out_ && in_ > 0.0 && in_ < far) {
+        vec3 bn = in_ == mn.x ? vec3(-sign(dir.x), 0, 0) : in_ == mn.y ? vec3(0, -sign(dir.y), 0) : vec3(0, 0, -1), bp = p0 + dir * in_, bv = (floor(bp * 20.0 + bn * 0.5) + 0.5) / 20.0;
+        vec3 bc = bn.y > 0.5 || bv.y > lo + half_.y - 0.18 ? mix(vec3(0.42, 0.27, 0.16), paneCloth(pH(s, 23.0)), step(0.5, pH(s, 24.0))) : vec3(0.3, 0.19, 0.12);
+        seen = bc * paneLight(bv, bn, lamp, lampC, sky, sun, toSun, win);
+        far = in_;
+      }
+    }
+    // the lamp itself: its flame, and the air lit round it
+    float along = dot(lamp - p0, dir), miss = length(p0 + dir * along - lamp);
+    if (!hearth && power > 0.0 && along < far) {
+      vec2 l = floor(((p0 + dir * along).xy - lamp.xy) * 25.0 + 0.5);
+      if (max(abs(l.x), abs(l.y)) < 1.5) seen = vec3(1.0, 0.88, 0.6) * min(power * 1.2, 1.3);
+      else if (!candle && abs(l.x) < 0.5 && l.y > 0.0) seen *= 0.35; // (its chain)
+      seen += lampC * 0.13 / (0.06 + miss * miss * 5.0) * 0.4;
+    }
+    // whoever is there, flat but for the light on them: 40 mm to a voxel
+    float pt = pz / dir.z;
+    if (someone && pt < far && h > 0.0) {
+      vec2 w = (floor((p0.xy + dir.xy * pt) * 25.0) + 0.5) / 25.0;
+      vec2 b = w - vec2(px, lo + 0.02 * abs(stride));
+      int m = paneBody(b, h, facing, stride, kind);
+      if (m > 0 && abs(w.x) < hw) {
+        vec3 cloth = paneCloth(pH(s, 26.0 + turn)), bc = m == 1 ? cloth * (0.86 + 0.28 * wHash(vec2(floor(b.x * 12.0), 1.0), turn)) : m == 2 ? vec3(0.72, 0.5, 0.36) : m == 3 ? (kind < 0.15 ? vec3(0.7, 0.64, 0.52) : vec3(0.2, 0.13, 0.09)) : m == 4 ? cloth * 0.55 : vec3(0.62, 0.4, 0.24);
+        bool rim = paneBody(b + vec2(sign(lamp.x - px) * 0.05, 0.0), h, facing, stride, kind) == 0 || paneBody(b + vec2(0.0, 0.05), h, facing, stride, kind) == 0;
+        vec3 bp = vec3(w, pz);
+        // (the light is behind them, mostly: dark, with its edge caught)
+        seen = bc * paneLight(bp, vec3(0, 0, -1), lamp, lampC, sky, sun, toSun, win) * (lamp.z > pz ? 1.25 : 1.3);
+        if (rim && lamp.z > pz) seen += bc * lampC * 0.35 / (0.6 + 0.4 * dot(lamp - bp, lamp - bp));
+        far = pt;
+      }
+      if (candle && miss < 0.5) seen += lampC * 0.05 / (0.03 + miss * miss * 6.0);
+    }
+    // its curtains: none, drawn back to the sides, or drawn, the lamp
+    // through them and the shadow of whoever passes
+    r = pH(s, 27.0);
+    if (!great && r > 0.3) {
+      float cz = 0.09, ct = cz / dir.z;
+      vec2 cp = p0.xy + dir.xy * ct;
+      float open = r < 0.82 ? win.z * mix(0.45, 0.8, pH(s, 28.0)) : win.z * (lampOn > 0.02 ? 0.04 : 0.4), sag = r < 0.82 ? 0.18 * win.z * sin(clamp(cp.y / win.w, 0.0, 1.0) * 3.14) : 0.0;
+      float cx = (floor(cp.x * 40.0) + 0.5) / 40.0, fold = 0.5 + 0.5 * sin(cx * 38.0 + 5.0 * s + 1.5 * sin(cp.y * 1.5));
+      if (abs(cx) > open + sag * 0.6) {
+        vec3 l = lamp - vec3(cx, cp.y, cz);
+        float through = 1.0 / (0.7 + 0.35 * dot(l, l));
+        if (someone && lamp.z > pz + 0.1) { // (their shadow, thrown from the lamp)
+          vec2 on = mix(lamp.xy, vec2(cx, floor(cp.y * 25.0) / 25.0), (lamp.z - pz) / (lamp.z - cz));
+          if (paneBody(on - vec2(px, lo), h, facing, stride, kind) > 0) through *= 0.3;
+        }
+        seen = hang * (sky * 0.85 + sun * 0.6 * max(-toSun.z, 0.0)) * (0.55 + 0.45 * fold) + (hang * 0.7 + 0.25) * lampC * through * (0.5 + 0.35 * fold);
+      }
+    }
+    // a cat on the sill of a few
+    if (pH(s, 29.0) < 0.05 && !great) {
+      vec2 c = (floor((p0.xy + dir.xy * (0.05 / dir.z)) * 50.0) + 0.5) / 50.0 - vec2((pH(s, 30.0) - 0.5) * win.z, 0.0);
+      float look = sin(t * 0.21 + s * 9.0) > 0.0 ? 1.0 : -1.0;
+      vec2 hd = c - vec2(0.02 * look, 0.3);
+      bool cat = length((c - vec2(0.0, 0.11)) * vec2(1.25, 0.8)) < 0.115 || length(hd * vec2(0.95, 1.1)) < 0.062 || (hd.y > 0.0 && hd.y < 0.1 && abs(abs(hd.x) - 0.042) < 0.03 - hd.y * 0.28) || (abs(c.y - 0.03 - 0.03 * sin(t * 1.1 + s * 5.0) * smoothstep(0.1, 0.3, c.x)) < 0.02 && c.x > 0.0 && c.x < 0.3);
+      if (cat) {
+        bool eyes = abs(abs(hd.x) - 0.03) < 0.012 && abs(hd.y - 0.01) < 0.012 && fract(t * 0.13 + s) > 0.04;
+        vec3 fur = pH(s, 31.0) < 0.4 ? vec3(0.08, 0.07, 0.07) : pH(s, 31.0) < 0.75 ? vec3(0.55, 0.32, 0.14) : vec3(0.45, 0.43, 0.4);
+        seen = eyes ? vec3(0.7, 0.75, 0.25) * (0.25 + dot(sky, vec3(0.33)) + 0.5 * uGlow) : fur * (sky * 0.8 + sun * 0.6 + shade * 0.3) + fur * lampC * 0.12;
+      }
+    }
+    room = mix(room, seen, near);
+  }
+  if (hole) return room;
+  // the glass over it: the sky in each quarry, the sun flashing in a few
+  vec3 gn = normalize(vec3(tilt * 1.6, -1.0)), rf = reflect(rd, normalize(vec3(tilt * 4.0 + vec2(0.0, 0.04), -1.0)));
+  float fres = 0.15 + 0.85 * pow(1.0 - clamp(-dot(normalize(rd), gn), 0.0, 1.0), 5.0);
+  vec3 mirrored = mix(uGroundAmb * 0.45, uSkyAmb * 1.7, smoothstep(-0.12, 0.35, rf.y)) * (0.35 + 0.65 * litSky);
+  vec3 c = room * tint * (1.0 - fres) + mirrored * fres;
+  c += uKeyColor * litSun * pow(max(dot(normalize(rf), toSun), 0.0), mix(60.0, 400.0, fine)) * mix(0.35, 1.6, fine);
+  float bar = lead ? 1.0 : 0.0;
+  return mix(c * (1.0 - 0.13 * (1.0 - fine)), vec3(0.17, 0.17, 0.18) * shade + room * 0.08, bar * fine * 0.7);
+}
+`;
+
   // The place: each face of a block, coloured by its material with a
   // little variation per block (its shade) and per voxel of the surface
   // (grass and earth speckled, mortar between flags, cobbles and ashlar,
@@ -1177,6 +1420,7 @@ vec3 wornWorld(vec3 base, vec3 c, int kind, int m, int pattern, vec2 uv, vec2 wh
   col = mix(col, col * vec3(0.94, 1.02, 0.96), grade);
   return pow(max(col, 0.0), vec3(0.625));
 }
+${PANES_GLSL}
 float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 uint dirAt(uint i) { return texelFetch(uDir, ivec2(int(i % ${DIR_W}u), int(i / ${DIR_W}u)), 0).r; }
 // (bodies, slice 3) this point's paint byte (level + 4 × look): a field
@@ -1270,6 +1514,11 @@ void main() {
   float speck = h21(cellP.xz + cellP.y * 17.0);
   vec3 c = base * tone;
   int wearKind = uMatWear[m];
+  // (town windows) a pane of one of a town's windows: the room behind it is
+  // what is seen there (paneSeen, below), and no weather is laid on it
+  highp float ppm = 1.0 / max(max(length(dFdx(vPos)), length(dFdy(vPos))), 1e-5);
+  int pane = pattern == 7 || pattern == 17 ? paneAt() : 0;
+  if (pane > 0) wearKind = 0;
   for (int i = 0; i < uDryCount; i++) if (all(greaterThan(vLocal, uDry[2 * i])) && all(lessThan(vLocal, uDry[2 * i + 1]))) wearKind = 0; // (indoors)
   // (the cheaper wall shader) stone in a worn place is coloured by its
   // weather alone (wornWorld; iron keeps its pattern): none is laid here
@@ -1441,6 +1690,7 @@ void main() {
     sheen = sheen * k + fs;
   }
   int paint = paintAt(), level = paint & 3, look = min(paint >> 2, 4);
+  vec3 behind = pane > 0 ? paneSeen(pane, ppm, shade, bite.x > 0.0) : vec3(0.0);
   float mixes[4] = float[4](0.0, 0.45, 0.75, 1.0);
   // (a worn, mossy place is speckled all over: a thin spatter mixed as on
   // bare stone goes to brown and is lost in it, so it covers more there)
@@ -1465,7 +1715,9 @@ void main() {
   // within: their own warm light as the lamps are lit (uGlow, FireLight's
   // lampShare), the brighter their colour the brighter
   vec3 glow = pattern == 17 ? vec3(1.0, 0.64, 0.32) * uGlow * (0.35 + 0.7 * dot(uMatColor[m], vec3(0.3, 0.5, 0.2))) : vec3(0.0);
-  outColor = vec4(sensed(min((uPaint > 0.5 ? paintLight(c, shade) : c * shade) + sheen + glow, vec3(1.0)), vPos, edge), 1.0);
+  vec3 lit = uPaint > 0.5 ? paintLight(c, shade) : c * shade;
+  if (pane > 0) { lit = mix(behind, lit, mixes[level] * (look == 4 ? 0.55 : 1.0)); glow = vec3(0.0); }
+  outColor = vec4(sensed(min(lit + sheen + glow, vec3(1.0)), vPos, edge), 1.0);
 }`;
 
   // (weather, slice 2) The falling rain: thin streaks, one an instance,
@@ -2805,7 +3057,7 @@ void main() {
         ...murk(walls), ...lit(walls), version: 0, viewProj: gl.getUniformLocation(walls, "uViewProj"), chunks: [], visible: [], falling: [], moving: [], model: gl.getUniformLocation(walls, "uModel"),
         atlas, biteAtlas, biteUnit: gl.getUniformLocation(walls, "uBite"), dir: null, dirH: 0, wallPaint, atlasUnit: gl.getUniformLocation(walls, "uAtlas"), dirUnit: gl.getUniformLocation(walls, "uDir"), wallUnit: gl.getUniformLocation(walls, "uWallPaint"),
         matColor: gl.getUniformLocation(walls, "uMatColor"), matVary: gl.getUniformLocation(walls, "uMatVary"),
-        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), near: gl.getUniformLocation(walls, "uNear"), nearCount: gl.getUniformLocation(walls, "uNearCount"), wear: gl.getUniformLocation(walls, "uWear"), world: gl.getUniformLocation(walls, "uWorld"), dry: gl.getUniformLocation(walls, "uDry"), dryCount: gl.getUniformLocation(walls, "uDryCount"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
+        matPattern: gl.getUniformLocation(walls, "uMatPattern"), matWear: gl.getUniformLocation(walls, "uMatWear"), groundCount: gl.getUniformLocation(walls, "uGroundCount"), near: gl.getUniformLocation(walls, "uNear"), nearCount: gl.getUniformLocation(walls, "uNearCount"), wear: gl.getUniformLocation(walls, "uWear"), world: gl.getUniformLocation(walls, "uWorld"), dry: gl.getUniformLocation(walls, "uDry"), dryCount: gl.getUniformLocation(walls, "uDryCount"), field: gl.getUniformLocation(walls, "uField"), wet: gl.getUniformLocation(walls, "uWet"), glow: gl.getUniformLocation(walls, "uGlow"), panesUnit: gl.getUniformLocation(walls, "uPanes"), paneOfUnit: gl.getUniformLocation(walls, "uPaneOf"), paneBlocks: gl.getUniformLocation(walls, "uPaneBlocks"), paneTime: gl.getUniformLocation(walls, "uPaneTime"), snowCap: gl.getUniformLocation(walls, "uSnowCap"),
         materials: null, fieldBox: [-12, -12, 12, 12],
       },
       cubeBuf, cubeIdx, cubeCount: cubeData.length / 6,
@@ -2972,6 +3224,27 @@ void main() {
     a.moving = [];
     a.version++; // (L1: the shadows drawn again)
     placeMaterials(a, materials, field, wear);
+  }
+  // (town windows) which blocks are whose panes (Panes.of's, or null: none)
+  function setPanes(r, p) {
+    if (r.failed) return;
+    const gl = r.gl, a = r.arena;
+    if (a.panes) { gl.deleteTexture(a.panes.rows); gl.deleteTexture(a.panes.of); }
+    a.panes = null;
+    if (!p) return;
+    const texture = (inner, format, type, data, h) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texImage2D(gl.TEXTURE_2D, 0, inner, PANE_W, h, 0, format, type, data);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      return t;
+    };
+    const rowsH = Math.ceil(p.rows.length / (4 * PANE_W)), rows = new Float32Array(4 * PANE_W * rowsH);
+    rows.set(p.rows);
+    const ofH = Math.ceil(p.of.length / PANE_W), of = new Uint16Array(PANE_W * ofH);
+    of.set(p.of);
+    gl.activeTexture(gl.TEXTURE0);
+    a.panes = { rows: texture(gl.RGBA32F, gl.RGBA, gl.FLOAT, rows, rowsH), of: texture(gl.R16UI, gl.RED_INTEGER, gl.UNSIGNED_SHORT, of, ofH), blocks: p.of.length };
   }
   // (slice 3) a one-texel directory, 0: no face painted (before the paint's own)
   function emptyDir(gl) {
@@ -4525,6 +4798,17 @@ void main() {
     gl.uniform1i(r.arena.dirUnit, 2);
     gl.uniform1f(r.arena.wet, frame.rain ? Math.max(0, Math.min(1, frame.rain.wet || 0)) : 0); // (weather, slice 2)
     gl.uniform1f(r.arena.glow, Math.max(0, Math.min(1, frame.glow || 0))); // (the hub at night)
+    // (town windows) (units of their own even with none: two kinds of sampler may not share one)
+    const panes = r.arena.panes;
+    gl.uniform1i(r.arena.panesUnit, PANE_UNIT);
+    gl.uniform1i(r.arena.paneOfUnit, PANE_UNIT + 1);
+    gl.uniform1ui(r.arena.paneBlocks, panes ? panes.blocks : 0);
+    gl.activeTexture(gl.TEXTURE0 + PANE_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, panes ? panes.rows : null);
+    gl.activeTexture(gl.TEXTURE0 + PANE_UNIT + 1);
+    gl.bindTexture(gl.TEXTURE_2D, panes ? panes.of : null);
+    gl.activeTexture(gl.TEXTURE0);
+    if (panes) gl.uniform2f(r.arena.paneTime, (Date.now() / 1000) % 36000, frame.light && Number.isFinite(frame.light.hour) ? frame.light.hour : 12);
     const mats = r.arena.materials;
     if (mats) {
       gl.uniform3fv(r.arena.matColor, mats.colors);
@@ -5022,5 +5306,5 @@ void main() {
 
   // (the start screen's rain and snow are these)
   const FALLING = { RAIN: { most: RAIN_MOST, box: RAIN_BOX, tall: RAIN_TALL, fall: RAIN_FALL }, FLAKES: { most: FLAKES_MOST, box: FLAKE_BOX, tall: FLAKE_TALL, fall: FLAKE_FALL } };
-  return { create, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, fit, lodChunks, shadowPass, flameShadowPass, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, replaceChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, FALLING, RIBBON_FLOATS };
+  return { create, setPanes, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, fit, lodChunks, shadowPass, flameShadowPass, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, replaceChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, FALLING, RIBBON_FLOATS };
 })();
