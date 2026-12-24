@@ -1149,16 +1149,21 @@ const duelMain = (DM) => {
     return mine.some((r) => r.weapon === PARCEL_ITEM) || [0, 1].some((h) => { const x = holds && holds.get(`${PLAYER}:${h}`); return !!x && x.weapon === PARCEL_ITEM; });
   };
   let parcelSent = -Infinity;
-  function parcelFrame(dt, rackTarget) {
-    if (!town || fp.locked || talking) return false;
+  // The parcel in reach where it lies: { id, d, at }, or null.
+  function parcelNear() {
     let best = null;
     for (const piece of Pieces.list(pieces)) {
       if (piece.kind !== Pieces.ITEM || piece.item !== PARCEL_ITEM || piece.placed === false) continue;
       const at = piece.sim ? piece.sim.c : piece.at;
       if (!at) continue;
       const d = Math.hypot(at[0] - player.p[0], at[2] - player.p[2]);
-      if (d <= Talk.PARCEL.reach && Math.abs(at[1] - player.p[1]) <= 1.2 && (!best || d < best.d)) best = { id: piece.id, d };
+      if (d <= Talk.PARCEL.reach && Math.abs(at[1] - player.p[1]) <= 1.2 && (!best || d < best.d)) best = { id: piece.id, d, at };
     }
+    return best;
+  }
+  function parcelFrame(dt, rackTarget) {
+    if (!town || fp.locked || talking) return false;
+    const best = parcelNear();
     if (!best || (rackTarget && rackTarget.d <= best.d)) return false;
     swapTarget = null; putOffer = null;
     if (!talkFlags.parcelAsked) { swapOffer = { text: "a parcel in sackcloth, tied with red twine: not yours", take: false }; return true; }
@@ -11894,6 +11899,10 @@ const duelMain = (DM) => {
     if (fp.locked || !Down.allows(downOf(PLAYER).state, "stand") || !Rack.allowed(input.panel, !!fp.swing, !!net && net.connected())) return false;
     const offer = mechOffer();
     if (!offer || (rackTarget && rackTarget.d <= offer.d)) return false;
+    // (the errand's parcel lies by the healer's front door: whichever of the two you face more)
+    const parcel = town && talkFlags.parcelAsked && offer.at ? parcelNear() : null;
+    const turned = (x, z) => Math.abs(wrap(Math.atan2(player.p[0] - x, player.p[2] - z) - bodyYaw()));
+    if (parcel && turned(parcel.at[0], parcel.at[2]) < turned(offer.at[0], offer.at[1])) return false;
     // (one of the townsfolk faced, and the door not: a word with them, not the door)
     if (town && offer.at && Math.abs(wrap(Math.atan2(player.p[0] - offer.at[0], player.p[2] - offer.at[1]) - bodyYaw())) > 0.5
       && Town.nearest({ folk: town.T.folk.slice(0, town.made.length) }, [player.p[0], player.p[2]], bodyYaw(), TALK_REACH, 0.5, player.p[1])) return false;
