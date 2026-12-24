@@ -194,7 +194,9 @@ carve({ x0: -35.6, x1: -33.7, y0: 0, y1: 1.9, z0: 204.55 + TZ, z1: 206.45 + TZ }
 // name in the diorama and the volumes cleared for it (game metres); what the
 // diorama put in its room (keeper, browser, lamps) goes with it
 const HOUSES = [
-  // { service: "The smith", clear: [{ x0, x1, y0, y1, z0, z1 }] }, tools/tower-smithy.py
+  // the house over the quay, and its forge hall on the open ground behind (tools/tower-smithy.py);
+  // the last: the hall's cellar, dug through the setts
+  { service: "The smith", clear: [{ x0: 31.6, x1: 38.6, y0: 0, y1: 60, z0: 196.2, z1: 208.25 }, { x0: 29.4, x1: 38.6, y0: 0, y1: 60, z0: 208.2, z1: 220 }, { x0: 31.4, x1: 38.62, y0: 0.17, y1: 60, z0: 195, z1: 196.2 }, { x0: 29.6, x1: 38.0, y0: -3.4, y1: 0, z0: 210.3, z1: 219.6 }] },
 ];
 const ownHouse = (name) => HOUSES.some((h) => h.service === name);
 const inHouse = (x, z) => HOUSES.some((h) => h.clear.some((v) => x > v.x0 && x < v.x1 && z - TZ > v.z0 && z - TZ < v.z1));
@@ -374,17 +376,7 @@ const WALKS = {
 // axis was 130 m south of the canal, move with the hub: HUB m further north
 const HUB = MOAT - 130;
 for (const [name, pts] of Object.entries(WALKS)) pts.forEach(([x, z], i) => out.push(`anchor walk-${name}-${i} ${mm(x)} 0 ${mm(z + HUB)} 0`));
-// (the hub's shop, game/client/rack.js `shop-<place>`) the arena's rack
-// places hung on the smith's walls (game metres, read off the fitted room:
-// x 32.4..37.65, z 155.3..162.3 + HUB, its door at the front's west end): the
-// first row (places 0-8) high over the quench trough on the west wall, the
-// second (18-26, the long blades) on the east wall, the third (48-52) along
-// the front wall east of the door. The rest of the rack is not drawn.
-const SHOP = [];
-for (let k = 0; k < 9; k++) SHOP.push([k, 32.48, 1.9, 155.6 + k * 0.6, -1571]);
-for (let k = 0; k < 9; k++) { const z = 155.6 + k * 0.55; SHOP.push([18 + k, z < 158.75 ? 37.57 : 37.32, 2.2, z, 1571]); }
-for (let k = 0; k < 5; k++) SHOP.push([48 + k, 34.6 + k * 0.6, 2.3, 155.38, 3142]);
-for (const [place, x, y, z, yaw] of SHOP) out.push(`anchor shop-${place} ${mm(x)} ${mm(y)} ${mm(z + HUB)} ${yaw}`);
+// (the hub's shop, `shop-<place>`: on the smithy's own walls, tools/tower-smithy.py)
 for (const c of climbs) out.push(`climb ${c[0]} ${mm(c[1])} ${mm(c[2])} ${mm(c[3] - TZ)} ${mm(c[4])} ${mm(c[5])} ${mm(c[6] - TZ)}`);
 process.stdout.write(out.join("\n") + "\n");
 process.stderr.write(`${lines.length} boxes; ${JSON.stringify(counts)}\n`);
