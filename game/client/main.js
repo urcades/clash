@@ -5148,7 +5148,7 @@ const duelMain = (DM) => {
   // it is. In first person the player's forearms finer too (Grips.fine),
   // solid where the clear centre would fade them. Before the shells, hair
   // and outfits follow their bodies' `hide`.
-  const GRIPS_M = 15, GRIP_DRAW = 9000000, gripShown = new Map(), gripHides = new Map(), gripRest = new Float32Array(3), gripBones = new Map(), foreFor = new Map();
+  const GRIPS_M = 15, GRIP_DRAW = 90000000, /* (GORE_DRAW and the items' ids are under this) */ gripShown = new Map(), gripHides = new Map(), gripRest = new Float32Array(3), gripBones = new Map(), foreFor = new Map();
   const gripBone = (id, n) => { if (!gripBones.has(id)) gripBones.set(id, new Float32Array(16 * n)); return gripBones.get(id); };
   function gripsFrame(bodies, eye, firstPerson, now) {
     if (HEADLESS || !rig || !window.Grips) return;
