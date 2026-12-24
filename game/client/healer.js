@@ -128,7 +128,7 @@
           ["tamsinToldDay", "She had breakfast at my table and asked me the price of eggs, and I told her, and she cried, and then she had two. Sit down if you're bleeding."],
         ], choices: [
           { say: "Isaura's parcel came here by mistake.", to: "parcel", if: "parcelAsked", unless: "parcelGot" },
-          { say: "I can't get up.", to: "carried", if: "bodyDown" },
+          { say: "I can't get up.", to: "carried", if: "bodyDown", send: "board 1 stitch" },
           { say: "Sew me up.", to: "sew", if: "bodyHurt", send: "board 1 stitch", calm: 0.15 },
           { say: "I need a bed, and mending.", to: "cot", unless: ["healerCot", "bodyDown"], set: "healerCot" },
           { say: "I can't stop shaking.", to: "tea", if: "mindShaken", calm: 0.5, give: "tea" },
@@ -229,7 +229,7 @@
         ], choices: [
           { say: "Tea, please.", to: "tea", give: "tea", calm: 0.2 },
           { say: "Company.", to: "company", calm: 0.3 },
-          { say: "I can't get up.", to: "carried", if: "bodyDown" },
+          { say: "I can't get up.", to: "carried", if: "bodyDown", send: "board 1 stitch" },
           { say: "Sew me up, if Maelis is asleep.", to: "sew", if: "bodyHurt", send: "board 1 stitch" },
           { say: "Is there a bed?", to: "cot", unless: ["healerCot", "bodyDown"], set: "healerCot" },
           { say: "Who sits up with the one at the top?", to: "top", unless: SETTLED },
