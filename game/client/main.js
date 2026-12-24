@@ -495,8 +495,9 @@ const duelMain = (DM) => {
   // folk `i`'s bodies (its own, its hair, its outfit) made and shown; false while the lineup's bodies have not come
   function makeTownFolk(i) {
     const f = town.T.folk[i], offered = Chooser.offered(chooser).filter((b) => b.voxels);
-    // (the lineup's voxels come only when asked: the new-game screens ask, a walk straight in does not)
-    if (!offered.length && !chooser.asked && chooser.bodies.length && net && net.send("lineup")) chooser.asked = true;
+    // (the lineup comes only when asked, its names too: the new-game screens
+    // ask, a life gone on with, back from a match or a reload, does not)
+    if (!offered.length && !chooser.asked && net && net.send("lineup")) chooser.asked = true;
     if (!offered.length || !origins || !rig) return false;
     const src = offered.find((b) => (b.form === 1 ? 1 : 0) === f.form) || offered[0], form = src.form === 1 ? 1 : 0;
     const look = { ...Groom.roll(f.seed, form), outfit: f.outfit, kit: f.kit, dye: f.dye, trim: f.trim };

@@ -49,7 +49,7 @@ use kit::ws::Outbox;
 
 use crate::bodies::MAX_FIGHTERS;
 use crate::pose::{Pose, POSE_INTS};
-use crate::schema::{Arena, BodyId, Cause, Death, DmDeath, DmMatch, DmSeat, Harm, ItemId};
+use crate::schema::{Arena, BodyId, Cause, Death, DmDeath, DmMatch, DmSeat, Harm, Holder, ItemId, ItemRow};
 use crate::strike::{Placement, Request};
 use crate::wire::ClientMsg;
 
@@ -761,6 +761,19 @@ impl Match {
             if !crate::strew::strewn(&db).unwrap_or(true) {
                 strew_round(&db, seed, now);
             }
+        }
+        // (2026-12-23: what earlier matches left goes, beside the server's
+        // start and not in it: no one holds it, so nothing else touches it)
+        let left = db.read(|r| ownerless(r)).map_err(|e| format!("finding the gear left over: {e}"))?;
+        if !left.is_empty() {
+            let db = Arc::clone(&db);
+            std::thread::spawn(move || {
+                let t = Instant::now();
+                match remove_items(&db, &left) {
+                    Ok(()) => println!("dm: {} pieces of gear left by earlier matches cleared in {} ms", left.len(), t.elapsed().as_millis()),
+                    Err(e) => eprintln!("dm: could not clear the gear left over: {e}"),
+                }
+            });
         }
         let inner = Inner { slots, roll: seed, ..Inner::default() };
         let mut s = seed ^ 0x5eed;
@@ -2059,6 +2072,66 @@ fn roster_frame(inner: &Inner) -> String {
     out
 }
 
+/// (2026-12-23: the live wheel held 12,367 items, and every page joining
+/// was sent them all, 70 MB unpacked) The packs, outfits and grenades of the
+/// match over, on the dead and on the living: the reset puts back only the
+/// arena's own items and leaves these, whose ids begin at
+/// [`crate::gear::PACK_FIRST`], so each match added its own to the last's.
+/// The seats' bodies are dressed anew after it.
+fn clear_worn_ahead(db: &Db<Arena>) -> fold3::Result<()> {
+    let ids: Vec<ItemId> = db.read(|r| r.items.range(crate::gear::PACK_FIRST..).map(|row| row.map(|(id, _)| id)).collect::<fold3::Result<_>>())?;
+    remove_items(db, &ids)
+}
+
+/// Items `ids` and their voxels taken away, a few to a transaction.
+fn remove_items(db: &Db<Arena>, ids: &[ItemId]) -> fold3::Result<()> {
+    for chunk in ids.chunks(ITEMS_PER_WRITE) {
+        db.write(|tx| {
+            for id in chunk {
+                if tx.items.get(id)?.is_some() {
+                    tx.items.remove(id)?;
+                    crate::items::forget(tx, *id)?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// (2026-12-23) The packs, outfits and grenades nobody holds: what holds
+/// each (a body, a loose item, a pack or gun) is itself gone. Matches
+/// before [`clear_worn_ahead`] left thousands of these in the live stores.
+fn ownerless(r: &crate::schema::ArenaRead<'_>) -> fold3::Result<Vec<ItemId>> {
+    let mut out = Vec::new();
+    for row in r.items.range(crate::gear::PACK_FIRST..) {
+        let (id, mut at) = row.map(|(id, i)| (id, i.at))?;
+        // (a grenade in a pack on a body is two steps deep)
+        let held = 'held: {
+            for _ in 0..8 {
+                match crate::schema::holder_of(&at) {
+                    Holder::Body(b) => break 'held r.bodies.contains(&b)?,
+                    Holder::Floor(b) => break 'held r.pieces.contains(&b)?,
+                    Holder::Item(of) => match r.items.get(&of)? {
+                        Some(i) => at = i.at,
+                        None => break 'held false,
+                    },
+                    Holder::Rack(_) | Holder::Air | Holder::Room => break 'held true,
+                }
+            }
+            true
+        };
+        if !held {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
+/// Items [`clear_worn_ahead`] removes in one transaction (a piece of an
+/// outfit is a few thousand voxels at most).
+const ITEMS_PER_WRITE: usize = 32;
+
 /// Rows of an arena-wide table [`clear_ahead`] removes in one transaction.
 const DRAIN_PER_WRITE: usize = 20_000;
 
@@ -2068,6 +2141,7 @@ const DRAIN_PER_WRITE: usize = 20_000;
 /// grid. Returns how many loose bodies went.
 fn clear_ahead(db: &Db<Arena>) -> fold3::Result<usize> {
     let n = crate::bodies::clear_loose_ahead(db)?;
+    clear_worn_ahead(db)?;
     macro_rules! drain {
         ($t:ident) => {
             loop {
@@ -3057,6 +3131,53 @@ mod tests {
         println!("  nearest death of the last 10 s: {}", col(2));
         println!("  nearest fight now (m):          {}", col(3));
         println!("  nearest fight left < 10 s ago:  {}", col(4));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// (2026-12-23) A new match keeps none of the last one's outfits,
+    /// packs and grenades: what is there after it is the seats' own.
+    #[test]
+    fn a_new_match_keeps_no_gear_of_the_last() {
+        let dir = std::env::temp_dir().join(format!("dm-items-{}-{}", std::process::id(), now_ms()));
+        let m = Match::open_mode(&dir.join("shellshock"), true).unwrap();
+        let (a, _) = m.join("aaa", "Ana", "slight", 0, 5).unwrap();
+        m.add_bot(&mut m.lock(), now_ms());
+        m.add_bot(&mut m.lock(), now_ms());
+        let worn = || {
+            m.db().read(|r| {
+                let rows: Vec<(ItemId, crate::schema::Place)> = r.items.range(crate::gear::PACK_FIRST..).filter_map(Result::ok).map(|(id, row)| (id, row.at)).collect();
+                let cells: usize = rows.iter().map(|(id, _)| r.item_voxels.range((*id, 0)..=(*id, u16::MAX)).count()).sum();
+                println!("{} worn items, {cells} voxels; {} items, {} voxels in all", rows.len(), r.items.iter().count(), r.item_voxels.iter().count());
+                rows
+            })
+        };
+        worn();
+        for _ in 0..2 {
+            for _ in 0..2 {
+                let ids: Vec<BodyId> = m.lock().slots.keys().copied().filter(|id| *id != a).collect();
+                for id in ids {
+                    m.respawn(&mut m.lock(), id, now_ms());
+                }
+            }
+            worn();
+            // (what earlier matches left behind: gear on a body now gone)
+            m.db()
+                .write(|tx| {
+                    let row = ItemRow { weapon: "grenade".into(), home: -1, at: crate::schema::Place::Belt { body: 999_999, slot: 5 } };
+                    tx.items.upsert(crate::grenade::ITEMS_FIRST + 900_000, row)
+                })
+                .unwrap();
+            assert_eq!(m.db().read(ownerless).unwrap(), vec![crate::grenade::ITEMS_FIRST + 900_000]);
+            m.fresh(&mut m.lock(), now_ms());
+            assert_eq!(m.db().read(ownerless).unwrap(), Vec::<ItemId>::new());
+            let now = worn();
+            for (id, at) in &now {
+                match at {
+                    crate::schema::Place::Armour { body, .. } | crate::schema::Place::Belt { body, .. } => assert!(m.lock().slots.contains_key(body), "item {id} on {at:?}"),
+                    at => panic!("item {id} left at {at:?}"),
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
