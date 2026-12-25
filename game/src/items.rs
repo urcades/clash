@@ -434,17 +434,38 @@ pub fn forget(tx: &mut ArenaWrite<'_>, item: ItemId) -> fold3::Result<()> {
 /// Item `item`, of weapon `weapon`, made new: its voxels written whole,
 /// replacing any it had.
 pub fn fresh(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Result<()> {
-    forget(tx, item)?;
     let Some(row) = row_of(&tx.read(), weapon)? else {
-        return Ok(());
+        return forget(tx, item);
     };
     write_whole(tx, item, whole(weapon, &row))
 }
 
+/// Item `item`'s voxels made `voxels`, whatever it had: written over in
+/// key order, each key once, and only those past the new ones removed.
+/// (Save freezes) fold3 sorts a transaction's writes to a table again at
+/// each one made out of key order. Cleared first and then written, an item
+/// cost that for every voxel, over all the transaction had written: the
+/// first match after a restart held the store for 10 s and more.
 fn write_whole(tx: &mut ArenaWrite<'_>, item: ItemId, voxels: Vec<ItemVoxel>) -> fold3::Result<()> {
+    let had: Vec<u16> = tx
+        .read()
+        .item_voxels
+        .range((item, 0)..=(item, u16::MAX))
+        .map(|row| row.map(|((_, i), _)| i))
+        .collect::<fold3::Result<_>>()?;
+    let n = voxels.len();
     for (i, v) in voxels.into_iter().enumerate() {
         let Ok(i) = u16::try_from(i) else { break };
         tx.item_voxels.upsert((item, i), v)?;
+    }
+    for i in had {
+        if usize::from(i) >= n {
+            tx.item_voxels.remove(&(item, i))?;
+        }
+    }
+    // (a loose armour piece's own row goes, as in [`forget`])
+    if tx.shed.get(&item)?.is_some() {
+        tx.shed.remove(&item)?;
     }
     Ok(())
 }
@@ -464,7 +485,6 @@ pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Re
     if voxels_of(&r, item)? == want {
         return Ok(());
     }
-    forget(tx, item)?;
     write_whole(tx, item, want)
 }
 
