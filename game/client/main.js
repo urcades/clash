@@ -2487,6 +2487,7 @@ const duelMain = (DM) => {
     if (!DM) out.push({ id: "again", label: down ? "Start again" : "Start again (reset)", first: down });
     // (the way back from a match: the town, by the inn's fire)
     if (DM) out.push({ id: "inn", label: "Back to the inn" });
+    out.push({ id: "power", label: Power.mode() === "cool" ? "Picture: cool" : "Picture: full, runs hot" });
     out.push({ id: "resume", label: "Resume", first: !down });
     return out;
   }
@@ -2515,6 +2516,8 @@ const duelMain = (DM) => {
   }
   Menu.mount(menu, {
     onPick: (id) => {
+      // (how hard the machine is worked, Power: the row says what it now is)
+      if (id === "power") { Power.setMode(Power.other()); menu.items.find((it) => it.id === id).label = menuItems(false).find((it) => it.id === id).label; Menu.redraw(menu); return; }
       closeMenu(id === "resume");
       if (id === "again") startAgainAsked = true;
       if (id === "inn") travel(INN_URL);
@@ -15498,8 +15501,14 @@ const duelMain = (DM) => {
   // A frame, run so that a throw in it costs that frame only: the next is
   // asked for whatever happens (a throw used to stop every frame after it:
   // the game froze). The error is logged at most once a second.
+  // Not every tick of the screen is a frame (Power): `easy`, the window
+  // behind another or the menu up, is fewer still.
   let frameErrAt = -Infinity;
+  const pace = { at: -Infinity, easy: false };
   function frame(now) {
+    const easy = menu.open || !document.hasFocus();
+    if (!HEADLESS && !Power.due(pace, now, easy)) { requestAnimationFrame(frame); return; }
+    pace.easy = easy;
     try {
       frameOnce(now);
     } catch (e) {
@@ -17221,7 +17230,8 @@ const duelMain = (DM) => {
     }
     // (perf/arena-latency) in a match, sustained slow frames lower the
     // pixel ratio and shadow work; sustained headroom brings them back
-    if (DM) Dm.frameBudget(frameBudget, frameMs);
+    // (not while eased: those frames are far apart on purpose)
+    if (DM && !pace.easy) Dm.frameBudget(frameBudget, frameMs);
     // (2026-12-18) under the loading cover nothing is drawn: the frame is
     // short, so the page reads the place's frame (megabytes, taken a slice
     // a task) without waiting on drawing the old room between slices
