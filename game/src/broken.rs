@@ -42,6 +42,11 @@ fn sources() -> &'static [Design] {
             .map(|(_, t)| *t)
             .chain(lab::FILES.iter().map(|(_, t)| *t))
             .filter_map(|t| lab::parse(t).ok())
+            .flat_map(|d| {
+                // (and each made of every other metal)
+                let forged: Vec<Design> = crate::forge::METALS.iter().filter_map(|(m, _)| crate::forge::design(&format!("{m}-{}", d.name))).collect();
+                std::iter::once(d).chain(forged)
+            })
             .collect()
     })
 }

@@ -171,6 +171,7 @@
           { say: "What's for sale?", to: "sale" },
           { say: "Just the blade. Spare me the stories.", to: "sale", if: "mindHollow" },
           { say: "Can I mend something here?", to: "mend" },
+          { say: "Could you make this again, in something else?", to: "remake" },
           { say: "What are the names on the slates?", to: "slates" },
           { say: "What do you make here?", to: "make" },
           { say: "Somebody was hammering under your floor last night.", to: "under", if: "smithRing", unless: SET },
@@ -187,6 +188,22 @@
         live: { say: "Hinges. Nobody ever went up a tower to look for something to hang a door on. Hinges, kettles, the Wardens' spears. That's the living. This is the other thing.", choices: [ BYE ] },
         mend: { say: "The small anvil, back there on the left as you go in. It's for anyone. Beat your own dents out, it's how you learn what you've been doing wrong. If it's only the edge, use your own stone, or ask Ysolt out front.", choices: [
           { say: "And the big one?", to: "big" },
+          BYE ] },
+        remake: { say: "What's in your hand? I can. Same weapon, same hang to it, new metal. The old one goes back on its peg. What'll it be?", choices: [
+          { say: "Wood. It's only for practice.", to: "remadeWood", send: "forge wooden 1" },
+          { say: "Brass.", to: "remadeSoft", send: "forge brass 1" },
+          { say: "Bronze.", to: "remadeSoft", send: "forge bronze 1" },
+          { say: "Plain iron.", to: "remade", send: "forge iron 1" },
+          { say: "Steel.", to: "remade", send: "forge steel 1" },
+          { say: "The best steel you have.", to: "remadeHigh", send: "forge high-steel 1" },
+          { say: "Is there anything better than steel?", to: "better" },
+          { say: "Leave it as it is.", to: "hi" } ] },
+        remade: { say: "There. If that was a weapon you gave me, that's a weapon I've given you back.", choices: [ { say: "Something else, then.", to: "remake" }, BYE ] },
+        remadeWood: { say: "Ash, and no edge on it anywhere. It'll raise a bruise. It won't raise a widow.", choices: [ { say: "Something else, then.", to: "remake" }, BYE ] },
+        remadeSoft: { say: "Handsome. It's soft, mind. It'll open a man in his shirt, and every bone it meets takes a bit off the edge. Keep a stone on you.", choices: [ { say: "Something else, then.", to: "remake" }, BYE ] },
+        remadeHigh: { say: "High steel. Folded till my arm went. It bites harder and it holds. That's as far as this fire goes.", choices: [ { say: "Something else, then.", to: "remake" }, BYE ] },
+        better: { say: "There's the iron that falls out of the sky, that's heavy and mean. There's mithril, that weighs nothing and goes through a plate like a gossip through a door. And there's adamantine, and that goes through whatever it likes. I've seen each of them once. None of it melts in a fire I can build.", choices: [
+          { say: "Then make this one again, in what you've got.", to: "remake" },
           BYE ] },
         big: { say: "The big one's older than the house. They built the house round it. You can't get it out by any door, we've measured.", choices: [ BYE ] },
         slates: { say: "Who had it last.", set: "smithMarks", choices: [

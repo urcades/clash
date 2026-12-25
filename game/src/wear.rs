@@ -116,7 +116,7 @@ pub enum Fate {
 
 /// Whether item material index `material` is a metal.
 pub fn metal(material: u8) -> bool {
-    matches!(MATERIALS.get(usize::from(material)), Some(&"steel" | &"iron"))
+    MATERIALS.get(usize::from(material)).is_some_and(|m| crate::forge::is_metal(m))
 }
 
 /// A voxel's threshold, thousandths of momentum (see the module).
@@ -179,15 +179,16 @@ pub fn shatters(force: i64, m: &ItemMaterial, thin: bool, mark: u8, lead: Lead, 
 
 /// Weapon damage, slice 4: whether a blunt `force` snaps a blade's row
 /// across: its metal voxels' thicknesses `fills` (mm; none over
-/// `snap_fill_mm`), the worst mark among them `mark`.
-pub fn snaps(force: i64, fills: &[i64], mark: u8, lead: Lead, k: &Knobs) -> bool {
+/// `snap_fill_mm`), the worst mark among them `mark`, of a metal `tough_pm`
+/// of steel's strength.
+pub fn snaps(force: i64, fills: &[i64], tough_pm: i64, mark: u8, lead: Lead, k: &Knobs) -> bool {
     if lead != Lead::Blunt || force < k.floor || k.snap <= 0 || fills.is_empty() {
         return false;
     }
     if fills.iter().any(|&f| f > k.snap_fill_mm || f <= 0) {
         return false;
     }
-    let strength = k.snap * fills.iter().map(|f| f * f).sum::<i64>();
+    let strength = k.snap * fills.iter().map(|f| f * f).sum::<i64>() * tough_pm / 1000;
     let lowered = (1000 - k.step_pm * i64::from(mark.min(MAX_MARK))).max(0);
     force >= strength * lowered / 1000
 }
@@ -294,11 +295,11 @@ mod tests {
     fn a_thin_blade_snaps_at_one_blunt_blow_and_a_broad_one_does_not() {
         let k = Knobs::defaults();
         let mace_heavy = 990_000;
-        assert!(snaps(mace_heavy, &[1], 0, Lead::Blunt, &k), "an épée");
-        assert!(snaps(mace_heavy, &[2], 0, Lead::Blunt, &k), "a rapier");
-        assert!(!snaps(mace_heavy, &[3, 3], 0, Lead::Blunt, &k), "a broadsword");
-        assert!(!snaps(mace_heavy, &[1], 0, Lead::Sharp, &k), "an edge cuts, it does not bend");
-        assert!(!snaps(mace_heavy, &[1, 20], 0, Lead::Blunt, &k), "a head is no blade");
+        assert!(snaps(mace_heavy, &[1], 1000, 0, Lead::Blunt, &k), "an épée");
+        assert!(snaps(mace_heavy, &[2], 1000, 0, Lead::Blunt, &k), "a rapier");
+        assert!(!snaps(mace_heavy, &[3, 3], 1000, 0, Lead::Blunt, &k), "a broadsword");
+        assert!(!snaps(mace_heavy, &[1], 1000, 0, Lead::Sharp, &k), "an edge cuts, it does not bend");
+        assert!(!snaps(mace_heavy, &[1, 20], 1000, 0, Lead::Blunt, &k), "a head is no blade");
     }
 
 }

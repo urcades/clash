@@ -1367,6 +1367,9 @@ pub enum ClientMsg {
     /// The weapon lab, slice 1: the ` menu gives body 1 or 2 a new lab
     /// weapon (named) in hand 0 (left) or 1 (right).
     Lab(String, BodyId, u8),
+    /// `forge <metal> <body>`: what that body holds made again of another
+    /// metal (`forge::reforge`).
+    Forge(String, BodyId),
     /// Items as matter, slice 3a-1: body 1 or 2 given a whole suit
     /// (`armour::SUITS`, 0 none).
     Suit(BodyId, u8),
@@ -2449,6 +2452,7 @@ pub fn parse(line: &str) -> Result<ClientMsg, String> {
                 _ => Err("a lab line is `lab <weapon> <body> <0|1>`".into()),
             }
         }
+        ["forge", metal, body] => Ok(ClientMsg::Forge(metal.to_string(), fighter(body).map_err(|_| "a forge line names a fighter".to_string())?)),
         ["obsidian", body, hand] => {
             let body = fighter(body).map_err(|_| "an obsidian line names a fighter".to_string())?;
             match *hand {

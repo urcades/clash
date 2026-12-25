@@ -329,6 +329,8 @@ pub struct Knobs {
     /// cannot shear, per mille of that voxel's cut cost
     /// (`strike.bone_drag_pm`).
     pub bone_drag_pm: i64,
+    /// How hard what the weapon is made of bites into armour, bone and shell.
+    pub bite: crate::forge::Bite,
 }
 
 /// What the weapon did to one voxel. `Crushed` is a stopped blade's crush
@@ -1103,6 +1105,8 @@ fn resolve_contacts(
             // an edged zone as a point, against items only)
             let point = contact == Contact::Piercing
                 || (contact == Contact::Edged && thrusting && along_mm >= z.to_mm - 2 * VOXEL_MM);
+            // (what is harder than steel asks less of the blow, a softer more)
+            let bite = knobs.bite.at(zone, weapon.zones.len(), if point { Contact::Piercing } else { contact });
             let turn_pm = instants[instant].time_pm;
             let mut turn = |outcome: &mut Outcome, lead: Contact| {
                 if !turned[g] {
@@ -1121,10 +1125,10 @@ fn resolve_contacts(
                 let at = match w.shot {
                     Some(sa) if cell.plate && contact == Contact::Piercing => at * sa.plate_pm / 1000,
                     _ => at,
-                };
+                } * 1000 / bite;
                 if m_in >= at {
                     outcome.armour.push((g, j, ArmourHit::Removed));
-                    (i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000 * pierce / 1000, 1000)
+                    (i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000 * pierce / bite, 1000)
                 } else {
                     if m_in >= at * k.mark_pm / 1000 {
                         outcome.armour.push((g, j, mark(cell.mark)));
@@ -1133,16 +1137,16 @@ fn resolve_contacts(
                     (0, keep)
                 }
             } else if contact == Contact::Edged {
-                let at = i64::from(mat.shear_y) * k.edge_pm * cell.thick_pm / 1000;
+                let at = i64::from(mat.shear_y) * k.edge_pm * cell.thick_pm / bite;
                 if m_in >= at {
                     outcome.armour.push((g, j, ArmourHit::Removed));
-                    (i64::from(mat.shear_f) * knobs.cut_cost * k.edge_pm / 1000, 1000)
+                    (i64::from(mat.shear_f) * knobs.cut_cost * k.edge_pm / bite, 1000)
                 } else if cell.soft && m_in >= at * k.soft_slip_pm / 1000 {
                     // (deeper cuts, slice 3) soft stuff: an edge a little
                     // under its gate slips through, keeping only
                     // `soft_keep_pm` of what is left after the cut
                     outcome.armour.push((g, j, ArmourHit::Removed));
-                    (i64::from(mat.shear_f) * knobs.cut_cost * k.edge_pm / 1000, k.soft_keep_pm)
+                    (i64::from(mat.shear_f) * knobs.cut_cost * k.edge_pm / bite, k.soft_keep_pm)
                 } else {
                     if m_in >= at * k.mark_pm / 1000 {
                         outcome.armour.push((g, j, mark(cell.mark)));
@@ -1164,7 +1168,7 @@ fn resolve_contacts(
                 // dent, a mark, and what the stuff spreads away is kept out
                 // (its `spread_pm`: plate most of the blow, mail nothing: it
                 // is flexible and passes the blow on)
-                let t = i64::from(mat.impact_y) * k.dent_pm * cell.thick_dent_pm / 1000;
+                let t = i64::from(mat.impact_y) * k.dent_pm * cell.thick_dent_pm / bite;
                 let t = if cell.pushed { t / 2 } else { t };
                 let cost = i64::from(mat.impact_f) * knobs.crush_cost * k.dent_pm / 1000;
                 if cell.pushed && m_in >= t * k.tear_pm / 1000 {
@@ -1206,7 +1210,8 @@ fn resolve_contacts(
             let z = &weapon.zones[zone];
             let pick = contact == Contact::Piercing && z.is_pick();
             if (pick || contact == Contact::Blunt && z.contact == Contact::Blunt && !z.soft) && outcome.knocks.iter().all(|k| k.0 != g) {
-                outcome.knocks.push((g, i, layers[g].as_ref().map_or(m, |l| l.m_in), pick));
+                let bite = knobs.bite.at(zone, weapon.zones.len(), contact);
+                outcome.knocks.push((g, i, layers[g].as_ref().map_or(m, |l| l.m_in) * bite / 1000, pick));
             }
         }
         // (slice 3a-2: an edge armour turned spreads along the edge in
@@ -1455,12 +1460,15 @@ fn resolve_contacts(
                     _ => 1000,
                 };
                 let blunted = |x: i64| if keen_pm == 1000 { x } else { x * 1000 / keen_pm.max(1) };
-                let shear_at = blunted(shear_at);
+                // (the weapon metals: a harder point goes in more easily and
+                // pays less; an edge's share is in how keen it is)
+                let bite = if contact == Contact::Piercing { knobs.bite.at(zone, weapon.zones.len(), contact) } else { 1000 };
+                let shear_at = blunted(shear_at) * 1000 / bite;
                 if keen_pm > 0 && m >= shear_at {
                     let mut cost = if contact == Contact::Piercing {
                         i64::from(mat.shear_f) * knobs.cut_cost * knobs.pierce_cost / 1000
                             * i64::from(weapon.zones[zone].pierce_pm)
-                            / 1000
+                            / bite
                     } else {
                         let engaged = width[g][instants[instant].step] - 1;
                         blunted(
@@ -3846,6 +3854,15 @@ fn apply_inner(
         // `shot.skull_pm` of the skull's yield)
         if arrow_shot {
             knobs.skull_pm = rule("shot.skull_pm");
+        }
+        // (the weapon metals: a harder one bites deeper into what is hard)
+        if fall.is_none() && !stomp && !bite && !fragments {
+            let row = |n: &str| r.item_materials.get(&n.to_string()).ok().flatten();
+            knobs.bite = match flail {
+                Some(_) => crate::lab::flail_of(&req.weapon).and_then(|f| row(&f.material)).map_or_else(Default::default, |m| crate::forge::Bite::head(&m)),
+                None => crate::forge::Bite::of(&req.weapon, &row),
+            };
+            knobs.force_pm = scaled(knobs.force_pm, crate::forge::pulled_pm(&req.weapon));
         }
         // (the bow, slice 3: an arrow lodged in the striking hand's arm, its
         // blow starts at `lodged.arm_pm`; exactly as before with none)
@@ -9067,6 +9084,8 @@ fn knobs_from(values: &[(&str, i64)]) -> Knobs {
         // `apply_shot` lowers it for an arrow's point
         skull_pm: 1000,
         bone_drag_pm: get("strike.bone_drag_pm"),
+        // `apply` gives it the striking weapon's
+        bite: crate::forge::Bite::default(),
     }
 }
 
@@ -9656,6 +9675,7 @@ mod carve_tests {
             force_pm: 1000,
             skull_pm: 1000,
             bone_drag_pm: get("strike.bone_drag_pm"),
+            bite: crate::forge::Bite::default(),
         }
     }
 
@@ -10446,6 +10466,7 @@ mod carve_tests {
             (&spiked, true),
         ] {
             let knobs = Knobs {
+                bite: crate::forge::Bite::default(),
                 cut_cost: bound("strike.cut_cost", max),
                 crush_cost: bound("strike.crush_cost", max),
                 speed_gain: bound("strike.speed_gain", max),
