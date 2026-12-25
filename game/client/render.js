@@ -169,6 +169,7 @@ window.Render = (() => {
   const FLAKES_MOST = 6000, FLAKE_BOX = 10, FLAKE_TALL = 6, FLAKE_FALL = 1.1, SNOW_UPLOADS = 3;
   const LIT_DAY = 0.77; // the plain things' light (drops, water, smoke) at a clear midday: drawn as before then
   // (weather and light, slice L3) light through the air (Air's: frame.air)
+  const SAMPLES = 4; // a pixel's, in what is drawn off screen
   const AIR_DIV = [2, 4]; // the in-scattering's pass is drawn at 1 / this of the screen's width and height: the first up to AIR_BIG native pixels, else the second
   const AIR_BIG = 1.1e6; // screen pixels
   const AIR_STEPS = 24; // its steps along each ray
@@ -2745,7 +2746,7 @@ void main() {
   }
 
   function create(canvas) {
-    const gl = canvas.getContext("webgl2", { antialias: true });
+    const gl = canvas.getContext("webgl2", { antialias: false }); // (smoothed off screen: airTargets. The canvas only takes the finished picture)
     if (!gl) {
       showError("WebGL2 is not available in this browser, so the arena cannot be drawn.");
       return { failed: true };
@@ -3703,7 +3704,7 @@ void main() {
   // Keep the drawing buffer at the canvas's displayed size × pixel ratio.
   function fit(r, budget) {
     const native = window.devicePixelRatio || 1;
-    const dpr = budget ? Math.min(native, budget === 1 ? 1.25 : 1) : native;
+    const dpr = Math.min(native, window.Power ? window.Power.most() : native, budget === 1 ? 1.25 : budget ? 1 : native);
     const width = r.canvas.clientWidth, height = r.canvas.clientHeight;
     const w = Math.max(1, Math.round(width * dpr));
     const h = Math.max(1, Math.round(height * dpr));
@@ -4406,7 +4407,7 @@ void main() {
       a.t = null;
     }
     const free = [];
-    const samples = Math.min(gl.getParameter(gl.SAMPLES) || 0, gl.getParameter(gl.MAX_SAMPLES) || 0);
+    const samples = Math.min(SAMPLES, gl.getParameter(gl.MAX_SAMPLES) || 0);
     const rb = (format) => {
       const b = gl.createRenderbuffer();
       gl.bindRenderbuffer(gl.RENDERBUFFER, b);
@@ -4456,11 +4457,13 @@ void main() {
   // (L3) The air's pass over what is solid (drawn into t.scene): its depth
   // resolved, the in-scattering stepped at 1 / AIR_DIV, then joined over
   // the scene blended; t.scene is bound again after.
-  function airPass(r, frame, t, invViewProj, ambAir, blind, setLight) {
+  function airPass(r, frame, t, invViewProj, ambAir, blind, setLight, resolved = false) {
     const gl = r.gl, a = r.air, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.scene.fb);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.depthFb.fb);
-    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    if (!resolved) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.scene.fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.depthFb.fb);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.passFb.fb);
     gl.viewport(0, 0, t.low[0], t.low[1]);
     gl.disable(gl.DEPTH_TEST);
@@ -4605,7 +4608,7 @@ void main() {
     // things, then all of it onto the screen; with nothing in it, as before
     const airOn = !!(r.air && frame.air && window.Air && window.Air.active(frame.air));
     // (painted look) the painterly filter draws off screen too, in the air's targets
-    const brush = paint.filter && r.air ? r.air.paint(Math.max(PAINT_LEAST, Math.min(PAINT_MOST, Math.round((3 * gl.drawingBufferWidth) / Math.max(1, r.canvas.clientWidth || gl.drawingBufferWidth))))) : null;
+    const brush = paint.filter && r.air ? r.air.paint(Math.max(PAINT_LEAST, Math.min(PAINT_MOST, Math.floor((3 * gl.drawingBufferWidth) / Math.max(1, r.canvas.clientWidth || gl.drawingBufferWidth) + 0.4)))) : null;
     const filterOn = !!brush;
     // (the tower greybox) its far view's clouds read the scene's depth: off screen too
     const vista = frame.vista && window.Vista ? frame.vista : null;
@@ -5059,7 +5062,7 @@ void main() {
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE0);
     }
-    if (airT) airPass(r, frame, airT, invViewProj, ambAir, blind, setLight);
+    if (airT) airPass(r, frame, airT, invViewProj, ambAir, blind, setLight, !!vista); // (the vista resolved the depth just above, and nothing since wrote any)
     if (r.heaven && light.bolt && light.bolt.glow > 0) {
       // (lightning: Storm.light's bolt) added over the sky alone (the far
       // plane's depth), after the air: the rain's air would hide it

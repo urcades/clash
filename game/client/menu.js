@@ -8,7 +8,7 @@
 //   Menu.create() → state { open, sel, items }
 //   Menu.key(s, code) → { pick: id } | { close: true } | null
 //   Menu.mount(s, { onPick, onClose }) / Menu.setOpen(s, open, items, note)
-//     (browser only)
+//     (browser only) / Menu.redraw(s): a row's words changed
 window.Menu = (() => {
   const create = () => ({ open: false, sel: 0, items: [], note: "", dom: null });
 
@@ -81,5 +81,5 @@ window.Menu = (() => {
     }
   }
 
-  return { create, key, mount, setOpen };
+  return { create, key, mount, setOpen, redraw: draw };
 })();

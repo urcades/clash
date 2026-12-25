@@ -468,13 +468,14 @@ void main() {
     const T = create(canvas);
     if (!T) return null;
     const as = asked("hour"), given = as !== null && Number(as) >= 0 && Number(as) < 24;
-    const P = { T, canvas, hour: given ? Number(as) : hour(), W: shown(), was: 0, kept: 0, slow: 0, over: false, seen: 0 };
+    const P = { T, canvas, hour: given ? Number(as) : hour(), W: shown(), was: 0, kept: 0, slow: 0, over: false, seen: 0, pace: { at: -Infinity } };
     // (its colour stands in till the first picture)
     host.style.background = `rgb(${light(P.hour, shot(16, 9)).horizon.map((v) => Math.round(255 * Math.min(1, v) * 0.8)).join(",")})`;
     host.prepend(canvas);
     const step = (now) => {
       if (P.over) return;
       requestAnimationFrame(step);
+      if (!window.Power.due(P.pace, now, !document.hasFocus())) return;
       const ms = P.was ? now - P.was : 0;
       P.was = now;
       P.hour = pass(P.hour, Math.min(100, ms));
