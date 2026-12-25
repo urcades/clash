@@ -25,8 +25,9 @@
 //   Words.gloss(flags, name) → [{ text, piece, en, sure }] as the book shows it
 //   Words.locked(door, flags, feet) → a door of the sunk road the player has not worked
 //   Words.settle(flags) inks what was guessed right; Words.news(flags) → what to say of what is newly known
-//   Words.blanks(flags) → the pieces seen and not known, in the book's order; Words.turn(flags, piece, by) the next guess
-//   WordsBook (the page's part): open(flags), close(), key(code, flags) → false when it shuts, isOpen()
+//   Words.blanks(flags) → the pieces seen and not known, in the book's order; Words.offers(flags) → the meanings left to
+//   try, Words.pencil(flags, piece, en) a guess written in, or null rubbed out
+//   WordsPage (TAB's Words page, doll.js): draw(el, flags), shut()
 window.Words = (() => {
   // the pieces the town's stones hold: what they mean, how they are said
   const PIECES = {
@@ -64,11 +65,11 @@ window.Words = (() => {
     return out;
   }
   // (a meaning already settled for one piece is not offered for another)
-  function turn(flags, piece, by) {
-    const taken = found(flags).map((p) => PIECES[p].en), free = [null, ...MEANINGS.filter((m) => !taken.includes(m))];
-    const at = Math.max(0, free.indexOf(guess(flags, piece)));
-    flags.wordGuess = { ...(flags.wordGuess || {}), [piece]: free[(at + by + free.length) % free.length] };
+  function offers(flags) {
+    const taken = found(flags).map((p) => PIECES[p].en);
+    return MEANINGS.filter((m) => !taken.includes(m));
   }
+  function pencil(flags, piece, en) { flags.wordGuess = { ...(flags.wordGuess || {}), [piece]: en }; }
   function settle(flags) {
     for (const n of seen(flags)) {
       const left = NAMES[n].parts.map(([, p]) => p).filter((p) => !knows(flags, p));
@@ -82,7 +83,7 @@ window.Words = (() => {
     for (const n of seen(flags)) if (!read(flags, n)) say(`seen-${n}`, `${NAMES[n].parts.map(([t]) => t).join("")}. You copy it down.`);
     for (const p of found(flags)) say(p, `${p.toUpperCase()}: ${PIECES[p].en}.`);
     for (const n of seen(flags)) if (read(flags, n)) say(`read-${n}`, `${NAMES[n].parts.map(([t]) => t).join("")}: ${NAMES[n].en}.`);
-    if (out.length && !told.length) out.push("J opens your book of words.");
+    if (out.length && !told.length) out.push("You write it down. TAB has a page for words.");
     if (out.length) flags.wordsTold = now;
     return out;
   }
@@ -231,63 +232,60 @@ window.Words = (() => {
       { id: "words-cant-2", who: [["keeper-inn-rusk", "Rusk"], ["keeper-inn-teck", "Teck"]], unless: "wordsCant", set: "wordsCant", lines: [[1, "Why do we say it backwards?"], [0, "It's not backwards. It's the tail put in front. Solot, Otsol. Say it."], [1, "Solot. Who's it fooling?"], [0, "You, for three weeks."]] },
     ] });
   }
-  return { PIECES, MEANINGS, NAMES, THINGS, SCRIPTS, DOORS, knows, read, guess, gloss, seen, found, blanks, turn, settle, news, locked, inRoad, near };
+  return { PIECES, MEANINGS, NAMES, THINGS, SCRIPTS, DOORS, knows, read, guess, gloss, seen, found, blanks, offers, pencil, settle, news, locked, inRoad, near };
 })();
 
-// The book: the names copied down, each with what is known of its pieces
-// under it, and the words found. J opens and shuts it; W S (or the arrows)
-// pick a blank, A D try a meaning in it.
-window.WordsBook = (() => {
+// The words' page of TAB: the names copied down, each with what is known of
+// its pieces under it, and the words found. A click on a blank lays out the
+// meanings there are to try in it, a click on one pencils it in, and on it
+// again rubs it out. What is right is inked when TAB closes (Words.settle).
+window.WordsPage = (() => {
   const W = window.Words;
-  const FONT = "ui-monospace,Menlo,Consolas,monospace", TEXT = "#ece9e1", DIM = "rgba(236,233,225,0.55)", GOLD = "#e8c46a";
-  const RULE = "rgba(255,255,255,0.16)", KEY = `font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:${DIM};`;
-  let el = null, open = false, at = 0;
+  const TEXT = "#ece9e1", DIM = "rgba(236,233,225,0.55)", GOLD = "#e8c46a";
+  const RULE = "rgba(255,255,255,0.22)", KEY = `font-size:10px;letter-spacing:0.06em;text-transform:uppercase;color:${DIM};`;
+  let on = null, drawn = null; // (the blank being tried, `name:piece`; what was last drawn)
   const node = (css, text, ...kids) => { const d = document.createElement("div"); d.style.cssText = css; if (text) d.textContent = text; d.append(...kids); return d; };
-  const head = (text) => node(`${KEY}height:22px;display:flex;align-items:center;border-bottom:1px solid ${RULE};`, text);
-  function draw(flags) {
-    if (!el) {
-      el = node(`position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(720px,88vw);max-height:78vh;overflow:hidden;z-index:16;pointer-events:none;padding:14px 20px 12px;box-sizing:border-box;background:rgba(12,12,14,0.86);border:1px solid rgba(255,255,255,0.08);border-radius:4px;font:11px/16px ${FONT};color:${TEXT}`);
-      document.body.appendChild(el);
-    }
-    const blanks = W.blanks(flags), on = blanks[at = Math.max(0, Math.min(at, blanks.length - 1))];
+  const head = (text) => node(`${KEY}height:22px;display:flex;align-items:center;border-bottom:1px solid ${RULE};margin-top:10px;`, text);
+  const pressed = (d, fn) => { d.style.cursor = "pointer"; d.addEventListener("click", () => { if (window.Sound && window.Sound.ui) window.Sound.ui("click"); fn(); }); return d; };
+  function piece(el, flags, n, g) {
+    const id = `${n}:${g.piece}`, here = !g.sure && on === id;
+    const d = node("min-width:76px;", null,
+      node(`font-size:20px;line-height:26px;letter-spacing:0.12em;color:${g.sure ? TEXT : "rgba(236,233,225,0.7)"};`, g.text),
+      node(`height:20px;display:flex;align-items:center;border-bottom:1px ${g.sure ? "solid transparent" : `${here ? "solid" : "dashed"} ${here ? GOLD : DIM}`};color:${g.sure ? GOLD : here ? TEXT : DIM};${g.sure ? "" : "font-style:italic;"}`, g.en ? (g.sure ? g.en : `${g.en}?`) : "\u00a0"));
+    return g.sure ? d : pressed(d, () => { on = here ? null : id; draw(el, flags); });
+  }
+  function meanings(el, flags, p) {
+    const now = W.guess(flags, p);
+    return node("display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;", null, ...W.offers(flags).map((m) =>
+      pressed(node(`padding:2px 8px;border:1px solid ${m === now ? GOLD : "rgba(255,255,255,0.16)"};background:rgba(255,255,255,0.03);color:${m === now ? GOLD : TEXT};`, m),
+        () => { W.pencil(flags, p, m === now ? null : m); draw(el, flags); })));
+  }
+  function draw(el, flags) {
+    const key = JSON.stringify([on, flags.wordGuess, W.seen(flags), W.found(flags), flags.seenChalk, flags.wordsCant]);
+    if (key === drawn && el.firstChild) return;
+    drawn = key;
     const names = W.seen(flags).map((n) => {
-      const N = W.NAMES[n], done = W.read(flags, n);
-      const cut = node("display:flex;gap:14px;", null, ...W.gloss(flags, n).map((g) => {
-        const here = !g.sure && g.piece === on;
-        return node("min-width:64px;", null,
-          node(`font-size:18px;line-height:24px;letter-spacing:0.12em;color:${g.sure ? TEXT : "rgba(236,233,225,0.7)"};`, g.text),
-          node(`height:18px;display:flex;align-items:center;border-bottom:1px ${g.sure ? "solid transparent" : `${here ? "solid" : "dashed"} ${here ? GOLD : DIM}`};color:${g.sure ? GOLD : here ? TEXT : DIM};${g.sure ? "" : "font-style:italic;"}`, g.en ? (g.sure ? g.en : `${g.en}?`) : here ? "?" : "\u00a0"));
-      }));
-      return node(`padding:8px 0 9px;border-bottom:1px solid ${RULE};`, null, cut,
-        node(`color:${DIM};margin-top:5px;`, [N.at, N.now && `people say ${N.now}`].filter(Boolean).join(" · ")),
-        ...(done ? [node("margin-top:2px;", N.truth)] : []));
+      const N = W.NAMES[n], parts = W.gloss(flags, n), open = parts.find((g) => !g.sure && on === `${n}:${g.piece}`);
+      return node(`padding:9px 0 10px;border-bottom:1px solid ${RULE};`, null,
+        node("display:flex;gap:16px;", null, ...parts.map((g) => piece(el, flags, n, g))),
+        ...(open ? [meanings(el, flags, open.piece)] : []),
+        node(`color:${DIM};margin-top:6px;`, [N.at, N.now && `people say ${N.now}`].filter(Boolean).join(" · ")),
+        ...(W.read(flags, n) ? [node("margin-top:2px;", N.truth)] : []));
     });
-    if (flags.seenChalk) names.push(node("padding:8px 0 9px;", null,
-      node("font-size:18px;line-height:24px;letter-spacing:0.12em;", flags.wordsCant ? "ROLURABI > URABIROL" : "ROLURABI"),
+    if (flags.seenChalk) names.push(node("padding:9px 0 10px;", null,
+      node("font-size:20px;line-height:26px;letter-spacing:0.12em;", flags.wordsCant ? "ROLURABI > URABIROL" : "ROLURABI"),
       node(`color:${DIM};margin-top:2px;`, `chalk, under the aqueduct · a ladder, three strokes${flags.wordsCant ? " · crews put the tail in front" : ""}`)));
     const words = W.found(flags).map((p) => {
       const w = W.PIECES[p];
-      return node(`padding:5px 0;border-bottom:1px solid ${RULE};`, null,
+      return node(`padding:6px 0;border-bottom:1px solid ${RULE};`, null,
         node("display:flex;justify-content:space-between;", null, node("letter-spacing:0.12em;", p.toUpperCase()), node(`color:${GOLD};`, w.en)),
         node(`color:${DIM};`, flags[`word-${p}`] === "pencil" ? `${w.said} · worked out` : `${w.said} · ${w.from}`));
     });
     const none = (t) => [node(`color:${DIM};padding:8px 0;`, t)];
-    el.replaceChildren(
-      node("display:grid;grid-template-columns:3fr 2fr;gap:28px;", null,
-        node("min-width:0;", null, head("names cut in stone"), ...(names.length ? names : none("None yet."))),
-        node("min-width:0;", null, head("words"), ...(words.length ? words : none("None yet.")))),
-      node(`${KEY}margin-top:12px;`, blanks.length ? "W S a blank   A D pencil a meaning   J close" : "J close"));
-    el.style.display = "block";
+    el.replaceChildren(node("display:grid;grid-template-columns:3fr 2fr;gap:40px;max-width:860px;margin:0 auto;", null,
+      node("min-width:0;", null, head("names cut in stone"), ...(names.length ? names : none("None yet."))),
+      node("min-width:0;", null, head("words"), ...(words.length ? words : none("None yet.")))));
   }
-  function show(flags) { open = true; at = 0; draw(flags); }
-  function close() { open = false; if (el) el.style.display = "none"; }
-  function key(code, flags) {
-    if (code === "KeyJ" || code === "Escape") { close(); W.settle(flags); return false; }
-    const blanks = W.blanks(flags), dy = { KeyW: -1, ArrowUp: -1, KeyS: 1, ArrowDown: 1 }[code], dx = { KeyA: -1, ArrowLeft: -1, KeyD: 1, ArrowRight: 1 }[code];
-    if (blanks.length && dy) at = (at + dy + blanks.length) % blanks.length;
-    if (blanks.length && dx) W.turn(flags, blanks[Math.min(at, blanks.length - 1)], dx);
-    if (dx || dy) draw(flags);
-    return true;
-  }
-  return { open: show, close, key, isOpen: () => open };
+  function shut() { on = null; drawn = null; }
+  return { draw, shut };
 })();

@@ -517,8 +517,8 @@ window.Doll = (() => {
   function mount(s, handlers) {
     const root = el("div", CSS.root);
     const tabs = el("div", CSS.tabs);
-    const tabBody = el("div", CSS.tab, "Body"), tabFight = el("div", CSS.tab, "Last fight");
-    tabs.append(tabBody, tabFight);
+    const tabBody = el("div", CSS.tab, "Body"), tabFight = el("div", CSS.tab, "Last fight"), tabWords = el("div", CSS.tab, "Words");
+    tabs.append(tabBody, tabFight, tabWords);
     const left = el("div", CSS.col + "left:28px;width:20%;");
     const mid = el("div", CSS.col + "left:22%;width:30%;display:flex;flex-direction:column;align-items:center;overflow:visible;");
     const right = el("div", CSS.col + "left:54%;right:28px;display:flex;gap:32px;align-items:flex-start;");
@@ -529,14 +529,16 @@ window.Doll = (() => {
     const msg = el("div", `min-height:22px;margin-top:6px;text-align:center;color:${RED};`);
     mid.append(canvas, tip, feet, msg);
     const fight = el("div", CSS.col + "left:6%;right:6%;display:none;");
+    const words = el("div", CSS.col + "left:6%;right:6%;display:none;"); // (the Tower's old words, words.js)
     const hint = el("div", CSS.hint);
     const ghost = el("div", `position:fixed;pointer-events:none;z-index:20;display:none;transform:translate(-50%,-50%) rotate(-4deg);opacity:0.92;filter:drop-shadow(0 6px 10px rgba(0,0,0,0.6));`);
-    root.append(tabs, left, mid, right, fight, hint, ghost);
+    root.append(tabs, left, mid, right, fight, words, hint, ghost);
     document.body.appendChild(root);
-    s.dom = { root, tabBody, tabFight, left, mid, right, canvas, tip, feet, msg, fight, hint, ghost };
+    s.dom = { root, tabBody, tabFight, tabWords, left, mid, right, canvas, tip, feet, msg, fight, words, hint, ghost };
     s.handlers = handlers || {};
     tabBody.addEventListener("click", () => { s.page = "body"; s.bodyKey = null; uiSound("click"); draw(s, s.view, performance.now()); });
     tabFight.addEventListener("click", () => { s.page = "fight"; s.drawnKey = null; uiSound("click"); draw(s, s.view, performance.now()); });
+    tabWords.addEventListener("click", () => { s.page = "words"; s.drawnKey = null; uiSound("click"); draw(s, s.view, performance.now()); });
     // the doll: a mark held (wrap, pull), else a drag turns it
     let turning = null;
     canvas.addEventListener("mousedown", (e) => {
@@ -908,19 +910,23 @@ window.Doll = (() => {
     const d = s.dom;
     if (!d || !s.open || !view) return;
     s.view = view;
+    // (the words' page: only where the view has the old words, in the Tower)
+    if (s.page === "words" && !view.words) s.page = "body";
     const body = s.page === "body";
-    d.tabBody.style.borderBottomColor = body ? GOLD : "transparent";
-    d.tabFight.style.borderBottomColor = body ? "transparent" : GOLD;
-    d.tabBody.style.color = body ? TEXT : DIM;
-    d.tabFight.style.color = body ? DIM : TEXT;
+    d.tabWords.style.display = view.words ? "flex" : "none";
+    for (const [page, tab] of [["body", d.tabBody], ["fight", d.tabFight], ["words", d.tabWords]]) {
+      tab.style.borderBottomColor = s.page === page ? GOLD : "transparent";
+      tab.style.color = s.page === page ? TEXT : DIM;
+    }
     d.left.style.display = body ? "" : "none";
     d.right.style.display = body ? "flex" : "none";
     d.mid.style.display = body ? "flex" : "none";
-    d.fight.style.display = body ? "none" : "block";
+    d.fight.style.display = s.page === "fight" ? "block" : "none";
+    d.words.style.display = s.page === "words" ? "block" : "none";
     d.hint.textContent = body
       ? "drag a thing to where it should go: gold, it can go there · hold the mouse on a wound to wrap it, on an arrow to pull it · drag the body to turn it · TAB or Esc closes"
-      : "TAB or Esc closes";
-    if (body) drawBody(s, view, now); else drawFight(s, view);
+      : s.page === "words" ? "click a blank to pencil in what you think it means · TAB or Esc closes" : "TAB or Esc closes";
+    if (body) drawBody(s, view, now); else if (s.page === "words") WordsPage.draw(d.words, view.words); else drawFight(s, view);
   }
 
   function setOpen(s, open) {
