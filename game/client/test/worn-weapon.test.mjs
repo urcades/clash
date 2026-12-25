@@ -33,3 +33,13 @@ test("a_broken_blade_reaches_and_weighs_only_what_is_left", () => {
   Weapons.setWorn(5, null);
   assert.equal(Weapons.wornRow(arms, 5, "sword", sword), sword);
 });
+
+test("a_cut_shield_covers_only_what_is_left", () => {
+  const shield = { ...sword, plate: { outline: [[300, -300], [300, 300], [-300, 300], [-300, -300]], half_thickness_mm: 7, hold: [-110, 0], face: "wood" } };
+  const both = { ...arms, weapons: { ...arms.weapons, shield } }, half = [[300, 0], [300, 300], [-300, 300], [-300, 0]];
+  Weapons.setWorn(6, { end_mm: null, parts: null, outline: half });
+  const row = Weapons.wornRow(both, 6, "shield", shield);
+  assert.deepEqual(row.plate, { ...shield.plate, outline: half });
+  assert.deepEqual(row.zones, shield.zones);
+  Weapons.setWorn(6, null);
+});

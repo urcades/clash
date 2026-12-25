@@ -425,7 +425,7 @@ window.Sound = (() => {
   // as the family it sounds as: the place's own names as their matter
   // (flag, cobble, ashlar, rock stone; grass and the floor earth; plank
   // timber; rope and cloth soft), the rest as themselves.
-  const FAMILY = { steel: "steel", iron: "iron", wood: "wood", leather: "leather", padding: "padding", flesh: "flesh",
+  const FAMILY = { steel: "steel", sawatsa: "steel", iron: "iron", wood: "wood", leather: "leather", padding: "padding", flesh: "flesh",
     stone: "stone", timber: "timber", earth: "earth", bone: "bone", glass: "glass",
     flag: "stone", cobble: "stone", ashlar: "stone", rock: "stone", wall: "stone", ice: "stone", coal: "stone", spikes: "iron",
     grass: "earth", floor: "earth", plank: "timber", rope: "padding", cloth: "padding" };
@@ -434,6 +434,14 @@ window.Sound = (() => {
   const asItem = (m) => { const f = family(m); return f === "timber" ? "wood" : f === "earth" ? "padding" : f; };
   // the matter a blow with no body's tissue meets as the place (strike)
   const MATTER = new Set(["stone", "timber", "earth", "glass", "bone"]);
+  // Sawatsa (high jade) sings: over what a steel one would sound, a clear
+  // bell's note and its fifth, long in dying. Heard when it lands.
+  const LANDS = new Set(["blow", "clash", "impact", "scrape", "drop", "swap"]);
+  const sings = (d) => LANDS.has(d.kind) && [d.material, d.own, ...(Array.isArray(d.items) ? d.items.map((i) => i && i.material) : [])].includes("sawatsa");
+  function chime(v, d) {
+    const soft = d.kind === "swap" || d.kind === "scrape" ? 0.3 : 1, f0 = 1180 * vary(0.03);
+    for (const [ratio, g, dur] of [[1, 1, 1.9], [1.5, 0.45, 1.4], [2.76, 0.25, 0.7]]) tone(v, { delay: 0.004, dur: dur * vary(0.1), freq: f0 * ratio, gain: 0.05 * soft * g * vary(0.1), attack: 0.002 });
+  }
   // A weight in grams as 0..1 against `ref` (half at `ref`); 0.5 unknown.
   const heft = (g, ref) => (Number.isFinite(g) && g > 0 ? g / (g + ref) : 0.5);
 
@@ -4001,6 +4009,7 @@ window.Sound = (() => {
       const e = track(v, where.gain * importance(desc), bg);
       try {
         make(v, desc);
+        if (sings(desc)) chime(v, desc);
       } finally {
         release(e);
       }

@@ -203,6 +203,10 @@
         remadeSoft: { say: "Handsome. It's soft, mind. It'll open a man in his shirt, and every bone it meets takes a bit off the edge. Keep a stone on you.", choices: [ { say: "Something else, then.", to: "remake" }, BYE ] },
         remadeHigh: { say: "High steel. Folded till my arm went. It bites harder and it holds. That's as far as this fire goes.", choices: [ { say: "Something else, then.", to: "remake" }, BYE ] },
         better: { say: "There's the iron that falls out of the sky, that's heavy and mean. There's mithril, that weighs nothing and goes through a plate like a gossip through a door. And there's adamantine, and that goes through whatever it likes. I've seen each of them once. None of it melts in a fire I can build.", choices: [
+          { say: "And past those?", to: "jade" },
+          { say: "Then make this one again, in what you've got.", to: "remake" },
+          BYE ] },
+        jade: { say: "High jade. It isn't a metal, and nobody ever made it. It's a stone, it weighs like a loaf, and it goes through plate as if the plate had changed its mind. It sings when it lands. My gran had the old word for it. Sawatsa. She'd only say it outdoors.", choices: [
           { say: "Then make this one again, in what you've got.", to: "remake" },
           BYE ] },
         big: { say: "The big one's older than the house. They built the house round it. You can't get it out by any door, we've measured.", choices: [ BYE ] },

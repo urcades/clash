@@ -111,7 +111,7 @@ const fn item_material(
 /// 1.5 × a voxel's threshold shatters it across (`shatter_pm`); stone, the
 /// arena's floor and walls as an item material (granite: hard, dense,
 /// never an edge), what a swing into them meets.
-const ITEM_MATERIALS: [(&str, ItemMaterial); 22] = [
+const ITEM_MATERIALS: [(&str, ItemMaterial); 23] = [
     ("steel", item_material(7850, 400, 600, 300, 500, 50, 1000, 0, 4000, 850)),
     ("iron", item_material(7700, 320, 480, 240, 420, 60, 900, 0, 4000, 850)),
     ("wood", item_material(700, 60, 95, 30, 85, 300, 0, 0, 1000, 850)),
@@ -154,12 +154,15 @@ const ITEM_MATERIALS: [(&str, ItemMaterial); 22] = [
     // does for a blade) brass, soft and showy; high steel, a better steel;
     // star iron, fallen from the sky: the heaviest, for hammers; mithril,
     // about half steel's weight, quick and very keen; adamantine, the
-    // hardest and keenest, heavier than steel, for going through armour.
+    // hardest metal and the keenest, heavier than steel, for going through
+    // armour; sawatsa, high jade, past them all: a stone lighter than any
+    // of them, whose edge goes through plate and does not dull.
     ("brass", item_material(8500, 220, 380, 160, 330, 70, 650, 0, 4000, 750)),
     ("high-steel", item_material(7850, 520, 780, 390, 650, 40, 1200, 0, 4600, 870)),
     ("star-iron", item_material(10_500, 480, 720, 480, 780, 30, 1100, 0, 4400, 900)),
     ("mithril", item_material(4200, 800, 1120, 430, 700, 40, 1650, 0, 6400, 880)),
     ("adamantine", item_material(9200, 1000, 1400, 750, 1100, 20, 1700, 0, 8000, 920)),
+    ("sawatsa", item_material(3300, 16_000, 22_000, 4000, 5600, 20, 2000, 0, 12_000, 950)),
 ];
 
 /// A part's weight in grams: its length times its cross-section times
@@ -2168,6 +2171,7 @@ mod tests {
                     ("obsidian".to_string(), m(2400, 120, 60, 90, 70, 30, 1600, 1500, 1000, 850)),
                     ("padding".to_string(), m(250, 12, 28, 30, 95, 700, 0, 0, 1000, 850)),
                     ("polymer".to_string(), m(1200, 60, 90, 40, 80, 200, 0, 2000, 1000, 500)),
+                    ("sawatsa".to_string(), m(3300, 16_000, 22_000, 4000, 5600, 20, 2000, 0, 12_000, 950)),
                     ("scale".to_string(), m(4200, 340, 500, 160, 340, 80, 0, 0, 2500, 400)),
                     ("star-iron".to_string(), m(10_500, 480, 720, 480, 780, 30, 1100, 0, 4400, 900)),
                     ("steel".to_string(), m(7850, 400, 600, 300, 500, 50, 1000, 0, 4000, 850)),
@@ -2474,7 +2478,7 @@ mod tests {
             panic!()
         };
         // (slice 2b: and obsidian and stone; 3a-1: mail and cloth)
-        assert_eq!(materials.len(), 22); // (the weapon metals: brass to adamantine) (Shellshock: ceramic and aramid) (outfits: bronze, scale, fur, straw, polymer, glass)
+        assert_eq!(materials.len(), 23); // (the weapon metals: brass to sawatsa) (Shellshock: ceramic and aramid) (outfits: bronze, scale, fur, straw, polymer, glass)
         for (id, list, total) in SEEDED {
             let w = member(member(&json, "weapons"), id);
             let Json::Obj(fields) = w else { panic!() };
