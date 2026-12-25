@@ -163,7 +163,8 @@ pub fn put_back_clone_shield(db: &Db<Arena>) -> fold3::Result<()> {
 /// Make `holds` exactly `SPAWN_HOLDS` and `items` exactly `SPAWN_ITEMS`:
 /// rows not in them removed, their rows written (over what is there, never
 /// removed and written again; a row already right is not written).
-fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
+/// The voxels of the items `gone`, their rows removed by the caller, go too.
+fn seed_holds(tx: &mut ArenaWrite<'_>, gone: Vec<ItemId>) -> fold3::Result<()> {
     let r = tx.read();
     let stale: Vec<(BodyId, u8)> = r
         .holds
@@ -204,13 +205,19 @@ fn seed_holds(tx: &mut ArenaWrite<'_>) -> fold3::Result<()> {
             tx.items.upsert(id, row)?;
         }
     }
-    // (items as matter: a gone item's voxels go; every item whole again,
-    // at `R` too)
-    for k in &stale {
-        crate::items::forget(tx, *k)?;
-    }
+    // (items as matter: every item whole again, at `R` too; a gone item's
+    // voxels go)
+    // (save freezes: in key order, the spawn's low ids first. Written after
+    // the gone items' thousands of voxels were removed, each of theirs cost
+    // a sort of them all; see `items::write_whole`)
     for (id, weapon, ..) in spawn_items() {
         crate::items::restore(tx, id, weapon)?;
+    }
+    let mut gone: Vec<ItemId> = gone.into_iter().chain(stale).filter(|k| spawn_items().all(|(s, ..)| s != *k)).collect();
+    gone.sort_unstable();
+    gone.dedup();
+    for k in gone {
+        crate::items::forget(tx, k)?;
     }
     // (the bow, ranged slice 1: both bows home, ten arrows each)
     crate::shot::seed(tx)?;
@@ -244,7 +251,7 @@ fn spawn_if_empty(tx: &mut ArenaWrite<'_>) -> fold3::Result<bool> {
     }
     write_body(tx, PLAYER, "player", &crate::build::DEFAULT)?;
     write_body(tx, CLONE, "clone", &crate::build::DEFAULT)?;
-    seed_holds(tx)?;
+    seed_holds(tx, Vec::new())?;
     // (blood, slice 2: each body's belt, after the seed's items)
     crate::bandage::stock_fresh(tx, PLAYER)?;
     crate::bandage::stock_fresh(tx, CLONE)?;
@@ -933,9 +940,9 @@ fn reset_with(tx: &mut ArenaWrite<'_>, fill: bool) -> fold3::Result<()> {
         for body in extras {
             crate::fighters::clear_rows(tx, body)?;
         }
-        for id in belted {
-            tx.items.remove(&id)?;
-            crate::items::forget(tx, id)?;
+        // (their voxels go in `seed_holds`, in key order)
+        for id in &belted {
+            tx.items.remove(id)?;
         }
         // (the ladder, slice 3: a new run's bank)
         crate::ladder::clear(tx)?;
@@ -982,7 +989,7 @@ fn reset_with(tx: &mut ArenaWrite<'_>, fill: bool) -> fold3::Result<()> {
         tx.straps.clear()?;
         // (bodies, slice 4: every life begins again)
         tx.harms.clear()?;
-        seed_holds(tx)?;
+        seed_holds(tx, belted)?;
         // (blood, slice 2: each body's belt, after the seed's items)
         crate::bandage::stock_fresh(tx, PLAYER)?;
         crate::bandage::stock_fresh(tx, CLONE)?;
