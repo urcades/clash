@@ -528,7 +528,7 @@ window.Blood = (() => {
   // there, m, or null): a drop that goes into water lands in it (`kind:
   // "water"`), when that comes first.
   function hitter(bodies, voxelMetres, cache, levelAt) {
-    const reach = 0.75 * voxelMetres, size = 4 * voxelMetres;
+    const reach = 0.75 * voxelMetres, least = 4 * voxelMetres;
     const grids = new Map();
     // Build on demand. Even a crowded arena can have no airborne drops.
     let columns = bodies.length >= 8 ? undefined : null;
@@ -546,7 +546,9 @@ window.Blood = (() => {
         return kept.grid;
       }
       const o = [b.centre[0] - b.radius, b.centre[1] - b.radius, b.centre[2] - b.radius];
-      const n = Math.max(1, Math.ceil((2 * b.radius) / size) + 1);
+      // (at most about 128 cells a side: a body placed wide apart, a voxel
+      // astray, had a grid of gigabytes)
+      const size = Math.max(least, b.radius / 64), n = Math.max(1, Math.ceil((2 * b.radius) / size) + 1);
       const cells = n * n * n, start = new Int32Array(cells + 1), at = new Int32Array(b.count);
       const w = b.world;
       // A prone body's sphere reaches far above its occupied rows.
@@ -563,7 +565,7 @@ window.Blood = (() => {
       for (let c = 0; c < cells; c++) start[c + 1] += start[c];
       const fill = start.slice(0, cells), items = new Int32Array(start[cells]);
       for (let i = 0; i < b.count; i++) if (at[i] >= 0) items[fill[at[i]]++] = i;
-      g = { o, n, start, items, bottom, top };
+      g = { o, n, size, start, items, bottom, top };
       grids.set(b.id, g);
       if (cache && b.stamp !== undefined) cache.set(b.id, { world: b.world, stamp: b.stamp, count: b.count, grid: g });
       return g;
@@ -576,7 +578,7 @@ window.Blood = (() => {
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const ex = qx - t * dx, ey = qy - t * dy, ez = qz - t * dz, r = b.radius + reach;
       if (ex * ex + ey * ey + ez * ez > r * r) return null;
-      const g = gridOf(b);
+      const g = gridOf(b), size = g.size;
       const y0 = Math.max(g.bottom, Math.floor((Math.min(p0[1], p1[1]) - reach - g.o[1]) / size));
       const y1 = Math.min(g.top, Math.floor((Math.max(p0[1], p1[1]) + reach - g.o[1]) / size));
       if (y0 > y1) return null;

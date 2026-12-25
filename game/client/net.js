@@ -1016,16 +1016,24 @@ window.Net = (() => {
     const size = HEADER + VOXEL * count, stride = columns ? count : 1;
     if (columns ? data.byteLength !== size : data.byteLength < size) return null;
     const voxels = new Array(count), changes = kind === 2 || kind === 130;
-    const plan = count && window.Plans ? window.Plans.of(view.getUint8(HEADER)) : null; // (a creature with parts of its own)
+    // (a creature with parts of its own, by any voxel that is one of them: a
+    // new one is made a man and then the creature, and its changes begin with
+    // the man's voxels taken out. By the first alone the page kept the giant
+    // crab for a man, and threw every frame)
+    let plan = null;
+    if (window.Plans) for (let i = 0; i < count && !plan; i++) plan = window.Plans.of(view.getUint8(HEADER + (columns ? i : VOXEL * i)));
+    let kept = 0;
     for (let i = 0; i < count; i++) {
       const at = HEADER + (columns ? i : VOXEL * i), state = view.getUint8(at + 5 * stride);
+      if (plan && !window.Plans.of(view.getUint8(at))) continue; // (the man's it was: gone with his set, remadeAs)
       const v = {
         part: near(view.getUint8(at)), x: view.getInt8(at + stride), y: view.getInt8(at + 2 * stride), z: view.getInt8(at + 3 * stride),
         tissue: view.getUint8(at + 4 * stride), state, mark: view.getUint8(at + 6 * stride),
       };
       if (changes) v.removed = state === REMOVED;
-      voxels[i] = v;
+      voxels[kept++] = v;
     }
+    voxels.length = kept;
     // (kind 4, stats and builds 2: a named body to choose, its place in
     // the lineup where a snapshot has its body id)
     if (kind === 4) return { type: "lineupBody", index: body, voxels };

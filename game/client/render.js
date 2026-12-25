@@ -175,6 +175,7 @@ window.Render = (() => {
   const FLAKES_MOST = 6000, FLAKE_BOX = 10, FLAKE_TALL = 6, FLAKE_FALL = 1.1, SNOW_UPLOADS = 3;
   const LIT_DAY = 0.77; // the plain things' light (drops, water, smoke) at a clear midday: drawn as before then
   // (weather and light, slice L3) light through the air (Air's: frame.air)
+  const SAMPLES = 4; // a pixel's, in what is drawn off screen
   const AIR_DIV = [2, 4]; // the in-scattering's pass is drawn at 1 / this of the screen's width and height: the first up to AIR_BIG native pixels, else the second
   const AIR_BIG = 1.1e6; // screen pixels
   const AIR_STEPS = 24; // its steps along each ray
@@ -2764,7 +2765,7 @@ void main() {
   }
 
   function create(canvas) {
-    const gl = canvas.getContext("webgl2", { antialias: true });
+    const gl = canvas.getContext("webgl2", { antialias: false }); // (smoothed off screen: airTargets. The canvas only takes the finished picture)
     if (!gl) {
       showError("WebGL2 is not available in this browser, so the arena cannot be drawn.");
       return { failed: true };
@@ -3153,6 +3154,7 @@ void main() {
     if (body) {
       r.gl.deleteBuffer(body.buf);
       r.gl.deleteVertexArray(body.vao);
+      for (const c of body.coarse || []) if (c) { r.gl.deleteBuffer(c.buf); r.gl.deleteVertexArray(c.vao); }
       r.bodies.delete(id);
     }
     const hl = r.highlights.get(id);
@@ -3210,6 +3212,7 @@ void main() {
     const data = new Uint8Array(32 * n);
     if (!plain) { if (exposed.masks) data.set(exposed.masks, 17 * n); else faceMasks(exposed, data.subarray(17 * n)); } // (cheap wounds: a body's memo has them)
     if (exposed.codes) for (let i = 0; i < n; i++) data[18 * n + 2 * i] = exposed.codes[i];
+    if (exposed.paints) for (let i = 0; i < n; i++) data[18 * n + 2 * i + 1] = exposed.paints[i];
     if (exposed.pre) data.set(bytes(exposed.pre), 20 * n);
     data.set(exposed.parts, 0);
     data.set(bytes(exposed.positions), n);
@@ -3701,6 +3704,98 @@ void main() {
     return bytes;
   }
 
+  // (Ed, 2026-12-25: the laptop runs hot) A body far off drawn from bigger
+  // cubes: each 2³ or 4³ of its cells that move as one is one cube of their
+  // mean colour. In a town full of people the small cubes, drawn for the
+  // depth, the picture, the sun's shadow and each lamp's, were over half of
+  // the work that is not pixels, and past fifteen metres one is under two
+  // pixels wide, less than a stroke of the painted filter.
+  const COARSE_PX = 3.2; // a bigger cube is taken once it is no wider than this on the screen
+  const COARSE_BACK = 1.12; // and kept until this much wider (no flicker at the border)
+  const COARSE_LEAST = 600; // a body of fewer voxels (a hat, a broom) is drawn as it is
+  const COARSE_BUILDS = 3; // made a frame, at most
+  const COARSE_REST = 400; // ms: a body that keeps changing (one bleeding) is made again no sooner
+  // `data`, `n`: a body's instances as upload lays them out; `k`: 1 or 2,
+  // the cube's side 2^k cells. The same shape, as setBody takes.
+  function coarseBody(data, n, k) {
+    const at = new Map(), of = new Int32Array(n), first = [], pos = new Int8Array(data.buffer, data.byteOffset + n, 3 * n);
+    const nrm = new Int8Array(data.buffer, data.byteOffset + 7 * n, 3 * n), pre = new Float32Array(data.buffer, data.byteOffset + 20 * n, 3 * n);
+    // (a cube's key: what it moves with, and its place in the coarse grid)
+    const keyOf = (i, x, y, z) => { const w = data[13 * n + i]; return ((((data[i] & 63) * 64 + (data[11 * n + i] & 63)) * 64 + (w ? data[12 * n + i] & 63 : 63)) * 256 + x + 128) * 65536 + (y + 128) * 256 + z + 128; };
+    for (let i = 0; i < n; i++) {
+      const key = keyOf(i, pos[3 * i] >> k, pos[3 * i + 1] >> k, pos[3 * i + 2] >> k);
+      let g = at.get(key);
+      if (g === undefined) { at.set(key, (g = first.length)); first.push(i); }
+      of[i] = g;
+    }
+    const m = first.length, sum = new Float32Array(15 * m);
+    for (let i = 0; i < n; i++) {
+      const o = 15 * of[i];
+      sum[o]++;
+      for (let c = 0; c < 3; c++) {
+        sum[o + 1 + c] += data[4 * n + 3 * i + c]; sum[o + 4 + c] += nrm[3 * i + c];
+        sum[o + 7 + c] += pre[3 * i + c]; sum[o + 10 + c] += data[14 * n + 3 * i + c] << 24 >> 24;
+      }
+      sum[o + 13] += data[10 * n + i]; sum[o + 14] += data[13 * n + i];
+    }
+    const e = {
+      count: m, parts: new Uint8Array(m), positions: new Int8Array(3 * m), colors: new Uint8Array(3 * m), normals: new Int8Array(3 * m), ao: new Uint8Array(m),
+      bones: new Uint8Array(m), bones2: new Uint8Array(m), weights: new Uint8Array(m), pushes: new Int8Array(3 * m), masks: new Uint8Array(m), codes: new Uint8Array(m), paints: new Uint8Array(m), pre: new Float32Array(3 * m),
+    };
+    for (let g = 0; g < m; g++) {
+      const i = first[g], o = 15 * g, c1 = 1 / sum[o], len = Math.hypot(sum[o + 4], sum[o + 5], sum[o + 6]) || 1;
+      e.parts[g] = data[i]; e.bones[g] = data[11 * n + i]; e.bones2[g] = data[12 * n + i];
+      e.weights[g] = Math.round(sum[o + 14] * c1); e.ao[g] = Math.round(sum[o + 13] * c1);
+      e.codes[g] = data[18 * n + 2 * i]; e.paints[g] = data[18 * n + 2 * i + 1];
+      for (let c = 0; c < 3; c++) {
+        e.colors[3 * g + c] = Math.round(sum[o + 1 + c] * c1); e.normals[3 * g + c] = Math.round((127 * sum[o + 4 + c]) / len); e.pre[3 * g + c] = sum[o + 7 + c] * c1;
+        // (its middle lies half a cell past a whole one: `pushes`, 16 to a cell)
+        e.positions[3 * g + c] = ((pos[3 * i + c] >> k) << k) + (1 << (k - 1)) - 1;
+        e.pushes[3 * g + c] = 8 + Math.round(sum[o + 10 + c] * c1);
+      }
+    }
+    // the faces against another that moves with it and is not dented (faceMasks)
+    const dented = (g) => e.pushes[3 * g] !== 8 || e.pushes[3 * g + 1] !== 8 || e.pushes[3 * g + 2] !== 8;
+    for (let g = 0; g < m; g++) {
+      if (dented(g)) continue;
+      const i = first[g], x = pos[3 * i] >> k, y = pos[3 * i + 1] >> k, z = pos[3 * i + 2] >> k;
+      for (let f = 0; f < 6; f++) {
+        const d = FACE_STEPS[f], q = at.get(keyOf(i, x + d[0], y + d[1], z + d[2]));
+        if (q !== undefined && e.weights[q] === e.weights[g] && !dented(q)) e.masks[g] |= 1 << f;
+      }
+    }
+    return e;
+  }
+  // Each of the frame's bodies' `drawn`: the instances every pass of this
+  // frame draws it from, itself or its bigger cubes (`grow` cells a side).
+  function pickCoarse(r, frame, eye, pxPerM) {
+    const now = performance.now();
+    let builds = COARSE_BUILDS;
+    for (const b of frame.bodies) {
+      const body = r.bodies.get(b.id);
+      if (!body) continue;
+      const was = body.drawn && body.drawn.grow ? body.drawn.grow : 1;
+      body.drawn = body;
+      if (body.count < COARSE_LEAST || !body.data || !b.bones || b.clear > 0 || r.coarseOff) continue;
+      const d = Math.hypot(b.bones[12] - eye[0], b.bones[13] - eye[1], b.bones[14] - eye[2]), px = (r.voxelSize * pxPerM) / Math.max(d, 0.1);
+      const k = 4 * px <= COARSE_PX * (was === 4 ? COARSE_BACK : 1) ? 2 : 2 * px <= COARSE_PX * (was >= 2 ? COARSE_BACK : 1) ? 1 : 0;
+      if (!k) continue;
+      const all = body.coarse || (body.coarse = []), version = `${body.version}:${body.tints || 0}`;
+      let c = all[k];
+      if (!c || c.version !== version) {
+        if (builds <= 0 || (c && now - c.at < COARSE_REST)) continue; // (as it is, until its turn)
+        builds--;
+        if (!c) { c = all[k] = instances(r); c.grow = 1 << k; }
+        const e = coarseBody(body.data, body.count, k);
+        upload(r, c, e);
+        c.data = null; // (only what a batch or a tint would want, and neither takes this)
+        c.version = version;
+        c.at = now;
+      }
+      body.drawn = c;
+    }
+  }
+
   // The instances of `exposed` (body `id`'s, as given to setBody) at the
   // first `count` of `indices`, to be drawn as that body's highlight (count
   // 0 draws none). Only that small buffer is uploaded.
@@ -3722,7 +3817,7 @@ void main() {
   // Keep the drawing buffer at the canvas's displayed size × pixel ratio.
   function fit(r, budget) {
     const native = window.devicePixelRatio || 1;
-    const dpr = budget ? Math.min(native, budget === 1 ? 1.25 : 1) : native;
+    const dpr = Math.min(native, window.Power ? window.Power.most() : native, budget === 1 ? 1.25 : budget ? 1 : native);
     const width = r.canvas.clientWidth, height = r.canvas.clientHeight;
     const w = Math.max(1, Math.round(width * dpr));
     const h = Math.max(1, Math.round(height * dpr));
@@ -4089,8 +4184,10 @@ void main() {
       gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
       gl.uniform1ui(v.hide, mask >>> 0);
       gl.uniform1i(v.faces, r.facesOff ? 0 : 1);
-      gl.bindVertexArray(body.vao);
-      gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, body.count);
+      const inst = body.drawn || body;
+      gl.uniform1f(v.grow, inst.grow || 1);
+      gl.bindVertexArray(inst.vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, inst.count);
     };
     // the place alone, into the kept atlas, for the cascades that moved
     if (redo.length) {
@@ -4142,8 +4239,8 @@ void main() {
       if (a.falling.length || a.moving.length) {
         gl.useProgram(place.prog);
         gl.uniformMatrix4fv(place.viewProj, false, s.vp, 16 * i, 16);
-        drawChunks(a.falling, true);
-        drawChunks(a.moving, true);
+        const planes = viewPlanes(s.vp.subarray(16 * i, 16 * i + 16));
+        for (const list of [a.falling, a.moving]) drawChunks(visibleChunks(list.filter((c) => c.count && (c.lift !== undefined || c.model)).map(placed), planes, s.cast || (s.cast = [])).map((x) => x.of), true);
       }
       gl.useProgram(v.prog);
       gl.uniformMatrix4fv(v.viewProj, false, s.vp, 16 * i, 16);
@@ -4244,6 +4341,23 @@ void main() {
     return out;
   }
   const CUBE_VP = new Float32Array(16);
+  // Where a falling piece or a mechanism's part is now, however it is
+  // turned: { of, lo, hi } (m; no lo: anywhere), kept on it as `at`.
+  function placed(c) {
+    const at = c.at || (c.at = { of: c, count: 0 });
+    at.of = c; // (a list set again makes each piece anew, its `at` carried over)
+    at.count = c.count;
+    if (!c.lo) { at.lo = at.hi = undefined; return at; }
+    if (!at.lo) { at.lo = [0, 0, 0]; at.hi = [0, 0, 0]; }
+    if (c.lift !== undefined) for (let k = 0; k < 3; k++) { const y = k === 1 ? c.lift : 0; at.lo[k] = c.lo[k] + y; at.hi[k] = c.hi[k] + y; }
+    else for (let k = 0; k < 3; k++) {
+      const m = c.model;
+      let mid = m[12 + k], half = 0;
+      for (let j = 0; j < 3; j++) { mid += (m[4 * j + k] * (c.lo[j] + c.hi[j])) / 2; half += (Math.abs(m[4 * j + k]) * (c.hi[j] - c.lo[j])) / 2; }
+      at.lo[k] = mid - half; at.hi[k] = mid + half;
+    }
+    return at;
+  }
   // (L2) A body's pose in one number (its bones' places and its root's
   // turn, its voxels and hidden parts): the same while it stays put
   function poseSig(b, body) {
@@ -4315,8 +4429,10 @@ void main() {
         gl.uniformMatrix4fv(v.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
         gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
         gl.uniform1ui(v.hide, mask >>> 0);
-        gl.bindVertexArray(body.vao);
-        gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, body.count);
+        const inst = body.drawn || body;
+        gl.uniform1f(v.grow, inst.grow || 1);
+        gl.bindVertexArray(inst.vao);
+        gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, inst.count);
       }
     };
     // per flame: the bodies near it, those standing still and those moving
@@ -4379,14 +4495,10 @@ void main() {
     gl.enable(gl.SCISSOR_TEST);
     // (the falling pieces and the mechanisms' parts: by their bounds where they are drawn)
     const parts = a.falling.concat(a.moving).filter((c) => c.count && (c.lift !== undefined || c.model));
-    const at = (ch) => {
-      if (!ch.lo) return null;
-      const t = ch.lift !== undefined ? [0, ch.lift, 0] : [ch.model[12], ch.model[13], ch.model[14]];
-      return { lo: [ch.lo[0] + t[0] - 1, ch.lo[1] + t[1] - 1, ch.lo[2] + t[2] - 1], hi: [ch.hi[0] + t[0] + 1, ch.hi[1] + t[1] + 1, ch.hi[2] + t[2] + 1] };
-    };
+    for (const c of parts) placed(c);
     for (const c of cast) {
       const { p, reach } = c.light;
-      const moving = parts.filter((ch) => { const bx = at(ch); return !bx || nearChunk(bx, p, reach); });
+      const moving = parts.filter((ch) => nearChunk(ch.at, p, reach)).map((ch) => ch.at);
       if (!c.moving.length && !moving.length) continue;
       cube.slots[c.slot].dirty = true;
       for (let f = 0; f < 6; f++) {
@@ -4394,10 +4506,11 @@ void main() {
         if (!here.length && !moving.length) continue;
         view(f, c.slot);
         cubeViewProj(p, f, reach, CUBE_VP);
-        if (moving.length) {
+        const seen = moving.length ? visibleChunks(moving, viewPlanes(CUBE_VP), cube.cast || (cube.cast = [])) : moving;
+        if (seen.length) {
           gl.useProgram(place.prog);
           gl.uniformMatrix4fv(place.viewProj, false, CUBE_VP);
-          for (const ch of moving) {
+          for (const { of: ch } of seen) {
             if (ch.lift !== undefined) { LIFTED[13] = ch.lift; gl.uniformMatrix4fv(place.model, false, LIFTED); } else gl.uniformMatrix4fv(place.model, false, ch.model);
             gl.bindVertexArray(ch.vao);
             gl.drawElements(gl.TRIANGLES, ch.count, gl.UNSIGNED_INT, 0);
@@ -4425,7 +4538,7 @@ void main() {
       a.t = null;
     }
     const free = [];
-    const samples = Math.min(gl.getParameter(gl.SAMPLES) || 0, gl.getParameter(gl.MAX_SAMPLES) || 0);
+    const samples = Math.min(SAMPLES, gl.getParameter(gl.MAX_SAMPLES) || 0);
     const rb = (format) => {
       const b = gl.createRenderbuffer();
       gl.bindRenderbuffer(gl.RENDERBUFFER, b);
@@ -4475,11 +4588,13 @@ void main() {
   // (L3) The air's pass over what is solid (drawn into t.scene): its depth
   // resolved, the in-scattering stepped at 1 / AIR_DIV, then joined over
   // the scene blended; t.scene is bound again after.
-  function airPass(r, frame, t, invViewProj, ambAir, blind, setLight) {
+  function airPass(r, frame, t, invViewProj, ambAir, blind, setLight, resolved = false) {
     const gl = r.gl, a = r.air, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.scene.fb);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.depthFb.fb);
-    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    if (!resolved) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, t.scene.fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, t.depthFb.fb);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.passFb.fb);
     gl.viewport(0, 0, t.low[0], t.low[1]);
     gl.disable(gl.DEPTH_TEST);
@@ -4613,6 +4728,7 @@ void main() {
 
     // (weather and light, slice L1) the shadow maps first, round the eye
     // and ahead of it
+    pickCoarse(r, frame, [eye[12], eye[13], eye[14]], (frame.proj[5] * gl.drawingBufferHeight) / 2);
     stillFrame(r, frame); // (deathmatch, slice 6b: the still bodies batched)
     const shadowed = frame.budget !== 2 && shadowPass(r, frame, light, [eye[12], eye[13], eye[14]], [-eye[8], -eye[9], -eye[10]]);
     // (L2) the flames lighting this frame, and their shadows
@@ -4624,7 +4740,7 @@ void main() {
     // things, then all of it onto the screen; with nothing in it, as before
     const airOn = !!(r.air && frame.air && window.Air && window.Air.active(frame.air));
     // (painted look) the painterly filter draws off screen too, in the air's targets
-    const brush = paint.filter && r.air ? r.air.paint(Math.max(PAINT_LEAST, Math.min(PAINT_MOST, Math.round((3 * gl.drawingBufferWidth) / Math.max(1, r.canvas.clientWidth || gl.drawingBufferWidth))))) : null;
+    const brush = paint.filter && r.air ? r.air.paint(Math.max(PAINT_LEAST, Math.min(PAINT_MOST, Math.floor((3 * gl.drawingBufferWidth) / Math.max(1, r.canvas.clientWidth || gl.drawingBufferWidth) + 0.4)))) : null;
     const filterOn = !!brush;
     // (the tower greybox) its far view's clouds read the scene's depth: off screen too
     const vista = frame.vista && window.Vista ? frame.vista : null;
@@ -4732,7 +4848,7 @@ void main() {
       const inBatch = !!B && B.ids.has(b.id) && !(b.tint && b.tint.amount > 0);
       const lit = hl && r.highlights.get(b.id);
       if (inBatch && !(lit && lit.count > 0)) continue;
-      shown.push({ b, body, own: !inBatch, lit: lit && lit.count > 0 ? lit : null });
+      shown.push({ b, body: body.drawn || body, own: !inBatch, lit: lit && lit.count > 0 ? lit : null });
     }
     // Share the camera list between depth and colour. Off-camera chunks
     // can cast shadows, so light passes build their own lists.
@@ -4777,7 +4893,7 @@ void main() {
           gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
         }
         for (const c of r.arena.moving) {
-          if (!c.count || !c.model) continue;
+          if (!c.count || !c.model || !visibleChunks([placed(c)], planes, []).length) continue;
           gl.uniformMatrix4fv(pl.model, false, c.model);
           gl.bindVertexArray(c.vao);
           gl.drawElements(gl.TRIANGLES, c.count, gl.UNSIGNED_INT, 0);
@@ -4802,6 +4918,7 @@ void main() {
         gl.uniformMatrix4fv(v.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
         gl.uniform3fv(v.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
         gl.uniform1ui(v.hide, mask >>> 0);
+        gl.uniform1f(v.grow, body.grow || 1);
         gl.bindVertexArray(body.vao);
         gl.drawElementsInstanced(gl.TRIANGLES, CUBE_INDICES, gl.UNSIGNED_SHORT, 0, body.count);
       }
@@ -4883,6 +5000,7 @@ void main() {
       for (const c of r.arena.moving) {
         if (!c.count || !c.model) continue;
         if (!c.still || c.still.some((v, k) => Math.abs(v - c.model[k]) > 1e-4) || fell < c.stillAt) { c.still = Array.from(c.model); c.stillAt = fell; }
+        if (!visibleChunks([placed(c)], planes, []).length) continue; // (out of the view)
         gl.uniform1f(r.arena.snowCap, Math.min(1, (fell - c.stillAt) / capS));
         gl.uniformMatrix4fv(r.arena.model, false, c.model);
         gl.bindVertexArray(c.vao);
@@ -4941,7 +5059,7 @@ void main() {
       if (b.hide) for (const part of b.hide) if (part >= 0 && part < 16) mask |= 1 << part;
       gl.uniformMatrix4fv(p.viewProj, false, viewProj);
       gl.uniform1f(p.size, r.voxelSize);
-      gl.uniform1f(p.grow, grow);
+      gl.uniform1f(p.grow, grow * (inst.grow || 1));
       gl.uniformMatrix4fv(p.bones, false, b.bones, 0, Math.min(b.bones.length, 16 * BONES));
       gl.uniform3fv(p.rest, b.rest, 0, Math.min(b.rest.length, 3 * BONES));
       gl.uniform1ui(p.hide, mask >>> 0);
@@ -5078,7 +5196,7 @@ void main() {
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE0);
     }
-    if (airT) airPass(r, frame, airT, invViewProj, ambAir, blind, setLight);
+    if (airT) airPass(r, frame, airT, invViewProj, ambAir, blind, setLight, !!vista); // (the vista resolved the depth just above, and nothing since wrote any)
     if (r.heaven && light.bolt && light.bolt.glow > 0) {
       // (lightning: Storm.light's bolt) added over the sky alone (the far
       // plane's depth), after the air: the rain's air would hide it
@@ -5334,5 +5452,5 @@ void main() {
 
   // (the start screen's rain and snow are these)
   const FALLING = { RAIN: { most: RAIN_MOST, box: RAIN_BOX, tall: RAIN_TALL, fall: RAIN_FALL }, FLAKES: { most: FLAKES_MOST, box: FLAKE_BOX, tall: FLAKE_TALL, fall: FLAKE_FALL } };
-  return { create, setPanes, setBody, setLook, MAX_BANDS, dropBody, setHighlight, setVoxelSize, draw, fit, lodChunks, shadowPass, flameShadowPass, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, replaceChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, FALLING, RIBBON_FLOATS };
+  return { create, setPanes, setBody, setLook, MAX_BANDS, dropBody, coarseBody, setHighlight, setVoxelSize, draw, fit, lodChunks, shadowPass, flameShadowPass, viewPlanes, visibleChunks, setSkyMap, SHADOW_SIZE, CASCADES, tintBody, paintArena, paintSpans, setPlace, updateChunks, replaceChunks, addChunks, setFalling, setMoving, setSnow, SHADERS, FALLING, RIBBON_FLOATS };
 })();
