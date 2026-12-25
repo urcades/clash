@@ -13599,7 +13599,7 @@ const duelMain = (DM) => {
   const armourMet = new Map(), lastBoneBy = new Map();
   // The server's item materials, in its order (items.rs MATERIALS): an
   // item voxel's `material` is an index into it.
-  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid", "bronze", "scale", "fur", "straw", "polymer", "glass", "brass", "high-steel", "star-iron", "mithril", "adamantine"]; // (outfits: the last six)
+  const ITEM_MATERIALS = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid", "bronze", "scale", "fur", "straw", "polymer", "glass", "brass", "high-steel", "star-iron", "mithril", "adamantine", "sawatsa"]; // (outfits: the last six)
   // Body `body`'s armour where blow `b` met it (struck part `part`, its
   // index; none: the part whose joint is nearest the blow): its kind (plate
   // | mail | cloth, most of that part's armour cells) and whether thick

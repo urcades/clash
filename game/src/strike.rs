@@ -4053,6 +4053,8 @@ fn apply_inner(
         // (items as matter, slice 2a: the two items a meeting marks, marked
         // after the carve)
         let mut wear_sides: Vec<crate::damage::Side> = Vec::new();
+        // (weapon metals: what a harder edge cuts out of a shield)
+        let mut cloven: Option<(ItemId, crate::damage::Cleft)> = None;
         // (the bow, slice 2: where an arrow that met a shield stays)
         let mut in_shield: Option<crate::shot::Fate> = None;
         // (deeper cuts, slice 1: the weapon the blow met, for the blow log)
@@ -4236,6 +4238,15 @@ fn apply_inner(
                         _ => (result, 0),
                     },
                 );
+                // (weapon metals: an edge or a point harder than steel cuts
+                // into the board by as much as it bites beyond steel's, and
+                // goes on through one it cuts clean across; a parry turns it
+                // before it bites)
+                let cleft = if parried {
+                    None
+                } else {
+                    cleft_of(tx, req, &weapon, defender, &holding, &solid, &m, blow, &knobs, &ck)?
+                };
                 // (items as matter, slice 2a) the two items this meeting
                 // marks; a struck item that comes apart at it does not stop
                 // the blow: it goes through, less what cutting it cost
@@ -4267,6 +4278,13 @@ fn apply_inner(
                         }
                     }
                     through => through,
+                };
+                let (result, bite_ms) = match (&cleft, result) {
+                    (Some((_, crate::damage::Cleft { left_pm: Some(cut), .. })), clash::Outcome::Through { left_pm }) => {
+                        (clash::Outcome::Through { left_pm: left_pm.max(*cut) }, 0)
+                    }
+                    (Some((_, crate::damage::Cleft { left_pm: Some(cut), .. })), _) => (clash::Outcome::Through { left_pm: *cut }, 0),
+                    _ => (result, bite_ms),
                 };
                 let left_pm = match result {
                     clash::Outcome::Through { left_pm } => Some(left_pm),
@@ -4350,6 +4368,7 @@ fn apply_inner(
                         None => None,
                     };
                     wear_sides = sides;
+                    cloven = cleft.filter(|(_, c)| !c.gone.is_empty());
                     let clash = Clash {
                         attacker: req.attacker,
                         defender,
@@ -4555,7 +4574,12 @@ fn apply_inner(
             let wear_k = crate::wear::Knobs::read(&r)?;
             let material = item_materials_of(&r)?;
             for side in &wear_sides {
-                if crate::damage::mark(tx, side, &material, &wear_k)? > 0 {
+                if let Some((_, cut)) = cloven.as_ref().filter(|(item, _)| *item == side.item) {
+                    for &i in &cut.gone {
+                        tx.item_voxels.remove(&(side.item, i))?;
+                    }
+                    wear_broke.push(side);
+                } else if crate::damage::mark(tx, side, &material, &wear_k)? > 0 {
                     wear_broke.push(side);
                 }
             }
@@ -7509,6 +7533,56 @@ fn item_materials_of(
     Ok(move |i: u8| mats.get(usize::from(i)).cloned().flatten())
 }
 
+/// The item `holding` of `defender` is: in its hand, or stowed (grip 0).
+fn struck_item(tx: &ArenaWrite<'_>, defender: BodyId, holding: &wield::Holding) -> fold3::Result<Option<ItemId>> {
+    if holding.grip == 0 {
+        return Ok(bodies::item_at(tx, &crate::schema::Place::Stowed { body: defender })?.map(|(i, _)| i));
+    }
+    let hand = match holding.hand {
+        wield::Hand::Left => bodies::LEFT,
+        wield::Hand::Right => bodies::RIGHT,
+    };
+    tx.holds.get(&(defender, hand))
+}
+
+/// Weapon metals: what `req`'s blow, of `blow` (thousandths of momentum),
+/// cuts out of the shield `holding` it met at `m` ([`crate::damage::cleave`]),
+/// and which item that is. `None` for anything but a shield whose face
+/// yields to it ([`faced`]), and for an edge or a point that bites no harder
+/// than steel ([`crate::forge::Bite`]).
+#[allow(clippy::too_many_arguments)]
+fn cleft_of(
+    tx: &ArenaWrite<'_>,
+    req: &Request,
+    weapon: &Weapon,
+    defender: BodyId,
+    holding: &wield::Holding,
+    solid: &wield::Solid,
+    m: &clash::Meeting,
+    blow: i64,
+    knobs: &Knobs,
+    ck: &clash::Knobs,
+) -> fold3::Result<Option<(ItemId, crate::damage::Cleft)>> {
+    let r = tx.read();
+    let Some((lead, _)) = faced(&r, weapon, &holding.weapon, m, ck)? else { return Ok(None) };
+    let at_mm = i64::from(m.blade_pm.clamp(0, 1000)) * i64::from(blade_length(weapon)) / 1000;
+    let Some(zone) = weapon.zones.iter().position(|z| i64::from(z.from_mm) <= at_mm && at_mm <= i64::from(z.to_mm)) else {
+        return Ok(None);
+    };
+    let contact = if lead == clash::Lead::Point { Contact::Piercing } else { Contact::Edged };
+    let beyond = knobs.bite.at(zone, weapon.zones.len(), contact) - 1000;
+    if beyond <= 0 {
+        return Ok(None);
+    }
+    let (Some(placed), Some(plate), Some(item)) = (&solid.plate, holding.weapon.plate(), struck_item(tx, defender, holding)?) else {
+        return Ok(None);
+    };
+    let cells = crate::damage::swept_cells(&req.path, m.sample_pm, placed, &plate.outline, f64::from(crate::items::models().voxel_mm));
+    let spare = (i128::from(blow.max(0)) * i128::from(beyond) / 1000) as i64;
+    let voxels = crate::damage::indexed(&r, item)?;
+    Ok(Some((item, crate::damage::cleave(&voxels, &cells, spare, &item_materials_of(&r)?))))
+}
+
 /// Items as matter, slice 2a: the two sides of a meeting of weapons (see
 /// [`crate::damage`]): the struck item, feeling the blow, and the
 /// attacker's, feeling what the struck one brought (at most the blow). A
@@ -7543,21 +7617,14 @@ fn wear_sides_of(
     };
     let lead = if want == Want::Face { Lead::Blunt } else { Lead::Sharp };
     // the struck item, its place, and what of it led back
-    let struck = if holding.grip == 0 {
-        bodies::item_at(tx, &crate::schema::Place::Stowed { body: defender })?.map(|(i, _)| i)
-    } else {
-        let hand = match holding.hand {
-            wield::Hand::Left => bodies::LEFT,
-            wield::Hand::Right => bodies::RIGHT,
-        };
-        tx.holds.get(&(defender, hand))?
-    };
+    let struck = struck_item(tx, defender, holding)?;
     let own_struck = r.weapons.get(&holding.name)?;
     let mut back = Lead::Blunt;
     if let (Some(item), Some(own)) = (struck, own_struck) {
         let at = match (&solid.plate, own.plate()) {
+            // (the outline it was placed with: a cut shield's is what is left)
             (Some(placed), Some(plate)) => crate::damage::blade_point(&req.path, m.sample_pm, m.blade_pm)
-                .and_then(|p| crate::damage::on_plate(placed, &plate.outline, p))
+                .and_then(|p| crate::damage::on_plate(placed, &holding.weapon.plate().unwrap_or(plate).outline, p))
                 .map(|(a, l)| {
                     let v = f64::from(crate::items::models().voxel_mm);
                     At::Cell(a / v, l / v)
@@ -24866,6 +24933,93 @@ mod apply_tests {
     /// hanging at rest.
     fn on_the_shield(db: &Db<Arena>) -> Request {
         light(across(&clone_shield(db), 0.5, 33))
+    }
+
+    /// Weapon metals: a sword of `word`, `attack` blow after blow across the
+    /// clone's raised shield `shield`: how many it takes to cut through (at
+    /// most three are struck), and how many voxels the shield has after.
+    fn blows_through(shield: schema::ItemId, word: &str, attack: &str) -> (Option<u64>, usize) {
+        let db = spawned_arena();
+        crate::lab::seed(&db).unwrap();
+        clone_with(&db, Some(shield), None);
+        let name = crate::forge::named(word, "broadsword").unwrap();
+        if crate::forge::split(&name).is_some() {
+            crate::lab::seed_one(&db, &name).unwrap();
+        }
+        crate::items::give(&db, bodies::PLAYER, bodies::RIGHT, &name, 1_000).unwrap();
+        raised(&db, CLONE, UP);
+        let left = |db: &Db<Arena>| db.read(|r| crate::items::voxels_of(r, shield)).unwrap().len();
+        for n in 0..3 {
+            let s = clone_solids(&db, &clone_pose()).remove(0);
+            let req = Request { weapon: name.clone(), attack: attack.into(), ..light(across_by(&s, 0.5, 33, 300.0)) };
+            let c = apply(&db, &req, T0 + n * 3000, 1000).unwrap().clash.expect("met the shield");
+            if matches!(c.outcome, clash::Outcome::Through { .. }) {
+                return (Some(n + 1), left(&db));
+            }
+        }
+        (None, left(&db))
+    }
+
+    /// Sawatsa's quick cut parts a raised round shield, and its heavy goes
+    /// through an iron-faced kite the long way. Adamantine needs
+    /// more than one heavy blow, and steel takes nothing off either.
+    #[test]
+    fn a_harder_edge_cuts_a_shield_through() {
+        let whole = |weapon: &str| crate::items::model(weapon).unwrap().voxels.len();
+        let (round, kite) = (whole("round-shield"), whole("kite-shield"));
+        for (shield, all) in [(8, round), (9, kite)] {
+            assert_eq!(blows_through(shield, "steel", "heavy"), (None, all));
+            let (n, left) = blows_through(shield, "sawatsa", "heavy");
+            assert_eq!(n, Some(1));
+            assert!(left < all - 40, "{left} of {all}");
+        }
+        let (n, left) = blows_through(8, "sawatsa", "light");
+        assert_eq!(n, Some(1));
+        assert!(left < round * 3 / 5, "{left} of {round}");
+        assert_eq!(blows_through(8, "adamantine", "heavy").0, Some(2));
+        assert_eq!(blows_through(8, "adamantine", "light").0, None);
+        assert_eq!(blows_through(9, "adamantine", "heavy").0, None);
+    }
+
+    /// Half a shield covers half: a blow where the lost half was meets no
+    /// shield, and what is left still stops steel.
+    #[test]
+    fn what_is_left_of_a_cut_shield_covers_only_that() {
+        let db = spawned_arena();
+        clone_with(&db, Some(8), None);
+        let whole = clone_shield(&db).plate.unwrap().corners;
+        db.write(|tx| {
+            let r = tx.read();
+            for (i, v) in crate::damage::indexed(&r, 8)? {
+                if v.y < 0 {
+                    tx.item_voxels.remove(&(8, i))?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        let half = clone_shield(&db);
+        let cut = half.plate.clone().unwrap().corners;
+        let tall = |c: &[[i32; 3]]| c.iter().map(|p| c.iter().map(|q| (0..3).map(|k| (p[k] - q[k]).pow(2)).sum::<i32>()).max().unwrap()).max().unwrap();
+        let area = |c: &[[i32; 3]]| -> f64 {
+            let v = |i: usize| [0, 1, 2].map(|k| f64::from(c[i][k] - c[0][k]));
+            (1..c.len() - 1)
+                .map(|i| {
+                    let (a, b) = (v(i), v(i + 1));
+                    let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+                    (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() / 2.0
+                })
+                .sum()
+        };
+        let share = area(&cut) / area(&whole);
+        assert!((0.45..0.6).contains(&share), "{share}");
+        // (still as wide)
+        assert!(tall(&cut) * 10 > tall(&whole) * 9);
+        raised(&db, CLONE, UP);
+        // (the blade's tip just past the board: not on into the leg)
+        let s = apply(&db, &light(across_by(&half, 0.5, 33, 850.0)), T0, 1000).unwrap();
+        let c = s.clash.expect("met what is left");
+        assert!(c.guard.is_some() && matches!(c.outcome, clash::Outcome::Stopped), "{c:?}");
     }
 
     /// The clone with its sword off (rack place 0) and `left` and `right`
