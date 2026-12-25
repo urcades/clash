@@ -25,7 +25,7 @@ from scipy import ndimage as nd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS = os.path.join(HERE, "..", "game", "models")
-FILES = ["tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer", "tower-buyer", "tower-hall", "tower-gallery-house", "tower-worn", "tower-lived"]
+FILES = ["tower", "tower-city", "tower-statues", "tower-pit", "tower-gallery", "tower-inn", "tower-smithy", "tower-outfitter", "tower-healer", "tower-buyer", "tower-hall", "tower-gallery-house", "tower-worn", "tower-lived", "tower-words"]
 C, V, PAD, TALL = 0.2, 0.1, 0.4, 1.8   # m: cells, layers, a body's half width and height
 X0, Z0, NX, NZ = -150, -365, 1240, 4250
 # where to look from: x0, x1, z0, z1, y0, y1 and a point known to be walked

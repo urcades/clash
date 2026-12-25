@@ -962,6 +962,10 @@ const duelMain = (DM) => {
     const [kind, which] = what.split(" ");
     if (kind === "match") openMatchKits(which === "guns");
     if (kind === "carried") carriedToBed();
+    if (kind === "open" && net) { // (the sunk road's doors: a use line's thing)
+      const b = Place.current(), u = b ? b.plan.uses.findIndex((x) => x.thing === which) : -1;
+      if (u >= 0) { tellStanceNow(performance.now()); net.send(`use ${PLAYER} ${u}`); }
+    }
   }
   // (the outfitter's glass) part of the player's look changed: kept by this
   // browser as the new-game screen's is, and told to the server
@@ -998,9 +1002,30 @@ const duelMain = (DM) => {
     talking = null;
     Dice.leave();
     TalkBox.hide();
+    wordsSay();
+  }
+  // (the old words, words.js) what has come to be known, said once; and J,
+  // the book they are written in: open, it has the keys
+  function wordsSay() { for (const line of Words.news(talkFlags)) boardSay(`words-${line}`, line); }
+  function bookShut() {
+    if (!WordsBook.isOpen()) return;
+    WordsBook.key("Escape", talkFlags);
+    wordsSay();
+  }
+  function bookKey(e) {
+    const isOpen = WordsBook.isOpen();
+    if (!isOpen && (e.code !== "KeyJ" || e.repeat || e.ctrlKey || e.metaKey || e.altKey || !town || fp.locked || deaths.has(PLAYER) || input.panel || input.tab || input.menuOpen || chooser.open)) return;
+    e.stopImmediatePropagation();
+    if (isOpen) {
+      if (e.code !== "Escape") e.preventDefault();
+      if (!WordsBook.key(e.code, talkFlags)) wordsSay();
+      return;
+    }
+    for (const k of ["KeyW", "KeyA", "KeyS", "KeyD", "KeyE", "ShiftLeft", "ShiftRight", "Space"]) input.held.delete(k);
+    WordsBook.open(talkFlags);
   }
   function talkKey(e) {
-    if (!talking) return;
+    if (!talking) { bookKey(e); return; }
     const code = e.code, now = performance.now();
     e.stopImmediatePropagation();
     if (code === "Escape") { talkEnd(); return; } // (the pointer lock's own Esc still lets go of the pointer)
@@ -1028,7 +1053,7 @@ const duelMain = (DM) => {
   }
   if (typeof window !== "undefined" && TOWER) {
     window.addEventListener("keydown", talkKey, true);
-    window.addEventListener("mousedown", (e) => { if (talking) e.stopImmediatePropagation(); }, true);
+    window.addEventListener("mousedown", (e) => { if (talking || WordsBook.isOpen()) e.stopImmediatePropagation(); }, true);
   }
   function talkFrame(dt, rackTarget) {
     if (talking) {
@@ -1082,15 +1107,17 @@ const duelMain = (DM) => {
     Tale.dawn(talkFlags, tale.hour, lightState.hour);
     tale.hour = lightState.hour;
     if (player.p) Tale.been(player.p, talkFlags);
+    if (deaths.has(PLAYER) || fp.locked) bookShut();
     const line = talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Tale.hear(tale.hear, town.T.folk, player.p, !!board.seat, talkFlags, dt);
     const cry = line || talking || deaths.has(PLAYER) || !player.p || board.nightAt !== null ? null : Street.hear(town.T, player.p, dt, talkFlags); // (street.js)
     TalkBox.heard((line || cry) && (line || cry).name, (line || cry) && (line || cry).text);
   }
   // E at a thing looked at (a book, a table, a cradle): it opens in the talk's box
   function thingFrame(dt, rackTarget) {
-    if (!town || talking || fp.locked || !player.p || !House.at(player.p)) return false;
+    if (!town || talking || fp.locked || !player.p || WordsBook.isOpen()) return false;
     const cp = Math.cos(input.pitch), dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
-    const it = Tale.thing(town.T.folk, [player.p[0], player.p[1] + (board.seat ? 1.25 : 1.65), player.p[2]], dir, player.p);
+    const eye = [player.p[0], player.p[1] + (board.seat ? 1.25 : 1.65), player.p[2]];
+    const it = (House.at(player.p) && Tale.thing(town.T.folk, eye, dir, player.p)) || Words.near(eye, dir, player.p, talkFlags); // (the old stones stand out of doors too)
     if (!it || (rackTarget && rackTarget.d <= it.d)) return false;
     swapTarget = null; putOffer = null;
     swapOffer = { text: `hold E: ${it.name}`, take: true };
@@ -12506,6 +12533,7 @@ const duelMain = (DM) => {
     const eHeld = input.held.has("KeyE");
     // (the inn's stories: the seventh room and the cellar are locked, and E knocks; what is open can always be shut)
     const at = Place.current(), door = town && at.plan.uses[offer.use] && at.plan.uses[offer.use].action === "door" ? at.plan.mechs[at.plan.uses[offer.use].target] : null;
+    if (door && Words.locked(door.name, talkFlags, player.p)) { swapOffer = null; return false; } // (nothing on it to take hold of: words.js)
     if (door && offer.text.endsWith("open the door") && Tale.locked(door.name, talkFlags, player.p)) {
       swapOffer = { text: "locked. hold E: knock", take: true };
       if (!Rack.hold(holdE, eHeld, dt, true, `knock:${offer.use}`, null)) return true;
@@ -16825,7 +16853,7 @@ const duelMain = (DM) => {
           cb.pose.travel[1] = moved.travel[1];
           // (not while its own swing runs: its arm is the swing's)
           // (nor while it fights: the demo and fighting are exclusive)
-          if (cb.id === CLONE && !fighting && !input.panel && input.held.has("KeyJ") && !cb.f.swing) {
+          if (cb.id === CLONE && !fighting && !input.panel && !TOWER && input.held.has("KeyJ") && !cb.f.swing) {
             demoT += dt;
             // the demo's angles stand in for the clone's own (a strike sends them)
             const a = Motion.demo(rig, demoT, demoAngles);

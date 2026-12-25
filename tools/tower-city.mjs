@@ -252,6 +252,15 @@ for (const [x0, x1, y1, z0, z1] of [
   [-32.4, -31.05, 0, 209.2, 212.5], [-32.4, -30.9, -0.35, 212.5, 213.6], [-30.9, -28, -0.35, 208, 213.6],
   [-30.2, -28.9, -0.35, 207.3, 208], [-33.2, -19, -0.35, 197.6, 207.3], [-24.6, -23, -0.75, 195.1, 197.6], [-23, -17.6, -0.75, 195.1, 196.5],
 ]) carve({ x0, x1, y0: -3, y1, z0: z0 + TZ, z1: z1 + TZ });
+// (tools/tower-words.py) Ontobie, the sunk road: a stair in the quay, a
+// passage on the canal's bed (its walls and roof stand in the water), a room
+// under the houses across it, and a stair up into the yard behind them
+for (const [x0, x1, y1, z0, z1] of [
+  [-11.32, -6.2, 0.3, 184.5, 186.0], [-16.98, -11.32, -0.01, 184.5, 186.0], // the stair, in the open and under the quay
+  [-17.13, -15.13, -1.85, 166.99, 184.5], [-16.98, -15.28, -2.0, 161, 167], [-16.98, -15.28, -1.0, 161, 163.3], // the passage
+  [-21.5, -14.1, -0.65, 153.3, 161.1], [-16.85, -15.4, -1.1, 149.6, 153.3], // the room, its way out
+  [-22.35, -15.4, 0.1, 149.6, 151.1], // the stair to the yard
+]) carve({ x0, x1, y0: BED, y1, z0: z0 + TZ, z1: z1 + TZ });
 // the wicket door in the portal's bronze doors (zf = TZ + PORTAL)
 { const zf = TZ + PORTAL, top = 8.4; carve({ x0: 1.6, x1: 3.0, y0: top, y1: top + 3.2, z0: zf - 0.8, z1: zf + 0.3 }); }
 

@@ -89,10 +89,11 @@ const MEADOW: &str = include_str!("../models/meadow.txt");
 /// and ornament (`tower-worn.txt`, written by tools/tower-worn.py from the
 /// other files' walls), then what a city thousands of years old has mended,
 /// hung out and left about on every other front and empty lot seen from a way
-/// (`tower-lived.txt`, tools/tower-lived.py); last, so no block already kept
-/// changes its number.
+/// (`tower-lived.txt`, tools/tower-lived.py). (2026-12-25) The old words'
+/// stones and the sunk road (`tower-words.txt`, tools/tower-words.py); last,
+/// so no block already kept changes its number.
 pub const TOWER_FILE: &str = "game/models/tower.txt";
-const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-gallery.txt"), include_str!("../models/tower-inn.txt"), include_str!("../models/tower-smithy.txt"), include_str!("../models/tower-outfitter.txt"), include_str!("../models/tower-healer.txt"), include_str!("../models/tower-buyer.txt"), include_str!("../models/tower-hall.txt"), include_str!("../models/tower-gallery-house.txt"), include_str!("../models/tower-worn.txt"), include_str!("../models/tower-lived.txt"));
+const TOWER: &str = concat!(include_str!("../models/tower.txt"), include_str!("../models/tower-city.txt"), include_str!("../models/tower-statues.txt"), include_str!("../models/tower-pit.txt"), include_str!("../models/tower-gallery.txt"), include_str!("../models/tower-inn.txt"), include_str!("../models/tower-smithy.txt"), include_str!("../models/tower-outfitter.txt"), include_str!("../models/tower-healer.txt"), include_str!("../models/tower-buyer.txt"), include_str!("../models/tower-hall.txt"), include_str!("../models/tower-gallery-house.txt"), include_str!("../models/tower-worn.txt"), include_str!("../models/tower-lived.txt"), include_str!("../models/tower-words.txt"));
 
 /// The plans by name: the field (the arena, project 10), the ring, the
 /// hall, (the gun range) the range, (Shellshock) the yard, (beasts) the
