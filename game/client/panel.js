@@ -314,7 +314,7 @@ window.Panel = (() => {
     }
     // (what it holds made again of another metal: `forge.rs` METALS)
     const metals = make("div", "margin:4px 0 0;", "held weapon made of");
-    for (const metal of ["wooden", "brass", "bronze", "iron", "steel", "high-steel", "star-iron", "mithril", "adamantine"]) {
+    for (const metal of ["wooden", "brass", "bronze", "iron", "steel", "high-steel", "star-iron", "mithril", "adamantine", "sawatsa"]) {
       const b = make("button", "margin-left:4px;padding:2px 6px;background:#22343a;color:#e8eaed;border:1px solid #4a6a70;border-radius:3px;font:inherit;cursor:pointer;", metal.replace("-", " ").replace("wooden", "wood"));
       b.type = "button";
       b.addEventListener("click", () => panel.send(`forge ${metal} ${body}`));

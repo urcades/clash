@@ -423,7 +423,8 @@ fn tend(
 /// `{"end_mm": <the end of what is left, mm from its base in its own row;
 /// null while its tip is there>, "parts": [<its parts as heavy as what is
 /// left, in its own row>] or null while every part is whole}`; `-` for a
-/// whole item (or one gone).
+/// whole item (or one gone). A shield with a piece cut off it has its
+/// `"outline": [[across, along], ...]` too, what is left of its plate, mm.
 pub(crate) fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Option<String>> {
     use paperdoll::Json;
     let Some(row) = r.items.get(&item)? else {
@@ -457,7 +458,12 @@ pub(crate) fn worn_frame(r: &ArenaRead<'_>, item: ItemId) -> fold3::Result<Optio
         }
         Json::Arr(list)
     };
-    let json = Json::Obj(vec![("end_mm".to_string(), end), ("parts".to_string(), parts)]);
+    let mut json = vec![("end_mm".to_string(), end), ("parts".to_string(), parts)];
+    if let Some(p) = worn.plate.as_ref().filter(|_| worn.plate != own.plate) {
+        let at = |q: &[i32; 2]| Json::Arr(q.iter().map(|&c| Json::Int(c.into())).collect());
+        json.push(("outline".to_string(), Json::Arr(p.outline.iter().map(at).collect())));
+    }
+    let json = Json::Obj(json);
     Ok(Some(format!("worn\n{item} {}", json.to_string())))
 }
 

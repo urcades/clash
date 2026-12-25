@@ -220,7 +220,9 @@ window.Bout = (() => {
   // rule), hands 0 (none on it), or null when nothing is stowed.
   function stowedSolid(rig, bones, arms, stowed, id) {
     const s = stowed && stowed.get(id), row = s && arms && arms.weapons ? arms.weapons[s.weapon] : null;
-    return row && rig && bones ? window.Attack.stowSolid(rig, bones, row, solidZones(row)) : null;
+    // (a cut shield: what is left of it)
+    const left = row && row.plate ? window.Weapons.wornRow(arms, s.item, s.weapon, row) : row;
+    return left && rig && bones ? window.Attack.stowSolid(rig, bones, left, solidZones(left)) : null;
   }
 
   // The closest points of segments p0–p1 and q0–q1: [s, t, squared distance].

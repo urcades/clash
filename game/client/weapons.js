@@ -885,8 +885,8 @@ window.Weapons = (() => {
   // Weapon damage, slice 2: what is left of each damaged item, as the
   // server's `worn` frame gives it ({ end_mm: the end of what is left in
   // its own row, null while the tip is there; parts: its parts as heavy as
-  // what is left, in its own row, null while all are whole }); a whole
-  // item has none.
+  // what is left, in its own row, null while all are whole; outline: what
+  // is left of a cut shield's plate }); a whole item has none.
   const wornBy = new Map(), wornMemo = new WeakMap();
   function setWorn(item, worn) {
     if (worn && typeof worn === "object") wornBy.set(item, worn);
@@ -918,6 +918,7 @@ window.Weapons = (() => {
       out.parts = w.parts.map((p) => ({ ...p, from_mm: p.from_mm - shift, to_mm: p.to_mm - shift }));
       out.weight_g = out.parts.reduce((a, p) => a + (Number(p.weight_g) || 0), 0);
     }
+    if (Array.isArray(w.outline) && row.plate) out.plate = { ...row.plate, outline: w.outline };
     byItem.set(item, { w, own, out });
     return out;
   }
