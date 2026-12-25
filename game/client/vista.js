@@ -348,11 +348,17 @@ void main() {
 const vec2 P[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
 out vec2 q;
 void main() { q = P[gl_VertexID]; gl_Position = vec4(q, 0.0, 1.0); }`;
+  // the pixel of the screen whose depth stands for pixel p of the clouds'
+  // pass: neighbours fall elsewhere in the dots of leaves and the like
+  // (render.js: DOTS), so some see them and some see through their gaps
+  const LOW_AT = `uniform highp sampler2D uDepth;
+uniform int uDiv;
+ivec2 lowAt(ivec2 p) { return min(p * uDiv + (p & (uDiv - 1)), textureSize(uDepth, 0) - 1); }`;
   const CLOUD_FS = `#version 300 es
 precision highp float;
+${LOW_AT}
 in vec2 q;
 uniform mat4 uIV; uniform vec3 uEye, uSun, uKey, uHor, uZen;
-uniform sampler2D uDepth;
 uniform float uCover, uTime, uY0, uY1, uLift, uDrum, uLow, uRise, uBand;
 out vec4 o;
 float hash3(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -418,10 +424,9 @@ float towerHit(vec3 ro, vec3 rd) {
 }
 float h2(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main() {
-  vec2 uv = q * 0.5 + 0.5;
   vec4 a = uIV * vec4(q, -1.0, 1.0), b = uIV * vec4(q, 1.0, 1.0);
   vec3 ro = uEye + vec3(0.0, uRise, 0.0), rd = normalize(b.xyz / b.w - a.xyz / a.w); // (the Tower's world: the eye as high as the floor)
-  float dz = texture(uDepth, uv).r, tS = 1e9;
+  float dz = texelFetch(uDepth, lowAt(ivec2(gl_FragCoord.xy)), 0).r, tS = 1e9;
   if (dz < 1.0) { vec4 w = uIV * vec4(q, dz * 2.0 - 1.0, 1.0); tS = length(w.xyz / w.w - uEye); }
   float jit = h2(gl_FragCoord.xy);
   vec3 acc = vec3(0.0); float T = 1.0;
@@ -504,11 +509,41 @@ void main() {
   o = vec4(acc + uHor * haze * T, 1.0 - T * (1.0 - haze));
 }`;
 
-  // the clouds, marched at 1 / V.div of the screen's size, joined over it
+  // the clouds, marched at 1 / V.div of the screen's size, joined over it:
+  // of the four round a pixel, those that saw as far as it does (else the
+  // sky's haze in the gaps of a tree is laid on its leaves too, a pale blue
+  // film over them); where none did, the nearest to it of some further out
   const JOIN_FS = `#version 300 es
 precision highp float;
-in vec2 q; uniform sampler2D uLow; out vec4 o;
-void main() { o = texture(uLow, q * 0.5 + 0.5); }`;
+${LOW_AT}
+in vec2 q; uniform sampler2D uLow; uniform mat4 uIV; out vec4 o;
+float ahead(ivec2 p) {
+  float z = texelFetch(uDepth, p, 0).r;
+  return z >= 1.0 ? 1e6 : min(1.0 / max((uIV * vec4(q, z * 2.0 - 1.0, 1.0)).w, 1e-6), 1e6);
+}
+void main() {
+  ivec2 size = textureSize(uLow, 0);
+  float d = ahead(ivec2(gl_FragCoord.xy)), wsum = 0.0, least = 1e9;
+  vec2 lf = (q * 0.5 + 0.5) * vec2(size) - 0.5, f = fract(lf);
+  ivec2 i0 = ivec2(floor(lf));
+  vec4 sum = vec4(0.0), best = vec4(0.0);
+  for (int k = 0; k < 4; k++) {
+    ivec2 at = ivec2(k & 1, k >> 1), p = clamp(i0 + at, ivec2(0), size - 1);
+    float err = abs(ahead(lowAt(p)) - d) / d;
+    float w = (at.x == 1 ? f.x : 1.0 - f.x) * (at.y == 1 ? f.y : 1.0 - f.y) * exp(-err * 30.0);
+    vec4 s = texelFetch(uLow, p, 0);
+    sum += s * w; wsum += w;
+    if (err < least) { least = err; best = s; }
+  }
+  if (least > 0.2) for (int k = 0; k < 24; k++) {
+    int far = 2 << (k >> 3), a = k & 7;
+    ivec2 at = ivec2(a < 2 || a == 7 ? 1 : a == 2 || a == 6 ? 0 : -1, a == 0 || a == 4 ? 0 : a < 4 ? 1 : -1);
+    ivec2 p = clamp(i0 + at * far + (k & 1), ivec2(0), size - 1);
+    float err = abs(ahead(lowAt(p)) - d) / d;
+    if (err < least) { least = err; best = texelFetch(uLow, p, 0); }
+  }
+  o = wsum > 1e-3 ? sum / wsum : best;
+}`;
 
   function compile(gl, vs, fs, attrs) {
     const sh = (type, src) => {
@@ -1012,6 +1047,7 @@ void main() {
     gl.useProgram(V.cloud.prog);
     // (the meadow: out where the place stands, the rays in the land's frame)
     const O = V.at ? [V.at.x, V.at.y, V.at.z] : null;
+    gl.uniform1i(u.uDiv, V.div);
     gl.uniformMatrix4fv(u.uIV, false, O ? window.Mat.multiply(new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, O[0], O[1], O[2], 1]), f.invViewProj) : f.invViewProj);
     gl.uniform3fv(u.uEye, O ? [f.eye[0] + O[0], f.eye[1] + O[1], f.eye[2] + O[2]] : f.eye);
     gl.uniform3fv(u.uSun, L.sun);
@@ -1040,6 +1076,9 @@ void main() {
     gl.activeTexture(gl.TEXTURE10);
     gl.bindTexture(gl.TEXTURE_2D, low.tex);
     gl.uniform1i(V.join.u.uLow, 10);
+    gl.uniform1i(V.join.u.uDepth, f.depthUnit);
+    gl.uniform1i(V.join.u.uDiv, V.div);
+    gl.uniformMatrix4fv(V.join.u.uIV, false, f.invViewProj);
     gl.activeTexture(gl.TEXTURE0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);

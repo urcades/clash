@@ -2514,6 +2514,7 @@ const duelMain = (DM) => {
     if (!DM) out.push({ id: "again", label: down ? "Start again" : "Start again (reset)", first: down });
     // (the way back from a match: the town, by the inn's fire)
     if (DM) out.push({ id: "inn", label: "Back to the inn" });
+    out.push({ id: "power", label: Power.mode() === "cool" ? "Picture: cool" : "Picture: full, runs hot" });
     out.push({ id: "resume", label: "Resume", first: !down });
     return out;
   }
@@ -2542,6 +2543,8 @@ const duelMain = (DM) => {
   }
   Menu.mount(menu, {
     onPick: (id) => {
+      // (how hard the machine is worked, Power: the row says what it now is)
+      if (id === "power") { Power.setMode(Power.other()); menu.items.find((it) => it.id === id).label = menuItems(false).find((it) => it.id === id).label; Menu.redraw(menu); return; }
       closeMenu(id === "resume");
       if (id === "again") startAgainAsked = true;
       if (id === "inn") travel(INN_URL);
@@ -6134,7 +6137,8 @@ const duelMain = (DM) => {
     Bout.forgetEarly(waiting, id); // (changes kept for its record: it will not come)
   }
   // Body `id`, a man's until now, made a creature with parts of its own (the
-  // meadow's, as it is set out): what it was goes.
+  // meadow's, as it is set out), or the other way (`plan` null): what it was
+  // goes.
   function remadeAs(id, plan) {
     const set = Voxels.create();
     set.madeAt = performance.now();
@@ -7483,7 +7487,7 @@ const duelMain = (DM) => {
         set.madeAt = performance.now();
         planned(msg.body, set, msg.plan);
         sets.set(msg.body, set);
-      } else if (msg.plan && !planOf(msg.body) && msg.changes.some((c) => !c.removed)) remadeAs(msg.body, msg.plan);
+      } else if (msg.plan !== planOf(msg.body) && msg.changes.some((c) => !c.removed)) remadeAs(msg.body, msg.plan); // (or a man again: a new one is made as one first)
       if (Bout.waitsForRecord(running(), msg.body, pieces.pieces.has(msg.body), waiting)) {
         // a piece whose record has not come: which cut it waits for depends
         // on the body it came from (the `pieces` handler routes them)
@@ -11862,7 +11866,7 @@ const duelMain = (DM) => {
     if (deaths.has(PLAYER) && playerBones) consider(PLAYER, playerBones, () => playerTarget());
     for (const n of npcs.values()) if (n !== b && deaths.has(n.id) && n.bones) consider(n.id, n.bones, () => Clone.target(n.state, n.angles, n.root, n.id));
     for (const [id, rec] of pieces.pieces) {
-      if (rec.kind !== Pieces.BODY || !rec.shape) continue;
+      if (rec.kind !== Pieces.BODY || !rec.shape || planOf(id)) continue; // (a creature of its own parts has no man's bones: not eaten)
       let bones;
       try { bones = rec.foodBones = Pieces.bones(rig, rec, rec.foodBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES))); } catch (e) { logOnce("food bones", e); continue; }
       consider(id, bones, () => ({ body: id, ...Pieces.target(rec) }));
@@ -15526,8 +15530,14 @@ const duelMain = (DM) => {
   // A frame, run so that a throw in it costs that frame only: the next is
   // asked for whatever happens (a throw used to stop every frame after it:
   // the game froze). The error is logged at most once a second.
+  // Not every tick of the screen is a frame (Power): `easy`, the window
+  // behind another or the menu up, is fewer still.
   let frameErrAt = -Infinity;
+  const pace = { at: -Infinity, easy: false };
   function frame(now) {
+    const easy = menu.open || !document.hasFocus();
+    if (!HEADLESS && !Power.due(pace, now, easy)) { requestAnimationFrame(frame); return; }
+    pace.easy = easy;
     try {
       frameOnce(now);
     } catch (e) {
@@ -16756,6 +16766,9 @@ const duelMain = (DM) => {
         const { decision, aid, cloneStands, cloneLegs, lodgedK } = cb.t || {};
         if (planOf(cb.id)) planFrame(cb, bodies, now, dt); // (creature lab, slice 2: a body of its own parts)
         else if (sets.has(cb.id)) {
+          // (a creature's id with a man's voxels, as one is made anew: posed
+          // as a man until its own come, not by the last one's joints)
+          if (cb.crab) { cb.crab = null; cb.angles = Rig.zero(rig); cb.bones = null; }
           const clonePair = Weapons.pair(holds, cb.id) && !wears(cb.id); // (two items, 3D-1)
           // (deathmatch, slice 3: a puppet as its page posed it, a moment ago)
           if (cb.puppet) { if (!puppetSet(cb, now)) return; } else {
@@ -17249,7 +17262,8 @@ const duelMain = (DM) => {
     }
     // (perf/arena-latency) in a match, sustained slow frames lower the
     // pixel ratio and shadow work; sustained headroom brings them back
-    if (DM) Dm.frameBudget(frameBudget, frameMs);
+    // (not while eased: those frames are far apart on purpose)
+    if (DM && !pace.easy) Dm.frameBudget(frameBudget, frameMs);
     // (2026-12-18) under the loading cover nothing is drawn: the frame is
     // short, so the page reads the place's frame (megabytes, taken a slice
     // a task) without waiting on drawing the old room between slices
