@@ -12,7 +12,8 @@
 //!   more, so a new one needs a row and a line here: `keen_pm` how well its
 //!   edge cuts flesh, the yields how much a meeting marks it (`wear`: a
 //!   harder edge stays sharp longer), and how hard it is, from the yields,
-//!   how far it bites into armour, bone and shell ([`Bite`]).
+//!   how far it bites into armour, bone, shell and a shield's board
+//!   ([`Bite`], `damage::cleave`).
 
 use std::collections::BTreeMap;
 use std::sync::{OnceLock, RwLock};
@@ -25,7 +26,7 @@ use crate::schema::{Arena, BodyId, Contact, ItemMaterial, ItemRow, Place, Weapon
 
 /// What a weapon may be made of: the word its name starts with, and its
 /// item material. Softest first.
-pub const METALS: [(&str, &str); 9] = [
+pub const METALS: [(&str, &str); 10] = [
     ("wooden", "wood"),
     ("brass", "brass"),
     ("bronze", "bronze"),
@@ -35,6 +36,7 @@ pub const METALS: [(&str, &str); 9] = [
     ("star-iron", "star-iron"),
     ("mithril", "mithril"),
     ("adamantine", "adamantine"),
+    ("sawatsa", "sawatsa"),
 ];
 
 /// The colour of a blade of each metal.
@@ -49,6 +51,7 @@ pub fn rgb(material: &str) -> Option<[u8; 3]> {
         "star-iron" => [92, 88, 128],
         "mithril" => [178, 226, 236],
         "adamantine" => [44, 112, 100],
+        "sawatsa" => [118, 214, 150],
         _ => return None,
     })
 }
@@ -215,10 +218,11 @@ pub fn pulled_pm(weapon: &str) -> i64 {
 }
 
 /// How hard a blunt head of `m` lands on what is hard, per mille of steel's:
-/// half of what it is harder by (the rest of a blow is its weight).
+/// half of what it is harder by (the rest of a blow is its weight), and no
+/// more than adamantine's: past that a head only has its weight.
 pub fn blunt_pm(m: &ItemMaterial) -> i64 {
     let pm = against(m.impact_y, 240, 300).max(1);
-    if pm > 1000 { 1000 + (pm - 1000) / 2 } else { pm }
+    if pm > 1000 { (1000 + (pm - 1000) / 2).min(1750) } else { pm }
 }
 
 /// How hard each zone of a weapon bites into armour, bone and shell, per

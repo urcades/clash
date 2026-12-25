@@ -267,6 +267,98 @@ pub fn indexed_now(tx: &ArenaWrite<'_>, item: ItemId) -> fold3::Result<Vec<(u16,
     Ok(out)
 }
 
+/// What of its yield in shear a board's voxel costs an edge that cuts right
+/// through it, per mille (see [`cleave`]).
+const CLEAVE_PM: i64 = 100;
+
+/// What an edge or a point harder than steel does to a shield's board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cleft {
+    /// The voxels it cuts out (key indices).
+    pub gone: Vec<u16>,
+    /// The share of the blow left when it cut the whole of its line, and so
+    /// goes on through (per mille); `None` when the board held it.
+    pub left_pm: Option<i64>,
+}
+
+/// The cells of a placed plate (voxels from the outline's origin, of
+/// `voxel_mm`) that the blade along `path` passes through from `sample_pm`
+/// of its time on, in the order it comes to them: where the blade crosses
+/// the board at an instant (it stands across it), and where a point of the
+/// blade goes from one side to the other (it lies along it).
+pub fn swept_cells(path: &[Sample], sample_pm: i32, plate: &PlateAt, outline: &[[i32; 2]], voxel_mm: f64) -> Vec<(i16, i16)> {
+    let (Some(first), Some(last)) = (path.first(), path.last()) else { return Vec::new() };
+    if plate.corners.len() < 3 {
+        return Vec::new();
+    }
+    let c = |i: usize| plate.corners[i].map(f64::from);
+    let (c0, c1, c2) = (c(0), c(1), c(2));
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let (u, v) = (sub(c1, c0), sub(c2, c0));
+    let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    let side = |p: [f64; 3]| {
+        let w = sub(p, c0);
+        w[0] * n[0] + w[1] * n[1] + w[2] * n[2]
+    };
+    // (points half a cell apart, in time and along the blade)
+    let far = |a: [f32; 3], b: [f32; 3]| (0..3).map(|k| f64::from(a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+    let travel: f64 = path.windows(2).map(|w| far(w[0].tip, w[1].tip).max(far(w[0].base, w[1].base))).sum();
+    let count = |mm: f64| ((mm / (voxel_mm / 2.0)).ceil() as i32).clamp(1, 400);
+    let (times, along) = (count(travel), count(far(first.base, first.tip).max(far(last.base, last.tip))));
+    let row = |t: i32| -> Vec<([f64; 3], f64)> {
+        let at = sample_pm + (1000 - sample_pm) * t / times;
+        (0..=along).filter_map(|s| blade_point(path, at, 1000 * s / along)).map(|p| (p, side(p))).collect()
+    };
+    let mut cells = Vec::new();
+    let mut cross = |a: &([f64; 3], f64), b: &([f64; 3], f64)| {
+        if (a.1 < 0.0) == (b.1 < 0.0) {
+            return;
+        }
+        let f = a.1 / (a.1 - b.1);
+        let p = [0, 1, 2].map(|k| a.0[k] + (b.0[k] - a.0[k]) * f);
+        if let Some((x, y)) = on_plate(plate, outline, p) {
+            let cell = ((x / voxel_mm).round() as i16, (y / voxel_mm).round() as i16);
+            if !cells.contains(&cell) {
+                cells.push(cell);
+            }
+        }
+    };
+    let mut before: Vec<([f64; 3], f64)> = Vec::new();
+    for t in 0..=times {
+        let now = row(t);
+        for (a, b) in before.iter().zip(&now) {
+            cross(a, b);
+        }
+        for w in now.windows(2) {
+            cross(&w[0], &w[1]);
+        }
+        before = now;
+    }
+    cells
+}
+
+/// The cut an edge or a point makes in a shield's `voxels` along `cells`
+/// ([`swept_cells`]): cell by cell, each for [`CLEAVE_PM`] of what its
+/// materials take to be sheared through, while `spare` (thousandths of
+/// momentum) pays for it. `spare` is what the blow bites by beyond steel's,
+/// so a steel edge cuts nothing out and is stopped as ever. A cell already
+/// gone costs nothing: a second blow in the same cut goes on from it.
+pub fn cleave(voxels: &[(u16, ItemVoxel)], cells: &[(i16, i16)], spare: i64, materials: &impl Fn(u8) -> Option<ItemMaterial>) -> Cleft {
+    let mut left = spare.max(0);
+    let mut gone = Vec::new();
+    for cell in cells {
+        let here = || voxels.iter().filter(|(_, v)| (v.x, v.y) == *cell);
+        let cost: i64 = here().filter_map(|(_, v)| materials(v.material)).map(|m| i64::from(m.shear_f.max(0)) * CLEAVE_PM).sum();
+        if cost > left {
+            return Cleft { gone, left_pm: None };
+        }
+        left -= cost;
+        gone.extend(here().map(|(i, _)| *i));
+    }
+    let left_pm = (spare > 0 && !cells.is_empty()).then(|| (i128::from(left) * 1000 / i128::from(spare)) as i64);
+    Cleft { gone, left_pm }
+}
+
 /// Mark `side`'s item by the rule ([`plan`]); the number of its voxels
 /// that went.
 pub fn mark(

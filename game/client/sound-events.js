@@ -121,7 +121,7 @@ window.SoundEvents = (() => {
   // place's own material names (game/models/place.txt, ring.txt)
   const MATTER = ["stone", "timber", "earth", "bone", "glass",
     "grass", "flag", "cobble", "ashlar", "rock", "plank", "ice", "rope", "cloth", "coal", "spikes", "floor", "wall"];
-  const KNOWN = new Set([...MATERIALS, ...MATTER]);
+  const KNOWN = new Set([...MATERIALS, ...MATTER, "sawatsa"]); // (high jade: it rings as nothing else does)
   // (slice 1) who speaks: a creature's kind (Creature's row names, "woman"
   // for a human of form 1) and its sex; slice 4 gives each its own throat
   const SPEAKERS = ["man", "woman", "orc", "undead", "skeleton", "automaton"];
