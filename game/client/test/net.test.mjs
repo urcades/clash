@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-load(["net.js"]);
+load(["plans.js", "net.js"]);
 const { Net } = window;
 const buf = (bytes) => new Uint8Array(bytes).buffer;
 
@@ -21,6 +21,13 @@ test("decodes_changes", () => {
   assert.equal(m.changes.length, 2);
   assert.deepEqual(m.changes[0], { part: 3, x: -2, y: 5, z: 1, tissue: 0, state: 255, mark: 0, removed: true });
   assert.deepEqual(m.changes[1], { part: 4, x: 1, y: 2, z: 3, tissue: 2, state: 1, mark: 0, removed: false });
+});
+
+test("a_man_made_a_crab_decodes_as_a_crab", () => {
+  // the man's voxel taken out first (part 3), then the crab's put in (its part 2: 66 on the wire)
+  const m = Net.decode(buf([2, 7, 0, 0, 0, 2, 0, 0, 0, 3, 0xfe, 5, 1, 0, 255, 0, 66, 1, 2, 3, 2, 1, 0]));
+  assert.equal(m.plan.name, "giant-crab");
+  assert.deepEqual(m.changes, [{ part: 2, x: 1, y: 2, z: 3, tissue: 2, state: 1, mark: 0, removed: false }]);
 });
 
 test("decodes_tuning", () => {

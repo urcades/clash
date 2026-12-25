@@ -6110,7 +6110,8 @@ const duelMain = (DM) => {
     Bout.forgetEarly(waiting, id); // (changes kept for its record: it will not come)
   }
   // Body `id`, a man's until now, made a creature with parts of its own (the
-  // meadow's, as it is set out): what it was goes.
+  // meadow's, as it is set out), or the other way (`plan` null): what it was
+  // goes.
   function remadeAs(id, plan) {
     const set = Voxels.create();
     set.madeAt = performance.now();
@@ -7459,7 +7460,7 @@ const duelMain = (DM) => {
         set.madeAt = performance.now();
         planned(msg.body, set, msg.plan);
         sets.set(msg.body, set);
-      } else if (msg.plan && !planOf(msg.body) && msg.changes.some((c) => !c.removed)) remadeAs(msg.body, msg.plan);
+      } else if (msg.plan !== planOf(msg.body) && msg.changes.some((c) => !c.removed)) remadeAs(msg.body, msg.plan); // (or a man again: a new one is made as one first)
       if (Bout.waitsForRecord(running(), msg.body, pieces.pieces.has(msg.body), waiting)) {
         // a piece whose record has not come: which cut it waits for depends
         // on the body it came from (the `pieces` handler routes them)
@@ -11838,7 +11839,7 @@ const duelMain = (DM) => {
     if (deaths.has(PLAYER) && playerBones) consider(PLAYER, playerBones, () => playerTarget());
     for (const n of npcs.values()) if (n !== b && deaths.has(n.id) && n.bones) consider(n.id, n.bones, () => Clone.target(n.state, n.angles, n.root, n.id));
     for (const [id, rec] of pieces.pieces) {
-      if (rec.kind !== Pieces.BODY || !rec.shape) continue;
+      if (rec.kind !== Pieces.BODY || !rec.shape || planOf(id)) continue; // (a creature of its own parts has no man's bones: not eaten)
       let bones;
       try { bones = rec.foodBones = Pieces.bones(rig, rec, rec.foodBones || new Float32Array(16 * (rig.bones.length + Rig.BREAK_BONES))); } catch (e) { logOnce("food bones", e); continue; }
       consider(id, bones, () => ({ body: id, ...Pieces.target(rec) }));
@@ -16737,6 +16738,9 @@ const duelMain = (DM) => {
         const { decision, aid, cloneStands, cloneLegs, lodgedK } = cb.t || {};
         if (planOf(cb.id)) planFrame(cb, bodies, now, dt); // (creature lab, slice 2: a body of its own parts)
         else if (sets.has(cb.id)) {
+          // (a creature's id with a man's voxels, as one is made anew: posed
+          // as a man until its own come, not by the last one's joints)
+          if (cb.crab) { cb.crab = null; cb.angles = Rig.zero(rig); cb.bones = null; }
           const clonePair = Weapons.pair(holds, cb.id) && !wears(cb.id); // (two items, 3D-1)
           // (deathmatch, slice 3: a puppet as its page posed it, a moment ago)
           if (cb.puppet) { if (!puppetSet(cb, now)) return; } else {
