@@ -65,6 +65,15 @@
     return purpose === "edge" || purpose === "point" ? c.map((v) => v + (255 - v) * 0.3) : c;
   }
 
+  // The materials a weapon's metal can be recast in, and how one compares
+  // with steel.
+  const metals = () => [...state.materials].filter(([, m]) => m.metal).map(([k]) => k);
+  function about(key) {
+    const row = (k) => (state.materials.get(k)?.row || "").split(" ").map(Number);
+    const m = row(key), s = row("steel"), pm = (i) => Math.round((100 * m[i]) / s[i]);
+    return `against steel: weight ${pm(0)}%, hardness ${pm(1)}%, keenness ${pm(6)}%`;
+  }
+
   // The design as a weapon file (version 2 when it has a head on a chain).
   const text = () => writeText(state.design, state.materials);
   function writeText(d, materials) {
@@ -220,6 +229,7 @@
     "zone-set <name> ... | zone-del <name>",
     "set x y z [material fill purpose zone rgb]     a voxel (the brush where left out)",
     "clear x y z | paint x y z       remove a voxel; give one the brush",
+    "recast <metal or wood>          all its metal made of another; wood makes it a practice weapon, thick and with no edge",
     "box x0 y0 z0 x1 y1 z1 | clearbox ... | paintbox ...",
     "mirror <x|z> <on|off>           x mirrors about the weapon's middle; z across its flat",
     "edges <zone> [both|+x|-x]       the outermost voxels of each of its rows made edges, the rest plain",
@@ -316,6 +326,34 @@
       case "mirror": {
         if (!["x", "z"].includes(rest[0]) || !["on", "off"].includes(rest[1])) throw new Error("mirror <x|z> <on|off>");
         state.mirror[rest[0]] = rest[1] === "on"; ui(); return `mirror ${rest[0]} ${rest[1]}`;
+      }
+      case "recast": {
+        const to = rest[0], m = state.materials.get(to);
+        if (!m || !(m.metal || to === "wood")) throw new Error(`recast <${[...metals(), "wood"].join("|")}>`);
+        const all = [...d.voxels.values(), ...(d.head ? d.head.values() : [])];
+        const mine = all.filter((v) => state.materials.get(v.material)?.metal);
+        if (!mine.length) throw new Error("no metal in this design to recast");
+        const zones = new Set(), light = (c) => c[0] + c[1] + c[2], old = (v) => light(hexRgb(state.materials.get(v.material).rgb));
+        for (const v of mine) {
+          // (its shading kept; a fitting of another colour, gilt, keeps that)
+          if (to === "wood" || Math.max(...v.rgb) - Math.min(...v.rgb) <= 40 || rgbHex(v.rgb) === rgbHex(brushRgb(v.material, v.purpose))) {
+            const share = Math.max(0.55, Math.min(1.25, light(v.rgb) / Math.max(1, old(v))));
+            v.rgb = hexRgb(m.rgb).map((c) => Math.min(255, Math.round(c * share)));
+          }
+          v.material = to;
+          if (to !== "wood") continue;
+          v.fill = Math.min(VOXEL_MM, Math.max(10, v.fill * 4));
+          if (v.purpose === "edge" || v.purpose === "point") v.purpose = "face";
+          if (v.zone !== "-") zones.add(v.zone);
+        }
+        for (const z of d.zones) if (zones.has(z.name)) Object.assign(z, { contact: "blunt", pointed: false, spikes: 0, pierce: 1000, area: USUAL_AREA.blunt });
+        if (d.chain && state.materials.get(d.chain.material)?.metal && m.metal) {
+          const weighs = (k) => Number(state.materials.get(k).row.split(" ")[0]);
+          d.chain.grams = Math.max(1, Math.round(d.chain.grams * weighs(to) / weighs(d.chain.material)));
+          d.chain.material = to;
+        }
+        state.brush.material = to;
+        changed(); return `${mine.length} voxels recast in ${to}`;
       }
       case "edges": {
         const zone = rest[0], side = rest[1] || "both";
@@ -513,7 +551,7 @@
   async function loadList() {
     const r = await fetch("/lab/list");
     state.list = await r.json();
-    state.materials = new Map(state.list.materials.map((m) => [m.key, { row: m.row, rgb: m.rgb }]));
+    state.materials = new Map(state.list.materials.map((m) => [m.key, { row: m.row, rgb: m.rgb, metal: m.metal }]));
     ui();
   }
 
@@ -580,6 +618,13 @@
       row("material", ...[...state.materials.keys()].map((m) => {
         const x = button(m, `material ${m}`, b.material === m);
         x.style.borderLeft = `6px solid #${state.materials.get(m).rgb}`;
+        x.title = about(m);
+        return x;
+      })),
+      row("recast all its metal in", ...[...metals(), "wood"].map((m) => {
+        const x = button(m, `recast ${m}`);
+        x.style.borderLeft = `6px solid #${state.materials.get(m)?.rgb}`;
+        x.title = about(m);
         return x;
       })),
       row(`fill: ${b.fill} mm of 20 across the flat`, (() => {

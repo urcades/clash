@@ -206,7 +206,8 @@ pub fn plan(
             .filter_map(|p| own.parts.get(usize::from(p)).map(|p| i64::from(p.thickness_mm)))
             .collect();
         let mark = metal.iter().map(|(_, w)| w.mark).max().unwrap_or(0);
-        if fills.len() == metal.len() && metal.len() == in_row.len() && wear::snaps(side.force, &fills, mark, side.lead, k) {
+        let tough = metal.first().and_then(|(_, w)| materials(w.material)).map_or(1000, |m| crate::forge::blunt_pm(&m));
+        if fills.len() == metal.len() && metal.len() == in_row.len() && wear::snaps(side.force, &fills, tough, mark, side.lead, k) {
             return Ok(in_row.iter().map(|(j, _)| (*j, Fate::Gone)).collect());
         }
     }

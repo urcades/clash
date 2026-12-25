@@ -182,7 +182,7 @@ pub fn acting(msg: &ClientMsg) -> Option<BodyId> {
     Some(match msg {
         M::Strike(req, _) | M::Live(req, _) | M::Flail(req, _, _) | M::Shot(_, req, _) => req.attacker,
         M::Fall(l) if l.at.is_none() => l.body,
-        M::Obsidian(b, _) | M::Lab(_, b, _) | M::Suit(b, _) | M::Don(b, _, _) | M::DonAt(b, _, _, _) | M::Figures(b, _) | M::Grow(b, _) => *b,
+        M::Obsidian(b, _) | M::Lab(_, b, _) | M::Forge(_, b) | M::Suit(b, _) | M::Don(b, _, _) | M::DonAt(b, _, _, _) | M::Figures(b, _) | M::Grow(b, _) => *b,
         M::Stance(b, _) | M::Poise(b, _) | M::Wet(b, _, _) | M::Heat(b, _, _) | M::Light(b, _) | M::Chill(b, _) | M::Use(b, _) | M::Plate(b, _) => *b,
         M::Swap(b, _, _) | M::Put(b, _, _) | M::Stow(b, _) | M::Draw(b, _) | M::Grip(b, _) | M::Pass(b, _) | M::Guard(b, _) | M::GuardPress(b) => *b,
         M::Undead(b, _) | M::Kind(b, _) | M::Wrap(b, _) | M::Pick(b, _) | M::Rolls(b, _) | M::Clotting(b, _) | M::PainTo(b, _) => *b,
@@ -208,7 +208,7 @@ pub fn duel_only(msg: &ClientMsg) -> bool {
     matches!(
         msg,
         M::Reset | M::Choose(..) | M::Kit(_) | M::Spawn(_) | M::Fighter | M::Town(_) | M::FighterOff(_) | M::Corpse(..)
-            | M::Open | M::Points | M::Yield | M::Spared | M::Spend(_) | M::Shut | M::CloneBloodTo(_) | M::BloodTo(_)
+            | M::Open | M::Points | M::Yield | M::Spared | M::Spend(_) | M::Shut | M::Forge(..) | M::CloneBloodTo(_) | M::BloodTo(_)
     )
 }
 

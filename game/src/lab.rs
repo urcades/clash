@@ -182,7 +182,7 @@ fn usual_rgb(material: &str) -> [u8; 3] {
         "leather" => [92, 60, 40],
         "obsidian" => [30, 28, 36],
         "stone" => [128, 124, 118],
-        _ => [160, 150, 130],
+        _ => crate::forge::rgb(material).unwrap_or([160, 150, 130]),
     }
 }
 
@@ -451,7 +451,7 @@ pub fn build(d: &Design) -> Result<Built, String> {
 /// [`build`] with its hands, speed and parry window given (hands, speed
 /// per mille, parry ms) instead of its template's: a ported weapon of the
 /// game's own, built while the game's rows are being made.
-fn build_held(d: &Design, held: Option<(u8, i32, i32)>) -> Result<Built, String> {
+pub(crate) fn build_held(d: &Design, held: Option<(u8, i32, i32)>) -> Result<Built, String> {
     let reference =
         reference(&d.template).ok_or_else(|| format!("no template {:?} (one of {})", d.template, template_names()))?;
     for (key, m) in &d.materials {
@@ -940,7 +940,11 @@ pub fn seed(db: &fold3::schema::Db<crate::schema::Arena>) -> fold3::Result<()> {
         Ok(())
     })?;
     // (slice 2: and every saved design, its stale items taken out)
-    let names: Vec<String> = saved().read().map(|s| s.keys().cloned().collect()).unwrap_or_default();
+    let mut names: Vec<String> = saved().read().map(|s| s.keys().cloned().collect()).unwrap_or_default();
+    // (and every weapon of another metal this arena has had made)
+    names.extend(db.read(|r| {
+        r.weapons.iter().map(|w| w.map(|(n, _)| n)).filter(|n| !matches!(n, Ok(n) if crate::forge::split(n).is_none())).collect::<fold3::Result<Vec<_>>>()
+    })?);
     for n in names {
         if let Err(e) = seed_one(db, &n) {
             eprintln!("lab design {n}: {e}");
@@ -953,6 +957,9 @@ pub fn seed(db: &fold3::schema::Db<crate::schema::Arena>) -> fold3::Result<()> {
 /// not one.
 pub fn template_of(weapon: &str) -> Option<String> {
     if let Some(b) = shipped().iter().find(|b| b.name == weapon) {
+        return Some(b.template.clone());
+    }
+    if let Some(b) = crate::forge::built(weapon) {
         return Some(b.template.clone());
     }
     saved().read().ok()?.get(weapon).map(|s| s.built.template.clone())
@@ -970,6 +977,9 @@ pub fn flail_of(weapon: &str) -> Option<Flail> {
         return Some(f);
     }
     if let Some(b) = shipped().iter().find(|b| b.name == weapon) {
+        return b.flail.clone();
+    }
+    if let Some(b) = crate::forge::built(weapon) {
         return b.flail.clone();
     }
     saved().read().ok()?.get(weapon).and_then(|s| s.built.flail.clone())
@@ -1016,7 +1026,7 @@ pub fn designs_dir() -> std::io::Result<String> {
 /// existing weapon's, not a shipped lab weapon's).
 pub fn check(text: &str) -> Result<Built, String> {
     let b = parse(text).and_then(|d| build(&d))?;
-    if crate::arms::seed_row(&b.name).is_some() || shipped().iter().any(|s| s.name == b.name) {
+    if crate::arms::seed_row(&b.name).is_some() || shipped().iter().any(|s| s.name == b.name) || crate::forge::split(&b.name).is_some() {
         return Err(format!("the name {} is taken by a weapon of the game: give the design its own", b.name));
     }
     Ok(b)
@@ -1063,8 +1073,13 @@ pub(crate) fn write_rows(tx: &mut crate::schema::ArenaWrite<'_>, b: &Built) -> f
         tx.attacks.upsert((b.name.clone(), attack.clone()), a.clone())?;
     }
     if let Some(shape) = b.throw {
-        let blow_pm = crate::arms::throw_blow_pm(reference(&b.template).unwrap_or(""));
+        let like = crate::forge::split(&b.name).map(|(.., of)| of).filter(|of| crate::arms::seed_row(of).is_some());
+        let blow_pm = crate::arms::throw_blow_pm(like.or(reference(&b.template)).unwrap_or(""));
         tx.throws.upsert(b.name.clone(), crate::schema::ThrowRow { shape, blow_pm })?;
+    }
+    // (a forged weapon's other grip: the one-handed spear's shape)
+    if let Some((name, row)) = crate::forge::other_grip(b) {
+        tx.weapons.upsert(name, row)?;
     }
     Ok(())
 }
@@ -1077,7 +1092,7 @@ pub fn seed_one(db: &fold3::schema::Db<crate::schema::Arena>, weapon: &str) -> R
         let s = saved().read().map_err(|_| "poisoned".to_string())?;
         match s.get(weapon) {
             Some(d) => (d.built.clone(), d.model),
-            None => match shipped().iter().find(|b| b.name == weapon) {
+            None => match shipped().iter().find(|b| b.name == weapon).or_else(|| crate::forge::built(weapon)) {
                 Some(b) => (b.clone(), crate::items::model(weapon).ok_or("no model")?),
                 None => return Err(format!("there is no lab weapon {weapon:?}")),
             },
@@ -1287,6 +1302,51 @@ pub fn readout(text: &str) -> Result<paperdoll::Json, String> {
     .map_err(|e| e.to_string())
 }
 
+/// A design written as its weapon file.
+pub fn write(d: &Design) -> String {
+    let mut out = format!("clash-weapon {}\nname {}\nvoxel_mm {VOXEL_MM}\ntemplate {}\n", if d.chain.is_some() { 2 } else { 1 }, d.name, d.template);
+    let used = |k: &str| d.voxels.iter().chain(&d.head).any(|v| v.material == k) || d.chain.as_ref().is_some_and(|c| c.material == k);
+    for (key, m) in d.materials.iter().filter(|(k, _)| used(k)) {
+        out += &format!(
+            "material {key} {} {} {} {} {} {} {} {} {} {}\n",
+            m.density, m.shear_y, m.shear_f, m.impact_y, m.impact_f, m.absorb_pm, m.keen_pm, m.shatter_pm, m.point_pm, m.spread_pm
+        );
+    }
+    for z in &d.zones {
+        out += &format!("zone {} {}", z.name, crate::arms::contact_name(z.contact));
+        out += if z.pointed { " pointed" } else { "" };
+        out += if z.soft { " soft" } else { "" };
+        if z.spikes > 0 {
+            out += &format!(" spikes {}", z.spikes);
+        }
+        out += &format!(" pierce {} area {}", z.pierce_pm, z.area);
+        if let Some(r) = z.reach {
+            out += &format!(" reach {r}");
+        }
+        out.push('\n');
+    }
+    let voxels = |out: &mut String, vs: &[LabVoxel]| {
+        for v in vs {
+            let zone = v.zone.map_or("-", |z| d.zones[z].name.as_str());
+            *out += &format!(
+                "voxel {} {} {} {} {} {} {zone} {:02x}{:02x}{:02x}\n",
+                v.x, v.y, v.z, v.material, v.fill, PURPOSES[usize::from(v.purpose)], v.rgb[0], v.rgb[1], v.rgb[2]
+            );
+        }
+    };
+    if let Some(c) = &d.chain {
+        out += "part haft\n";
+        voxels(&mut out, &d.voxels);
+        out += "part head\n";
+        voxels(&mut out, &d.head);
+        let at = |c: [i16; 3]| format!("{} {} {}", c[0], c[1], c[2]);
+        out += &format!("chain haft {} head {} links {} length {} {} {}\n", at(c.from), at(c.to), c.links, c.length_mm, c.material, c.link_g);
+    } else {
+        voxels(&mut out, &d.voxels);
+    }
+    out
+}
+
 /// An existing weapon written as a lab design, as a starting point: its
 /// model's voxels, filled so that each part's voxels weigh what the part
 /// does ([`port_fills`]), the voxels behind the base on its grip, shaft or haft marked `grip`
@@ -1299,6 +1359,10 @@ pub fn starting_point(weapon: &str) -> Option<String> {
     }
     if let Some(i) = FILES.iter().position(|(p, _)| p.ends_with(&format!("/{weapon}.txt"))) {
         return Some(FILES[i].1.to_string());
+    }
+    // (and one made of another metal, `crate::forge`, as that)
+    if let Some(d) = crate::forge::design(weapon) {
+        return Some(write(&Design { name: format!("my-{weapon}"), ..d }));
     }
     // (slice 5) a ported weapon opens as its own file, under a name of
     // the designer's own
@@ -1537,6 +1601,7 @@ pub fn list_json() -> paperdoll::Json {
             let r = crate::arms::seed_item_material(m)?;
             Some(Json::Obj(vec![
                 ("key".into(), s(m)),
+                ("metal".into(), Json::Bool(crate::forge::is_metal(m))),
                 ("row".into(), s(&format!(
                     "{} {} {} {} {} {} {} {} {} {}",
                     r.density, r.shear_y, r.shear_f, r.impact_y, r.impact_f, r.absorb_pm, r.keen_pm, r.shatter_pm, r.point_pm, r.spread_pm

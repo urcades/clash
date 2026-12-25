@@ -143,7 +143,9 @@ window.SoundEvents = (() => {
 
   const num = (v) => (Number.isFinite(v) ? v : null);
   const str = (v) => (typeof v === "string" && v ? v : null);
-  const mat = (v) => (KNOWN.has(v) ? v : null);
+  // (the weapon metals ring as the one they are nearest: forge.rs METALS)
+  const RINGS = { brass: "iron", bronze: "iron", "star-iron": "iron", "high-steel": "steel", mithril: "steel", adamantine: "steel" };
+  const mat = (v) => (KNOWN.has(v) ? v : (Object.hasOwn(RINGS, v) && RINGS[v]) || null);
   const unit = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : null);
 
   // A footfall. running: the call site's word, else from `speed`; `foot`

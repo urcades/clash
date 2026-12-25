@@ -33,6 +33,7 @@ pub mod falls;
 pub mod fighters;
 pub mod flail;
 pub mod force;
+pub mod forge;
 pub mod gallery;
 pub mod gear;
 pub mod grid;

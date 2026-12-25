@@ -107,8 +107,9 @@ test("a blow carries its striking part's material and the weapon's weight", () =
   const d = S.describe("blow", [0, 1, 0], 0, 0, { contact: "blunt", material: "iron", weight: 1487 });
   assert.equal(d.material, "iron");
   assert.equal(d.weight, 1487);
-  const bare = S.describe("blow", [0, 1, 0], 0, 0, { material: "bronze" });
+  const bare = S.describe("blow", [0, 1, 0], 0, 0, { material: "straw" });
   assert.equal(bare.material, null);
+  assert.equal(S.describe("blow", [0, 1, 0], 0, 0, { material: "mithril" }).material, "steel");
   assert.equal(bare.weight, null);
 });
 

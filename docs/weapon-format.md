@@ -32,7 +32,15 @@ Each material the file uses is given in full, so the file stands alone.
 Density is in kg/m³; the rest are the game's units (`arms::ITEM_MATERIALS`
 explains each). This game takes a file's material only if its key is one
 of its own (steel, iron, wood, leather, padding, obsidian, stone, mail,
-cloth) and every number matches; anything else is refused, for now.
+cloth, and the weapon metals below) and every number matches; anything else
+is refused, for now.
+
+The metals a blade or a head can be made of, softest first: brass, bronze,
+iron, steel, high-steel, star-iron, mithril, adamantine. A harder one bites
+deeper into armour, bone and shell, and its edge stays sharp longer; a
+keener one cuts flesh better; a lighter one lands with less behind it. The
+lab's `recast <metal>` changes all of a design's metal at once, and
+`recast wood` makes it a practice weapon: thick, with no edge.
 
 ### Zones
 

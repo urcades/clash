@@ -1231,7 +1231,7 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
             Some(
                 word @ ("strike" | "live" | "fstrike" | "flive" | "rest" | "paint" | "stance" | "swap" | "put" | "stow"
                 | "draw" | "grip" | "pass" | "eye" | "guard" | "spawn" | "fighter" | "town" | "fighter-off" | "corpse" | "choose" | "figures" | "look" | "pulse" | "wrap"
-                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "stone" | "suit" | "kit" | "don"
+                | "wrap-done" | "wrap-stop" | "pick" | "obsidian" | "lab" | "forge" | "stone" | "suit" | "kit" | "don"
                 | "nock" | "letdown" | "loose" | "shot" | "land" | "fetch" | "pull" | "pull-done" | "fire" | "reload"
                 | "pull-stop" | "pull-from" | "give-in" | "prime" | "lob" | "cook-off" | "windup" | "throw" | "fall" | "meets" | "crush" | "wet"
                 | "heat" | "light" | "kindle" | "use" | "plate" | "caught" | "strip" | "strip-done"
@@ -1400,6 +1400,18 @@ fn run_in(db: Arc<Db<Arena>>, stream: TcpStream, offer: &Offer, packed: bool, qu
                                 out.text(&wire::arms(&j.to_string()));
                             }
                         })
+                } else {
+                    Err("slow down".into())
+                }
+            }
+            // (the weapon metals: the ` menu's, and the smith's)
+            Ok(ClientMsg::Forge(metal, body)) => {
+                if allow(&mut swap_rate, &mut extra_rates, "swap", rack::SWAPS_PER_SECOND, body, came) {
+                    crate::forge::reforge(&db, body, &metal).inspect(|()| {
+                        if let Ok(j) = db.read(|r| arms::arms_json(r)) {
+                            out.text(&wire::arms(&j.to_string()));
+                        }
+                    })
                 } else {
                     Err("slow down".into())
                 }
