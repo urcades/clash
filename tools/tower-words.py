@@ -174,24 +174,25 @@ f = slab(5.85, 186.35, "n", 0.18, 1.44, 1.35)
 f.text("ZUBIGOI", 1.24, 0.03)
 f = slab(12.4, 184.75, "n", 0.18, 1.6, 1.3)
 f.text("URABIROL", 1.2, 0.03)
-f = Face(10.0, 129.0, "n")
-f.box("oldstone", -0.85, 0.85, 1.12, 1.72, 0, 0.03)
-f = Face(10.0, 129.03, "n")
-f.text("GOIBIE", 1.54, 0.036)
-f.box("hollow", -0.62, 0.62, 1.2, 1.21, 0, 0.006)
+f = Face(8.0, 128.4, "w")  # on the Tower's gate pier, over the candles, by the way in
+f.box("oldstone", -0.56, 0.56, 1.22, 1.72, 0, 0.03)
+f = Face(7.97, 128.4, "w")
+f.text("GOIBIE", 1.58, 0.028)
+f.box("hollow", -0.45, 0.45, 1.3, 1.31, 0, 0.006)
 
 # ---------------------------------------------------------------- the crew's chalk
 HOOK = ["..##.", ".#..#", "....#", "....#", "....#", "....#", ".#..#", "..##.", ".....", "#.#.#", "#.#.#", "#.#.#"]
 LADDER = ["#...#", "#####", "#...#", "#####", "#...#", "#####", "#...#", "#####", "#...#", ".....", ".###.", "..#.."]
-f = Face(-33.8, 185.3, "e")  # on the pier's foot, over the kerb
-f.bits(HOOK, -1.1, 1.13, 0.028, "limewash", 0.004)
-f.text("ROLURABI", 1.05, 0.026, "limewash", 0.0, 0.004)
-f.bits(LADDER, 0.86, 1.13, 0.028, "limewash", 0.004)
+f = Face(-34.1, 185.3, "e")  # on the dark of the pier, over its foot
+f.bits(HOOK, -1.1, 1.78, 0.028, "limewash", 0.004)
+f.text("ROLURABI", 1.7, 0.026, "limewash", 0.0, 0.004)
+f.bits(LADDER, 0.86, 1.78, 0.028, "limewash", 0.004)
 # at the ladder's head, on the kerb: the same mark
 LX = 40.25
 for (x0, z0, x1, z1) in ((LX - 0.75, 184.1, LX - 0.71, 184.5), (LX - 0.65, 184.1, LX - 0.61, 184.5), (LX - 0.55, 184.1, LX - 0.51, 184.5)):
     box("limewash", x0, 0.18, z0, x1, 0.185, z1)
 # at its foot, on the canal's bed against the quay: oilcloth, a cord, a stone on it
+LAMPS = []
 BX, BZ, BED = 39.0, 182.35, -4.2
 box("leather", BX - 0.45, BED, BZ - 0.3, BX + 0.45, BED + 0.02, BZ + 0.3)
 box("leather", BX + 0.2, BED, BZ - 0.26, BX + 0.62, BED + 0.24, BZ + 0.2)
@@ -200,6 +201,7 @@ box("linen", BX + 0.19, BED, BZ - 0.05, BX + 0.63, BED + 0.25, BZ - 0.02)
 box("oldstone", BX - 0.5, BED, BZ + 0.22, BX - 0.2, BED + 0.16, BZ + 0.5)
 box("linen", BX + 0.41, BED + 0.25, BZ + 0.18, BX + 0.425, -1.5, BZ + 0.195)  # (the cord it was let down on)
 box("iron", BX + 0.38, -1.52, BZ + 0.17, BX + 0.46, -1.48, 183.0)
+LAMPS.append((BX - 0.85, BED, BZ + 0.1))  # (a light left for him)
 
 # ================================================================ Ontobie, the sunk road
 RISE, TREAD = 4.38 / 25, 0.28
@@ -276,6 +278,9 @@ def lamp(x, y, z, lit=True):
     if lit:
         light(x, y + 0.35, z, 1)
 
+
+for at in LAMPS:
+    lamp(*at)
 
 # ---- the quay's stair: fourteen steps down in the open to the door
 N1 = 14
@@ -433,7 +438,7 @@ box(WALL, EXT, LOW, SZ0 - 0.1, EX1 + 0.1, GY, SZ0)
 box(WALL, EXT, LOW, SZ1, EX0, GY, SZ1 + 0.1)
 box(WALL, EX1, FL, SZ0, EX1 + 0.1, GY, SZ1)
 # covered as far as a head goes under, a low wall round the rest
-CX = UX - 6 * TREAD
+CX = UX - 3 * TREAD
 box(WALL, CX, -0.16, SZ0, EX1 + 0.1, 0.0, SZ1)
 box("setts", CX, 0.0, SZ0 - 0.1, EX1 + 0.1, 0.03, SZ1 + 0.1)
 for z0, z1 in ((SZ0 - 0.32, SZ0 - 0.02), (SZ1 + 0.02, SZ1 + 0.32)):
