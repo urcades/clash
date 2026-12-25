@@ -488,6 +488,44 @@ pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Re
     write_whole(tx, item, want)
 }
 
+/// The outline of what is left of a plate: the hull of its cells `cells`
+/// (voxels of `voxel_mm` from the outline's origin), wound counter-clockwise
+/// as an outline is, and no further out than `whole` reached. `None` when
+/// they span no area.
+fn left_of(whole: &[[i32; 2]], cells: impl Iterator<Item = (i16, i16)>, voxel_mm: i32) -> Option<Vec<[i32; 2]>> {
+    let h = voxel_mm / 2;
+    let bound = |k: usize| (whole.iter().map(|q| q[k]).min().unwrap_or(0), whole.iter().map(|q| q[k]).max().unwrap_or(0));
+    let ((x0, x1), (y0, y1)) = (bound(0), bound(1));
+    let mut points: Vec<[i32; 2]> = cells
+        .flat_map(|(x, y)| {
+            let (x, y) = (i32::from(x) * voxel_mm, i32::from(y) * voxel_mm);
+            [[x - h, y - h], [x + h, y - h], [x + h, y + h], [x - h, y + h]]
+        })
+        .map(|[x, y]| [x.clamp(x0, x1), y.clamp(y0, y1)])
+        .collect();
+    points.sort_unstable();
+    points.dedup();
+    // (Andrew's monotone chain: the lower side left to right, then the upper)
+    let half = |points: &mut dyn Iterator<Item = [i32; 2]>| {
+        let mut side: Vec<[i32; 2]> = Vec::new();
+        for p in points {
+            while let [.., a, b] = side[..] {
+                let turn = i64::from(b[0] - a[0]) * i64::from(p[1] - a[1]) - i64::from(b[1] - a[1]) * i64::from(p[0] - a[0]);
+                if turn > 0 {
+                    break;
+                }
+                side.pop();
+            }
+            side.push(p);
+        }
+        side.pop();
+        side
+    };
+    let mut hull = half(&mut points.iter().copied());
+    hull.extend(half(&mut points.iter().rev().copied()));
+    (hull.len() >= 3).then_some(hull)
+}
+
 /// Items as matter, slice 2a: shape row `shape` of item `item` (of weapon
 /// `weapon`) as long as what is left of it: its row as it is while the
 /// item keeps a voxel on its model's last row (reach is `length_mm` while
@@ -500,6 +538,9 @@ pub fn restore(tx: &mut ArenaWrite<'_>, item: ItemId, weapon: &str) -> fold3::Re
 /// so the force model swings, balances and turns the lighter weapon; a
 /// part with all its voxels is as it was, so a whole item's row is
 /// exactly its weapon's.
+///
+/// Weapon metals: a shield with a piece cut off it covers what is left:
+/// its plate's outline is drawn in round the voxels it keeps ([`left_of`]).
 pub fn worn_row(r: &ArenaRead<'_>, item: ItemId, weapon: &str, shape: Weapon) -> fold3::Result<Weapon> {
     let Some(m) = model(weapon).filter(|m| !m.voxels.is_empty()) else {
         return Ok(shape);
@@ -540,6 +581,12 @@ pub fn worn_row(r: &ArenaRead<'_>, item: ItemId, weapon: &str, shape: Weapon) ->
         if let Some(last) = row.zones.last_mut() {
             last.to_mm = last.to_mm.min(end);
         }
+    }
+    if let Some(p) = row.plate.as_mut()
+        && count * 10 < m.voxels.len() * 9
+        && let Some(outline) = left_of(&p.outline, stored.iter().map(|(_, x)| (x.x, x.y)), v)
+    {
+        p.outline = outline;
     }
     if row.parts.len() == own.parts.len() {
         let kept: Vec<Option<&ItemVoxel>> = {

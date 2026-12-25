@@ -37,7 +37,9 @@ is refused, for now.
 
 The metals a blade or a head can be made of, softest first: brass, bronze,
 iron, steel, high-steel, star-iron, mithril, adamantine, sawatsa (high jade). A harder one bites
-deeper into armour, bone and shell, and its edge stays sharp longer; a
+deeper into armour, bone and shell, and its edge stays sharp longer; an edge
+or a point harder than steel also cuts into a shield's board, and goes on
+through one it cuts clean across (`damage::cleave`); a
 keener one cuts flesh better; a lighter one lands with less behind it. The
 lab's `recast <metal>` changes all of a design's metal at once, and
 `recast wood` makes it a practice weapon: thick, with no edge.

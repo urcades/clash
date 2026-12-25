@@ -12,7 +12,8 @@
 //!   more, so a new one needs a row and a line here: `keen_pm` how well its
 //!   edge cuts flesh, the yields how much a meeting marks it (`wear`: a
 //!   harder edge stays sharp longer), and how hard it is, from the yields,
-//!   how far it bites into armour, bone and shell ([`Bite`]).
+//!   how far it bites into armour, bone, shell and a shield's board
+//!   ([`Bite`], `damage::cleave`).
 
 use std::collections::BTreeMap;
 use std::sync::{OnceLock, RwLock};
