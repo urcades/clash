@@ -144,6 +144,12 @@ window.Render = (() => {
   ivec2 i = ivec2(mod(floor(gl_FragCoord.xy) + turn, 4.0));
   return a > (m[i.x + 4 * i.y] + 0.5) / 16.0;
 }`;
+  // The pixel of the screen that pixel q of the air's pass looks through:
+  // each of its neighbours falls elsewhere in the dots' pattern of four, so
+  // some look at what is dotted and some through its gaps (all of them on
+  // one place in it, as before, saw the leaves alone, and the far things in
+  // the gaps got the leaves' thin air: a sharp blue sky in a grey fog)
+  const AIR_AT = `ivec2 airAt(ivec2 q) { return min(q * uDiv + (q & (uDiv - 1)), uFull - 1); }`;
   const DRY = 20; // the most dry boxes a worn town has (a plan's `dry` lines)
   // (weather and light, slice L1) the shadows and the ambient
   const SHADOW_SIZE = 2048; // texels a side of each cascade
@@ -2385,6 +2391,7 @@ ${air}
 uniform highp sampler2D uDepth;
 uniform ivec2 uDiv; // screen pixels a step's pixel stands for (x, y)
 uniform ivec2 uFull; // the screen's size
+${AIR_AT}
 uniform highp mat4 uInvViewProj;
 uniform highp vec4 uMarch; // steps, the most stepped (m), the sky's distance (m), g
 uniform vec3 uAmbAir; // the ambient a bit of air takes in (rgb)
@@ -2411,7 +2418,7 @@ float keySeen(highp vec3 s0, highp vec3 s1, highp vec2 off) {
   return 1.0;
 }
 void main() {
-  ivec2 px = min(ivec2(gl_FragCoord.xy) * uDiv + uDiv / 2, uFull - 1);
+  ivec2 px = airAt(ivec2(gl_FragCoord.xy));
   highp float z = texelFetch(uDepth, px, 0).r;
   highp vec2 ndc = (vec2(px) + 0.5) / vec2(uFull) * 2.0 - 1.0;
   highp vec4 a = uInvViewProj * vec4(ndc, -1.0, 1.0), b = uInvViewProj * vec4(ndc, z * 2.0 - 1.0, 1.0);
@@ -2547,6 +2554,7 @@ uniform highp sampler2D uScatter;
 uniform ivec2 uDiv;
 uniform ivec2 uFull;
 uniform ivec2 uLow; // the pass's size
+${AIR_AT}
 uniform highp mat4 uInvViewProj;
 uniform highp vec2 uProjZ; // the projection's z row (its [10] and [14]): depth to the view's distance
 out vec4 outColor;
@@ -2566,7 +2574,7 @@ void main() {
   for (int k = 0; k < 4; k++) {
     ivec2 o = ivec2(k & 1, k >> 1);
     ivec2 q = clamp(i0 + o, ivec2(0), uLow - 1);
-    highp float dq = aheadAt(min(q * uDiv + uDiv / 2, uFull - 1));
+    highp float dq = aheadAt(airAt(q));
     float err = abs(dq - d0) / max(d0, 0.1);
     float wb = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
     float w = wb * exp(-err * 30.0);
@@ -2574,6 +2582,17 @@ void main() {
     sum += s * w;
     wsum += w;
     if (err < least) { least = err; best = s; }
+  }
+  if (least > 0.2) {
+    // (dotted see-through) none of the four saw as far as this pixel does,
+    // as in the gaps deep in a tree: the one nearest its depth of more, further out
+    for (int k = 0; k < 32; k++) {
+      int far = 2 << (k >> 3), side = k & 7;
+      ivec2 o = ivec2(side < 2 || side == 7 ? 1 : side == 2 || side == 6 ? 0 : -1, side == 0 || side == 4 ? 0 : side < 4 ? 1 : -1);
+      ivec2 q = clamp(i0 + o * far + (k & 1), ivec2(0), uLow - 1);
+      highp float err = abs(aheadAt(airAt(q)) - d0) / max(d0, 0.1);
+      if (err < least) { least = err; best = texelFetch(uScatter, q, 0); }
+    }
   }
   vec4 s = wsum > 1e-3 ? sum / wsum : best;
   float m = 0.0;
