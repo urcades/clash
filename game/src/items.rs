@@ -36,9 +36,9 @@ const MODELS: &str = include_str!("../models/items.txt");
 /// The materials an item voxel may be of, by index (`ItemVoxel::material`):
 /// the names of `item_materials`, in `arms`' seed order (a test ties them).
 /// (outfits: then the cosmetics' six, which no item is made of yet)
-pub const MATERIALS: [&str; 22] = [
+pub const MATERIALS: [&str; 23] = [
     "steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid", "bronze", "scale", "fur", "straw", "polymer", "glass",
-    "brass", "high-steel", "star-iron", "mithril", "adamantine",
+    "brass", "high-steel", "star-iron", "mithril", "adamantine", "sawatsa",
 ];
 
 /// What a voxel is for (`ItemVoxel::purpose`).

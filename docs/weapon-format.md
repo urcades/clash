@@ -36,7 +36,7 @@ cloth, and the weapon metals below) and every number matches; anything else
 is refused, for now.
 
 The metals a blade or a head can be made of, softest first: brass, bronze,
-iron, steel, high-steel, star-iron, mithril, adamantine. A harder one bites
+iron, steel, high-steel, star-iron, mithril, adamantine, sawatsa (high jade). A harder one bites
 deeper into armour, bone and shell, and its edge stays sharp longer; a
 keener one cuts flesh better; a lighter one lands with less behind it. The
 lab's `recast <metal>` changes all of a design's metal at once, and

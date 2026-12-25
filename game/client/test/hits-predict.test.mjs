@@ -85,7 +85,7 @@ test("the item materials are the server's (game/src/arms.rs ITEM_MATERIALS)", ()
   const rs = fs.readFileSync(path.join(here, "../../src/arms.rs"), "utf8");
   const block = rs.slice(rs.indexOf("const ITEM_MATERIALS"), rs.indexOf("];", rs.indexOf("const ITEM_MATERIALS")));
   const rows = [...block.matchAll(/\("([\w-]+)", item_material\(([-\d_, ]+)\)\)/g)].map((m) => [m[1], m[2].split(",").map((x) => Number(x.trim().replace("_", "")))]);
-  const MAT = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid", "bronze", "scale", "fur", "straw", "polymer", "glass", "brass", "high-steel", "star-iron", "mithril", "adamantine"];
+  const MAT = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid", "bronze", "scale", "fur", "straw", "polymer", "glass", "brass", "high-steel", "star-iron", "mithril", "adamantine", "sawatsa"];
   assert.deepEqual(rows.map((r) => r[0]), MAT);
   // item_material(density, shear_y, shear_f, impact_y, impact_f, absorb_pm, keen_pm, shatter_pm, point_pm, spread_pm)
   for (const [i, [, a]] of rows.entries()) assert.deepEqual(Hits.ITEM[i], [a[1], a[2], a[5], a[8]], MAT[i]);
@@ -132,10 +132,10 @@ test("through soft armour over the entry: passed at its yield and paid for, or t
 });
 
 test("only a hard piece right over the entry keeps a prediction off; cloth, padding, leather and near pieces do not", () => {
-  const MAT = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid", "bronze", "scale", "fur", "straw", "polymer", "glass", "brass", "high-steel", "star-iron", "mithril", "adamantine"];
+  const MAT = ["steel", "iron", "wood", "leather", "padding", "obsidian", "stone", "mail", "cloth", "ceramic", "aramid", "bronze", "scale", "fur", "straw", "polymer", "glass", "brass", "high-steel", "star-iron", "mithril", "adamantine", "sawatsa"];
   const rs = fs.readFileSync(path.join(here, "../../src/items.rs"), "utf8");
-  assert.ok(rs.replace(/\s+/g, " ").includes(`MATERIALS: [&str; 22] = [ ${MAT.map((m) => `"${m}"`).join(", ")}, ]`), "items.rs MATERIALS order");
-  assert.deepEqual([...Hits.HARD].map((i) => MAT[i]).sort(), ["adamantine", "brass", "bronze", "ceramic", "glass", "high-steel", "iron", "mail", "mithril", "obsidian", "scale", "star-iron", "steel", "stone", "wood"]);
+  assert.ok(rs.replace(/\s+/g, " ").includes(`MATERIALS: [&str; 23] = [ ${MAT.map((m) => `"${m}"`).join(", ")}, ]`), "items.rs MATERIALS order");
+  assert.deepEqual([...Hits.HARD].map((i) => MAT[i]).sort(), ["adamantine", "brass", "bronze", "ceramic", "glass", "high-steel", "iron", "mail", "mithril", "obsidian", "sawatsa", "scale", "star-iron", "steel", "stone", "wood"]);
   const v = vox(0, SKIN), at = (dx, dy, dz) => Voxels.key(3, 1 + dx, 2 + dy, dz);
   assert.equal(Hits.hardOver(new Set([at(0, 0, 0)]), v), true); // on its cell
   assert.equal(Hits.hardOver(new Set([at(0, 0, -1)]), v), true); // on a face
