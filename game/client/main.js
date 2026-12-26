@@ -962,6 +962,10 @@ const duelMain = (DM) => {
     const [kind, which] = what.split(" ");
     if (kind === "match") openMatchKits(which === "guns");
     if (kind === "carried") carriedToBed();
+    if (kind === "open" && net) { // (the sunk road's doors: a use line's thing)
+      const b = Place.current(), u = b ? b.plan.uses.findIndex((x) => x.thing === which) : -1;
+      if (u >= 0) { tellStanceNow(performance.now()); net.send(`use ${PLAYER} ${u}`); }
+    }
   }
   // (the outfitter's glass) part of the player's look changed: kept by this
   // browser as the new-game screen's is, and told to the server
@@ -998,7 +1002,10 @@ const duelMain = (DM) => {
     talking = null;
     Dice.leave();
     TalkBox.hide();
+    wordsSay();
   }
+  // (the old words, words.js) what has come to be known, said once
+  function wordsSay() { for (const line of Words.news(talkFlags)) boardSay(`words-${line}`, line); }
   function talkKey(e) {
     if (!talking) return;
     const code = e.code, now = performance.now();
@@ -1088,9 +1095,10 @@ const duelMain = (DM) => {
   }
   // E at a thing looked at (a book, a table, a cradle): it opens in the talk's box
   function thingFrame(dt, rackTarget) {
-    if (!town || talking || fp.locked || !player.p || !House.at(player.p)) return false;
+    if (!town || talking || fp.locked || !player.p) return false;
     const cp = Math.cos(input.pitch), dir = [-Math.sin(input.yaw) * cp, Math.sin(input.pitch), -Math.cos(input.yaw) * cp];
-    const it = Tale.thing(town.T.folk, [player.p[0], player.p[1] + (board.seat ? 1.25 : 1.65), player.p[2]], dir, player.p);
+    const eye = [player.p[0], player.p[1] + (board.seat ? 1.25 : 1.65), player.p[2]];
+    const it = (House.at(player.p) && Tale.thing(town.T.folk, eye, dir, player.p)) || Words.near(eye, dir, player.p, talkFlags); // (the old stones stand out of doors too)
     if (!it || (rackTarget && rackTarget.d <= it.d)) return false;
     swapTarget = null; putOffer = null;
     swapOffer = { text: `hold E: ${it.name}`, take: true };
@@ -12510,6 +12518,7 @@ const duelMain = (DM) => {
     const eHeld = input.held.has("KeyE");
     // (the inn's stories: the seventh room and the cellar are locked, and E knocks; what is open can always be shut)
     const at = Place.current(), door = town && at.plan.uses[offer.use] && at.plan.uses[offer.use].action === "door" ? at.plan.mechs[at.plan.uses[offer.use].target] : null;
+    if (door && Words.locked(door.name, talkFlags, player.p)) { swapOffer = null; return false; } // (nothing on it to take hold of: words.js)
     if (door && offer.text.endsWith("open the door") && Tale.locked(door.name, talkFlags, player.p)) {
       swapOffer = { text: "locked. hold E: knock", take: true };
       if (!Rack.hold(holdE, eHeld, dt, true, `knock:${offer.use}`, null)) return true;
@@ -15260,6 +15269,7 @@ const duelMain = (DM) => {
       Sound.ui(input.tab ? "open" : "close"); // (the sound pass, slice 6)
       dollDrawnAt = -Infinity;
       if (!input.tab) strapAsk = null; // (closed: a strap under way stops, strapFrame)
+      if (!input.tab && town) { WordsPage.shut(); Words.settle(talkFlags); wordsSay(); } // (the words' page: right guesses are inked)
     }
     if (!doll.open || now - dollDrawnAt < DOLL_MS) return;
     dollDrawnAt = now;
@@ -15338,6 +15348,7 @@ const duelMain = (DM) => {
       busy,
       set: sets.get(PLAYER), shell: shells.get(PLAYER), origins, look: groomLook(groomed.get(PLAYER), kindLook(PLAYER, Voxels.look(bodyFigures.get(PLAYER)))), setKey: `${dollSetVer}:${kindOf(PLAYER)}`, // (creatures 5: in its kind's palette, as the third-person view, drawn again when its kind changes)
       lastFight,
+      words: town ? talkFlags : null, // (the old words' page, words.js)
     };
   }
   // A drag on the doll's screen let go (Doll.act): its lines queued (a

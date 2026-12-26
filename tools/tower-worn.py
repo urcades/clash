@@ -1081,7 +1081,8 @@ soft weed""")
 for d in DRY:  # indoors: no rain, no moss
     print("dry " + " ".join(str(mm(v)) for v in d))
 KNOWN = {"bone": "statue", "wax": "lamp", "marble": "marble", "bark": "timber"}
-for line in out[head_out:]:
+from words_keep import clear  # (what tools/tower-words.py stands there)
+for line in filter(clear, out[head_out:]):
     w = line.split()
     if w[0] == "box" and w[2] in KNOWN:
         w[2] = KNOWN[w[2]]

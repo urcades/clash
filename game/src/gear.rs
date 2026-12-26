@@ -58,6 +58,12 @@ pub const PARCEL_ITEM: &str = "parcel";
 pub const PARCEL_ID: ItemId = PACK_FIRST + 1000;
 /// Where the parcel lies, x z mm (the healer's, `talk.js` PARCEL).
 pub const PARCEL_AT: [i32; 2] = [11_200, 160_800]; // (45 m further north since the Tower was widened, 2026-12-20)
+/// (The old words, 2026-12-25) The dagger in the crew's bundle at the foot
+/// of a ladder on the canal's bed (tools/tower-words.py): its item id, what
+/// it is, and where it lies, x y z mm.
+pub const STASH_ID: ItemId = PARCEL_ID + 1;
+pub const STASH_ITEM: &str = "mithril-dagger";
+pub const STASH_AT: [i32; 3] = [38_850, -3_500, 182_330];
 /// The first id of a bought pack.
 pub const BOUGHT_FIRST: ItemId = PACK_FIRST + 2000;
 /// Whether weapon `name` is a pack (worn at [`PACK`], holds things).
@@ -841,7 +847,33 @@ fn pack_spots() -> Vec<(i32, i32)> {
 /// `R` themselves lay no loose body (the tests' piece ids stay as they
 /// were).
 pub fn lay_packs(db: &Db<Arena>, all: bool) -> fold3::Result<()> {
-    db.write(|tx| seed(tx, all))
+    db.write(|tx| seed(tx, all))?;
+    if crate::place::is_tower()
+        && let Err(e) = lay_stash(db, all)
+    {
+        eprintln!("the crew's bundle is empty: {e}");
+    }
+    Ok(())
+}
+
+/// The crew's dagger back in its bundle (`all`, after `R`), or there if it
+/// is nowhere; its metal's rows with it.
+fn lay_stash(db: &Db<Arena>, all: bool) -> Result<(), String> {
+    db.write(|tx| {
+        if let Some(row) = tx.items.get(&STASH_ID)? {
+            if !all {
+                return Ok(());
+            }
+            if let Place::Floor(b) = row.at
+                && tx.read().pieces.get(&b)?.is_some()
+            {
+                bodies::remove_loose(tx, b)?;
+            }
+        }
+        lay_loose(tx, STASH_ID, STASH_ITEM, [STASH_AT[0], STASH_AT[2]], STASH_AT[1])
+    })
+    .map_err(|e| e.to_string())?;
+    crate::lab::seed_one(db, STASH_ITEM)
 }
 
 fn seed(tx: &mut ArenaWrite<'_>, all: bool) -> fold3::Result<()> {
